@@ -36,8 +36,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          command -v sdkmanager >/dev/null 2>&1 || { echo "sdkmanager is required on the Android runner." >&2; exit 1; }
-          sdkmanager --install "platforms;android-37.2" "ndk;28.2.13676358" "cmake;3.22.1"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            for candidate in "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager; do
+              if [ -x "$candidate" ]; then
+                SDKMANAGER="$candidate"
+                break
+              fi
+            done
+          fi
+          [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ] || { echo "sdkmanager is required on the Android runner (checked PATH and $SDK_ROOT/cmdline-tools)." >&2; exit 1; }
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
 
       # Toolchain downloads are explicit preparation; CMake only uses installed tools and
       # cargo --locked --offline, so Gradle never installs Rust or Android Rust targets.
