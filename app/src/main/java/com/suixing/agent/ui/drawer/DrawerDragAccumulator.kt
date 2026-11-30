@@ -5,6 +5,50 @@ import kotlin.math.abs
 /** The final progress for one drag; a later begin invalidates this release. */
 internal data class DrawerDragRelease(val generation: Long, val progress: Float, val openByDistance: Boolean)
 
+/** Pointer samples retained between frames, in chronological order. */
+internal class DrawerDragSamples {
+    private var times = LongArray(16)
+    private var positions = FloatArray(times.size)
+    private var first = 0
+    private var end = 0
+    val hasPendingFrames: Boolean get() = end - first > 1
+
+    fun add(timeNanos: Long, progress: Float, discardEarlier: Boolean) {
+        val time = maxOf(timeNanos, if (first < end) times[end - 1] else 0L)
+        if (discardEarlier) clear()
+        if (first < end && times[end - 1] == time) {
+            positions[end - 1] = progress
+            return
+        }
+        if (end == times.size) {
+            if (first == 0) {
+                times = times.copyOf(end * 2)
+                positions = positions.copyOf(end * 2)
+            } else {
+                times.copyInto(times, startIndex = first, endIndex = end)
+                positions.copyInto(positions, startIndex = first, endIndex = end)
+                end -= first
+                first = 0
+            }
+        }
+        times[end] = time
+        positions[end++] = progress
+    }
+
+    fun positionAt(drawTime: Long): Float {
+        while (hasPendingFrames && times[first + 1] <= drawTime) first++
+        val start = positions[first]
+        if (!hasPendingFrames || drawTime <= times[first]) return start
+        val fraction = (drawTime - times[first]).toFloat() / (times[first + 1] - times[first])
+        return start + (positions[first + 1] - start) * fraction
+    }
+
+    fun clear() {
+        first = 0
+        end = 0
+    }
+}
+
 /**
  * Accumulates pointer deltas from the progress captured when a gesture takes ownership.
  * The release animation never supplies the next pointer position.

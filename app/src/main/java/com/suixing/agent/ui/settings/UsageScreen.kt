@@ -20,15 +20,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.BorderStroke
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
+import com.suixing.agent.core.formatFixed1
 import com.suixing.agent.data.*
-import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.PageTopBarAction
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.SettingsStyle
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
 import com.suixing.agent.ui.components.SuixingDialog
-import com.suixing.agent.ui.components.settingsPagePadding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -74,20 +74,23 @@ fun UsageScreen(onBack: () -> Unit) {
         finally { loading = false }
     }
     val scheme = MaterialTheme.colorScheme
-    Scaffold(
-        containerColor = scheme.background, contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = "用量", onBack = onBack, actions = {
+    SettingsListScaffold(
+        title = "用量",
+        onBack = onBack,
+        actions = {
             PageTopBarAction(
                 icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
                 contentDescription = "刷新用量",
                 onClick = { reload++ },
                 enabled = !loading,
             )
-        }) },
-    ) { padding ->
+        },
+    ) { listModifier, listPadding, listState ->
         val current = data
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding), contentPadding = settingsPagePadding(),
+            state = listState,
+            modifier = listModifier,
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
         ) {
             if (error != null) item(key = "error") {
@@ -95,7 +98,7 @@ fun UsageScreen(onBack: () -> Unit) {
                     Text(if (current == null) "无法读取用量" else "刷新失败，当前显示上次结果",
                         style = SettingsStyle.cardTitle, color = scheme.error)
                     Text(error.orEmpty(), style = SettingsStyle.description)
-                    TextButton(onClick = { reload++ }, enabled = !loading) { Text("重试") }
+                    SuixingTextButton(onClick = { reload++ }, enabled = !loading) { Text("重试") }
                 }
             }
             if (current == null) {
@@ -140,7 +143,7 @@ fun UsageScreen(onBack: () -> Unit) {
                     UsageModelBar(model, window.usage.tokens.total, onClick = { inspectedModel = model })
                 }
                 if (window.models.size > COLLAPSED_MODEL_COUNT) item(key = "models-toggle") {
-                    TextButton(onClick = { modelsExpanded = !modelsExpanded }, modifier = Modifier.fillMaxWidth()) {
+                    SuixingTextButton(onClick = { modelsExpanded = !modelsExpanded }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (modelsExpanded) "收起" else "展开全部 ${window.models.size} 个模型")
                         Spacer(Modifier.width(4.dp))
                         Icon(com.suixing.agent.ui.components.suixingIcon(if (modelsExpanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down),
@@ -152,7 +155,9 @@ fun UsageScreen(onBack: () -> Unit) {
                         Text("全部历史用量", style = SettingsStyle.cardTitle)
                         Text("${usageExact(current.all.tokens.total)} tokens · ${usageExact(current.all.requests)} 次已记录响应",
                             style = SettingsStyle.body)
-                        val children = current.snapshot.chats.keys.count { it.startsWith("child/") }
+                        val children = remember(current.snapshot.chats) {
+                            current.snapshot.chats.keys.count { it.startsWith("child/") }
+                        }
                         Text("包含 ${current.snapshot.chats.size - children} 个主会话、${children} 个子对话的历史记录。删除会话后用量继续保留。",
                             style = SettingsStyle.description, color = scheme.onSurfaceVariant)
                         if (current.deleted.requests > 0) Text(
@@ -171,26 +176,36 @@ fun UsageScreen(onBack: () -> Unit) {
     inspectedModel?.let { model ->
         SuixingDialog(onDismissRequest = { inspectedModel = null }, title = { Text(model.model) },
             text = { UsageBreakdown(model.tokens, model.reported, model.unreported) },
-            confirmButton = { dialog -> TextButton(onClick = { dialog.closeThen { inspectedModel = null } }) { Text("关闭") } })
+            confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { inspectedModel = null } }) { Text("关闭") } })
+    }
+}
+
+private val USAGE_SUMMARY_TITLES = listOf("输入", "输出", "已记录响应")
+private val USAGE_BREAKDOWN_LABELS = listOf("输入", "输出", "缓存输入（单列）", "推理（单列）", "已报告用量", "未报告用量")
+
+private val USAGE_INTEGER_FORMAT = object : ThreadLocal<Pair<java.util.Locale, NumberFormat>>() {
+    override fun initialValue(): Pair<java.util.Locale, NumberFormat> {
+        val locale = java.util.Locale.getDefault()
+        return locale to NumberFormat.getIntegerInstance(locale)
     }
 }
 
 @Composable
 private fun UsageSummary(window: UsageWindow, range: Int) {
     val usage = window.usage
+    val activeDays = remember(window.days) { window.days.count { it.reported + it.unreported > 0 } }
     SuixingCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("近 ${range} 天已报告用量", style = SettingsStyle.metadata, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            Text("${window.days.count { it.reported + it.unreported > 0 }} 天有活动", style = SettingsStyle.metadata)
+            Text("$activeDays 天有活动", style = SettingsStyle.metadata)
         }
         Text(compact(usage.tokens.total), style = MaterialTheme.typography.headlineLarge)
         Text("${usageExact(usage.tokens.total)} tokens", style = SettingsStyle.description,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(12.dp))
-        val titles = remember { listOf("输入", "输出", "已记录响应") }
         val values = remember(usage) { listOf(compact(usage.tokens.prompt), compact(usage.tokens.completion), compact(usage.requests)) }
-        StatCards(titles, values)
+        StatCards(USAGE_SUMMARY_TITLES, values)
         if (usage.unreported > 0) Text("其中 ${usageExact(usage.unreported)} 次响应未报告用量，以上 tokens 仅为已报告部分。",
             style = SettingsStyle.description, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 10.dp))
@@ -200,13 +215,12 @@ private fun UsageSummary(window: UsageWindow, range: Int) {
 
 @Composable
 internal fun UsageBreakdown(tokens: TokenTally, reported: Long, unreported: Long, compact: Boolean = false) {
-    val labels = listOf("输入", "输出", "缓存输入（单列）", "推理（单列）", "已报告用量", "未报告用量")
     val values = remember(tokens, reported, unreported) {
         listOf(tokens.prompt, tokens.completion, tokens.cached, tokens.reasoning, reported, unreported).map { usageExact(it) }
     }
     Column(Modifier.fillMaxWidth().padding(top = if (compact) 10.dp else 0.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        labels.forEachIndexed { index, label ->
+        USAGE_BREAKDOWN_LABELS.forEachIndexed { index, label ->
             Row(Modifier.fillMaxWidth()) {
                 Text(label, modifier = Modifier.weight(1f), style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -216,7 +230,15 @@ internal fun UsageBreakdown(tokens: TokenTally, reported: Long, unreported: Long
     }
 }
 
-internal fun usageExact(value: Long): String = NumberFormat.getIntegerInstance().format(value)
+internal fun usageExact(value: Long): String {
+    val locale = java.util.Locale.getDefault()
+    var cached = USAGE_INTEGER_FORMAT.get()
+    if (cached == null || cached.first != locale) {
+        cached = locale to NumberFormat.getIntegerInstance(locale)
+        USAGE_INTEGER_FORMAT.set(cached)
+    }
+    return cached.second.format(value)
+}
 /** 数值字号的下限：再小就不如让用户去别处看完整数字，但三张卡的数值都必须单行放下。 */
 private const val MIN_STAT_VALUE_SP = 13f
 
@@ -304,11 +326,13 @@ private fun StatCard(
     valueStyle: TextStyle,
     modifier: Modifier = Modifier,
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val border = remember(scheme.outlineVariant) { BorderStroke(1.dp, scheme.outlineVariant) }
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = scheme.surfaceContainer,
+        border = border,
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp)) {
             Text(
@@ -335,7 +359,7 @@ private fun StatCard(
 
 /** `1234567` → `1.2M`; `12345` → `12.3k`; small numbers stay as they are. */
 internal fun compact(value: Long): String = when {
-    value >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", value / 1_000_000.0)
-    value >= 1_000 -> String.format(java.util.Locale.US, "%.1fk", value / 1_000.0)
+    value >= 1_000_000 -> formatFixed1(value / 1_000_000.0, java.util.Locale.US, "M")
+    value >= 1_000 -> formatFixed1(value / 1_000.0, java.util.Locale.US, "k")
     else -> "$value"
 }

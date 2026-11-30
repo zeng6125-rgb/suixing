@@ -11,6 +11,7 @@ import com.suixing.agent.data.PROTOCOL_RESPONSES
 import com.suixing.agent.data.Roles
 import com.suixing.agent.tools.ToolSpec
 import com.suixing.agent.core.NativeCore
+import com.suixing.agent.core.collapseAsciiWhitespace
 import com.suixing.agent.core.parseCoreValue
 import com.suixing.agent.core.JsonStreamingBody
 import com.suixing.agent.core.WireStringParts
@@ -1553,7 +1554,12 @@ class LlmClient(http: OkHttpClient? = null) {
 
         private enum class ToolWireFormat { OPENAI, ANTHROPIC, RESPONSES }
 
-        private data class ToolCacheKey(val format: ToolWireFormat, val spec: ToolSpec)
+        private class ToolCacheKey(private val format: ToolWireFormat, private val spec: ToolSpec) {
+            override fun equals(other: Any?): Boolean =
+                other is ToolCacheKey && format == other.format && spec === other.spec
+
+            override fun hashCode(): Int = 31 * format.hashCode() + System.identityHashCode(spec)
+        }
 
         private val encodedToolCache =
             object : LinkedHashMap<ToolCacheKey, JsonObject>(64, 0.75f, true) {
@@ -1619,6 +1625,28 @@ class LlmClient(http: OkHttpClient? = null) {
     }
 }
 
+private fun usageInt(usage: JsonObject, path: String): Int? {
+    val dot = path.indexOf('.')
+    val leaf: JsonElement = if (dot < 0) {
+        usage[path] ?: return null
+    } else {
+        var cursor: JsonElement = usage
+        var start = 0
+        var sep = dot
+        while (true) {
+            val step = if (sep < 0) path.substring(start) else path.substring(start, sep)
+            cursor = (cursor as? JsonObject)?.get(step) ?: return null
+            if (sep < 0) break
+            start = sep + 1
+            sep = path.indexOf('.', start)
+        }
+        cursor
+    }
+    return ((leaf as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content)
+        ?.toDoubleOrNull()
+        ?.toInt()
+}
+
 /**
  * Reads a usage block, tolerating the four spellings of "thinking tokens" and
  * "cached prompt tokens" that are in circulation.
@@ -1627,36 +1655,24 @@ class LlmClient(http: OkHttpClient? = null) {
  * sends `"usage": null` or an empty object does not show up as a row of zeros.
  */
 internal fun parseUsage(usage: JsonObject): Usage? {
-    fun number(vararg paths: String): Int {
-        for (path in paths) {
-            var cursor: JsonElement = usage
-            for (step in path.split('.')) {
-                cursor = (cursor as? JsonObject)?.get(step) ?: break
-            }
-            val parsed = ((cursor as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content)
-                ?.toDoubleOrNull()
-                ?.toInt()
-            if (parsed != null) return parsed
-        }
-        return 0
-    }
-
-    val prompt = number("prompt_tokens", "input_tokens")
-    val completion = number("completion_tokens", "output_tokens")
-    val reasoning = number(
-        "completion_tokens_details.reasoning_tokens",
-        "completion_thinking_tokens",
-        "reasoning_tokens",
-        "thinking_tokens",
+    val prompt = usageInt(usage, "prompt_tokens")
+        ?: usageInt(usage, "input_tokens")
+        ?: 0
+    val completion = usageInt(usage, "completion_tokens")
+        ?: usageInt(usage, "output_tokens")
+        ?: 0
+    val reasoning = usageInt(usage, "completion_tokens_details.reasoning_tokens")
+        ?: usageInt(usage, "completion_thinking_tokens")
+        ?: usageInt(usage, "reasoning_tokens")
+        ?: usageInt(usage, "thinking_tokens")
         // Anthropic's spelling: the thinking share sits under output_tokens_details.
-        "output_tokens_details.thinking_tokens",
-    )
-    val cached = number(
-        "prompt_tokens_details.cached_tokens",
-        "prompt_cache_hit_tokens",
-        "cache_read_input_tokens",
-        "cached_tokens",
-    )
+        ?: usageInt(usage, "output_tokens_details.thinking_tokens")
+        ?: 0
+    val cached = usageInt(usage, "prompt_tokens_details.cached_tokens")
+        ?: usageInt(usage, "prompt_cache_hit_tokens")
+        ?: usageInt(usage, "cache_read_input_tokens")
+        ?: usageInt(usage, "cached_tokens")
+        ?: 0
     if (prompt == 0 && completion == 0 && reasoning == 0 && cached == 0) return null
     return Usage(prompt, completion, reasoning, cached)
 }
@@ -1690,11 +1706,15 @@ internal fun parseModels(body: String): List<String> {
     return ids
 }
 
-/** One entry of `GET /models`: its id, plus the context window the endpoint advertises. */
-data class ProviderModel(val id: String, val contextLength: Int? = null)
+/** One entry of `GET /models`: its id, plus the limits the endpoint advertises. */
+data class ProviderModel(
+    val id: String,
+    val contextLength: Int? = null,
+    val maxOutputTokens: Int? = null,
+)
 
 /**
- * The same response as [parseModels], read for the context window as well.
+ * The same response as [parseModels], read for the context window and output cap as well.
  *
  * The field is not standardised. `context_window` is what the gateway this app was tested
  * against sends (verified against a real response); the rest are the names other
@@ -1724,7 +1744,7 @@ internal fun parseModelDetails(body: String): List<ProviderModel> {
             is JsonObject -> {
                 val field = element["id"] ?: element["name"] ?: element["model"]
                 val id = (field as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.takeIf { it.isNotBlank() }
-                id?.let { ProviderModel(it, contextLengthOf(element)) }
+                id?.let { ProviderModel(it, contextLengthOf(element), maxOutputTokensOf(element)) }
             }
             else -> null
         }
@@ -1733,9 +1753,19 @@ internal fun parseModelDetails(body: String): List<ProviderModel> {
     return models
 }
 
+private fun positiveJsonInt(element: JsonElement?): Int? =
+    (element as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.toIntOrNull()?.takeIf { it > 0 }
+
+private fun firstPositiveJsonInt(vararg candidates: JsonElement?): Int? {
+    for (candidate in candidates) {
+        positiveJsonInt(candidate)?.let { return it }
+    }
+    return null
+}
+
 /** The context window an entry advertises, or null when it advertises none. */
-private fun contextLengthOf(element: JsonObject): Int? {
-    val candidates = listOf(
+private fun contextLengthOf(element: JsonObject): Int? =
+    firstPositiveJsonInt(
         element["context_window"],
         element["context_length"],
         (element["top_provider"] as? JsonObject)?.get("context_length"),
@@ -1743,9 +1773,18 @@ private fun contextLengthOf(element: JsonObject): Int? {
         element["max_model_len"],
         element["max_input_tokens"],
     )
-    return candidates.firstNotNullOfOrNull { value ->
-        (value as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.toIntOrNull()?.takeIf { it > 0 }
-    }
+
+/** The max output tokens an entry advertises, or null when it advertises none. */
+private fun maxOutputTokensOf(element: JsonObject): Int? {
+    val topProvider = element["top_provider"] as? JsonObject
+    return firstPositiveJsonInt(
+        element["max_output_tokens"],
+        element["max_completion_tokens"],
+        topProvider?.get("max_completion_tokens"),
+        topProvider?.get("max_output_tokens"),
+        element["output_token_limit"],
+        element["outputTokenLimit"],
+    )
 }
 
 /** Pulls a human-readable reason out of an error body, whatever shape it has. */
@@ -1770,11 +1809,8 @@ internal fun extractApiError(body: String): String {
             envelope?.get("code").asText()?.let { append("；code=").append(it) }
         }
     }
-    return trimmed.take(200).replace(WHITESPACE_RUN, " ")
+    return collapseAsciiWhitespace(trimmed, 0, minOf(trimmed.length, 200))
 }
-
-/** 连续空白折叠：错误信息清洗用它，原来每次失败都现场编译一遍正则。 */
-private val WHITESPACE_RUN = Regex("\\s+")
 
 private fun JsonElement?.asText(): String? =
     (this as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.takeIf { it.isNotBlank() }

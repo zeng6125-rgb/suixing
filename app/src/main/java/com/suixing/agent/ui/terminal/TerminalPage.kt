@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,16 +31,23 @@ import com.suixing.agent.core.Core
 import com.suixing.agent.terminal.*
 import com.suixing.agent.ui.components.ActionMenu
 import com.suixing.agent.ui.components.ActionMenuItem
+import com.suixing.agent.ui.components.CompactOutlinedTextField
 import com.suixing.agent.ui.components.MenuRippleHost
 import com.suixing.agent.ui.components.MenuRippleTextButton
 import com.suixing.agent.ui.components.menuRippleClickable
-import com.suixing.agent.ui.components.PageTopBar
+import com.suixing.agent.ui.components.PageBackdropScaffold
+import com.suixing.agent.ui.components.PageTopBarTextAction
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingTextButton
+import com.suixing.agent.ui.theme.LocalMiuixCornerScale
+import com.suixing.agent.ui.theme.LocalUseMiuix
+import com.suixing.agent.ui.theme.miuixScaledCorner
 import com.termux.terminal.TextStyle
 import com.termux.view.TerminalView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
@@ -107,7 +115,7 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
                 }
             }
             }
-        }, confirmButton = { dialog -> TextButton(onClick = { dialog.closeThen { newSession = false } }) { Text("取消") } },
+        }, confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { newSession = false } }) { Text("取消") } },
     )
     if (sessions) TerminalSessionsDialog(
         entries = entries,
@@ -136,18 +144,21 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
     closing?.let { entry ->
         SuixingDialog(onDismissRequest = { closing = null }, title = { Text("停止这个终端会话？") },
             text = { Text("将终止这个会话中的命令，其它会话继续运行。") },
-            confirmButton = { dialog -> TextButton(onClick = {
+            confirmButton = { dialog -> SuixingTextButton(onClick = {
                 dialog.closeThen {
                     closing = null
                     scope.launch { runCatching { manager.stop(entry.info.id) }.onFailure { error = it.message } }
                 }
             }) { Text("停止") } },
-            dismissButton = { dialog -> TextButton(onClick = { dialog.closeThen { closing = null } }) { Text("取消") } })
+            dismissButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { closing = null } }) { Text("取消") } })
     }
-    Scaffold(topBar = { PageTopBar(title = "终端", onBack = onBack,
-        actions = { TextButton(onClick = { sessions = true }) { Text("会话 · ${entries.size}") } }) },
-        containerColor = MaterialTheme.colorScheme.background) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+    PageBackdropScaffold(
+        title = "终端",
+        onBack = onBack,
+        isContentScrolled = false,
+        actions = { PageTopBarTextAction(label = "会话 · ${entries.size}", onClick = { sessions = true }) },
+    ) { contentModifier, topPadding ->
+        Column(contentModifier.padding(top = topPadding).navigationBarsPadding().imePadding()) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp)) }
             warning?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp)) }
@@ -155,7 +166,7 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
                 current == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
                     Column(Modifier.padding(12.dp)) {
                         Text(if (preparing) "正在准备终端…" else "暂无终端会话")
-                        if (!preparing) TextButton(onClick = { newSession = true }) { Text("新建会话") }
+                        if (!preparing) SuixingTextButton(onClick = { newSession = true }) { Text("新建会话") }
                     }
                 }
                 current.session != null -> key(current.info.id) {
@@ -165,7 +176,7 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
                 }
                 else -> Column(Modifier.weight(1f).padding(12.dp)) {
                     Text(current.info.note ?: "会话已结束，请新建会话。")
-                    TextButton(onClick = { remove(current) }) { Text("移除记录") }
+                    SuixingTextButton(onClick = { remove(current) }) { Text("移除记录") }
                 }
             }
         }
@@ -179,6 +190,15 @@ private fun TerminalSessionsDialog(
     onNew: () -> Unit, onEnvironments: () -> Unit, onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val miuixScheme = if (LocalUseMiuix.current) MiuixTheme.colorScheme else null
+    val rowShape = if (miuixScheme != null) {
+        val corner = miuixScaledCorner(10.dp, LocalMiuixCornerScale.current)
+        remember(corner) { RoundedCornerShape(corner) }
+    } else {
+        MaterialTheme.shapes.small
+    }
+    val selectedBackground = miuixScheme?.primaryContainer ?: scheme.primaryContainer
+    val idleBackground = miuixScheme?.surface ?: scheme.surface
     SuixingDialog(onDismissRequest = onDismiss, title = { Text("终端会话") },
         text = {
             MenuRippleHost(horizontalOverflow = 24.dp) {
@@ -189,16 +209,21 @@ private fun TerminalSessionsDialog(
                     itemsIndexed(entries, key = { _, entry -> entry.info.id }) { index, entry ->
                         val selected = entry.info.id == selectedId
                         val running = entry.info.phase == "running"
+                        val titleColor = if (selected && miuixScheme != null) {
+                            miuixScheme.onPrimaryContainer
+                        } else {
+                            LocalContentColor.current
+                        }
                         Row(Modifier.fillMaxWidth()
-                            .background(if (selected) scheme.primaryContainer else scheme.surface, MaterialTheme.shapes.small)
+                            .background(if (selected) selectedBackground else idleBackground, rowShape)
                             .semantics { this.selected = selected }
-                            .clip(MaterialTheme.shapes.small)
+                            .clip(rowShape)
                             .menuRippleClickable { onSelect(entry) }
                             .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("会话 ${index + 1} · ${entry.info.name}", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.titleSmall)
+                                    style = MaterialTheme.typography.titleSmall, color = titleColor)
                                 Text((if (selected) "当前 · " else "") + when (entry.info.phase) {
                                     "running" -> "运行中"
                                     "interrupted" -> "已断开"
@@ -213,11 +238,11 @@ private fun TerminalSessionsDialog(
             }
             }
         },
-        confirmButton = { dialog -> TextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("完成") } },
+        confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("完成") } },
         dismissButton = { dialog ->
             Row {
-                TextButton(onClick = { dialog.closeThen(onEnvironments) }) { Text("Linux 环境") }
-                TextButton(onClick = { dialog.closeThen(onNew) }) { Text("新建") }
+                SuixingTextButton(onClick = { dialog.closeThen(onEnvironments) }) { Text("Linux 环境") }
+                SuixingTextButton(onClick = { dialog.closeThen(onNew) }) { Text("新建") }
             }
         })
 }
@@ -274,9 +299,9 @@ private fun TerminalContent(
         SuixingDialog(onDismissRequest = { paste = null }, title = { Text("确认粘贴内容") },
             text = { Column {
                 Text("内容包含换行或控制字符，粘贴后可能执行命令。", style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value = text, onValueChange = { paste = it }, maxLines = 8)
+                CompactOutlinedTextField(value = text, onValueChange = { paste = it }, maxLines = 8)
             } },
-            confirmButton = { dialog -> TextButton(onClick = {
+            confirmButton = { dialog -> SuixingTextButton(onClick = {
                 dialog.closeThen {
                     if (running && text.toByteArray().size <= 16 * 1024) {
                         session.takeOver()
@@ -286,7 +311,7 @@ private fun TerminalContent(
                     keyboard()
                 }
             }) { Text("确认粘贴") } },
-            dismissButton = { dialog -> TextButton(onClick = { dialog.closeThen { paste = null } }) { Text("取消") } })
+            dismissButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { paste = null } }) { Text("取消") } })
     }
     if (details) SuixingDialog(onDismissRequest = { details = false }, title = { Text("会话信息") },
         text = { SelectionContainer {
@@ -296,20 +321,20 @@ private fun TerminalContent(
                 if (entry.info.kind == "android") session.cwd else "/workspace → ${session.cwd}",
                 entry.info.note?.let { "启动说明：$it" },
             ).joinToString("\n"), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-        } }, confirmButton = { dialog -> TextButton(onClick = { dialog.closeThen { details = false } }) { Text("完成") } })
+        } }, confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { details = false } }) { Text("完成") } })
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.labelMedium, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            TextButton(enabled = running, onClick = { requestPaste() }) { Text("粘贴") }
-            TextButton(enabled = running, onClick = {
+            SuixingTextButton(enabled = running, onClick = { requestPaste() }) { Text("粘贴") }
+            SuixingTextButton(enabled = running, onClick = {
                 session.takeOver()
                 scope.launch {
                     runCatching { session.interrupt() }.onFailure { onError(it.message ?: "中断失败") }
                 }
             }) { Text("中断") }
             Box {
-                TextButton(onClick = { menu = true }) { Text("更多") }
+                SuixingTextButton(onClick = { menu = true }) { Text("更多") }
                 ActionMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     ActionMenuItem(text = { Text("复制全部输出") }, onClick = {
                         menu = false

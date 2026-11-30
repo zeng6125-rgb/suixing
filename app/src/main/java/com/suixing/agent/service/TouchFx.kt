@@ -28,6 +28,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.suixing.agent.MainActivity
 import com.suixing.agent.core.Core
+import com.suixing.agent.core.formatFixed2
 import com.suixing.agent.ui.theme.resolvedScheme
 import com.suixing.agent.tools.ToolResult
 import com.suixing.agent.terminal.TerminalCaller
@@ -81,8 +82,51 @@ private const val FX_TRACE_KEEP_BYTES = 128 * 1024
  */
 private const val FX_LIGHT_TRACE_MS = 10_000L
 
-/** Built once, like the gesture patterns: what the user typed is not a diagnostic anyway. */
-private val FX_TRACE_TEXT = Regex("""input\s+text\s+.*""")
+private fun isTouchFxSpace(c: Char): Boolean =
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
+
+private fun isLineTerminator(c: Char): Boolean =
+    c == '\n' || c == '\r' || c == '\u0085' || c == '\u2028' || c == '\u2029'
+
+internal fun maskTouchFxDetail(detail: String): String {
+    if (!detail.contains("input")) {
+        return if ('\n' in detail) detail.replace('\n', '⏎') else detail
+    }
+    val n = detail.length
+    var sb: StringBuilder? = null
+    var copyFrom = 0
+    var i = 0
+    while (i < n) {
+        if (detail.startsWith("input", i)) {
+            var p = i + 5
+            val ws1Start = p
+            while (p < n && isTouchFxSpace(detail[p])) p++
+            if (p > ws1Start && detail.startsWith("text", p)) {
+                var q = p + 4
+                val ws2Start = q
+                while (q < n && isTouchFxSpace(detail[q])) q++
+                if (q > ws2Start) {
+                    var end = q
+                    while (end < n && !isLineTerminator(detail[end])) end++
+                    val out = sb ?: StringBuilder(n).also { sb = it }
+                    out.append(detail, copyFrom, i).append("input text ***")
+                    copyFrom = end
+                    i = end
+                    continue
+                }
+            }
+        }
+        if (detail[i] == '\n') {
+            val out = sb ?: StringBuilder(n).also { sb = it }
+            out.append(detail, copyFrom, i).append('⏎')
+            copyFrom = i + 1
+        }
+        i++
+    }
+    val built = sb ?: return detail
+    built.append(detail, copyFrom, n)
+    return built.toString()
+}
 
 /**
  * 把「Agent 正在操作你的屏幕」画出来：点击画环、拖动画线、手势开始时边缘闪一下。
@@ -946,7 +990,7 @@ object TouchFx {
      * Typed text is masked: a trace that records what the user typed would be a keylogger.
      */
     fun traceCall(context: Context, tool: String, detail: String, matched: List<String>) {
-        val masked = detail.replace(FX_TRACE_TEXT, "input text ***").replace('\n', '⏎')
+        val masked = maskTouchFxDetail(detail)
         trace(
             context,
             "entry=call tool=$tool matched=${matched.joinToString("+").ifEmpty { "无" }} detail=$masked",
@@ -977,7 +1021,7 @@ object TouchFx {
             runCatching {
                 val entry = "${traceStamp(at, zone)} $line source=event:$source overlay=$overlay " +
                     "episode=$edge fg=${if (foreground) "self" else "other"} " +
-                    "alpha=${String.format(Locale.US, "%.2f", alpha)} runs=$runCount"
+                    "alpha=${formatFixed2(alpha.toDouble(), Locale.US)} runs=$runCount"
                 val file = traceFile ?: File(app.filesDir, FX_TRACE_FILE).also { traceFile = it }
                 if (file.length() > FX_TRACE_MAX_BYTES) {
                     // Bytes, not characters, and the first (partial) line of the tail is dropped:

@@ -48,6 +48,7 @@ private val TOOL_COPY_ZH: Map<String, String> = mapOf(
     "create_assistant" to "创建或修改助手人设",
     // 引擎虚拟工具（不在注册表里，但模型看得到，见 AgentEngine 的 COMPRESS_CONTEXT_SPEC）
     "compress_context" to "把最旧的对话折成摘要，腾出上下文空间",
+    "ask_user" to "向用户提问并等待回答",
     // 后台任务
     "job_start" to "后台起一个长任务",
     "job_list" to "列出后台任务",

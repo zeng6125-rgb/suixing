@@ -19,6 +19,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -42,6 +43,7 @@ import com.suixing.agent.ui.browser.browserDocument
 import com.suixing.agent.ui.chat.markdown.LocalPathClick
 import com.suixing.agent.ui.components.LocalHeldImePx
 import com.suixing.agent.ui.components.LocalSetSelectionActive
+import com.suixing.agent.ui.components.MiuixGlassSceneHost
 import com.suixing.agent.ui.theme.LocalDarkTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -216,7 +218,7 @@ fun ChatScreen(
     val contentReadiness = remember(viewport) { ViewportContentReadiness() }
     val earlierPaging = rememberChatEarlierPaging(
         state, transcript, actions, scope, scroll, gesture, live,
-        transcriptPosition, prepareRows, contentReadiness,
+        transcriptPosition, prepareRows, contentReadiness, overscrollActiveNow,
     )
     val loadingEarlier by earlierPaging.loading
     val loadEarlier = earlierPaging.onLoad
@@ -234,14 +236,13 @@ fun ChatScreen(
     // **key 里不要放 `stickToBottom`**（性能静态审查①）：那是 SnapshotStateMap 里的值，
     // 放在 key 位等于组合期订阅 —— 它每变一次就整屏重组，而拖动过程中它会被反复写。
     // 改成协程内订阅：语义等价（footprint 变或 stick 变都重算），但组合期零订阅。
-    LaunchedEffect(scroll, stackFootprint) {
-        // 贴底时持续跟随；**另外**只要还没种过（0.dp）就种一次 —— 恢复位置进会话时
-        // `stickToBottom` 一开始就是 false，条件永远不成立 ⇒ 整个阅读期间底边距是 0。
-        // 贴底时持续跟随；没种过（null）也种一次 —— 恢复位置进会话时 `stickToBottom` 一开始就是
-        // false，否则整个阅读期间都取不到值。
-        // 读放在协程里（snapshotFlow），组合期不再订阅这个高频变化的值。
-        snapshotFlow { scroll.stickToBottom }.collect { stick ->
-            if (stick || heldFootprint == null) heldFootprint = stackFootprint
+    val latestStackFootprint = rememberUpdatedState(stackFootprint)
+    LaunchedEffect(scroll) {
+        // 贴底时持续跟随；**另外**只要还没种过（null）就种一次 —— 恢复位置进会话时
+        // `stickToBottom` 一开始就是 false，否则整个阅读期间都取不到值。
+        // 读放在协程里（snapshotFlow），composerH 变化或 stick 翻转都不会重启协程/重组整页。
+        snapshotFlow { scroll.stickToBottom to latestStackFootprint.value }.collect { (stick, footprint) ->
+            if (stick || heldFootprint == null) heldFootprint = footprint
         }
     }
 
@@ -261,17 +262,66 @@ fun ChatScreen(
     val bubbleMaxWidth = with(LocalConfiguration.current) { screenWidthDp.dp } *
         settings.bubbleWidthFraction
 
+    val latestVisibleRows = rememberUpdatedState(visible)
+    val latestPrepareRows = rememberUpdatedState(prepareRows)
     fun jumpToLatest() {
         scroll.latestRequestGeneration++
         viewport.followOverride = true
-        transcript.navigationJob[0]?.cancel()
         scroll.allowBottomResume = true
         scroll.stickToBottom = true
-        // A click is an explicit navigation request, independent of the auto-follow
-        // preference. Submit it synchronously; do not queue behind an old scroll job.
-        if (viewport.presented) scroll.restoring = false
-        transcriptPosition.requestLatest()
+        val mode = chooseLatestNavigationMode(
+            presented = viewport.presented,
+            entranceProgress = viewport.entrance.value,
+            canScrollForward = listState.canScrollForward,
+            totalItemsCount = listState.layoutInfo.totalItemsCount,
+        )
+        if (mode == LatestNavigationMode.ImmediatePin) {
+            transcript.navigationJob[0]?.cancel()
+            if (viewport.presented) scroll.restoring = false
+            transcriptPosition.requestLatest()
+            return
+        }
+        val conversationId = state.conversationId
+        val token = ++transcript.navigationToken[0]
+        val previousNavigation = transcript.navigationJob[0]
+        previousNavigation?.cancel()
+        scroll.restoring = true
+        transcript.navigationJob[0] = scope.launch {
+            try {
+                previousNavigation?.join()
+                if (token != transcript.navigationToken[0] ||
+                    actions.state.value.conversationId != conversationId ||
+                    !scroll.stickToBottom
+                ) return@launch
+                val tailSource = latestVisibleRows.value
+                val tailRows = if (tailSource.isEmpty()) emptyList()
+                else openingViewportRows(tailSource, tailSource.lastIndex)
+                navigateTranscriptToLatest(
+                    listState = listState,
+                    navigation = viewport.navigation,
+                    tailRows = tailRows,
+                    prepareRows = latestPrepareRows.value,
+                    shouldContinue = {
+                        token == transcript.navigationToken[0] &&
+                            actions.state.value.conversationId == conversationId &&
+                            scroll.stickToBottom
+                    },
+                )
+            } finally {
+                if (token == transcript.navigationToken[0] && scroll.conversationId == conversationId) {
+                    scroll.restoring = false
+                    if (scroll.stickToBottom) {
+                        transcriptPosition.requestLatest()
+                    } else {
+                        transcriptPosition.rebaseAfterNavigation()
+                    }
+                }
+            }
+        }
     }
+    val onComposerHeightChanged: (Dp) -> Unit = remember { { composerH = it } }
+    val jumpToLatestState = rememberUpdatedState(::jumpToLatest)
+    val onJumpToLatest: () -> Unit = remember { { jumpToLatestState.value() } }
 
     // 顶部提示条已移除，这里不再需要倒计时收起它的定时器（失败原因画在转录里的红色回执卡上）。
     // HTML 路径进入内置浏览器，其余路径保留文件菜单。回调稳定，流式文本不因路由重排。
@@ -291,30 +341,20 @@ fun ChatScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        // The top fade layer needs one solid colour: the canvas brush's own top stop.
-        val canvasColor = MaterialTheme.colorScheme.surface
+        val pageBackground = MaterialTheme.colorScheme.background
+        val canvasColor = if (useMiuix) pageBackground else MaterialTheme.colorScheme.surface
         val canvas = if (!useMiuix && !LocalDarkTheme.current) {
             val tint = MaterialTheme.colorScheme.primary
             remember(canvasColor, tint) {
                 Brush.verticalGradient(listOf(canvasColor, tint.copy(alpha = 0.06f)))
             }
         } else null
-        // The header is a real bar again: it owns the status bar strip and the transcript
-        // starts below it, so nothing scrolls under a translucent band of controls.
-        // The transcript and the jump button share one box: the button belongs to the
-        // reading area, not to the composer, so it must not sit under the pill.
-        // **深色下不要再刷一遍整屏**（重复渲染清理）：`Scaffold(containerColor = background)`
-        // 已经把整屏涂成 `background`，而深色主题里 `background` 与 `surface` 是同一个色值
-        // （`theme/Color.kt` 都是 `0xFF0F1412`）⇒ 这层 `background(canvas)` 在深色下是纯重复绘制，
-        // 每帧多一次全屏填充、像素完全不变。
-        // 浅色下 `canvas` 是带一点品牌色的竖向渐变（不是纯色），必须保留。
         Box(
             Modifier
                 .fillMaxSize()
                 .then(if (canvas == null) Modifier else Modifier.background(canvas))
                 .padding(padding),
         ) {
-
             val renderViewport: @Composable () -> Unit = {
                 ChatTranscriptViewport(
                     state, settings, transcript, contextReadout, runPresentation, actions, inputBindings,
@@ -324,39 +364,53 @@ fun ChatScreen(
                     loadingEarlier, loadEarlier, editMessage, onOpenSettings,
                 )
             }
-            if (overscrollHost != null) {
-                CompositionLocalProvider(
-                    LocalViewportContentReadiness provides contentReadiness,
-                    // 保留 Miuix 弹性过卷体验，同时通过 VerticalOnlyOverscrollFactory 锁死纯纵向过卷，
-                    // 并把弹簧回弹状态同步给 TranscriptPosition / ChatScroll，让弹性与锚定完美融合。
-                    androidx.compose.foundation.LocalOverscrollFactory provides overscrollHost.factory,
-                    content = renderViewport,
+            val renderBackground: @Composable () -> Unit = {
+                if (overscrollHost != null) {
+                    CompositionLocalProvider(
+                        LocalViewportContentReadiness provides contentReadiness,
+                        // 保留 Miuix 弹性过卷体验，同时通过 VerticalOnlyOverscrollFactory 锁死纯纵向过卷，
+                        // 并把弹簧回弹状态同步给 TranscriptPosition / ChatScroll，让弹性与锚定完美融合。
+                        androidx.compose.foundation.LocalOverscrollFactory provides overscrollHost.factory,
+                        content = renderViewport,
+                    )
+                } else {
+                    CompositionLocalProvider(
+                        LocalViewportContentReadiness provides contentReadiness,
+                        content = renderViewport,
+                    )
+                }
+            }
+            val renderOverlays: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {
+                ChatScreenHeader(state, actions, contextReadout, subagentUi, canvasColor, onOpenBrowser, onOpenTerminal)
+
+                ChatTurnNavigation(state, transcript, live, actions, scope, scroll,
+                    transcriptPosition, prepareRows, imePxState)
+
+                ChatComposerPanel(
+                    state, settings, actions, inputBindings, dialogs, contextReadout, subagentUi,
+                    slashTools, latestUserAt, scope, snackbarHostState, scroll, itemCount, navBarPx, imePxState,
+                    onOpenSettings, onJumpToLatest, onHeightChanged = onComposerHeightChanged,
                 )
-            } else {
-                CompositionLocalProvider(
-                    LocalViewportContentReadiness provides contentReadiness,
-                    content = renderViewport,
+                JumpToLatestButton(
+                    scroll = scroll,
+                    loading = state.loading,
+                    composerHeight = { composerH },
+                    imePxState = imePxState,
+                    navBarPx = navBarPx,
+                    onClick = onJumpToLatest,
                 )
             }
-
-            ChatScreenHeader(state, actions, contextReadout, subagentUi, canvasColor, onOpenBrowser, onOpenTerminal)
-
-            ChatTurnNavigation(state, transcript, live, actions, scope, scroll,
-                transcriptPosition, prepareRows, imePxState)
-
-            ChatComposerPanel(
-                state, settings, actions, inputBindings, dialogs, contextReadout, subagentUi,
-                slashTools, latestUserAt, scope, snackbarHostState, scroll, itemCount, navBarPx, imePxState,
-                onOpenSettings, ::jumpToLatest, onHeightChanged = { composerH = it },
-            )
-            JumpToLatestButton(
-                scroll = scroll,
-                loading = state.loading,
-                composerHeight = { composerH },
-                imePxState = imePxState,
-                navBarPx = navBarPx,
-                onClick = ::jumpToLatest,
-            )
+            // Only enter MiuixAdaptersKt when MIUIX glass is enabled so JDK-17 unit tests never load classfile-65 Backdrop.
+            if (com.suixing.agent.ui.theme.LocalMiuixGlass.current) {
+                MiuixGlassSceneHost(
+                    backdropColor = pageBackground,
+                    backgroundContent = renderBackground,
+                    overlayContent = renderOverlays,
+                )
+            } else {
+                renderBackground()
+                renderOverlays()
+            }
         }
         ChatInlineOverlays(state, settings, dialogs, inputBindings, composerH, onOpenSettings)
     }

@@ -1,0 +1,119 @@
+package com.suixing.agent.tools
+
+import com.suixing.agent.service.shellToolDrivesUi
+import com.suixing.agent.service.shellToolDrivesUiKotlin
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class ShellInspectTest {
+    private val driveUiSamples = listOf(
+        "input tap 10 20",
+        "input -d 0 tap 10 20",
+        "input -d 4 tap 10 20",
+        "input -d 00 tap 10 20",
+        "input -d -0 tap 10 20",
+        "input -d 0 draganddrop 10 20 30 40 800",
+        "input -d 4 longpress 10 20",
+        "input roll 1 2",
+        "input drag 1 2 3 4",
+        "input dragster 1 2",
+        "am start -n example/.Main",
+        "am start --display 4 -n example/.Main",
+        "am start --display 0 -n example/.Main",
+        "am start --display 4 input tap 10 20",
+        "am start --display 4 -n example/.Main; input tap 10 20",
+        "am startservice -n example/.Svc",
+        "am start-activity --display 4 -n example/.A",
+        "monkey -p com.example 1",
+        "monkey --display-id 4 -p com.example 1",
+        "monkey --display-id 0 1",
+        "monkey -p com.example --display-id 0px --display-id 4 1",
+        "ls -la",
+        "cat report.txt",
+        "fooinput tap 10 20",
+    )
+
+    private val inputFxSamples = listOf(
+        "",
+        "ls -la",
+        "input tap 10 20",
+        "input -d 0 --user 0 tap 12 34",
+        "input -a -b tap 99 88",
+        "input longpress 11 22 33 44 500",
+        "input draganddrop 15 25 35 45",
+        "input swipe 10 20 10 20 800",
+        "input swipe 10 20 30 40 200",
+        "input swipe 10 20 30 40; input swipe 5 6 5 6 800",
+        "input text hello",
+        "input keyevent 4",
+        "input keyevent 3",
+        "input keyevent 187",
+        "input keyevent KEYCODE_HOME",
+        "input keyevent KEYCODE_HOMESCREEN",
+        "input keyevent KEYCODE_APP_SWITCH",
+        "am start -n com.example/.Main",
+        "am start-activity -n com.example/.Main",
+        "am startservice -n com.example/.Svc",
+        "monkey -p com.example 1",
+        "input keyevent 3; input text hello",
+        "input tap ${"9".repeat(60)} 20",
+    )
+
+    private val settingWriteSamples = listOf(
+        "",
+        "settings get global adb_enabled",
+        "settings delete system screen_brightness",
+        "settings put vendor foo 1",
+        "settings put system screen_brightness 128",
+        "settings put global k \"1\"",
+        "settings put global k 'hello world'",
+        "  settings\tput\tsecure\tenabled_services  a.b/c ",
+        "settings put system a b\n",
+        "settings put secure a b\r\n",
+        "settings put global k ",
+        "settings put global k  ",
+        "settings put global k 1\n2",
+        "settings put global k 1\n\n",
+        "settings put global 中文_key '值 123'",
+    )
+
+    @Test fun kotlinFallbackMatchesExpectedRules() {
+        assertTrue(inspectInputFxKotlin("input -d 0 tap 12 34").hasTap)
+        assertTrue(inspectInputFxKotlin("input swipe 10 20 10 20 800").hasSwipeHold)
+        assertFalse(inspectInputFxKotlin("input swipe 10 20 10 20 800").hasSwipe)
+        assertFalse(inspectInputFxKotlin("input swipe 10 20 30 40; input swipe 5 6 5 6 800").hasSwipe)
+        assertTrue(inspectInputFxKotlin("input keyevent KEYCODE_HOME").hasHandoff)
+        assertFalse(inspectInputFxKotlin("input keyevent KEYCODE_HOME").hasTextOrKey)
+        assertTrue(inspectInputFxKotlin("input keyevent KEYCODE_HOMESCREEN").hasTextOrKey)
+        assertNull(parseSettingWriteKotlin("settings put global k 1\n2"))
+        assertNull(parseSettingWriteKotlin("settings put global k "))
+        assertEquals(SettingWrite("global", "k", ""), parseSettingWriteKotlin("settings put global k  "))
+        assertFalse(shellToolDrivesUiKotlin("am start --display 4 input tap 10 20"))
+    }
+
+    @Test fun nativeShellInspectMatchesKotlinFallback() {
+        assumeTrue(NativeShellInspect.available)
+        for (cmd in driveUiSamples) {
+            assertEquals(cmd, shellToolDrivesUiKotlin(cmd), shellToolDrivesUi("bash", cmd))
+        }
+        for (cmd in inputFxSamples) {
+            assertEquals(cmd, inspectInputFxKotlin(cmd), inspectInputFx(cmd))
+        }
+        for (cmd in settingWriteSamples) {
+            assertEquals(cmd, parseSettingWriteKotlin(cmd), parseSettingWrite(cmd))
+        }
+    }
+
+    @Test fun isValidPackageNameAcceptsValidAndroidPackagesAndRejectsInjection() {
+        assertTrue(isValidPackageName("com.suixing.agent"))
+        assertTrue(isValidPackageName("com.example_1.app2"))
+        assertFalse(isValidPackageName(""))
+        assertFalse(isValidPackageName("com.example;rm -rf /"))
+        assertFalse(isValidPackageName("com.example/app"))
+        assertFalse(isValidPackageName("com.example\$(id)"))
+    }
+}

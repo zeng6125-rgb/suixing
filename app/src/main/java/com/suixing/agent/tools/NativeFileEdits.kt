@@ -15,6 +15,7 @@ internal object NativeFileEditsJni {
         handle: Long, text: String, old: String, replacement: String, replaceAll: Boolean,
         oversizedReplacement: Boolean, maxUnits: Int,
     ): ByteArray?
+    external fun nativeActivityCounts(before: String, after: String): Long
 }
 
 internal data class NativeFileEditResult(
@@ -35,6 +36,18 @@ internal object NativeFileEdits {
     private const val SUMMARY_ONLY = 0
     private const val CHANGED = 1
     private const val TOO_LARGE = 2
+    private const val ACTIVITY_LINE_LIMIT = 4_000
+
+    fun activityCounts(before: String, after: String): Pair<Int, Int>? {
+        val packed = NativeFileEditsJni.nativeActivityCounts(before, after)
+        if (packed < 0L) return null
+        val added = (packed ushr 32).toInt()
+        val removed = packed.toInt()
+        if (added !in 0..ACTIVITY_LINE_LIMIT || removed !in 0..ACTIVITY_LINE_LIMIT) {
+            throw IOException("原生文本行数响应无效")
+        }
+        return added to removed
+    }
 
     /** The caller runs on IO. Null means bounded-input compatibility or library absence only. */
     suspend fun apply(

@@ -12,7 +12,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.core.Core
 import com.suixing.agent.terminal.*
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import com.suixing.agent.ui.components.SuixingLinearProgressIndicator
+import com.suixing.agent.ui.components.SuixingTextButton
 import kotlinx.coroutines.launch
 
 @Composable
@@ -31,7 +33,7 @@ internal fun LinuxEnvironmentsDialog(
             title = { Text("移除 " + distro.title + "？") },
             text = { Text("将删除该环境内的软件和 /root 文件；共享 /workspace 中的项目会保留。") },
             confirmButton = { dialog ->
-                TextButton(onClick = {
+                SuixingTextButton(onClick = {
                     dialog.closeThen {
                         removing = null
                         scope.launch { runCatching { Core.terminals.removeLinux(distro) }.onFailure { error = it.message } }
@@ -39,7 +41,7 @@ internal fun LinuxEnvironmentsDialog(
                 }) { Text("移除") }
             },
             dismissButton = { dialog ->
-                TextButton(onClick = { dialog.closeThen { removing = null } }) { Text("取消") }
+                SuixingTextButton(onClick = { dialog.closeThen { removing = null } }) { Text("取消") }
             },
         )
     }
@@ -60,7 +62,7 @@ internal fun LinuxEnvironmentsDialog(
                     val busy = state.phase in LinuxInstaller.busyPhases
                     val anyBusy = states.values.any { it.phase in LinuxInstaller.busyPhases }
                     val running = sessions.any { it.info.kind == distro.id && it.info.phase == "running" }
-                    HorizontalDivider()
+                    SuixingHorizontalDivider()
                     Text(distro.title + " " + distro.version, style = MaterialTheme.typography.titleSmall)
                     Text("下载 " + (distro.downloadBytes / 1_000_000) + " MB · 基础空间约 " +
                         (distro.installedBytes / 1024 / 1024) + " MiB，安装软件需额外空间",
@@ -84,26 +86,26 @@ internal fun LinuxEnvironmentsDialog(
                         } else {
                             SuixingLinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
-                        if (state.phase != LinuxPhase.REMOVING) TextButton(onClick = { installer.cancel() }) { Text("取消安装") }
+                        if (state.phase != LinuxPhase.REMOVING) SuixingTextButton(onClick = { installer.cancel() }) { Text("取消安装") }
                     }
                     state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall,
                         color = if (state.phase == LinuxPhase.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (state.available) {
                         Text("工作区：/workspace；软件包使用发行版签名校验。", style = MaterialTheme.typography.bodySmall)
                         Row {
-                            TextButton(enabled = !busy, onClick = { onOpen(distro.id) }) { Text("打开") }
-                            TextButton(enabled = !busy, onClick = { onInstallTools(distro) }) { Text("安装 Python / Node / Git") }
+                            SuixingTextButton(enabled = !busy, onClick = { onOpen(distro.id) }) { Text("打开") }
+                            SuixingTextButton(enabled = !busy, onClick = { onInstallTools(distro) }) { Text("安装 Python / Node / Git") }
                         }
-                        TextButton(enabled = !busy && !running, onClick = { removing = distro }) { Text("移除环境") }
+                        SuixingTextButton(enabled = !busy && !running, onClick = { removing = distro }) { Text("移除环境") }
                         if (running) Text("先停止该环境的终端会话后再移除。", style = MaterialTheme.typography.labelSmall)
-                    } else if (!busy) TextButton(enabled = installer.supported && !anyBusy,
+                    } else if (!busy) SuixingTextButton(enabled = installer.supported && !anyBusy,
                         onClick = { installer.install(distro) }) { Text(if (state.phase == LinuxPhase.FAILED) "重试安装" else "安装") }
                 }
                 Text("基础镜像中的各软件遵循各自许可证；可在环境内查看 /usr/share/doc。", style = MaterialTheme.typography.labelSmall)
             }
         },
         confirmButton = { dialog ->
-            TextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("完成") }
+            SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("完成") }
         },
     )
 }

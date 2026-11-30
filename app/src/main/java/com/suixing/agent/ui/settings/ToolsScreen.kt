@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,17 +20,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import com.suixing.agent.ui.components.ActionMenu
 import com.suixing.agent.ui.components.ActionMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -46,6 +46,7 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
+import com.suixing.agent.agent.ASK_USER_SPEC
 import com.suixing.agent.agent.COMPRESS_CONTEXT_SPEC
 import com.suixing.agent.capability.CapabilityState
 import com.suixing.agent.core.Core
@@ -59,10 +60,12 @@ import com.suixing.agent.tools.TIER_SHELL
 import com.suixing.agent.tools.virtualTool
 import com.suixing.agent.ui.extension.SkillUrlImportDialog
 import com.suixing.agent.ui.components.EmptyState
-import com.suixing.agent.ui.components.PageTopBar
+import com.suixing.agent.ui.components.PageBackdropScaffold
 import com.suixing.agent.ui.components.PageTopBarAction
+import com.suixing.agent.ui.components.pageTopBarActionGlyphDp
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.StatusPill
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.extension.SkillViewDialog
@@ -179,129 +182,154 @@ fun ToolsScreen(onBack: () -> Unit) {
         }
     }
 
-    // 根节点必须自己铺不透明底：转场里进页是**不淡入**的（见 SuixingApp 顶部那段），这一页
-    // 若透出外壳的底，进页的那一帧就会看到上一页的残影。
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Column(Modifier.fillMaxSize()) {
-            PageTopBar(
-                title = "工具",
-                // 副标题（每个 tab 一句说明）去掉：顶栏不带副标题，而当前 tab 由下面的
-                // SegmentedPill 高亮着，说明文字不是必需信息。
-                onBack = onBack,
-                actions = {
-                    // 工具页与插件页没有可刷新的东西：工具那栏跟着 MCP 状态与能力状态自己变，
-                    // 插件页现在只有一个说明（还没有可装卸的东西）。
-                    if (tab == 1 || tab == 2) {
-                        PageTopBarAction(
-                            icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
-                            contentDescription = "刷新",
-                            onClick = {
-                                if (tab == 1) {
-                                    skillRefresh++
-                                } else {
-                                    scope.launch {
-                                        Core.mcp.load()
-                                        notify("已重新加载 MCP 配置")
-                                    }
-                                }
-                            },
-                        )
-                        Box {
-                            PageTopBarAction(
-                                icon = com.suixing.agent.ui.components.suixingIcon(if (tab == 1) R.drawable.ic_download else R.drawable.ic_plus),
-                                contentDescription = if (tab == 1) "导入技能" else "添加服务器",
-                                glyphSize = if (tab == 1 || com.suixing.agent.ui.theme.LocalUseMiuix.current) 20.dp else 22.dp,
-                                onClick = {
-                                    if (tab == 1) {
-                                        skillImportMenu = true
-                                    } else {
-                                        mcpEditing = null
-                                        mcpEditorOpen = true
-                                    }
-                                },
-                            )
-                            // A folder and a lone SKILL.md need different pickers, so the
-                            // import button offers the choice instead of guessing.
-                            ActionMenu(
-                                expanded = skillImportMenu,
-                                onDismissRequest = { skillImportMenu = false },
-                            ) {
-                                ActionMenuItem(
-                                    text = { Text("选文件夹（批量）") },
-                                    leadingIcon = {
-                                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open), null, modifier = Modifier.size(20.dp))
-                                    },
-                                    onClick = {
-                                        skillImportMenu = false
-                                        importer.launch(null)
-                                    },
-                                )
-                                ActionMenuItem(
-                                    text = { Text("选 .md 文件") },
-                                    leadingIcon = {
-                                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file_text), null, modifier = Modifier.size(20.dp))
-                                    },
-                                    onClick = {
-                                        skillImportMenu = false
-                                        fileImporter.launch(arrayOf("text/markdown", "text/plain", "*/*"))
-                                    },
-                                )
-                                ActionMenuItem(
-                                    text = { Text("从链接导入") },
-                                    leadingIcon = {
-                                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_download), null, modifier = Modifier.size(20.dp))
-                                    },
-                                    onClick = {
-                                        skillImportMenu = false
-                                        skillUrlImport = true
-                                    },
-                                )
+    val tabStates = remember { List(TABS.size) { LazyListState() } }
+
+    PageBackdropScaffold(
+        title = "工具",
+        onBack = onBack,
+        isContentScrolled = tabStates[tab].canScrollBackward,
+        actions = {
+            // 工具页与插件页没有可刷新的东西：工具那栏跟着 MCP 状态与能力状态自己变，
+            // 插件页现在只有一个说明（还没有可装卸的东西）。
+            if (tab == 1 || tab == 2) {
+                PageTopBarAction(
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
+                    contentDescription = "刷新",
+                    onClick = {
+                        if (tab == 1) {
+                            skillRefresh++
+                        } else {
+                            scope.launch {
+                                Core.mcp.load()
+                                notify("已重新加载 MCP 配置")
                             }
                         }
+                    },
+                )
+                Box {
+                    PageTopBarAction(
+                        icon = com.suixing.agent.ui.components.suixingIcon(if (tab == 1) R.drawable.ic_download else R.drawable.ic_plus),
+                        contentDescription = if (tab == 1) "导入技能" else "添加服务器",
+                        glyphSize = if (!com.suixing.agent.ui.theme.LocalUseMiuix.current && tab == 1) {
+                            20.dp
+                        } else {
+                            pageTopBarActionGlyphDp(com.suixing.agent.ui.theme.LocalUseMiuix.current).dp
+                        },
+                        onClick = {
+                            if (tab == 1) {
+                                skillImportMenu = true
+                            } else {
+                                mcpEditing = null
+                                mcpEditorOpen = true
+                            }
+                        },
+                    )
+                    // A folder and a lone SKILL.md need different pickers, so the
+                    // import button offers the choice instead of guessing.
+                    ActionMenu(
+                        expanded = skillImportMenu,
+                        onDismissRequest = { skillImportMenu = false },
+                    ) {
+                        ActionMenuItem(
+                            text = { Text("选文件夹（批量）") },
+                            leadingIcon = {
+                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open), null, modifier = Modifier.size(20.dp))
+                            },
+                            onClick = {
+                                skillImportMenu = false
+                                importer.launch(null)
+                            },
+                        )
+                        ActionMenuItem(
+                            text = { Text("选 .md 文件") },
+                            leadingIcon = {
+                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file_text), null, modifier = Modifier.size(20.dp))
+                            },
+                            onClick = {
+                                skillImportMenu = false
+                                fileImporter.launch(arrayOf("text/markdown", "text/plain", "*/*"))
+                            },
+                        )
+                        ActionMenuItem(
+                            text = { Text("从链接导入") },
+                            leadingIcon = {
+                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_download), null, modifier = Modifier.size(20.dp))
+                            },
+                            onClick = {
+                                skillImportMenu = false
+                                skillUrlImport = true
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        topBarBottomContent = {
+            Column(
+                Modifier
+                    .padding(horizontal = SettingsStyle.PageMargin)
+                    .padding(bottom = 8.dp),
+            ) {
+                SegmentedPill(
+                    options = TABS,
+                    selectedIndex = tab,
+                    onSelect = { tab = it },
+                    role = androidx.compose.ui.semantics.Role.Tab,
+                )
+            }
+        },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        },
+    ) { contentModifier, topPadding ->
+        val listPadding = settingsPagePadding(topPadding)
+        val activeState = tabStates[tab]
+        when (tab) {
+            0 -> ToolsTab(
+                listModifier = contentModifier,
+                contentPadding = listPadding,
+                listState = activeState,
+            )
+            1 -> SkillsSection(
+                refresh = skillRefresh,
+                onView = { skillViewing = it },
+                onDelete = { skillDeleting = it },
+                onToggle = { skill, enabled ->
+                    scope.launch {
+                        Core.skills.setEnabled(skill.id, enabled)
+                        skillRefresh++
+                        notify(if (enabled) "已启用 ${skill.name}" else "已停用 ${skill.name}")
                     }
                 },
+                listModifier = contentModifier,
+                contentPadding = listPadding,
+                listState = activeState,
             )
-            // 这里不再加 12dp：PageTopBar 自己以 Spacer(12.dp) 收尾（Common.kt:532），
-            // 本页把 PageTopBar 放在 Column 里，那一份是生效的，再加就是 24dp。
-            Column(Modifier.padding(horizontal = SettingsStyle.PageMargin)) {
-                SegmentedPill(options = TABS, selectedIndex = tab, onSelect = { tab = it }, role = androidx.compose.ui.semantics.Role.Tab)
-            }
-            Spacer(Modifier.height(4.dp))
-            when (tab) {
-                0 -> ToolsTab()
-                1 -> SkillsSection(
-                    refresh = skillRefresh,
-                    onView = { skillViewing = it },
-                    onDelete = { skillDeleting = it },
-                    onToggle = { skill, enabled ->
-                        scope.launch {
-                            Core.skills.setEnabled(skill.id, enabled)
-                            skillRefresh++
-                            notify(if (enabled) "已启用 ${skill.name}" else "已停用 ${skill.name}")
-                        }
-                    },
-                )
 
-                2 -> McpSection(
-                    onEdit = {
-                        mcpEditing = it
-                        mcpEditorOpen = true
-                    },
-                    onDelete = { mcpDeleting = it },
-                    onNotify = ::notify,
-                )
+            2 -> McpSection(
+                onEdit = {
+                    mcpEditing = it
+                    mcpEditorOpen = true
+                },
+                onDelete = { mcpDeleting = it },
+                onNotify = ::notify,
+                listModifier = contentModifier,
+                contentPadding = listPadding,
+                listState = activeState,
+            )
 
-                else -> PluginsSection(onNotify = ::notify)
-            }
+            else -> PluginsSection(
+                onNotify = ::notify,
+                listModifier = contentModifier,
+                contentPadding = listPadding,
+                listState = activeState,
+            )
         }
-
-        SnackbarHost(
-            hostState = snackbar,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        )
     }
 
     if (mcpEditorOpen) {
@@ -331,7 +359,7 @@ fun ToolsScreen(onBack: () -> Unit) {
             title = { Text("删除服务器") },
             text = { Text("确定要删除「${target.name}」吗？它的连接会被断开。") },
             confirmButton = { dialog ->
-                TextButton(onClick = {
+                SuixingTextButton(onClick = {
                     dialog.closeThen {
                         mcpDeleting = null
                         scope.launch {
@@ -344,7 +372,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                 }) { Text("删除") }
             },
             dismissButton = { dialog ->
-                TextButton(onClick = { dialog.closeThen { mcpDeleting = null } }) { Text("取消") }
+                SuixingTextButton(onClick = { dialog.closeThen { mcpDeleting = null } }) { Text("取消") }
             },
         )
     }
@@ -359,7 +387,7 @@ fun ToolsScreen(onBack: () -> Unit) {
             title = { Text("删除技能") },
             text = { Text("确定要删除「${target.name}」吗？删除后模型就读不到它了。") },
             confirmButton = { dialog ->
-                TextButton(onClick = {
+                SuixingTextButton(onClick = {
                     dialog.closeThen {
                         skillDeleting = null
                         scope.launch {
@@ -377,7 +405,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                 }) { Text("删除") }
             },
             dismissButton = { dialog ->
-                TextButton(onClick = { dialog.closeThen { skillDeleting = null } }) { Text("取消") }
+                SuixingTextButton(onClick = { dialog.closeThen { skillDeleting = null } }) { Text("取消") }
             },
         )
     }
@@ -403,7 +431,11 @@ fun ToolsScreen(onBack: () -> Unit) {
 
 
 @Composable
-private fun ToolsTab() {
+private fun ToolsTab(
+    listModifier: Modifier = Modifier.fillMaxSize(),
+    contentPadding: PaddingValues = settingsPagePadding(),
+    listState: LazyListState = remember { LazyListState() },
+) {
     // MCP tools appear and disappear with their server, so the snapshot is re-taken whenever
     // the MCP state changes; the builtin half never changes after Core.init.
     val servers by Core.mcp.servers.collectAsStateWithLifecycle()
@@ -411,7 +443,8 @@ private fun ToolsTab() {
     val tools = remember(servers) {
         // 引擎的虚拟工具不在注册表里（compress_context 在分发前被拦截，见 AgentEngine），
         // 但模型看得到它，所以页面上也要有这一行 —— 否则用户会觉得工具列表不全。
-        Core.tools.all() + virtualTool(COMPRESS_CONTEXT_SPEC) + com.suixing.agent.agent.SUBAGENT_SPECS.map(::virtualTool)
+        Core.tools.all() + listOf(virtualTool(COMPRESS_CONTEXT_SPEC), virtualTool(ASK_USER_SPEC)) +
+            com.suixing.agent.agent.SUBAGENT_SPECS.map(::virtualTool)
     }
     var query by rememberSaveable { mutableStateOf("") }
 
@@ -425,75 +458,82 @@ private fun ToolsTab() {
     }
     val grouped = remember(filtered) {
         // 分组顺序只与工具表有关：每个 filtered 变化只取一次，不再「每次比较取一次」。
+        // 并同时缓存中文描述，避免 capability 状态切换时全列表重算文案。
         val groupOrder = Core.tools.groupOrder()
         filtered.groupBy { groupOf(it.spec.name) }
-            .toList()
+            .entries
+            .map { (group, groupTools) ->
+                group to groupTools.map { tool -> tool to toolCopyZh(tool.spec.name, tool.spec.description) }
+            }
             .sortedBy { (group, _) -> groupRank(groupOrder, group) }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = SettingsStyle.PageMargin)) {
-            OutlinedTextField(
-                textStyle = SettingsStyle.fieldText,
-                value = query,
-                onValueChange = { query = it },
-                // 不要给这个框写死高度：OutlinedTextField 的内容（浮动标签 + 文字行盒 + 上下留白）
-                // 有自己的最小高度，把外层约束压到 44dp 之后放不下，字的下缘（带降部的汉字/字母）
-                // 就被裁掉 —— 0.8.76 收紧密度时压的就是这一处，用户看到的截断即它。
-                // 密度靠下面那些行内边距与间距拿，不靠裁这一个唯一有输入文字的控件。
-                // 字号与最小高度按设置页的统一规格：bodyMedium(14sp) + heightIn(min = 48.dp)。
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                singleLine = true,
-                label = { Text("搜索工具名") },
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    // 内置工具是全局的、不可修改的，所以「已启用 X / 共 X」这种计数没有意义
-                    // （两个数永远相等）：这里只报一共有多少个。
-                    text = "共 ${tools.size} 个工具",
-                    style = SettingsStyle.metadata,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    LazyColumn(
+        state = listState,
+        modifier = listModifier,
+        // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+    ) {
+        item(key = "tools-header", contentType = "tools-header") {
+            Column {
+                OutlinedTextField(
+                    textStyle = SettingsStyle.fieldText,
+                    value = query,
+                    onValueChange = { query = it },
+                    // 不要给这个框写死高度：OutlinedTextField 的内容（浮动标签 + 文字行盒 + 上下留白）
+                    // 有自己的最小高度，把外层约束压到 44dp 之后放不下，字的下缘（带降部的汉字/字母）
+                    // 就被裁掉 —— 0.8.76 收紧密度时压的就是这一处，用户看到的截断即它。
+                    // 密度靠下面那些行内边距与间距拿，不靠裁这一个唯一有输入文字的控件。
+                    // 字号与最小高度按设置页的统一规格：bodyMedium(14sp) + heightIn(min = 48.dp)。
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    singleLine = true,
+                    label = { Text("搜索工具名") },
                 )
-                Spacer(Modifier.weight(1f))
-                if (query.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "命中 ${filtered.size} 个",
+                        // 内置工具是全局的、不可修改的，所以「已启用 X / 共 X」这种计数没有意义
+                        // （两个数永远相等）：这里只报一共有多少个。
+                        text = "共 ${tools.size} 个工具",
                         style = SettingsStyle.metadata,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-            }
-            Text(
-                text = "全局工具默认不可修改：这里只能看名称、用途和它需要的权限。" +
-                    "要按助手关掉某些工具，去那个助手的编辑页。",
-                style = SettingsStyle.description,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(6.dp))
-        }
-        if (grouped.isEmpty()) {
-            EmptyState(title = "没有匹配的工具", subtitle = "换个名字再搜一次。")
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
-        contentPadding = settingsPagePadding(),
-                verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
-            ) {
-                grouped.forEach { (group, groupTools) ->
-                    item(key = "group-$group") { GroupHeader(group, groupTools.size) }
-                    items(
-                        groupTools,
-                        key = { it.spec.name },
-                        contentType = { "tool-row" },
-                    ) { tool ->
-                        ToolRow(
-                            name = tool.spec.name,
-                            description = toolCopyZh(tool.spec.name, tool.spec.description),
-                            requirement = requirementOf(tool.tier, capabilities),
+                    Spacer(Modifier.weight(1f))
+                    if (query.isNotBlank()) {
+                        Text(
+                            text = "命中 ${filtered.size} 个",
+                            style = SettingsStyle.metadata,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+                Text(
+                    text = "全局工具默认不可修改：这里只能看名称、用途和它需要的权限。" +
+                        "要按助手关掉某些工具，去那个助手的编辑页。",
+                    style = SettingsStyle.description,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+        if (grouped.isEmpty()) {
+            item(key = "tools-empty", contentType = "tools-empty") {
+                EmptyState(title = "没有匹配的工具", subtitle = "换个名字再搜一次。")
+            }
+        } else {
+            grouped.forEach { (group, groupTools) ->
+                item(key = "group-$group") { GroupHeader(group, groupTools.size) }
+                items(
+                    groupTools,
+                    key = { (tool, _) -> tool.spec.name },
+                    contentType = { "tool-row" },
+                ) { (tool, description) ->
+                    ToolRow(
+                        name = tool.spec.name,
+                        description = description,
+                        requirement = requirementOf(tool.tier, capabilities),
+                    )
                 }
             }
         }

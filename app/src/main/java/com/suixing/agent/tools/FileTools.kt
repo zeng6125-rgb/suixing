@@ -2,6 +2,8 @@ package com.suixing.agent.tools
 
 import android.os.SystemClock
 import android.content.Context
+import com.suixing.agent.core.formatFixed1
+import com.suixing.agent.core.formatFixed2
 import com.suixing.agent.data.FileActivity
 import com.suixing.agent.data.FileActivityKind
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +16,7 @@ import java.io.File
 import java.io.Reader
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
+import java.nio.file.Path
 import java.util.Locale
 
 /**
@@ -442,16 +445,28 @@ class FileTools(private val context: Context) : ToolGroup() {
             val limit = args.int("limit", 200).coerceIn(1, 1000)
             val all = args.bool("all", false)
             val pattern = args.str("pattern")?.takeIf { it.isNotBlank() }
-            val children = dir.listFiles()
-                ?.filter { all || !it.name.startsWith(".") }
-                // 目录里东西多时，光靠 limit 会把想要的截掉；pattern 在**截断之前**过滤。
-                ?.filter { pattern == null || Glob.nameMatches(pattern, it.name) }
-                ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name })
-                ?: emptyList()
-            if (children.isEmpty()) return@withContext ToolResult.success(dir.absolutePath + " 是空目录")
-            val body = children.take(limit).joinToString("\n") { describe(it) + " " + it.name }
-            val suffix = if (children.size > limit) "\n" + "…共 " + children.size + " 项，已截断" else ""
-            ToolResult.success(dir.absolutePath + "（" + children.size + " 项）：" + "\n" + body + suffix)
+            val listed = dir.listFiles() ?: emptyArray()
+            val entries = ArrayList<Pair<File, Boolean>>(listed.size)
+            for (child in listed) {
+                val name = child.name
+                if (!all && name.startsWith(".")) continue
+                if (pattern != null && !Glob.nameMatches(pattern, name)) continue
+                entries.add(child to child.isDirectory)
+            }
+            if (entries.isEmpty()) return@withContext ToolResult.success(dir.absolutePath + " 是空目录")
+            entries.sortWith(compareByDescending<Pair<File, Boolean>> { it.second }.thenBy { it.first.name })
+            val shownCount = minOf(limit, entries.size)
+            val body = buildString {
+                for (i in 0 until shownCount) {
+                    if (i > 0) append('\n')
+                    val (file, isDir) = entries[i]
+                    append(if (isDir) "[目录]" else "[文件 ${humanSize(file.length())}]")
+                    append(' ')
+                    append(file.name)
+                }
+            }
+            val suffix = if (entries.size > limit) "\n…共 ${entries.size} 项，已截断" else ""
+            ToolResult.success(dir.absolutePath + "（" + entries.size + " 项）：\n" + body + suffix)
         } catch (error: Exception) {
             ToolResult.failure("列出目录失败：" + (error.message ?: error.javaClass.simpleName))
         }
@@ -484,8 +499,6 @@ class FileTools(private val context: Context) : ToolGroup() {
             val visited = intArrayOf(0)
             var truncated: String? = null
             val hits = ArrayList<String>()
-            val matches = pattern?.let { Glob.pathMatcher(it, root) }
-            val descend = Glob.directoryMatcher(pattern, root)
             if (native != null) {
                 visited[0] = native.visited
                 hits.addAll(native.paths)
@@ -495,14 +508,17 @@ class FileTools(private val context: Context) : ToolGroup() {
                     3 -> "已超时 ${timeBudgetMs}ms（time_budget_ms）"
                     else -> null
                 }
-            } else walk(
-                root,
-                0,
-                maxDepth,
-                {
-                    when {
-                        hits.size >= limit -> { truncated = "已达 limit 上限"; true }
-                        visited[0] >= maxVisited -> {
+            } else {
+                val matches = pattern?.let { Glob.pathMatcher(it, root) }
+                val descend = Glob.directoryMatcher(pattern, root)
+                walk(
+                    root,
+                    0,
+                    maxDepth,
+                    {
+                        when {
+                            hits.size >= limit -> { truncated = "已达 limit 上限"; true }
+                            visited[0] >= maxVisited -> {
                             truncated = "已扫描 $maxVisited 个节点（max_visited）"
                             true
                         }
@@ -527,7 +543,8 @@ class FileTools(private val context: Context) : ToolGroup() {
                 // pattern 优先：它能表达「所有 .kt」这种最常见的查询，比子串精确。
                 val matched = if (matches != null) matches(file)
                 else file.name.contains(name, ignoreCase = true)
-                if (matched) hits.add(file.absolutePath)
+                    if (matched) hits.add(file.absolutePath)
+                }
             }
             val label = pattern ?: name
             val suffix = truncated?.let { "（$it，结果可能不完整；本次共扫描 ${visited[0]} 个节点）" }
@@ -733,17 +750,46 @@ class FileTools(private val context: Context) : ToolGroup() {
 internal fun workspaceDir(context: Context): File =
     context.getExternalFilesDir(null) ?: context.filesDir
 
+private val PROTECTED_DIRS = arrayOf("chats", "datastore", "jobs", "plugins")
+private val PROTECTED_PARENT_DIRS = arrayOf("databases", "shared_prefs")
+private val PROTECTED_FILES = arrayOf(
+    "todos.json", "schedules.json", "mcp.json", "memory.json", "profile.md",
+    "profile.state.json", "usage.json", "perf.json",
+)
+
+private class ProtectedAppPaths(
+    val internalPath: String,
+    val blockedDirs: Array<Path>,
+    val blockedFiles: Array<Path>,
+)
+
+@Volatile
+private var cachedProtectedAppPaths: ProtectedAppPaths? = null
+
+private fun protectedAppPaths(internal: File): ProtectedAppPaths {
+    val pathKey = internal.path
+    cachedProtectedAppPaths?.takeIf { it.internalPath == pathKey }?.let { return it }
+    val dirs = Array(PROTECTED_DIRS.size + PROTECTED_PARENT_DIRS.size) { index ->
+        if (index < PROTECTED_DIRS.size) {
+            File(internal, PROTECTED_DIRS[index]).canonicalFile.toPath()
+        } else {
+            File(internal.parentFile, PROTECTED_PARENT_DIRS[index - PROTECTED_DIRS.size]).canonicalFile.toPath()
+        }
+    }
+    val files = Array(PROTECTED_FILES.size) { index ->
+        File(internal, PROTECTED_FILES[index]).canonicalFile.toPath()
+    }
+    return ProtectedAppPaths(pathKey, dirs, files).also { cachedProtectedAppPaths = it }
+}
+
 /** Protect app-owned state; the workspace (including the internal-storage fallback) stays writable. */
 internal fun requireWritableUserPath(context: Context, file: File) {
     val target = file.canonicalFile.toPath()
     val internal = context.filesDir.canonicalFile
-    val directories = listOf("chats", "datastore", "jobs", "plugins")
-        .map { File(internal, it) } + listOf("databases", "shared_prefs")
-        .map { File(internal.parentFile, it) }
-    val files = listOf("todos.json", "schedules.json", "mcp.json", "memory.json", "profile.md",
-        "profile.state.json", "usage.json", "perf.json")
-    require(directories.none { target.startsWith(it.canonicalFile.toPath()) } &&
-        files.none { target == File(internal, it).canonicalFile.toPath() }) {
+    val protectedPaths = protectedAppPaths(internal)
+    val inBlockedDir = protectedPaths.blockedDirs.any { target.startsWith(it) }
+    val isBlockedFile = protectedPaths.blockedFiles.any { target == it }
+    require(!inBlockedDir && !isBlockedFile) {
         "这是应用内部状态文件，不能用文件工具覆写：${file.absolutePath}"
     }
 }
@@ -770,8 +816,20 @@ internal fun resolveUserPath(context: Context, raw: String?): File {
  * relative path is documented as 「工作目录之内」, and quietly honouring `../..` is how a later
  * change to what the workspace is turns the promise into an escape.
  */
+private fun hasNoParentSegment(path: String): Boolean {
+    var start = 0
+    val n = path.length
+    for (i in 0..n) {
+        if (i == n || path[i] == '/' || path[i] == '\\') {
+            if (i - start == 2 && path[start] == '.' && path[start + 1] == '.') return false
+            start = i + 1
+        }
+    }
+    return true
+}
+
 private fun checkedRelative(path: String): String {
-    require(path.split('/', '\\').none { it == ".." }) {
+    require(hasNoParentSegment(path)) {
         "路径不能包含 ..（相对路径不能跳出工作目录，要用别处请写绝对路径）"
     }
     return path
@@ -893,6 +951,16 @@ private fun readActivityText(file: File): String? = try {
  * Line ranges keep the original strings and compare in place instead of allocating a string per line.
  */
 internal fun activityLineCounts(before: String?, after: String?): Pair<Int, Int>? {
+    if (before == null || after == null || before.length > ACTIVITY_TEXT_LIMIT || after.length > ACTIVITY_TEXT_LIMIT) {
+        return null
+    }
+    if (NativeFileSearch.available) {
+        return NativeFileEdits.activityCounts(before, after)
+    }
+    return activityLineCountsKotlin(before, after)
+}
+
+internal fun activityLineCountsKotlin(before: String?, after: String?): Pair<Int, Int>? {
     if (before == null || after == null || before.length > ACTIVITY_TEXT_LIMIT || after.length > ACTIVITY_TEXT_LIMIT ||
         '\u0000' in before || '\u0000' in after) return null
     if (before == after) return 0 to 0
@@ -949,7 +1017,7 @@ internal fun humanSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
     // Locale.US on purpose: a size is a number, and a German or French device would otherwise
     // render it as "1,5 KB" while every other size in the app stays ASCII.
-    bytes < 1024 * 1024 -> "%.1f KB".format(Locale.US, bytes / 1024.0)
-    bytes < 1024L * 1024 * 1024 -> "%.1f MB".format(Locale.US, bytes / 1024.0 / 1024.0)
-    else -> "%.2f GB".format(Locale.US, bytes / 1024.0 / 1024.0 / 1024.0)
+    bytes < 1024 * 1024 -> formatFixed1(bytes / 1024.0, Locale.US, " KB")
+    bytes < 1024L * 1024 * 1024 -> formatFixed1(bytes / 1024.0 / 1024.0, Locale.US, " MB")
+    else -> formatFixed2(bytes / 1024.0 / 1024.0 / 1024.0, Locale.US, " GB")
 }

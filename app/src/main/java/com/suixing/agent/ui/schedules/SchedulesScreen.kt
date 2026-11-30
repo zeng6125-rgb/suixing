@@ -1,26 +1,22 @@
 package com.suixing.agent.ui.schedules
 
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,7 +39,9 @@ import com.suixing.agent.tools.describeSchedule
 import com.suixing.agent.tools.formatScheduleMoment
 import com.suixing.agent.ui.components.SettingsSwitch
 import com.suixing.agent.ui.components.EmptyState
-import com.suixing.agent.ui.components.PageTopBar
+import com.suixing.agent.ui.components.PageBackdropScaffold
+import com.suixing.agent.ui.components.SuixingCard
+import com.suixing.agent.ui.components.navBarContentPadding
 import com.suixing.agent.ui.components.SuixingDialog
 import kotlinx.coroutines.CancellationException
 
@@ -108,18 +106,17 @@ fun SchedulesScreen(onBack: () -> Unit) {
             }
         }
     }
-    val scheme = MaterialTheme.colorScheme
-    Scaffold(
-        containerColor = scheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = "定时任务", onBack = onBack) },
-    ) { padding ->
+    val listState = rememberLazyListState()
+    val bottomPadding = navBarContentPadding(12.dp).calculateBottomPadding()
+    PageBackdropScaffold(
+        title = "定时任务",
+        onBack = onBack,
+        isContentScrolled = listState.canScrollBackward,
+    ) { contentModifier, topPadding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 12.dp),
+            state = listState,
+            modifier = contentModifier,
+            contentPadding = PaddingValues(start = 16.dp, top = topPadding, end = 16.dp, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (loaded && schedules.isEmpty()) {
@@ -153,7 +150,7 @@ fun SchedulesScreen(onBack: () -> Unit) {
             title = { Text("删除定时任务") },
             text = { Text("确定要删除「${target.title}」吗？删除后无法恢复。") },
             confirmButton = { scope ->
-                TextButton(onClick = {
+                SuixingTextButton(onClick = {
                     scope.closeThen {
                         pendingDelete = null
                         apply { list -> list.filterNot { it.id == target.id } }
@@ -161,7 +158,7 @@ fun SchedulesScreen(onBack: () -> Unit) {
                 }) { Text("删除") }
             },
             dismissButton = { scope ->
-                TextButton(onClick = { scope.closeThen { pendingDelete = null } }) { Text("取消") }
+                SuixingTextButton(onClick = { scope.closeThen { pendingDelete = null } }) { Text("取消") }
             },
         )
     }
@@ -182,16 +179,11 @@ private fun ScheduleRow(
     // 这一行要做两轮日期格式化（describeSchedule + formatScheduleMoment）。Schedule 是数据类，
     // 整条当 key 最省事也最稳：文案只由它的字段决定，字段没变就不必重算。文案本身完全不变。
     val line = remember(schedule) { scheduleLine(schedule) }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = scheme.surfaceContainer,
-        border = BorderStroke(1.dp, scheme.outlineVariant),
+    SuixingCard(
+        contentPadding = PaddingValues(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {

@@ -87,4 +87,17 @@ class ContextWindowTest {
             raised.withUpstreamDefaults(upstream)["Qwen3.8-Flash"],
         )
     }
+
+    @Test
+    fun `token parser handles decimal m and k units cleanly for window and output fields`() {
+        assertEquals(1_000_000, parseWindowTokens("1m"))
+        assertEquals(1_000_000, parseWindowTokens("1M"))
+        assertEquals(128_000, parseWindowTokens("128k"))
+        assertEquals(128_000, parseWindowTokens("128K"))
+        assertEquals(1_500_000, parseWindowTokens("1.5m"))
+        assertEquals(128_000, parseWindowTokens("128000"))
+        assertEquals(0, parseWindowTokens("0"))
+        assertNull(parseWindowTokens("-1"))
+        assertNull(parseWindowTokens("abc"))
+    }
 }

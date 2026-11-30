@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -36,14 +37,17 @@ fun SuixingOrb(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val glowColors = remember(scheme.primary, scheme.secondary) {
+        listOf(
+            scheme.primary.copy(alpha = 0.42f),
+            scheme.secondary.copy(alpha = 0.14f),
+            Color.Transparent,
+        )
+    }
     Box(
         modifier = modifier.size(size).drawWithCache {
             val glow = Brush.radialGradient(
-                colors = listOf(
-                    scheme.primary.copy(alpha = 0.42f),
-                    scheme.secondary.copy(alpha = 0.14f),
-                    Color.Transparent,
-                ),
+                colors = glowColors,
                 center = androidx.compose.ui.geometry.Offset(this.size.width / 2f, this.size.height / 2f),
                 radius = this.size.minDimension / 2f,
             )

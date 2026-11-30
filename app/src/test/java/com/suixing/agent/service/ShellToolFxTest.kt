@@ -1,5 +1,6 @@
 package com.suixing.agent.service
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,5 +50,11 @@ class ShellToolFxTest {
     @Test fun absentCommandsDoNotTriggerAnEpisode() {
         assertFalse(shellToolDrivesUi("bash", null))
         assertFalse(shellToolDrivesUi("bash", ""))
+    }
+
+    @Test fun maskTouchFxDetailRedactsTypedTextAndPreservesNewlineReplacement() {
+        assertEquals("tap 10 20⏎done", maskTouchFxDetail("tap 10 20\ndone"))
+        assertEquals("x⏎input text ***⏎next", maskTouchFxDetail("x\ninput   text  secret words\nnext"))
+        assertEquals("input only", maskTouchFxDetail("input only"))
     }
 }

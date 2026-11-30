@@ -1,6 +1,8 @@
 package com.suixing.agent.ui.drawer
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -9,44 +11,62 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import com.suixing.agent.R
 import com.suixing.agent.data.Conversation
+import com.suixing.agent.ui.components.ActionMenu
+import com.suixing.agent.ui.components.ActionMenuItem
 import com.suixing.agent.ui.components.MenuCard
 import com.suixing.agent.ui.components.PopupListPadding
 import com.suixing.agent.ui.components.CompletionDot
+import com.suixing.agent.ui.components.suixingIconPainter
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+
+private val NoOpDrawerClick: () -> Unit = {}
 /**
  * 抽屉的返回键处理：**单独成一个组合单元**，把 `drawerState.homeShieldActive` 的读取关在小作用域里。
  *
@@ -72,6 +92,9 @@ internal fun DrawerBackHandler(
 internal fun drawerRowTapCanContinue(consumed: Boolean, travel: Float, touchSlop: Float): Boolean =
     !consumed && travel <= touchSlop
 
+internal fun drawerRowLongPressMillis(systemMillis: Long): Long =
+    if (systemMillis <= 500L) minOf(systemMillis, 400L) else systemMillis
+
 /**
  * 抽屉里那一行的点击：**不因节点移动而丢**。
  *
@@ -88,7 +111,7 @@ internal fun drawerRowTapCanContinue(consumed: Boolean, travel: Float, touchSlop
 private fun Modifier.drawerRowTap(
     enabled: Boolean = true,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)?,
+    onLongClick: ((Offset?) -> Unit)?,
 ): Modifier {
     // **水波纹照旧**：press/release 的发射不能写在 `AwaitPointerEventScope` 里（那个作用域是
     // 受限的，调用 `emit` 编译不过 —— 上一版就是因此丢了涟漪）。这里拿一个普通的
@@ -100,13 +123,29 @@ private fun Modifier.drawerRowTap(
     val latestLongClick by androidx.compose.runtime.rememberUpdatedState(onLongClick)
     return this
         .indication(interaction, indication)
+        .semantics(mergeDescendants = true) {
+            role = Role.Button
+            if (enabled) {
+                onClick {
+                    latestClick()
+                    true
+                }
+                if (latestLongClick != null) {
+                    onLongClick {
+                        latestLongClick?.invoke(null)
+                        true
+                    }
+                }
+            }
+        }
         .pointerInput(enabled) {
             if (!enabled) return@pointerInput
             val slop = viewConfiguration.touchSlop
-            val longMs = viewConfiguration.longPressTimeoutMillis
+            val longMs = drawerRowLongPressMillis(viewConfiguration.longPressTimeoutMillis)
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 if (!drawerRowTapCanContinue(down.isConsumed, 0f, slop)) return@awaitEachGesture
+                val deadline = down.uptimeMillis + longMs
                 val press = androidx.compose.foundation.interaction.PressInteraction.Press(down.position)
                 rippleScope.launch { interaction.emit(press) }
                 var travel = 0f
@@ -114,13 +153,17 @@ private fun Modifier.drawerRowTap(
                 var tapped = false
                 var cancelled = false
                 while (true) {
-                    val event = withTimeoutOrNull(if (longFired) Long.MAX_VALUE else longMs) {
+                    val event = if (longFired || latestLongClick == null) {
                         awaitPointerEvent()
+                    } else {
+                        withTimeoutOrNull((deadline - SystemClock.uptimeMillis()).coerceAtLeast(1L)) {
+                            awaitPointerEvent()
+                        }
                     }
                     if (event == null) {
                         // 按住到点：长按生效，并继续保持跟手（抬手后不再触发点击）。
                         longFired = true
-                        latestLongClick?.invoke()
+                        latestLongClick?.invoke(down.position)
                         continue
                     }
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -146,13 +189,14 @@ private fun Modifier.drawerRowTap(
 }
 
 private val ConversationSpinnerModifier = Modifier.size(14.dp)
-private val ConversationRowSurfaceBaseModifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-private val ConversationRowInnerModifier = Modifier.minimumInteractiveComponentSize().padding(start = 14.dp, end = 2.dp)
+private val ConversationRowSurfaceBaseModifier = Modifier.fillMaxWidth()
+private val ConversationRowInnerModifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).padding(start = 14.dp, end = 2.dp)
 private val DrawerStatusGapModifier = Modifier.width(2.dp)
 private val ConversationPinIconModifier = Modifier.size(14.dp)
 private val DrawerPinGapModifier = Modifier.width(4.dp)
-private val ConversationTrailingSlotModifier = Modifier.minimumInteractiveComponentSize().size(36.dp)
+private val ConversationTrailingSlotModifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).size(36.dp)
 private val ConversationGripModifier = Modifier.size(18.dp)
+private data class ConversationMenuAnchor(val bounds: Rect, val alignToEnd: Boolean = false)
 
 @Composable
 private fun ConversationRunningSpinner(runningAnimationActive: () -> Boolean) {
@@ -184,27 +228,18 @@ internal fun ConversationRow(
     runningAnimationActive: () -> Boolean = { true },
 ) {
     val scheme = MaterialTheme.colorScheme
-    // 菜单贴哪边、朝上还是朝下，都要先知道这一行在窗口里的位置：
-    // · 水平——Panel 的 Popup 以父节点为锚，父节点就是下面那个「与面板同宽、贴住行右下角」的
-    //   空盒子，于是面板左缘落在行右缘（用户：「在哪里长按，弹窗都靠近左侧」）；
-    // · 垂直——下面是列表底部时朝上翻，翻多少取决于这一行有多高。
+    val useMiuix = LocalUseMiuix.current
     val density = LocalDensity.current
-    val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    var openUp by remember { mutableStateOf(false) }
-    var rowHeightPx by remember { mutableFloatStateOf(0f) }
-    val gapPx = with(density) { 4.dp.toPx() }
-    // 短按打开、长按出菜单：一行上只挂这一个手势。菜单里的每一项都走抽屉里已经有的那几条路
-    // （删除仍旧进 pendingDelete 那个二次确认）。Surface(onClick) 不支持长按，所以点击交给
-    // combinedClickable，Surface 只负责形状与底色；clip 是为了让水波纹跟着圆角走。
+    val coordinates = remember { arrayOfNulls<LayoutCoordinates>(2) }
+    var menuAnchor by remember { mutableStateOf<ConversationMenuAnchor?>(null) }
+    fun openMenuAt(point: Offset?) {
+        val row = coordinates[0]
+        val position = point ?: row?.size?.let { Offset(it.width * 0.5f, it.height * 0.5f) } ?: Offset.Zero
+        menuAnchor = ConversationMenuAnchor(Rect(position.x, position.y, position.x + 1f, position.y + 1f))
+        onLongClick()
+    }
     Box(
-        modifier = if (menuOpen) modifier.onGloballyPositioned { coordinates ->
-            val rowBottomPx = coordinates.boundsInWindow().bottom
-            rowHeightPx = coordinates.size.height.toFloat()
-            val menuThreshold = with(density) {
-                (screenHeightDp.dp - 72.dp - DrawerMenuHeight - 4.dp).toPx()
-            }
-            openUp = rowBottomPx > menuThreshold
-        } else modifier,
+        modifier = modifier.padding(vertical = 2.dp).onPlaced { coordinates[0] = it },
     ) {
         Surface(
             modifier = ConversationRowSurfaceBaseModifier
@@ -215,12 +250,16 @@ internal fun ConversationRow(
                 // 把这一指判成取消，抽屉动画期间的第一指就是这么丢的）。
                 .drawerRowTap(
                     onClick = onClick,
-                    onLongClick = if (sortMode) null else onLongClick,
-                ),
+                    onLongClick = if (sortMode) null else ::openMenuAt,
+                )
+                .let { row ->
+                    if (!sortMode && !selected) row.clearAndSetSemantics { contentDescription = conversation.title }
+                    else row.semantics(mergeDescendants = true) { contentDescription = conversation.title }
+                },
             shape = MaterialTheme.shapes.medium,
             // 拖动中被拎起来的那一行给一层浅底：否则「行在跟手」只能靠相邻行换位去猜。
             color = when {
-                selected -> scheme.primary.copy(alpha = 0.16f)
+                selected -> remember(scheme.primary) { scheme.primary.copy(alpha = 0.16f) }
                 dragging -> scheme.surfaceContainerHighest
                 else -> Color.Transparent
             },
@@ -270,7 +309,7 @@ internal fun ConversationRow(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                onClick = {},
+                                onClick = NoOpDrawerClick,
                             )
                             .then(dragHandleModifier),
                         contentAlignment = Alignment.Center,
@@ -283,58 +322,109 @@ internal fun ConversationRow(
                 } else if (selected) {
                     // 只有**高亮选中的那一条**行尾放三点：常驻删除图标已按用户要求去掉，
                     // 删除走长按菜单；选中行点三点直接开那张菜单。
+                    val interaction = remember { MutableInteractionSource() }
                     Box(
                         modifier = ConversationTrailingSlotModifier
+                            .onPlaced { coordinates[1] = it }
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = interaction,
                                 indication = null,
-                                onClick = onLongClick,
+                                onClick = {
+                                    val row = coordinates[0]?.takeIf { it.isAttached }
+                                    val button = coordinates[1]?.takeIf { it.isAttached }
+                                    if (row != null && button != null) {
+                                        menuAnchor = ConversationMenuAnchor(
+                                            row.localBoundingBoxOf(button, clipBounds = false), alignToEnd = true,
+                                        )
+                                        onLongClick()
+                                    } else openMenuAt(null)
+                                },
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DrawerMoreIcon(tint = scheme.onSurfaceVariant)
+                        val iconModifier = if (useMiuix) {
+                            Modifier.size(36.dp)
+                                .clip(CircleShape)
+                                .indication(interaction, LocalIndication.current)
+                                .padding(9.dp)
+                        } else {
+                            Modifier.size(18.dp)
+                        }
+                        DrawerMoreIcon(tint = scheme.onSurfaceVariant, modifier = iconModifier)
                     }
                 }
             }
         }
-        // 点面板外面关闭、按返回关闭。
-        // MenuCard 的弹窗是 focusable = false（它自己的注释写了原因：抢焦点的弹窗会把输入法从
-        // 输入框上拿走），这样的窗口既看不到「点在外面」也看不到 BACK —— 两件事都由调用方接，
-        // 写法照 ChatTopBar 那张用量卡：遮罩是另一个弹窗，且**先**组合（弹窗按组合顺序叠）。
-        //
-        // 纯遮罩：面板本身是 [MenuCard]，进出场已经在它身上；这一层什么都不画、也不加动画修饰符。
-        // `keeping` 只做一件事：面板退场那段让遮罩仍留在组合里，否则「点面板外面」会在面板还看得见
-        // 的时候漏到抽屉下面的列表上。
-        // **这里不再自建遮罩**：下面那个 [MenuCard] 默认 `scrim = true`，它内部已经建了
-        // 一模一样的一层（`MenuCard.kt:138-152`，回调同为 `onDismiss = onMenuDismiss`）。
-        // 两层都留 = 每次长按同时开两个全屏 Popup 窗口、两个全屏 clickable 节点，
-        // 触摸分发要先穿过两层。所以只保留 MenuCard 自带的那个，这里只接 BACK
-        // （MenuCard 的弹窗是 `focusable = false`，看不到 BACK）。
         BackHandler(enabled = menuOpen) { onMenuDismiss() }
-
-        // 面板就是输入框旁「添加」那个弹层本身：`ui/chat/ChatComposer.kt:307-362` 的 MenuCard
-        // （surface 底 + 20dp 圆角 + 8dp 的 shadow(ambient/spot 25% 黑) + 160ms 缩放淡入）。
-        // 它已经是 `internal` 的共用组件，这里直接调用 —— 不是照着参数再画一遍，所以底色、圆角、
-        // 阴影质感、内边距、进场动画不可能再出现第二个版本（用户：「阴影质感都很高级」）。
-        // 锚点仍是「与面板同宽、0 高、贴住行的右下角」的空盒子；MenuCard 的 Popup 以父节点为锚，
-        // 面板左缘于是落在行右缘。
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .width(DrawerMenuWidth)
-                .height(0.dp),
-        ) {
+        val trigger = menuAnchor ?: return@Box
+        val anchor = trigger.bounds
+        val anchorModifier = Modifier.align(AbsoluteAlignment.TopLeft)
+            .absoluteOffset { IntOffset(anchor.left.roundToInt(), anchor.top.roundToInt()) }
+            .size(with(density) { anchor.width.toDp() }, with(density) { anchor.height.toDp() })
+        if (useMiuix) Box(anchorModifier) {
+            ActionMenu(
+                expanded = menuOpen,
+                onDismissRequest = onMenuDismiss,
+                anchorWidth = DrawerMenuWidth,
+                overlayPaneTitle = "会话操作",
+                alignOverlayToAnchorEnd = trigger.alignToEnd,
+            ) {
+                @Composable
+                fun MiuixDrawerAction(
+                    label: String,
+                    iconRes: Int,
+                    miuixIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+                    destructive: Boolean = false,
+                    action: () -> Unit,
+                ) {
+                    ActionMenuItem(
+                        leadingIcon = {
+                            val painter = if (miuixIcon != null) {
+                                androidx.compose.ui.graphics.vector.rememberVectorPainter(miuixIcon)
+                            } else {
+                                suixingIconPainter(iconRes)
+                            }
+                            Icon(
+                                painter = painter,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        text = { Text(label) },
+                        destructive = destructive,
+                        onClick = action,
+                    )
+                }
+                MiuixDrawerAction("改名", iconRes = R.drawable.ic_square_pen, action = onRename)
+                MiuixDrawerAction(
+                    label = if (conversation.pinned) "取消置顶" else "置顶",
+                    iconRes = R.drawable.ic_star,
+                    miuixIcon = if (conversation.pinned) {
+                        com.suixing.agent.ui.components.MiuixExtraIcons.Unpin
+                    } else {
+                        com.suixing.agent.ui.components.MiuixExtraIcons.Pin
+                    },
+                    action = onTogglePin,
+                )
+                MiuixDrawerAction(
+                    label = if (conversation.archived) "取消归档" else "归档",
+                    iconRes = R.drawable.ic_file_archive,
+                    action = onToggleArchive,
+                )
+                MiuixDrawerAction("复制标题", iconRes = R.drawable.ic_copy, action = onCopyTitle)
+                MiuixDrawerAction("导出", iconRes = R.drawable.ic_download, action = onExport)
+                MiuixDrawerAction("删除", iconRes = R.drawable.ic_trash, destructive = true, action = onDelete)
+            }
+        } else Box(anchorModifier) {
+            val positionProvider = remember(density) {
+                with(density) { DrawerMenuPositionProvider(16.dp.roundToPx(), 4.dp.roundToPx()) }
+            }
             MenuCard(
                 visible = menuOpen,
                 onDismiss = onMenuDismiss,
-                // 下面放得下：TopStart，面板左上角贴住锚点（= 行的右下角）朝下长；
-                // 放不下：BottomStart，面板左下角贴住锚点，再往上让出这一行的高度，朝上长。
-                alignment = if (openUp) Alignment.BottomStart else Alignment.TopStart,
-                offset = if (openUp) {
-                    IntOffset(0, -(rowHeightPx + gapPx).roundToInt())
-                } else {
-                    IntOffset(0, gapPx.roundToInt())
-                },
+                alignment = Alignment.TopStart,
+                offset = IntOffset.Zero,
+                popupPositionProvider = positionProvider,
                 modifier = Modifier.width(DrawerMenuWidth),
                 focusable = false,
                 // 与模型选择浮层同一底色（用户：把会话列表改成和模型列表一致）。
@@ -367,11 +457,30 @@ internal fun ConversationRow(
     }
 }
 
-/** 抽屉长按菜单的面板宽度：锚点与面板同宽，菜单才贴着行的右缘弹出（见 ConversationRow）。 */
 private val DrawerMenuWidth = 200.dp
 
-/**
- * 面板高度：6 个 40dp 的项 + 上下各 14dp 内边距（项之间没有额外间隔）。
- * 只用来判断「下面还放得下吗」，放不下就朝上翻；项数改了这里要跟着改。
- */
-private val DrawerMenuHeight = 40.dp * 6 + 28.dp
+internal class DrawerMenuPositionProvider(
+    private val edgePx: Int,
+    private val gapPx: Int,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val x = if (anchorBounds.center.x <= windowSize.width / 2) anchorBounds.left
+            else anchorBounds.right - popupContentSize.width
+        val below = anchorBounds.bottom + gapPx
+        val above = anchorBounds.top - gapPx
+        val availableBelow = windowSize.height - edgePx - below
+        val availableAbove = above - edgePx
+        val y = if (availableBelow < popupContentSize.height && availableAbove > availableBelow) {
+            above - popupContentSize.height
+        } else below
+        return IntOffset(
+            x.coerceIn(edgePx, (windowSize.width - popupContentSize.width - edgePx).coerceAtLeast(edgePx)),
+            y.coerceIn(edgePx, (windowSize.height - popupContentSize.height - edgePx).coerceAtLeast(edgePx)),
+        )
+    }
+}

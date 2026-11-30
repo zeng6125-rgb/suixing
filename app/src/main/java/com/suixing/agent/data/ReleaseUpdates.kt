@@ -32,16 +32,46 @@ internal object AppLinks {
 internal enum class ReleaseRelation { UPDATE_AVAILABLE, CURRENT, LOCAL_AHEAD }
 internal data class ReleaseInfo(val version: String, val title: String, val notes: String, val url: String)
 
+private fun parseVersionParts(value: String): IntArray {
+    var start = 0
+    var end = value.length
+    while (start < end && value[start] <= ' ') start++
+    while (end > start && value[end - 1] <= ' ') end--
+    if (start < end && (value[start] == 'v' || value[start] == 'V')) start++
+    val plus = value.indexOf('+', start)
+    if (plus in start until end) end = plus
+    val dash = value.indexOf('-', start)
+    if (dash in start until end) end = dash
+
+    val out = IntArray(4)
+    var count = 0
+    var current = 0
+    var hasDigit = false
+    for (i in start..end) {
+        val ch = if (i < end) value[i] else '.'
+        if (ch == '.') {
+            if (!hasDigit || count == 4) error("无法识别版本号：$value")
+            out[count++] = current
+            current = 0
+            hasDigit = false
+        } else {
+            if (ch !in '0'..'9') error("无法识别版本号：$value")
+            val digit = ch - '0'
+            if (current > (Int.MAX_VALUE - digit) / 10) error("无法识别版本号：$value")
+            current = current * 10 + digit
+            hasDigit = true
+        }
+    }
+    require(count in 2..4) { "无法识别版本号：$value" }
+    return out
+}
+
 /** Numeric components, rather than lexicographic comparison (e.g. 545 is newer than 99). */
 internal fun releaseRelation(current: String, published: String): ReleaseRelation {
-    fun components(value: String): List<Int> = value.trim().removePrefix("v").removePrefix("V")
-        .substringBefore('+').substringBefore('-').split('.').map {
-            it.toIntOrNull()?.takeIf { number -> number >= 0 } ?: error("无法识别版本号：$value")
-        }.also { require(it.size in 2..4) { "无法识别版本号：$value" } }
-    val mine = components(current)
-    val theirs = components(published)
-    for (index in 0 until maxOf(mine.size, theirs.size)) {
-        val comparison = (mine.getOrElse(index) { 0 }).compareTo(theirs.getOrElse(index) { 0 })
+    val mine = parseVersionParts(current)
+    val theirs = parseVersionParts(published)
+    for (index in 0 until 4) {
+        val comparison = mine[index].compareTo(theirs[index])
         if (comparison < 0) return ReleaseRelation.UPDATE_AVAILABLE
         if (comparison > 0) return ReleaseRelation.LOCAL_AHEAD
     }

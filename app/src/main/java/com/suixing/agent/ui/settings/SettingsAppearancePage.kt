@@ -1,9 +1,9 @@
 package com.suixing.agent.ui.settings
 
+import android.os.Build
 import com.suixing.agent.data.SecretBox
 import androidx.compose.animation.AnimatedVisibility
 import com.suixing.agent.ui.theme.UI_THEME_MIUIX
-import com.suixing.agent.ui.components.settingsPagePadding
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.CompletionDot
 import android.text.format.DateUtils
@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -35,23 +33,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -105,13 +89,13 @@ import com.suixing.agent.ui.drawer.DrawerOrder
 import com.suixing.agent.ui.drawer.DrawerOrderStore
 import com.suixing.agent.ui.drawer.drawerSections
 import com.suixing.agent.ui.components.EmptyState
-import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.REASONING_LEVELS
 import com.suixing.agent.ui.components.RowChevron
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.suixingClickable
 import com.suixing.agent.ui.components.SuixingDialog
@@ -136,17 +120,14 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
     val stored by Core.settings.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val scope = rememberCoroutineScope()
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = SettingsPage.APPEARANCE.title, onBack = onBack) },
-    ) { padding ->
+    SettingsListScaffold(
+        title = SettingsPage.APPEARANCE.title,
+        onBack = onBack,
+    ) { listModifier, listPadding, listState ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
-            contentPadding = settingsPagePadding(),
+            state = listState,
+            modifier = listModifier,
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(SettingsStyle.RowGap),
         ) {
             item { SectionHeader("主题与配色", first = true) }
@@ -159,6 +140,22 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                         options = listOf("默认", "MIUIX"),
                         selectedIndex = if (stored.uiTheme == UI_THEME_MIUIX) 1 else 0,
                         onSelect = { index -> scope.persist { it.copy(uiTheme = index) } },
+                    )
+                }
+            }
+            if (stored.uiTheme == UI_THEME_MIUIX) {
+                item {
+                    val glassSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    SettingRow(
+                        title = "玻璃效果",
+                        subtitle = if (!glassSupported) "需要安卓 13 或更高版本" else null,
+                        control = {
+                            SettingsSwitch(
+                                checked = glassSupported && stored.miuixGlass,
+                                onCheckedChange = { on -> scope.persist { it.copy(miuixGlass = on) } },
+                                enabled = glassSupported,
+                            )
+                        },
                     )
                 }
             }
@@ -303,6 +300,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                     scope.persist {
                         it.copy(
                             uiTheme = defaults.uiTheme,
+                            miuixGlass = defaults.miuixGlass,
                             themeMode = defaults.themeMode,
                             paletteMode = defaults.paletteMode,
                             fontPreset = defaults.fontPreset,
@@ -316,14 +314,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                         )
                     }
                 }
-                if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-                    com.suixing.agent.ui.components.MiuixActionTextButton(
-                        text = "恢复默认外观",
-                        onClick = resetAppearance,
-                    )
-                } else {
-                    TextButton(onClick = resetAppearance) { Text("恢复默认外观") }
-                }
+                SuixingTextButton(onClick = resetAppearance) { Text("恢复默认外观") }
             }
         }
     }

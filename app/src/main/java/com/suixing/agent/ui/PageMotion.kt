@@ -8,6 +8,6 @@ internal object PageMotion {
 
     fun <T> spec(entering: Boolean) = spring<T>(
         dampingRatio = 1f,
-        stiffness = if (entering) 700f else 900f,
+        stiffness = if (entering) 460f else 540f,
     )
 }

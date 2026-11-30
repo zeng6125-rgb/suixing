@@ -61,6 +61,8 @@ internal val LocalComposerImeReservePx = compositionLocalOf<androidx.compose.run
     androidx.compose.runtime.mutableStateOf(0)
 }
 
+internal val LocalImeLayoutPx = compositionLocalOf<androidx.compose.runtime.State<Int>?> { null }
+
 /**
  * 按「夹过的键盘高度」加底部内边距，**读数在布局期完成**。
  *

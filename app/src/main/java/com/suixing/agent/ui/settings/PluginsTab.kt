@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,7 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,8 +52,10 @@ import com.suixing.agent.plugins.Severity
 import com.suixing.agent.ui.components.EmptyState
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.ui.theme.Tone
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -144,7 +146,7 @@ fun PluginsTab(onNotify: (String) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("安装插件") }
+            SuixingTextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("安装插件") }
         }
         if (entries.isEmpty()) {
             // 首帧不画空态：列表是异步读盘的，第一帧还没有数据 —— 先画"还没有可安装的插件"、读完再画
@@ -315,7 +317,7 @@ private fun PluginRow(entry: PluginEntry, onOpen: () -> Unit, onToggle: (Boolean
                 },
             )
         }
-        TextButton(onClick = onOpen) { Text("详情") }
+        SuixingTextButton(onClick = onOpen) { Text("详情") }
     }
 }
 
@@ -373,7 +375,7 @@ private fun PluginDetailDialog(
         title = { Text(spec.displayName.zh) },
         text = {
             SelectionContainer {
-                Column(Modifier.horizontalScroll(rememberScrollState())) {
+                Column(pluginDetailsScrollModifier()) {
                     Text(spec.description.zh, style = SettingsStyle.description)
                     if (dir.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
@@ -454,9 +456,9 @@ private fun PluginDetailDialog(
             // 二选一，不是并排两个：一个插件不可能同时"已启用"和"未启用"，两个按钮同时出现会让
             // 用户以为它们是两个不同的动作（而不是同一个开关的两面）。
             if (enabled) {
-                TextButton(onClick = { onToggle(false) }) { Text("停用") }
+                SuixingTextButton(onClick = { onToggle(false) }) { Text("停用") }
             } else {
-                TextButton(onClick = { onToggle(true) }) { Text("启用") }
+                SuixingTextButton(onClick = { onToggle(true) }) { Text("启用") }
             }
         },
         dismissButton = { scope ->
@@ -465,9 +467,9 @@ private fun PluginDetailDialog(
                 // 一个按不动的按钮比没有按钮更让人困惑。有 env 但**都不是必填**的也画 —— 选填项也是
                 // 用户可以填的东西。
                 if (spec.env.isNotEmpty()) {
-                    TextButton(onClick = onFillEnv) { Text("填 env") }
+                    SuixingTextButton(onClick = onFillEnv) { Text("填 env") }
                 }
-                TextButton(onClick = { scope.closeThen(onUninstall) }) { Text("卸载") }
+                SuixingTextButton(onClick = { scope.closeThen(onUninstall) }) { Text("卸载") }
             }
         },
     )
@@ -492,7 +494,7 @@ private fun InstallConfirmDialog(
         title = { Text(if (result.ok) "确认安装" else "这个包不能安装") },
         text = {
             SelectionContainer {
-                Column(Modifier.horizontalScroll(rememberScrollState())) {
+                Column(pluginDetailsScrollModifier()) {
                     Text(
                         text = summary?.displayName?.zh ?: "（读不出名字）",
                         style = SettingsStyle.sectionTitle,
@@ -544,13 +546,23 @@ private fun InstallConfirmDialog(
             }
         },
         confirmButton = { scope ->
-            TextButton(onClick = { scope.closeThen(onConfirm) }, enabled = result.ok) { Text("安装") }
+            SuixingTextButton(onClick = { scope.closeThen(onConfirm) }, enabled = result.ok) { Text("安装") }
         },
-        dismissButton = { scope -> TextButton(onClick = { scope.closeThen(onCancel) }) { Text("取消") } },
+        dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen(onCancel) }) { Text("取消") } },
     )
 }
 
 /** Fills in what the manifest declared as required, before the plugin can be switched on. */
+@Composable
+private fun pluginDetailsScrollModifier(): Modifier {
+    val scroll = rememberScrollState()
+    return if (LocalUseMiuix.current) {
+        Modifier.fillMaxWidth().verticalScroll(scroll)
+    } else {
+        Modifier.horizontalScroll(scroll)
+    }
+}
+
 @Composable
 private fun EnvDialog(
     spec: PluginSpec,
@@ -563,7 +575,10 @@ private fun EnvDialog(
         onDismissRequest = onDismiss,
         title = { Text("填写 ${spec.displayName.zh} 需要的值") },
         text = {
-            Column {
+            val modifier = if (LocalUseMiuix.current) {
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            } else Modifier
+            Column(modifier) {
                 fields.forEach { decl: EnvDecl ->
                     OutlinedTextField(
                         value = values[decl.name].orEmpty(),
@@ -577,12 +592,12 @@ private fun EnvDialog(
             }
         },
         confirmButton = { scope ->
-            TextButton(
+            SuixingTextButton(
                 onClick = { scope.closeThen { onSave(values.filterValues { it.isNotBlank() }) } },
                 enabled = fields.all { !values[it.name].isNullOrBlank() },
             ) { Text("保存") }
         },
-        dismissButton = { scope -> TextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") } },
+        dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") } },
     )
 }
 
@@ -596,11 +611,17 @@ private fun EnvDialog(
  * templates rather than a friendly summary.
  */
 @Composable
-internal fun PluginsSection(onNotify: (String) -> Unit) {
+internal fun PluginsSection(
+    onNotify: (String) -> Unit,
+    listModifier: Modifier = Modifier.fillMaxSize(),
+    contentPadding: androidx.compose.foundation.layout.PaddingValues = settingsPagePadding(),
+    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        modifier = listModifier,
         // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
-        contentPadding = settingsPagePadding(),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
     ) {
         item { PluginsIntroCard() }

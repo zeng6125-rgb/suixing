@@ -17,7 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -189,55 +190,97 @@ private fun parseMarkdownBlocks(
     fun info(i: Int, knownTrimmed: String? = null): LineInfo = lineInfo[i] ?: run {
         val rawLine = lines[i]
         val rawTrimmed = knownTrimmed ?: rawLine.trim()
-        // Reject impossible regex matches by their opening marker before creating a matcher.
+        // Reject impossible block openers by their first non-whitespace character before scanning.
         val marker = rawTrimmed.firstOrNull()
         val empty = marker == null
-        val fence = if (marker == '`') MD_FENCE.matchEntire(rawTrimmed) else null
-        val heading = if (marker == '#') MD_HEADING.matchEntire(rawTrimmed) else null
-        val rule = (marker == '-' || marker == '*' || marker == '_') && MD_RULE.matches(rawTrimmed)
+        val fenceLang = if (marker == '`') parseFenceOpen(rawTrimmed) else null
+        val headingLevel = if (marker == '#' && fenceLang == null) headingLevelOf(rawTrimmed) else 0
+        val headingText = if (headingLevel > 0) headingTextOf(rawTrimmed, headingLevel) else null
+        val rule = (marker == '-' || marker == '*' || marker == '_') && isRuleLine(rawTrimmed)
         val quote = marker == '>'
-        val table = !empty && fence == null && heading == null && !rule && !quote && isTableStart(lines, i)
-        val listCandidate = !empty && fence == null && heading == null && !rule && !quote && !table
-        val bullet = if (listCandidate && (marker == '-' || marker == '*' || marker == '+')) {
-            MD_BULLET.matchEntire(rawLine)
-        } else null
-        val ordered = if (listCandidate && marker in '0'..'9') MD_ORDERED.matchEntire(rawLine) else null
+        val table = !empty && fenceLang == null && headingLevel == 0 && !rule && !quote && isTableStart(lines, i)
+        val listCandidate = !empty && fenceLang == null && headingLevel == 0 && !rule && !quote && !table
+        var listKind = LIST_NONE
+        var listDepth = 0
+        var listStart = 1
+        var listContent: String? = null
+        if (listCandidate) {
+            var lead = 0
+            var spaces = 0
+            val n = rawLine.length
+            while (lead < n && isMdSpace(rawLine[lead])) {
+                spaces += if (rawLine[lead] == '\t') 2 else 1
+                lead++
+            }
+            if ((marker == '-' || marker == '*' || marker == '+') &&
+                lead < n && rawLine[lead] == marker && lead + 1 < n && isMdSpace(rawLine[lead + 1])
+            ) {
+                listKind = LIST_BULLET
+                listDepth = (spaces / 2).coerceIn(0, MAX_LIST_DEPTH)
+                var contentStart = lead + 2
+                while (contentStart < n && isMdSpace(rawLine[contentStart])) contentStart++
+                listContent = if (contentStart == n) "" else rawLine.substring(contentStart)
+            } else if (marker in '0'..'9' && lead < n && rawLine[lead] in '0'..'9') {
+                var d = lead
+                var value = 0L
+                var overflow = false
+                while (d < n && rawLine[d] in '0'..'9') {
+                    if (!overflow) {
+                        value = value * 10L + (rawLine[d] - '0')
+                        if (value > Int.MAX_VALUE) overflow = true
+                    }
+                    d++
+                }
+                if (d + 1 < n && (rawLine[d] == '.' || rawLine[d] == ')') && isMdSpace(rawLine[d + 1])) {
+                    listKind = LIST_ORDERED
+                    listDepth = (spaces / 2).coerceIn(0, MAX_LIST_DEPTH)
+                    listStart = if (overflow) 1 else value.toInt().coerceIn(0, MAX_LIST_START)
+                    var contentStart = d + 2
+                    while (contentStart < n && isMdSpace(rawLine[contentStart])) contentStart++
+                    listContent = if (contentStart == n) "" else rawLine.substring(contentStart)
+                }
+            }
+        }
         LineInfo(
             trimmed = rawTrimmed,
             empty = empty,
-            fence = fence,
-            heading = heading,
+            fenceLang = fenceLang,
+            headingLevel = headingLevel,
+            headingText = headingText,
             rule = rule,
             quote = quote,
             table = table,
-            bullet = bullet,
-            ordered = ordered,
+            listKind = listKind,
+            listDepth = listDepth,
+            listStart = listStart,
+            listContent = listContent,
         ).also { lineInfo[i] = it }
     }
     fun opensBlockAt(i: Int): Boolean {
         val c = info(i)
-        return c.empty || c.fence != null || c.heading != null || c.rule || c.quote ||
-            c.table || c.bullet != null || c.ordered != null
+        return c.empty || c.fenceLang != null || c.headingLevel > 0 || c.rule || c.quote ||
+            c.table || c.listKind != LIST_NONE
     }
     var index = 0
     fun listAtCurrentLine(depth: Int, isOrdered: Boolean): MdBlock.Bullet {
         val first = info(index)
-        val start = if (isOrdered) listStart(first.ordered!!.groupValues[2]) else 1
+        val start = if (isOrdered) first.listStart else 1
         val items = mutableListOf<String>()
         val children = mutableMapOf<Int, MutableList<MdBlock.Bullet>>()
         while (index < lines.size) {
             checkpoint?.invoke()
             val item = info(index)
-            val match = item.bullet ?: item.ordered ?: break
-            val itemDepth = indentDepth(match.groupValues[1])
+            if (item.listKind == LIST_NONE) break
+            val itemOrdered = item.listKind == LIST_ORDERED
+            val itemDepth = item.listDepth
             if (itemDepth < depth) break
             if (itemDepth > depth && items.isNotEmpty()) {
                 children.getOrPut(items.lastIndex) { mutableListOf() } +=
-                    listAtCurrentLine(itemDepth, item.ordered != null)
+                    listAtCurrentLine(itemDepth, itemOrdered)
                 continue
             }
-            if (itemDepth != depth || (item.ordered != null) != isOrdered) break
-            items += match.groupValues[if (isOrdered) 3 else 2]
+            if (itemDepth != depth || itemOrdered != isOrdered) break
+            items += item.listContent.orEmpty()
             index++
         }
         return MdBlock.Bullet(items, isOrdered, depth, start, children)
@@ -259,17 +302,14 @@ private fun parseMarkdownBlocks(
             continue
         }
         val cached = info(index, trimmed)
-        val fence = cached.fence
-        val heading = cached.heading
-        val bullet = cached.bullet
-        val ordered = cached.ordered
+        val fenceLang = cached.fenceLang
         when {
             trimmed.isEmpty() -> index++
-            fence != null -> {
+            fenceLang != null -> {
                 val openingIndex = index
                 val body = mutableListOf<String>()
                 index++
-                while (index < lines.size && !MD_FENCE_CLOSE.matches(lines[index].trim())) {
+                while (index < lines.size && !isFenceClose(lines[index])) {
                     checkpoint?.invoke()
                     body += lines[index]
                     index++
@@ -284,11 +324,11 @@ private fun parseMarkdownBlocks(
                 // prose and nothing leaks into a code block.
                 val code = body.joinToString("\n")
                 if (code.isNotBlank()) {
-                    blocks += MdBlock.Code(fence.groupValues[1], code)
+                    blocks += MdBlock.Code(fenceLang, code)
                     if (!closed && onAppendableTail != null && lineStarts != null) {
                         val last = lines.last().trim()
                         onAppendableTail(AppendableMarkdownTail.Code(
-                            language = fence.groupValues[1],
+                            language = fenceLang,
                             bodyStart = fromIndex + lineStarts[openingIndex] + line.length + 1,
                             lastLineStart = fromIndex + lineStarts.last(),
                             lastLineIsBody = last.any { it != '`' },
@@ -296,8 +336,8 @@ private fun parseMarkdownBlocks(
                     }
                 }
             }
-            heading != null -> {
-                blocks += MdBlock.Heading(heading.groupValues[1].length, heading.groupValues[2].trim())
+            cached.headingLevel > 0 -> {
+                blocks += MdBlock.Heading(cached.headingLevel, cached.headingText.orEmpty())
                 index++
             }
             cached.rule -> {
@@ -337,11 +377,8 @@ private fun parseMarkdownBlocks(
                     ))
                 }
             }
-            bullet != null -> {
-                blocks += listAtCurrentLine(indentDepth(bullet.groupValues[1]), isOrdered = false)
-            }
-            ordered != null -> {
-                blocks += listAtCurrentLine(indentDepth(ordered.groupValues[1]), isOrdered = true)
+            cached.listKind != LIST_NONE -> {
+                blocks += listAtCurrentLine(cached.listDepth, isOrdered = cached.listKind == LIST_ORDERED)
             }
             else -> {
                 val paragraph = mutableListOf<String>()
@@ -366,17 +403,88 @@ private fun parseMarkdownBlocks(
     return blocks
 }
 
+private const val LIST_NONE = 0
+private const val LIST_BULLET = 1
+private const val LIST_ORDERED = 2
+
+private fun isMdSpace(c: Char): Boolean =
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
+
+private fun parseFenceOpen(trimmed: String): String? {
+    val n = trimmed.length
+    var p = 0
+    while (p < n && trimmed[p] == '`') p++
+    if (p < 3) return null
+    while (p < n && isMdSpace(trimmed[p])) p++
+    val langStart = p
+    while (p < n) {
+        val ch = trimmed[p]
+        if (ch == '`' || isMdSpace(ch)) return null
+        p++
+    }
+    return if (langStart == n) "" else trimmed.substring(langStart)
+}
+
+private fun isFenceClose(rawLine: String): Boolean {
+    var start = 0
+    var end = rawLine.length
+    while (start < end && rawLine[start] <= ' ') start++
+    while (end > start && rawLine[end - 1] <= ' ') end--
+    if (end - start < 3) return false
+    for (i in start until end) if (rawLine[i] != '`') return false
+    return true
+}
+
+private fun headingLevelOf(trimmed: String): Int {
+    var level = 0
+    val n = trimmed.length
+    while (level < n && level < 6 && trimmed[level] == '#') level++
+    return if (level == 0 || level >= n || !isMdSpace(trimmed[level])) 0 else level
+}
+
+private fun headingTextOf(trimmed: String, level: Int): String {
+    var start = level + 1
+    val n = trimmed.length
+    while (start < n && isMdSpace(trimmed[start])) start++
+    return if (start >= n) "" else trimmed.substring(start)
+}
+
+private fun isRuleLine(trimmed: String): Boolean {
+    val marker = trimmed[0]
+    var count = 0
+    for (i in 0 until trimmed.length) {
+        val ch = trimmed[i]
+        if (ch == marker) count++ else if (!isMdSpace(ch)) return false
+    }
+    return count >= 3
+}
+
+private fun isTableCellDelimiter(cell: String): Boolean {
+    val n = cell.length
+    if (n == 0) return false
+    var s = 0
+    var e = n
+    if (cell[s] == ':') s++
+    if (e > s && cell[e - 1] == ':') e--
+    if (e <= s) return false
+    for (i in s until e) if (cell[i] != '-') return false
+    return true
+}
+
 /** 一行在"是不是块首"上的全部判定结果（解析期按行缓存，见 [parseMarkdown]）。 */
 private class LineInfo(
     val trimmed: String,
     val empty: Boolean,
-    val fence: MatchResult?,
-    val heading: MatchResult?,
+    val fenceLang: String?,
+    val headingLevel: Int,
+    val headingText: String?,
     val rule: Boolean,
     val quote: Boolean,
     val table: Boolean,
-    val bullet: MatchResult?,
-    val ordered: MatchResult?,
+    val listKind: Int,
+    val listDepth: Int,
+    val listStart: Int,
+    val listContent: String?,
 )
 
 private fun isTableStart(lines: List<String>, index: Int): Boolean {
@@ -386,7 +494,7 @@ private fun isTableStart(lines: List<String>, index: Int): Boolean {
     // and delimiter cells; otherwise an ordinary pipe-containing line is prose.
     if (!separator.contains('-') || !separator.contains('|')) return false
     val cells = splitTableRow(separator)
-    return cells.isNotEmpty() && cells.all { MD_TABLE_CELL.matches(it) } &&
+    return cells.isNotEmpty() && cells.all { isTableCellDelimiter(it) } &&
         splitTableRow(lines[index]).size == cells.size
 }
 
@@ -951,24 +1059,34 @@ internal fun rememberGrowingMarkdown(
     val retained = LocalRetainedLiveMarkdown.current
     val owned = remember { retained?.let(::lazyOf) ?: lazy(LazyThreadSafetyMode.NONE) { LiveBlocks() } }
     val live = retained ?: owned.takeIf { it.isInitialized() }?.value
-    if (settled) live?.cachedBlocksFor(text)?.let { blocks ->
-        SideEffect { SettledBlocks.putIfSettled(true, text, blocks) }
-        return blocks
-    }
-    if (settled) LocalPreparedMarkdown.current[text]?.let { prepared ->
-        // Preparing offscreen is not a settled-cache insertion. Once mounted, this
-        // exact parse should survive leaving the local window and coming back.
-        SideEffect { SettledBlocks.putIfSettled(true, text, prepared) }
-        return prepared
+    if (settled) {
+        val ready = live?.cachedBlocksFor(text) ?: LocalPreparedMarkdown.current[text]
+        if (ready != null) {
+            // Only mounted documents enter the settled cache. Size the immutable
+            // blocks off Main, once per result, without delaying their display.
+            if (text.length in SettledBlocks.MIN_CHARS..SettledBlocks.MAX_CHARS &&
+                !SettledBlocks.hasSameBlocks(text, ready)
+            ) {
+                val knownBytes = preparedMarkdownEstimatedBytes(text, ready)
+                if (knownBytes != null) {
+                    SideEffect { SettledBlocks.putIfSettled(true, text, ready, knownBytes) }
+                } else {
+                    LaunchedEffect(text, IdentityKey(ready)) {
+                        withContext(Dispatchers.Default) { SettledBlocks.put(text, ready) }
+                    }
+                }
+            }
+            return ready
+        }
+        SettledBlocks.get(text)?.let { return it }
+        if (retained == null && text.length < SettledBlocks.MIN_CHARS) {
+            return remember(text) { parseMarkdown(text) }
+        }
     }
     // Parser-confirmed completed blocks are shared. An ordinary paragraph line,
     // open code body or current table row can continue without parsing old lines;
     // ambiguous block transitions fall back to the normal parser. Text measurement
     // and inline syntax in a formatted tail still have a growing-input cost.
-    if (settled) SettledBlocks.get(text)?.let { return it }
-    if (settled && retained == null && text.length < SettledBlocks.MIN_CHARS) {
-        return remember(text) { parseMarkdown(text) }
-    }
     val parser = live ?: owned.value
     val source = androidx.compose.runtime.rememberUpdatedState(GrowingMarkdownSource(text, appendFrom, sourceId))
     val blocks = remember(parser, settled, if (settled) text else null, sourceId) {
@@ -978,7 +1096,9 @@ internal fun rememberGrowingMarkdown(
         // One parser owns its mutable prefix. Cold settled rows use the same background path.
         snapshotFlow { source.value }.conflate().collect { requested ->
             val parsed = withContext(Dispatchers.Default) {
-                parser.blocksFor(requested.text, requested.version, requested.id)
+                parser.blocksFor(requested.text, requested.version, requested.id).also {
+                    if (settled) SettledBlocks.put(requested.text, it)
+                }
             }
             val current = source.value
             if (current == requested || requested.id != 0 && current.id == requested.id &&
@@ -1284,6 +1404,11 @@ internal object SettledBlocks {
         return synchronized(map) { map[text]?.blocks }
     }
 
+    internal fun hasSameBlocks(text: String, blocks: List<MdBlock>): Boolean {
+        if (text.length < MIN_CHARS || text.length > MAX_CHARS) return false
+        return synchronized(map) { map[text]?.blocks === blocks }
+    }
+
     /** 仅供单测断言上界（生产路径不需要读容量）。 */
     internal fun sizeForTest(): Int = synchronized(map) { map.size }
 
@@ -1302,12 +1427,12 @@ internal object SettledBlocks {
      * 这条契约曾经只写在 KDoc 里，于是实现踩了自己写的规则（流式正文被当成定稿，
      * 打字机 25 Hz 每拍一个新前缀把 16 格占满）。
      */
-    internal fun putIfSettled(settled: Boolean, text: String, blocks: List<MdBlock>) {
+    internal fun putIfSettled(settled: Boolean, text: String, blocks: List<MdBlock>, knownEstimatedBytes: Long? = null) {
         if (!settled) return
-        put(text, blocks)
+        put(text, blocks, knownEstimatedBytes)
     }
 
-    internal fun put(text: String, blocks: List<MdBlock>) {
+    internal fun put(text: String, blocks: List<MdBlock>, knownEstimatedBytes: Long? = null) {
         if (text.length < MIN_CHARS || text.length > MAX_CHARS) return
         // A prepared row can commit the same result on every successful recomposition. Touch its
         // LRU position without walking the block tree again; the second check handles a concurrent
@@ -1315,7 +1440,8 @@ internal object SettledBlocks {
         synchronized(map) {
             if (map[text]?.blocks === blocks) return
         }
-        val estimatedBytes = estimateMarkdownCacheBytes(text, blocks)
+        if (knownEstimatedBytes != null && knownEstimatedBytes > MAX_ESTIMATED_BYTES) return
+        val estimatedBytes = knownEstimatedBytes ?: estimateMarkdownCacheBytes(text, blocks)
         if (estimatedBytes > MAX_ESTIMATED_BYTES) return
         synchronized(map) {
             if (map[text]?.blocks === blocks) return@synchronized
@@ -1418,18 +1544,17 @@ fun MarkdownBlocks(
                 val blockReadingKey = remember(readingKey, index, block is MdBlock.Rule) {
                     readingKey?.takeUnless { block is MdBlock.Rule }?.let { "$it:block:$index" }
                 }
-                CompositionLocalProvider(LocalReadingTextKey provides blockReadingKey) {
-                    MarkdownBlock(
-                        block = block,
-                        style = style,
-                        color = color,
-                        palette = palette,
-                        onUrlClick = onUrlClick,
-                        modifier = blockModifier,
-                        cursor = index == cursorAt,
-                        growing = growing && index == blocks.lastIndex,
-                    )
-                }
+                MarkdownBlock(
+                    block = block,
+                    style = style,
+                    color = color,
+                    palette = palette,
+                    onUrlClick = onUrlClick,
+                    modifier = blockModifier,
+                    cursor = index == cursorAt,
+                    growing = growing && index == blocks.lastIndex,
+                    readingKey = blockReadingKey,
+                )
             }
         }
     }
@@ -1462,6 +1587,7 @@ fun MarkdownBlock(
         color = color,
         palette = palette,
         onUrlClick = onUrlClick,
+        readingKey = LocalReadingTextKey.current,
     )
 }
 
@@ -1479,26 +1605,27 @@ private fun MarkdownBlock(
     modifier: Modifier = Modifier,
     cursor: Boolean = false,
     growing: Boolean = false,
+    readingKey: String? = LocalReadingTextKey.current,
 ) {
     when (block) {
-        is MdBlock.Heading -> HeadingBlock(block, color, palette, onUrlClick, cursor, modifier, settled = !growing)
-        is MdBlock.Paragraph -> InlineText(block.text, style, color, palette, onUrlClick, modifier, cursor, settled = !growing)
-        is MdBlock.Bullet -> BulletBlock(block, style, color, palette, onUrlClick, cursor, modifier = modifier, settled = !growing)
-        is MdBlock.Code -> CodeBlock(block, palette, cursor, modifier)
-        is MdBlock.Quote -> QuoteBlock(block, style, palette, onUrlClick, cursor, modifier, settled = !growing)
+        is MdBlock.Heading -> HeadingBlock(block, color, palette, onUrlClick, cursor, modifier, settled = !growing, readingKey = readingKey)
+        is MdBlock.Paragraph -> InlineText(block.text, style, color, palette, onUrlClick, modifier, cursor, settled = !growing, readingKey = readingKey)
+        is MdBlock.Bullet -> BulletBlock(block, style, color, palette, onUrlClick, cursor, modifier = modifier, settled = !growing, readingKey = readingKey)
+        is MdBlock.Code -> CodeBlock(block, palette, cursor, modifier, readingKey = readingKey)
+        is MdBlock.Quote -> QuoteBlock(block, style, palette, onUrlClick, cursor, modifier, settled = !growing, readingKey = readingKey)
         // No padding of its own: the 12dp above and below comes from gapBetween, so a
         // caller spacing blocks by markdownGap() gets the same rhythm.
         MdBlock.Rule -> {
-            HorizontalDivider(
+            SuixingHorizontalDivider(
                 modifier = modifier,
                 thickness = 1.dp,
                 color = MaterialTheme.colorScheme.outlineVariant,
             )
             if (cursor) {
-                InlineText("", style, color, palette, onUrlClick, cursor = true)
+                InlineText("", style, color, palette, onUrlClick, cursor = true, readingKey = readingKey)
             }
         }
-        is MdBlock.Table -> TableBlock(block, style, color, palette, onUrlClick, cursor, growing, modifier)
+        is MdBlock.Table -> TableBlock(block, style, color, palette, onUrlClick, cursor, growing, modifier, readingKey = readingKey)
     }
 }
 
@@ -1537,11 +1664,17 @@ private fun InlineText(
      */
     cursor: Boolean = false,
     settled: Boolean = !cursor,
+    readingKey: String? = LocalReadingTextKey.current,
 ) {
     // 路径回调从 CompositionLocal 就地读（叶子层），调用点与中间层零改动。URL 仍走 onUrlClick。
     val pathClick = LocalPathClick.current
     val retained = LocalRetainedLiveMarkdown.current
-    val annotated = if (settled && !cursor && retained == null && text.length < SettledBlocks.MIN_CHARS) {
+    // Releasing the handoff provider must not switch already-displayed inline
+    // spans to the cold path and synchronously rescan every short block.
+    val mountedWithLiveParser = remember { retained != null }
+    val annotated = if (settled && !cursor && retained == null && !mountedWithLiveParser &&
+        text.length < SettledBlocks.MIN_CHARS
+    ) {
         if (literalInlineSource(text)) {
             remember(text) { AnnotatedString(text) }
         } else {
@@ -1567,9 +1700,9 @@ private fun InlineText(
             onPathClick = pathClick,
             codeFontSize = palette.codeFontSize,
             cursor = cursor,
-        ))
+        ), settled = settled, readingKey = readingKey)
     }
-    CaretText(annotated, style, color, palette.linkColor, modifier, cursor)
+    CaretText(annotated, style, color, palette.linkColor, modifier, cursor, readingKey = readingKey)
 }
 
 internal data class InlineMarkdownSource(
@@ -1607,36 +1740,38 @@ internal class InlineMarkdownState(var source: InlineMarkdownSource) {
     val annotated = mutableStateOf(preparedInlineMarkdown(source), referentialEqualityPolicy())
 }
 
-private class InlineMarkdownWorkerStart(val preparedSource: InlineMarkdownSource?) {
+private class InlineMarkdownWorkerStart {
     var started = false
 }
 
 @Composable
-internal fun rememberInlineMarkdown(requestedSource: InlineMarkdownSource): AnnotatedString {
+internal fun rememberInlineMarkdown(
+    requestedSource: InlineMarkdownSource,
+    settled: Boolean = false,
+    readingKey: String? = LocalReadingTextKey.current,
+): AnnotatedString {
     val source = androidx.compose.runtime.rememberUpdatedState(requestedSource)
     val retained = LocalRetainedLiveMarkdown.current
-    val readingKey = LocalReadingTextKey.current
     val rendered = remember(readingKey) {
         if (retained != null && readingKey != null) retained.inlineStateFor(readingKey, requestedSource)
         else InlineMarkdownState(requestedSource)
     }
     val annotated = rendered.annotated
-    val worker = remember(rendered) {
-        InlineMarkdownWorkerStart(rendered.source.takeIf { annotated.value != null })
-    }
+    val worker = remember(rendered) { InlineMarkdownWorkerStart() }
     val ready = annotated.value
     com.suixing.agent.ui.chat.InitialViewportContentReady(ready != null)
-    val initial = worker.preparedSource
-    // Cached history paragraphs can be composed and scrolled away without ever needing a collector.
-    if (!worker.started && ready != null && initial != null &&
-        requestedSource.text == initial.text && requestedSource.samePresentation(initial)
+    // Exact settled spans never need to keep an append collector. An edit can
+    // restart it from this result without discarding the visible prefix.
+    val published = rendered.source
+    if ((settled || !worker.started) && ready != null &&
+        requestedSource.text == published.text && requestedSource.samePresentation(published)
     ) return ready
 
     LaunchedEffect(annotated) {
         worker.started = true
         val literalSource = InlineLiteralSource()
         val searchState = InlineSearchState("")
-        var preparedSource = initial
+        var preparedSource = rendered.source.takeIf { annotated.value != null }
         val callerInterceptor = kotlin.coroutines.coroutineContext[kotlin.coroutines.ContinuationInterceptor]
         snapshotFlow { source.value }.conflate().collect { requested ->
             val prepared = preparedSource
@@ -1699,13 +1834,14 @@ private fun CaretText(
     caretColor: Color,
     modifier: Modifier = Modifier,
     cursor: Boolean = false,
+    readingKey: String? = LocalReadingTextKey.current,
 ) {
     // 带光标的调用方已在扫描器/代码文本的最终 builder 里追加零宽占位符；这里仅
     // 在绘制阶段读取闪烁状态并按占位符坐标画竖线，不再复制整段 AnnotatedString。
     val caret = remember { arrayOfNulls<TextLayoutResult>(1) }
     val caretReader = remember(caret) { { caret[0] } }
     val onTextLayout = remember(caret) { { result: TextLayoutResult -> caret[0] = result } }
-    val readingModifier = modifier.readingText(caretReader)
+    val readingModifier = modifier.readingText(caretReader, readingKey)
     val caretAlpha = if (cursor) blinkingCursorAlphaState() else null
     // 零宽占位符参与末行排版，光标的位置由其字符坐标给出。
     // 闪烁的透明度只在绘制期叠加，不触发重组与重新排版。
@@ -1800,6 +1936,7 @@ private fun HeadingBlock(
     cursor: Boolean = false,
     modifier: Modifier = Modifier,
     settled: Boolean = !cursor,
+    readingKey: String? = LocalReadingTextKey.current,
 ) {
     // One ramp, scaled off titleLarge: 20 / 18 / 16, with 16 medium for anything deeper.
     // Leading scales with the size, so a heading keeps the 22/29 ratio it was drawn with
@@ -1822,6 +1959,7 @@ private fun HeadingBlock(
         modifier = modifier,
         cursor = cursor,
         settled = settled,
+        readingKey = readingKey,
     )
 }
 
@@ -1847,8 +1985,8 @@ private fun BulletBlock(
     parentDepth: Int = 0,
     modifier: Modifier = Modifier,
     settled: Boolean = !cursor,
+    readingKey: String? = LocalReadingTextKey.current,
 ) {
-    val readingKey = LocalReadingTextKey.current
     // The marker sits on the first line's centre, not on the row's top: a 4dp dot level
     // with the top edge reads as floating above the text it belongs to.
     val density = LocalDensity.current
@@ -1897,7 +2035,6 @@ private fun BulletBlock(
                         Box(dotModifier)
                     }
                 }
-                CompositionLocalProvider(LocalReadingTextKey provides readingKey?.let { "$it:item:$index" }) {
                 InlineText(
                     text = item,
                     style = style,
@@ -1907,11 +2044,10 @@ private fun BulletBlock(
                     cursor = itemCursor && children.isEmpty(),
                     modifier = Modifier.weight(1f),
                     settled = settled || index < block.items.lastIndex,
+                    readingKey = readingKey?.let { "$it:item:$index" },
                 )
-                }
             }
             children.forEachIndexed { childIndex, child ->
-                CompositionLocalProvider(LocalReadingTextKey provides readingKey?.let { "$it:item:$index:child:$childIndex" }) {
                 BulletBlock(
                     block = child,
                     style = style,
@@ -1921,8 +2057,8 @@ private fun BulletBlock(
                     cursor = itemCursor && childIndex == children.lastIndex,
                     parentDepth = block.depth,
                     settled = settled || index < block.items.lastIndex || childIndex < children.lastIndex,
+                    readingKey = readingKey?.let { "$it:item:$index:child:$childIndex" },
                 )
-                }
             }
         }
     }
@@ -1932,7 +2068,13 @@ private val CodeBlockShape = RoundedCornerShape(12.dp)
 private val TableBlockShape = RoundedCornerShape(10.dp)
 
 @Composable
-private fun CodeBlock(block: MdBlock.Code, palette: MarkdownPalette, cursor: Boolean, modifier: Modifier) {
+private fun CodeBlock(
+    block: MdBlock.Code,
+    palette: MarkdownPalette,
+    cursor: Boolean,
+    modifier: Modifier,
+    readingKey: String? = LocalReadingTextKey.current,
+) {
     val clipboard = LocalClipboardManager.current
     var copied by remember(block.code) { mutableStateOf(false) }
     val bodySmall = MaterialTheme.typography.bodySmall
@@ -2009,6 +2151,7 @@ private fun CodeBlock(block: MdBlock.Code, palette: MarkdownPalette, cursor: Boo
                 // and it is scaled off the font size so 字号 still applies.
                 style = codeStyle,
                 color = MaterialTheme.colorScheme.onSurface,
+                readingKey = readingKey,
             )
         }
     }
@@ -2023,6 +2166,7 @@ private fun QuoteBlock(
     cursor: Boolean = false,
     modifier: Modifier = Modifier,
     settled: Boolean = !cursor,
+    readingKey: String? = LocalReadingTextKey.current,
 ) {
     val scheme = MaterialTheme.colorScheme
     val lineColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.4f) }
@@ -2052,6 +2196,7 @@ private fun QuoteBlock(
         cursor = cursor,
         settled = settled,
         modifier = quoteModifier,
+        readingKey = readingKey,
     )
 }
 
@@ -2065,8 +2210,8 @@ private fun TableBlock(
     cursor: Boolean = false,
     growing: Boolean = false,
     modifier: Modifier = Modifier,
+    readingKey: String? = LocalReadingTextKey.current,
 ) {
-    val readingKey = LocalReadingTextKey.current
     // Keep one current row snapshot for this keyed table block. Live parsers may publish a new
     // outer snapshot while most row cell lists are unchanged; reusing those exact references lets
     // Strong Skipping skip the unchanged TableCells calls. SideEffect commits only a composition
@@ -2200,39 +2345,37 @@ private fun TableCells(
     cells.forEachIndexed { index, cell ->
         val caret = cursor && index == cells.lastIndex
         val cacheable = cacheLastCell || index != cells.lastIndex
-        CompositionLocalProvider(LocalReadingTextKey provides readingKey?.let { "$it:cell:$index" }) {
-            if (caret || !cacheable) {
-                InlineText(
-                    text = cell,
-                    style = style,
-                    color = color,
-                    palette = palette,
-                    onUrlClick = onUrlClick,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    cursor = caret,
-                    settled = cacheable && !caret,
-                )
-            } else {
-                val annotated = remember(cell, caret, inlineCache, cacheable) {
-                    inlineCache.getOrParse(cell, caret, cacheable) {
-                        if (literalInlineSource(cell)) codeBlockAnnotatedText(cell, caret) else {
-                            val prepared = NativeMarkdown.inlineRuns(cell) ?: NativeMarkdown.parseInline(cell)
-                            InlineScanner(
-                                text = cell,
-                                codeBackground = palette.codeBackground,
-                                codeColor = palette.codeColor,
-                                linkColor = palette.linkColor,
-                                baseWeight = null,
-                                onUrlClick = onUrlClick,
-                                onPathClick = onPathClick,
-                                codeFontSize = palette.codeFontSize,
-                            ).scan(appendCaret = caret, prepared = prepared)
-                        }
-                    }
+        val cellReadingKey = readingKey?.let { "$it:cell:$index" }
+        if (caret || !cacheable) {
+            InlineText(
+                text = cell,
+                style = style,
+                color = color,
+                palette = palette,
+                onUrlClick = onUrlClick,
+                modifier = TableCellModifier,
+                cursor = caret,
+                settled = cacheable && !caret,
+                readingKey = cellReadingKey,
+            )
+        } else {
+            val annotated = remember(cell, caret, inlineCache, cacheable) {
+                inlineCache.getOrParse(cell, caret, cacheable) {
+                    if (literalInlineSource(cell)) codeBlockAnnotatedText(cell, caret) else InlineScanner(
+                        text = cell,
+                        codeBackground = palette.codeBackground,
+                        codeColor = palette.codeColor,
+                        linkColor = palette.linkColor,
+                        baseWeight = null,
+                        onUrlClick = onUrlClick,
+                        onPathClick = onPathClick,
+                        codeFontSize = palette.codeFontSize,
+                    ).scan(appendCaret = caret)
                 }
-                CaretText(annotated, style, color, palette.linkColor,
-                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp), caret)
             }
+            CaretText(annotated, style, color, palette.linkColor, TableCellModifier, caret, readingKey = cellReadingKey)
         }
     }
 }
+
+private val TableCellModifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)

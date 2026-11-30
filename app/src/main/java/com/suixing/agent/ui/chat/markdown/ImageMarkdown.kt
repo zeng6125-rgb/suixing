@@ -67,8 +67,36 @@ internal fun rememberImageSegments(
     ) cached.segments else emptyList()
 }
 
-/** `![alt](url)`；alt 可以为空，url 不允许带空白。 */
-private val IMAGE = Regex("""!\[([^\]]*)]\(([^)\s]+)\)""")
+private fun isImageRegexSpace(c: Char): Boolean =
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
+
+/** Match `![alt](url)` anchored at [start] without Regex or MatchResult allocation. */
+private fun appendRenderableImageAt(
+    text: String,
+    start: Int,
+    out: MutableList<MessageSegment>,
+    plain: StringBuilder,
+): Int {
+    val n = text.length
+    var altEnd = start + 2
+    while (altEnd < n && text[altEnd] != ']') altEnd++
+    if (altEnd + 2 >= n || text[altEnd + 1] != '(') return -1
+    var urlEnd = altEnd + 2
+    while (urlEnd < n) {
+        val ch = text[urlEnd]
+        if (ch == ')' || isImageRegexSpace(ch)) break
+        urlEnd++
+    }
+    if (urlEnd == altEnd + 2 || urlEnd >= n || text[urlEnd] != ')') return -1
+    val url = text.substring(altEnd + 2, urlEnd)
+    if (!isRenderableImageUrl(url)) return -1
+    if (plain.isNotEmpty()) {
+        out += MessageSegment.Text(plain.toString())
+        plain.clear()
+    }
+    out += MessageSegment.Image(alt = text.substring(start + 2, altEnd), url = url)
+    return urlEnd + 1
+}
 
 /** 只认这两种：能联网取的地址，与内联的 base64 图片。其它（相对路径、file://）当普通文字。 */
 internal fun isRenderableImageUrl(url: String): Boolean =
@@ -148,17 +176,10 @@ internal fun splitImageSegments(text: String, streaming: Boolean = false): List<
             continue
         }
         if (fence == null && text.startsWith("![", i)) {
-            val m = IMAGE.matchAt(text, i)
-            if (m != null) {
-                // groupValues 是 lazy 列表，每次 get() 都新建 String：url 取一次，
-                // 判定和建段共用；alt 只在真的要建 Image 段时取。
-                val url = m.groupValues[2]
-                if (isRenderableImageUrl(url)) {
-                    flushPlain()
-                    out += MessageSegment.Image(alt = m.groupValues[1], url = url)
-                    i = m.range.last + 1
-                    continue
-                }
+            val next = appendRenderableImageAt(text, i, out, plain)
+            if (next >= 0) {
+                i = next
+                continue
             }
         }
         plain.append(text[i])

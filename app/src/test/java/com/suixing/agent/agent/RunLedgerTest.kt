@@ -117,6 +117,19 @@ class RunLedgerTest {
     }
 
     @Test
+    fun `a large screenshot keeps earlier calls and repetition state in the same run`() {
+        val ledger = RunLedger(maxRounds = 20)
+        val noArgs = JsonObject(emptyMap())
+        val screenshot = ToolResult.image("loaded screenshot", "A".repeat(16 * 1024 * 1024 + 4))
+        for (step in 1..3) {
+            ledger.record(step * 2 - 1, "write_file", sameArgs, sameResult)
+            ledger.record(step * 2, "ui_screenshot", noArgs, screenshot)
+        }
+        assertTrue(ledger.warning().orEmpty().contains("3 次"))
+        assertTrue(ledger.summary().contains("6 次工具调用"))
+    }
+
+    @Test
     fun `a stopped run summary retains total successes and failures after the bounded history rolls over`() {
         val ledger = RunLedger(capacity = 2)
         assertEquals("", ledger.summary())
@@ -137,5 +150,15 @@ class RunLedgerTest {
             assertFalse(text.contains("argument-secret"))
             assertFalse(text.contains("result-secret"))
         }
+    }
+
+    @Test
+    fun `stripJobListElapsed matches regex edge semantics across line endings and boundaries`() {
+        val raw = "1 background job(s):\r\n- job-1 [running] 2.0s  download | last: received 2.0s of data\n" +
+            "- job-2 [done] 14.9s\n- job-3 [failed] 0.0seconds"
+        val expected = "1 background job(s):\r\n- job-1 [running]  download | last: received 2.0s of data\n" +
+            "- job-2 [done]\n- job-3 [failed] 0.0seconds"
+        assertEquals(expected, stripJobListElapsed(raw))
+        assertEquals("no jobs here", stripJobListElapsed("no jobs here"))
     }
 }

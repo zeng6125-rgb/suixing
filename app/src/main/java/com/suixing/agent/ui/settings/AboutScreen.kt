@@ -19,8 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import com.suixing.agent.ui.components.PageBackdropScaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -28,8 +28,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
-import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import com.suixing.agent.ui.components.SuixingDialog
@@ -46,7 +46,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
-import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.RowChevron
 import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SuixingCard
@@ -106,17 +105,16 @@ fun AboutScreen(onBack: () -> Unit) {
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = "关于", onBack = onBack) },
-    ) { padding ->
+    val scrollState = rememberScrollState()
+    PageBackdropScaffold(
+        title = "关于",
+        onBack = onBack,
+        isContentScrolled = scrollState.canScrollBackward,
+    ) { contentModifier, topPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(settingsPagePadding()),
+            modifier = contentModifier
+                .verticalScroll(scrollState)
+                .padding(settingsPagePadding(topPadding)),
             verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
         ) {
             SuixingCard {
@@ -142,16 +140,18 @@ fun AboutScreen(onBack: () -> Unit) {
             }
 
             // 横向内边距从卡片挪到行里：涟漪可铺满卡片宽度，文字仍在 16dp 缩进处。
-            SuixingCard(contentPadding = PaddingValues(vertical = SettingsStyle.CardPadding)) {
+            SuixingCard(contentPadding = AboutCardVerticalPadding) {
+                val onCheckUpdates = remember { { checkUpdates() } }
                 SettingRow(
                     title = "检查更新",
                     subtitle = if (checking) "正在查询最新正式版本…" else "查看最新正式版本与更新说明",
-                    onClick = { checkUpdates() },
+                    onClick = onCheckUpdates,
                     shape = MaterialTheme.shapes.large,
-                    contentPadding = PaddingValues(horizontal = SettingsStyle.CardPadding),
-                    control = {
-                        if (checking) SuixingCircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
-                        else RowChevron()
+                    contentPadding = AboutRowHorizontalPadding,
+                    control = if (checking) {
+                        { SuixingCircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp) }
+                    } else {
+                        AboutChevronControl
                     },
                 )
                 AboutLink("问题反馈", "填写复现步骤，提交前可自行检查内容", AppLinks.feedback(version))
@@ -184,7 +184,7 @@ fun AboutScreen(onBack: () -> Unit) {
             }
 
             // 说明文字保留 16dp 缩进；下面的链接行铺满卡片，涟漪不再停在左右内边距里。
-            SuixingCard(contentPadding = PaddingValues(vertical = SettingsStyle.CardPadding)) {
+            SuixingCard(contentPadding = AboutCardVerticalPadding) {
                 Text(
                     "开源与致谢",
                     style = SettingsStyle.cardTitle,
@@ -220,7 +220,7 @@ fun AboutScreen(onBack: () -> Unit) {
             // 这一页就是那个"书面承诺"的落点：组件、版本、许可、以及**本应用的源码仓库**
             // （仓库里 app/src/main/jniLibs/arm64-v8a/ 下的两个文件就是这两个二进制的原样拷贝，
             // 上游源码与构建方式一并写在下面）。
-            SuixingCard(contentPadding = PaddingValues(vertical = SettingsStyle.CardPadding)) {
+            SuixingCard(contentPadding = AboutCardVerticalPadding) {
                 Text(
                     text = "随包分发的开源组件（GPL）",
                     style = SettingsStyle.cardTitle,
@@ -278,30 +278,35 @@ fun AboutScreen(onBack: () -> Unit) {
         },
         confirmButton = { dialog ->
             val info = updateInfo
-            TextButton(onClick = { dialog.closeThen {
+            SuixingTextButton(onClick = { dialog.closeThen {
                 showUpdate = false
                 if (info != null) openAboutUrl(context, info.url)
             } }) { Text(if (info == null) "知道了" else if (updateAvailable) "前往下载" else "查看发布页") }
         },
         dismissButton = { dialog ->
-            if (updateInfo != null) TextButton(onClick = { dialog.closeThen { showUpdate = false } }) { Text("关闭") }
+            if (updateInfo != null) SuixingTextButton(onClick = { dialog.closeThen { showUpdate = false } }) { Text("关闭") }
         },
     )
 
 }
 
+private val AboutCardVerticalPadding = PaddingValues(vertical = SettingsStyle.CardPadding)
+private val AboutRowHorizontalPadding = PaddingValues(horizontal = SettingsStyle.CardPadding)
+private val AboutChevronControl: @Composable () -> Unit = { RowChevron() }
+
 /** 一行外链：点开交给系统浏览器，打不开就明说。 */
 @Composable
 private fun AboutLink(title: String, subtitle: String, url: String) {
     val context = LocalContext.current
+    val onOpen = remember(context, url) { { openAboutUrl(context, url) } }
     // 行本身只有一份实现（Common.SettingRow）：几何、字号、行高都在那里。
     SettingRow(
         title = title,
         subtitle = subtitle,
-        onClick = { openAboutUrl(context, url) },
+        onClick = onOpen,
         shape = MaterialTheme.shapes.large,
-        contentPadding = PaddingValues(horizontal = SettingsStyle.CardPadding),
-        control = { RowChevron() },
+        contentPadding = AboutRowHorizontalPadding,
+        control = AboutChevronControl,
     )
 }
 

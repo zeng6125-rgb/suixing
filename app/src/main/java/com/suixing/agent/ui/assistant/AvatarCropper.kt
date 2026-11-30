@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import com.suixing.agent.ui.components.SuixingButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -158,7 +158,7 @@ fun AvatarCropper(
                         .padding(start = 4.dp, top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onCancel) {
+                    SuixingIconButton(onClick = onCancel) {
                         Icon(
                             imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_arrow_left),
                             contentDescription = "取消裁剪",

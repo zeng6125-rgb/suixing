@@ -67,6 +67,13 @@ class PopupCompositionLifecycleTest {
         settleClosed()
     }
 
+    @Test fun `shared motion presets configure spring damping stiffness and color duration`() {
+        assertTrue(SuixingMotion.PressSpring.stiffness >= 800f)
+        assertTrue(SuixingMotion.PressSpring.dampingRatio in 0.5f..1f)
+        assertTrue(SuixingMotion.ToggleSpring.dampingRatio in 0.5f..1f)
+        assertTrue(SuixingMotion.ColorTween.durationMillis in 100..250)
+    }
+
     private class Harness(scope: CoroutineScope) {
         var visible by mutableStateOf(false)
         var motion: PopupMotionState? = null

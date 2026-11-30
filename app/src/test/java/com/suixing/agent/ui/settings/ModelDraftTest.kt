@@ -1,7 +1,13 @@
 package com.suixing.agent.ui.settings
 
 import com.suixing.agent.data.AppSettings
+import com.suixing.agent.data.DEFAULT_NEW_MODEL_CONTEXT_WINDOW
+import com.suixing.agent.data.DEFAULT_NEW_MODEL_MAX_TOKENS
+import com.suixing.agent.data.LlmChoice
 import com.suixing.agent.data.ProviderConfig
+import com.suixing.agent.data.withResolvedChoice
+import com.suixing.agent.ui.onboarding.OnboardingDraft
+import com.suixing.agent.ui.onboarding.mergeOnboarding
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -218,6 +224,99 @@ class ModelDraftTest {
         assertEquals(saved.baseUrl, result.baseUrl)
         assertEquals(saved.apiKey, result.apiKey)
         assertEquals(saved.model, result.model)
+    }
+
+    @Test fun `newly added model defaults to 1M context and 128K output unless specified`() {
+        val base = stored(provider("a"))
+        val defaulted = base.withAddedModelLimits("new-custom", isNewModel = true)
+        assertEquals(1_000_000, DEFAULT_NEW_MODEL_CONTEXT_WINDOW)
+        assertEquals(128_000, DEFAULT_NEW_MODEL_MAX_TOKENS)
+        assertEquals(1_000_000, defaulted.modelContexts["new-custom"])
+        assertEquals(128_000, defaulted.modelMaxTokens["new-custom"])
+
+        val partial = base.withAddedModelLimits("partial", contextWindow = 256_000, maxTokens = null, isNewModel = true)
+        assertEquals(256_000, partial.modelContexts["partial"])
+        assertEquals(128_000, partial.modelMaxTokens["partial"])
+
+        val clearedOutput = base.withAddedModelLimits("explicit-zero", contextWindow = null, maxTokens = 0, isNewModel = true)
+        assertEquals(1_000_000, clearedOutput.modelContexts["explicit-zero"])
+        assertFalse("explicit zero means model default rather than 128K", "explicit-zero" in clearedOutput.modelMaxTokens)
+    }
+
+    @Test fun `upstream and existing model limits take precedence over new model defaults`() {
+        val existing = stored(provider("a")).copy(
+            modelContexts = mapOf("custom" to 400_000),
+            modelMaxTokens = mapOf("custom" to 16_000),
+        )
+        val reAdded = existing.withAddedModelLimits(
+            model = "custom",
+            isNewModel = true,
+            upstreamContextWindow = 180_000,
+            upstreamMaxTokens = 32_000,
+        )
+        assertEquals(400_000, reAdded.modelContexts["custom"])
+        assertEquals(16_000, reAdded.modelMaxTokens["custom"])
+
+        val fromUpstream = existing.withAddedModelLimits(
+            model = "fetched",
+            isNewModel = true,
+            upstreamContextWindow = 200_000,
+            upstreamMaxTokens = null,
+        )
+        assertEquals(200_000, fromUpstream.modelContexts["fetched"])
+        assertEquals(128_000, fromUpstream.modelMaxTokens["fetched"])
+
+        val keptUnsetExisting = existing.withAddedModelLimits("a/model", isNewModel = false)
+        assertFalse("existing enabled model without limits stays unchanged", "a/model" in keptUnsetExisting.modelContexts)
+        assertFalse("existing enabled model without limits stays unchanged", "a/model" in keptUnsetExisting.modelMaxTokens)
+    }
+
+    @Test fun `onboarding fills 1M and 128K for new models while keeping existing models untouched`() {
+        val existingProvider = provider("onb-deepseek", baseUrl = "https://api.deepseek.com/v1", enabled = listOf("old-chat"))
+        val existing = stored(existingProvider)
+
+        val untouchedModel = existing.mergeOnboarding(
+            OnboardingDraft(
+                baseUrl = "https://api.deepseek.com/v1",
+                apiKey = "key",
+                model = "old-chat",
+                touched = true,
+            ),
+        )
+        assertFalse("old-chat" in untouchedModel.modelContexts)
+        assertFalse("old-chat" in untouchedModel.modelMaxTokens)
+
+        val newlyPicked = existing.mergeOnboarding(
+            OnboardingDraft(
+                baseUrl = "https://api.deepseek.com/v1",
+                apiKey = "key",
+                model = "new-reasoner",
+                modelContexts = mapOf("new-reasoner" to 256_000),
+                touched = true,
+            ),
+        )
+        assertEquals(256_000, newlyPicked.modelContexts["new-reasoner"])
+        assertEquals(128_000, newlyPicked.modelMaxTokens["new-reasoner"])
+    }
+
+    @Test fun `withResolvedChoice uses the chosen model maxTokens instead of leaking global maxTokens`() {
+        val base = AppSettings(
+            model = "new-model",
+            modelMaxTokens = mapOf("new-model" to 128_000, "custom" to 32_000),
+        )
+        val personaWithGlobal = base.copy(maxTokens = 128_000)
+
+        val oldChoice = personaWithGlobal.withResolvedChoice(
+            choice = LlmChoice(null, base.baseUrl, base.apiKey, "old-model"),
+            fallbackMaxTokens = base.maxTokens,
+        )
+        assertEquals(0, oldChoice.maxTokens)
+
+        val customChoice = personaWithGlobal.withResolvedChoice(
+            choice = LlmChoice(null, base.baseUrl, base.apiKey, "custom"),
+            fallbackMaxTokens = base.maxTokens,
+        )
+        assertEquals(32_000, customChoice.maxTokens)
     }
 
 }

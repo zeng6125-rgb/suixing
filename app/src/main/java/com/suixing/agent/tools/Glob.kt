@@ -29,8 +29,8 @@ internal object Glob {
 
     /** 只针对文件名的 glob：没有目录层级，`*` 匹配任意字符。大小写不敏感（同 `find -iname` 的直觉）。 */
     fun nameMatches(pattern: String, name: String): Boolean {
-        if (isAsciiSimpleGlob(pattern) && isPlainAsciiLine(name)) {
-            return matchesAsciiGlobName(pattern, name)
+        if (isNativeSimpleGlob(pattern) && isPlainNativeLine(name)) {
+            return matchesSimpleNameGlob(pattern, name)
         }
         val rx = nameCache[pattern] ?: buildNameRegex(pattern)?.also {
             if (nameCache.size >= CACHE_MAX) nameCache.clear()
@@ -39,23 +39,28 @@ internal object Glob {
         return rx.matches(name)
     }
 
-    private fun isAsciiSimpleGlob(pattern: String): Boolean {
+    private fun isNativeGlobChar(c: Char): Boolean =
+        c.code < 128 || NativeFileSearch.isCaselessNonAsciiChar(c)
+
+    private fun isNativeSimpleGlob(pattern: String): Boolean {
         for (i in 0 until pattern.length) {
             val c = pattern[i]
-            if (c.code >= 128 || c == '\\' || c == '{' || c == '}' || c == '\n' || c == '\r') return false
+            if (!isNativeGlobChar(c) || c == '\\' || c == '{' || c == '}' || c == '\n' || c == '\r') {
+                return false
+            }
         }
         return true
     }
 
-    private fun isPlainAsciiLine(name: String): Boolean {
+    private fun isPlainNativeLine(name: String): Boolean {
         for (i in 0 until name.length) {
             val c = name[i]
-            if (c.code >= 128 || c == '\n' || c == '\r') return false
+            if (!isNativeGlobChar(c) || c == '\n' || c == '\r') return false
         }
         return true
     }
 
-    private fun matchesAsciiGlobName(pattern: String, name: String): Boolean {
+    private fun matchesSimpleNameGlob(pattern: String, name: String): Boolean {
         var pi = 0
         var si = 0
         var starIdx = -1
@@ -69,7 +74,7 @@ internal object Glob {
                     starIdx = pi++
                     matchIdx = si
                 }
-                pi < plen && (pc == '?' || asciiEqIgnoreCase(pc, name[si])) -> {
+                pi < plen && (pc == '?' || globCharEqIgnoreAsciiCase(pc, name[si])) -> {
                     pi++
                     si++
                 }
@@ -84,8 +89,9 @@ internal object Glob {
         return pi == plen
     }
 
-    private fun asciiEqIgnoreCase(a: Char, b: Char): Boolean {
+    private fun globCharEqIgnoreAsciiCase(a: Char, b: Char): Boolean {
         if (a == b) return true
+        if (a.code >= 128 || b.code >= 128) return false
         val la = if (a in 'A'..'Z') a.code + 32 else a.code
         val lb = if (b in 'A'..'Z') b.code + 32 else b.code
         return la == lb
@@ -122,13 +128,13 @@ internal object Glob {
         if (!pattern.contains('/')) return { nameMatches(pattern, it.name) }
         val base = root.absolutePath.replace('\\', '/').trimEnd('/') + "/"
         val trimmed = pattern.trimStart('/')
-        if (isSimpleAsciiPathGlob(trimmed)) {
+        if (isNativeSimpleGlob(trimmed)) {
             var compiled: Regex? = null
             var compiledDone = false
             return { file ->
                 val rawPath = file.absolutePath
                 val start = relativeStartAfterBase(rawPath, base)
-                if (isAsciiPathSlice(rawPath, start)) {
+                if (isPlainNativeLine(rawPath, start)) {
                     matchesAsciiPathGlob(trimmed, rawPath, start)
                 } else {
                     if (!compiledDone) {
@@ -146,11 +152,39 @@ internal object Glob {
 
     /** A literal directory prefix can exclude subtrees without changing wildcard semantics. */
     fun directoryMatcher(pattern: String?, root: File): (File) -> Boolean {
-        val prefix = pattern?.trimStart('/')?.substringBeforeLast('/', "")?.split('/')
-            ?.takeWhile { it.isNotEmpty() && '*' !in it && '?' !in it }.orEmpty()
+        val prefix = literalPrefixSegments(pattern)
         if (prefix.isEmpty()) return { true }
         val base = root.absolutePath.replace('\\', '/').trimEnd('/') + "/"
         return { dir -> matchesNormalizedPrefix(dir.absolutePath, base, prefix) }
+    }
+
+    private fun literalPrefixSegments(pattern: String?): List<String> {
+        if (pattern == null) return emptyList()
+        val len = pattern.length
+        var pos = 0
+        while (pos < len && pattern[pos] == '/') pos++
+        val lastSlash = pattern.lastIndexOf('/')
+        if (lastSlash < pos) return emptyList()
+        var out: ArrayList<String>? = null
+        while (pos < lastSlash) {
+            val slash = pattern.indexOf('/', pos)
+            val end = if (slash in pos..lastSlash) slash else lastSlash
+            if (end == pos) break
+            var hasWildcard = false
+            for (i in pos until end) {
+                val c = pattern[i]
+                if (c == '*' || c == '?') {
+                    hasWildcard = true
+                    break
+                }
+            }
+            if (hasWildcard) break
+            if (out == null) out = ArrayList(4)
+            out.add(pattern.substring(pos, end))
+            if (end >= lastSlash) break
+            pos = slash + 1
+        }
+        return out ?: emptyList()
     }
 
     private fun matchesNormalizedPrefix(rawPath: String, base: String, prefix: List<String>): Boolean {
@@ -211,20 +245,10 @@ internal object Glob {
 
     private const val BACKSLASH = '\\'
 
-    private fun isSimpleAsciiPathGlob(pattern: String): Boolean {
-        for (i in 0 until pattern.length) {
-            val c = pattern[i]
-            if (c.code >= 128 || c == BACKSLASH || c == '{' || c == '}' || c == '\r' || c == '\n') {
-                return false
-            }
-        }
-        return true
-    }
-
-    private fun isAsciiPathSlice(rawPath: String, start: Int): Boolean {
+    private fun isPlainNativeLine(rawPath: String, start: Int): Boolean {
         for (i in start until rawPath.length) {
             val c = rawPath[i]
-            if (c.code >= 128 || c == '\r' || c == '\n') return false
+            if (!isNativeGlobChar(c) || c == '\r' || c == '\n') return false
         }
         return true
     }
@@ -238,9 +262,6 @@ internal object Glob {
         }
         return base.length
     }
-
-    private fun asciiLower(c: Char): Char =
-        if (c in 'A'..'Z') (c.code + 32).toChar() else c
 
     private fun pathCharAt(rawPath: String, index: Int): Char {
         val c = rawPath[index]
@@ -313,7 +334,7 @@ internal object Glob {
                 starTi = ti
             } else if (ti < tEnd) {
                 val tc = pathCharAt(rawPath, ti)
-                val matches = if (pc == '?') tc != '/' else asciiLower(pc) == asciiLower(tc)
+                val matches = if (pc == '?') tc != '/' else globCharEqIgnoreAsciiCase(pc, tc)
                 if (matches) {
                     pi++
                     ti++
@@ -350,7 +371,7 @@ internal object Glob {
             } else if (pi < pEnd) {
                 val pc = pattern[pi]
                 val tc = pathCharAt(rawPath, ti)
-                val matches = if (pc == '?') tc != '/' else asciiLower(pc) == asciiLower(tc)
+                val matches = if (pc == '?') tc != '/' else globCharEqIgnoreAsciiCase(pc, tc)
                 if (matches) {
                     pi++
                     ti++

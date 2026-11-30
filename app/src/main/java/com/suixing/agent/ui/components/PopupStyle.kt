@@ -2,13 +2,18 @@ package com.suixing.agent.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 /**
@@ -43,6 +48,152 @@ internal val ChatTitleShadowColor = Color.Black.copy(alpha = 0.12f)
  * 结论：**只留 spot 一层**。浓度与 elevation 沿用用户认可过的 18% / 10dp；
  * `ambientColor` 置透明，`clip = false` 让阴影画到节点边界之外（给 24dp 余量）。
  */
+internal const val MIUIX_MENU_CONTAINER_VERTICAL_PADDING_DP = 8
+internal const val MIUIX_MENU_ROW_MIN_HEIGHT_DP = 44
+
+internal fun resolvedPopupCardCornerDp(useMiuix: Boolean, useGlass: Boolean): Dp =
+    if (useMiuix && useGlass) 24.dp else 20.dp
+
+internal fun resolvedMenuItemInnerHorizontalDp(totalHorizontal: Dp, pressInset: Dp): Dp =
+    (totalHorizontal - pressInset).coerceAtLeast(0.dp)
+
+internal sealed interface GlassPopupAnchorMode {
+    data object AutoSide : GlassPopupAnchorMode
+    data class TriggerLeft(val nudge: Dp = 0.dp) : GlassPopupAnchorMode
+    data object ScreenRight : GlassPopupAnchorMode
+}
+
+internal data class GlassDropdownAnchorSpec(
+    val virtualAnchor: Rect,
+    val openAbove: Boolean,
+)
+
+/**
+ * Resolves a virtual anchor [Rect] whose horizontal center (`<= windowWidthPx / 2`) and vertical
+ * bounds control MIUIX [GlassDropdownPopupContent]'s `arcFrame` direction and placement:
+ * left-origin (`左下到右上`/`左上到右下`) vs right-origin (`右下到左上`/`右上到左下`).
+ */
+internal fun resolveGlassDropdownAnchor(
+    trigger: Rect,
+    windowWidthPx: Float,
+    windowHeightPx: Float,
+    safeTopPx: Float,
+    usableBottomPx: Float,
+    safeMarginPx: Float,
+    gapPx: Float,
+    estimatedMenuWidthPx: Float,
+    nudgePx: Float,
+    anchorMode: GlassPopupAnchorMode,
+    preferAbove: Boolean,
+    minAboveSpacePx: Float,
+    minBelowSpacePx: Float,
+    layoutDirection: LayoutDirection,
+): GlassDropdownAnchorSpec {
+    if (windowWidthPx <= 0f || windowHeightPx <= 0f || trigger.width <= 0f) {
+        return GlassDropdownAnchorSpec(
+            virtualAnchor = Rect(
+                left = safeMarginPx,
+                top = safeTopPx,
+                right = (safeMarginPx + 1f).coerceAtMost(windowWidthPx.coerceAtLeast(safeMarginPx + 1f)),
+                bottom = safeTopPx + 1f,
+            ),
+            openAbove = false,
+        )
+    }
+    val safeLeft = safeMarginPx.coerceIn(0f, windowWidthPx)
+    val safeRight = (windowWidthPx - safeMarginPx).coerceAtLeast(safeLeft + 2f)
+    val windowCenterX = windowWidthPx * 0.5f
+    val estWidth = estimatedMenuWidthPx.coerceIn(1f, (safeRight - safeLeft).coerceAtLeast(1f))
+    val effectiveBottom = usableBottomPx.coerceAtLeast(safeTopPx + 2f)
+
+    val spaceAbove = ((trigger.top - gapPx) - safeTopPx).coerceAtLeast(0f)
+    val spaceBelow = (effectiveBottom - (trigger.bottom + gapPx)).coerceAtLeast(0f)
+    val openAbove = if (preferAbove) {
+        spaceAbove >= minAboveSpacePx || spaceAbove >= spaceBelow
+    } else {
+        spaceBelow < minBelowSpacePx && spaceAbove > spaceBelow
+    }
+
+    val vTop: Float
+    val vBottom: Float
+    if (openAbove) {
+        vBottom = (trigger.top - gapPx).coerceIn(safeTopPx + 1f, effectiveBottom)
+        vTop = (vBottom - 1f).coerceAtLeast(safeTopPx)
+    } else {
+        vTop = (trigger.bottom + gapPx).coerceIn(safeTopPx, (effectiveBottom - 1f).coerceAtLeast(safeTopPx))
+        vBottom = (vTop + 1f).coerceAtMost(effectiveBottom.coerceAtLeast(vTop + 1f))
+    }
+
+    val leftPoint: Pair<Float, Float> = run {
+        val rawLeft = when (anchorMode) {
+            is GlassPopupAnchorMode.TriggerLeft -> trigger.left - nudgePx
+            GlassPopupAnchorMode.AutoSide -> trigger.left
+            GlassPopupAnchorMode.ScreenRight -> safeLeft
+        }
+        val maxLeft = (safeRight - estWidth).coerceAtLeast(safeLeft)
+        val clamped = rawLeft.coerceIn(safeLeft, maxLeft)
+            .coerceAtMost((windowCenterX - 2f).coerceAtLeast(safeLeft))
+        clamped to (clamped + 1f).coerceAtMost(windowCenterX - 0.5f)
+    }
+    val rightPoint: Pair<Float, Float> = run {
+        val rawRight = when (anchorMode) {
+            GlassPopupAnchorMode.ScreenRight -> safeRight
+            is GlassPopupAnchorMode.TriggerLeft -> {
+                ((trigger.left - nudgePx) + estWidth).coerceIn(
+                    (safeLeft + estWidth).coerceAtMost(safeRight),
+                    safeRight,
+                )
+            }
+            GlassPopupAnchorMode.AutoSide -> trigger.right.coerceIn(safeLeft + 2f, safeRight)
+        }
+        val targetRight = rawRight.coerceAtLeast((windowCenterX + 3f).coerceAtMost(safeRight))
+        val targetLeft = (targetRight - 1f).coerceAtLeast(windowCenterX + 1.5f)
+        targetLeft to targetRight
+    }
+
+    val (vLeft, vRight) = when (anchorMode) {
+        GlassPopupAnchorMode.ScreenRight -> rightPoint
+        is GlassPopupAnchorMode.TriggerLeft -> {
+            val rawLeft = trigger.left - nudgePx
+            if (rawLeft <= windowCenterX) leftPoint else rightPoint
+        }
+        GlassPopupAnchorMode.AutoSide -> {
+            val triggerCenterX = (trigger.left + trigger.right) * 0.5f
+            val spanWidth = (safeRight - safeLeft).coerceAtLeast(1f)
+            val isWideSelector = estWidth >= spanWidth * 0.6f && trigger.left <= safeLeft + spanWidth * 0.2f
+            val physicalLeft = isWideSelector || triggerCenterX <= windowCenterX
+            if (layoutDirection == LayoutDirection.Ltr) {
+                if (physicalLeft) leftPoint else rightPoint
+            } else {
+                if (isWideSelector || triggerCenterX < windowCenterX) leftPoint else rightPoint
+            }
+        }
+    }
+
+    return GlassDropdownAnchorSpec(
+        virtualAnchor = Rect(left = vLeft, top = vTop, right = vRight, bottom = vBottom),
+        openAbove = openAbove,
+    )
+}
+
+/** Height inside the padded MIUIX host after window insets and both popup margins. */
+internal fun glassPopupAvailableHeightPx(
+    windowHeightPx: Int,
+    safeTopPx: Int,
+    safeBottomPx: Int,
+    bottomClearancePx: Int,
+    safeMarginPx: Int,
+): Int = (windowHeightPx - safeTopPx - maxOf(safeBottomPx, bottomClearancePx) - 2 * safeMarginPx)
+    .coerceAtLeast(0)
+
+internal fun resolveGlassCardScrimOpen(
+    useMiuix: Boolean,
+    useGlass: Boolean,
+    sheetOpen: Boolean,
+    menuOpen: Boolean,
+    approvalOpen: Boolean,
+): Boolean = (!useGlass && sheetOpen) || (!useMiuix && (menuOpen || approvalOpen))
+
 internal fun Modifier.popupCardSurface(
     color: Color,
     /**
@@ -52,19 +203,20 @@ internal fun Modifier.popupCardSurface(
      * 那条 `outlineVariant` 描边同款。
      */
     borderColor: Color = Color.Transparent,
+    shape: Shape = PopupCardShape,
 ): Modifier = this
     .shadow(
         elevation = PopupShadowElevationDp.dp,
-        shape = PopupCardShape,
+        shape = shape,
         clip = false,
         ambientColor = PopupAmbientShadowColor,
         spotColor = PopupSpotShadowColor,
     )
-    .clip(PopupCardShape)
+    .clip(shape)
     .background(color)
     .then(
         if (borderColor == Color.Transparent) Modifier
-        else Modifier.border(1.dp, borderColor, PopupCardShape),
+        else Modifier.border(1.dp, borderColor, shape),
     )
 
 /** How long a popup card's exit animation runs before the popup is taken down. */
@@ -86,6 +238,8 @@ internal val PopupListPadding = androidx.compose.foundation.layout.PaddingValues
     horizontal = 18.dp,
     vertical = 6.dp,
 )
+
+internal val PopupListIconOffset = Modifier.offset(x = (-6).dp)
 
 /** Read animation frames in the layer, keeping content measurement and popup anchors stable. */
 internal fun Modifier.popupMotion(state: PopupMotionState, origin: () -> TransformOrigin = { TransformOrigin.Center }): Modifier =

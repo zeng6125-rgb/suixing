@@ -2,6 +2,7 @@ package com.suixing.agent.ui.chat
 
 import android.os.SystemClock
 import com.suixing.agent.agent.AgentEvent
+import com.suixing.agent.core.formatFixed1
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 import kotlinx.coroutines.flow.first
@@ -200,7 +201,7 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
             val seconds = elapsed / 1000.0
             base.copy(
                 status = if (elapsed > 0L) {
-                    "已压缩上下文，用时 " + "%.1f".format(seconds) + "s"
+                    "已压缩上下文，用时 ${formatFixed1(seconds, java.util.Locale.getDefault(), "s")}"
                 } else {
                     ""
                 },

@@ -5,6 +5,7 @@ import com.suixing.agent.core.encodeCoreBytes
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.Arrays
 
 /**
  * 一轮请求的实测记录。字段都是**已经发生的事实**，不是估算：
@@ -196,33 +197,61 @@ data class PerfHealth(
         fun of(records: List<PerfRecord>): PerfHealth {
             if (records.isEmpty()) return PerfHealth()
             // 0 在这里的含义是「没有采集到」（纯工具轮没有首字、没有 usage），不进分位数。
-            val ttft = records.map { it.ttftMs }.filter { it > 0 }
-            val total = records.map { it.totalMs }.filter { it > 0 }
+            val n = records.size
+            val ttft = LongArray(n)
+            val total = LongArray(n)
+            var ttftCount = 0
+            var totalCount = 0
+            var cacheSum = 0.0
+            var cacheCount = 0
+            var tpsSum = 0.0
+            var tpsCount = 0
+            var noUsageRuns = 0
+            var slowRuns = 0
+            for (i in 0 until n) {
+                val record = records[i]
+                if (record.ttftMs > 0L) ttft[ttftCount++] = record.ttftMs
+                if (record.totalMs > 0L) {
+                    total[totalCount++] = record.totalMs
+                    if (record.totalMs > SLOW_MS) slowRuns++
+                }
+                if (record.promptTokens > 0) {
+                    cacheSum += record.cachePercent
+                    cacheCount++
+                } else {
+                    noUsageRuns++
+                }
+                val tps = record.tokensPerSecond
+                if (tps > 0.0) {
+                    tpsSum += tps
+                    tpsCount++
+                }
+            }
             return PerfHealth(
-                runs = records.size,
-                ttftP50 = percentile(ttft, 0.50),
-                ttftP90 = percentile(ttft, 0.90),
-                totalP50 = percentile(total, 0.50),
-                totalP90 = percentile(total, 0.90),
-                cachePercent = records.filter { it.promptTokens > 0 }
-                    .map { it.cachePercent }
-                    .takeIf { it.isNotEmpty() }
-                    ?.average() ?: 0.0,
-                tokensPerSecond = records.map { it.tokensPerSecond }
-                    .filter { it > 0.0 }
-                    .takeIf { it.isNotEmpty() }
-                    ?.average() ?: 0.0,
-                noUsageRuns = records.count { it.promptTokens <= 0 },
-                slowRuns = records.count { it.totalMs > SLOW_MS },
+                runs = n,
+                ttftP50 = percentileSorted(ttft, ttftCount, 0.50, alreadySorted = false),
+                ttftP90 = percentileSorted(ttft, ttftCount, 0.90, alreadySorted = true),
+                totalP50 = percentileSorted(total, totalCount, 0.50, alreadySorted = false),
+                totalP90 = percentileSorted(total, totalCount, 0.90, alreadySorted = true),
+                cachePercent = if (cacheCount > 0) cacheSum / cacheCount else 0.0,
+                tokensPerSecond = if (tpsCount > 0) tpsSum / tpsCount else 0.0,
+                noUsageRuns = noUsageRuns,
+                slowRuns = slowRuns,
             )
+        }
+
+        private fun percentileSorted(values: LongArray, count: Int, p: Double, alreadySorted: Boolean): Long {
+            if (count == 0) return 0L
+            if (!alreadySorted) Arrays.sort(values, 0, count)
+            val index = kotlin.math.ceil(p * count).toInt().coerceIn(1, count) - 1
+            return values[index]
         }
 
         /** 最近秩（nearest-rank）分位：样本少的时候也不插值编数。 */
         internal fun percentile(values: List<Long>, p: Double): Long {
             if (values.isEmpty()) return 0L
-            val sorted = values.sorted()
-            val index = kotlin.math.ceil(p * sorted.size).toInt().coerceIn(1, sorted.size) - 1
-            return sorted[index]
+            val arr = LongArray(values.size) { values[it] }
+            return percentileSorted(arr, arr.size, p, alreadySorted = false)
         }
     }
 }

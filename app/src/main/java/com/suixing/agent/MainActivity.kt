@@ -108,10 +108,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             // **按字段订阅**（性能审计 P0.2）：整份 `AppSettings` 订阅 ⇒ 任何一次写设置都让
             // 根重组，而根一重组，下面那份 ColorScheme 也跟着重建（见 Theme 的 remember）。
-            // 这里只订阅根真正用到的四个字段，其余设置变动与根无关。
+            // 这里只订阅根真正用到的外观字段。
             val uiTheme by remember {
                 Core.settings.flow.map { it.uiTheme }.distinctUntilChanged()
             }.collectAsStateWithLifecycle(initialValue = 0)
+            val miuixGlass by remember {
+                Core.settings.flow.map { it.miuixGlass }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = false)
             val themeMode by remember {
                 Core.settings.flow.map { it.themeMode }.distinctUntilChanged()
             }.collectAsStateWithLifecycle(initialValue = 0)
@@ -160,6 +163,7 @@ class MainActivity : ComponentActivity() {
             SuixingTheme(
                 darkTheme = dark,
                 uiTheme = uiTheme,
+                miuixGlass = miuixGlass,
                 paletteMode = paletteMode,
                 fontPreset = fontPreset,
                 fontScale = fontScale,

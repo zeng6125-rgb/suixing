@@ -5,6 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.suixing.agent.ui.chat.markdown.MessageSegment
 import com.suixing.agent.ui.chat.markdown.splitImageSegments
+import com.suixing.agent.ui.measureJvmBatches
 
 class TranscriptPositionTest {
     @Test fun `text around images registers separate stable reading regions`() {
@@ -33,6 +34,23 @@ class TranscriptPositionTest {
     @Test fun `removed text falls back within the new text bounds`() {
         assertEquals(4, readingCharacterOffset("text", 200, "missing"))
         assertEquals(0, readingCharacterOffset("", 200, "missing"))
+    }
+
+    @Test fun `equally close matches prefer the earlier occurrence and distant ones are ignored`() {
+        val text = ".".repeat(280) + "sample" + ".".repeat(34) + "sample" + ".".repeat(300)
+        assertEquals(280, readingCharacterOffset(text, 300, "sample"))
+        assertEquals(320, readingCharacterOffset(text, 301, "sample"))
+        assertEquals(20, readingCharacterOffset(text, 20, "sample"))
+    }
+
+    @Test fun readingOffsetCost() {
+        val sample = "the same visible line of text"
+        val text = ".".repeat(600) + sample + ".".repeat(800)
+        for ((case, offset) in listOf("exact" to 600, "shifted" to 606, "removed" to 1000)) {
+            measureJvmBatches("chat-reading-offset case=$case", 4000) {
+                readingCharacterOffset(text, offset, sample)
+            }
+        }
     }
 
     @Test fun `reading can cross the previous lazy item boundary`() {

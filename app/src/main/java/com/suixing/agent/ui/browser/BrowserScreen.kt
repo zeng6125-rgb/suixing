@@ -17,17 +17,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import com.suixing.agent.ui.components.SuixingLinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +76,10 @@ import com.suixing.agent.tools.resolveUserPath
 import com.suixing.agent.ui.components.CompactOutlinedTextField
 import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.PageTopBarAction
+import com.suixing.agent.ui.components.PageTopBarTextAction
+import com.suixing.agent.ui.components.rememberGlassTopBarBackdrop
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -329,16 +338,26 @@ internal fun BrowserScreen(
     }
     BrowserLifecycleObserver(session)
 
+    val pageColor = MaterialTheme.colorScheme.background
+    val backdrop = rememberGlassTopBarBackdrop(pageColor)
     Column(
-        modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        modifier.fillMaxSize().background(pageColor)
             .navigationBarsPadding().imePadding(),
     ) {
-        BrowserToolbar(session, onBack, onReload = {
+        BrowserToolbar(session, onBack, backdrop, onReload = {
             toolRequest?.fail("用户重新加载了网页")
             session.error = null
             if (!session.reload()) navigate(target)
         }, onNavigate = { navigate(it) })
-        BrowserContent(session, uriHandler, { navigate(it) }, Modifier.weight(1f).fillMaxWidth())
+        BrowserContent(
+            session,
+            uriHandler,
+            { navigate(it) },
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+        )
     }
 }
 
@@ -363,6 +382,7 @@ private fun BrowserLifecycleObserver(session: BrowserSession) {
 private fun BrowserToolbar(
     session: BrowserSession,
     onBack: () -> Unit,
+    backdrop: Backdrop?,
     onReload: () -> Unit,
     onNavigate: (BrowserTarget) -> Unit,
 ) {
@@ -372,7 +392,7 @@ private fun BrowserToolbar(
             if (!session.openingDrawn.isCompleted) session.openingDrawn.complete(Unit)
         },
     ) {
-        BrowserTopBar(session, onBack, onReload)
+        BrowserTopBar(session, onBack, backdrop, onReload)
         BrowserAddressBar(session, onNavigate)
     }
 }
@@ -381,9 +401,10 @@ private fun BrowserToolbar(
 private fun BrowserTopBar(
     session: BrowserSession,
     onBack: () -> Unit,
+    backdrop: Backdrop?,
     onReload: () -> Unit,
 ) {
-    PageTopBar(title = session.title, onBack = onBack) {
+    PageTopBar(title = session.title, onBack = onBack, backdrop = backdrop) {
         PageTopBarAction(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_left), "后退", {
             session.loadedPage?.toolRequest?.fail("用户切换了网页")
             session.view?.goBack()
@@ -392,7 +413,7 @@ private fun BrowserTopBar(
             session.loadedPage?.toolRequest?.fail("用户切换了网页")
             session.view?.goForward()
         }, enabled = session.canForward, glyphSize = 22.dp)
-        TextButton(onClick = onReload) { Text("刷新") }
+        PageTopBarTextAction(label = "刷新", onClick = onReload)
     }
 }
 
@@ -406,7 +427,16 @@ private fun BrowserAddressBar(
         if (destination != null) onNavigate(destination) else session.error = "请输入网址或 HTML 文件路径"
     }
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, bottom = 8.dp),
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+                    Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                } else {
+                    Modifier
+                },
+            )
+            .padding(start = 16.dp, end = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CompactOutlinedTextField(
@@ -418,7 +448,7 @@ private fun BrowserAddressBar(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = { submit() }),
         )
-        TextButton(onClick = { submit() }) { Text("前往") }
+        SuixingTextButton(onClick = { submit() }) { Text("前往") }
     }
 }
 

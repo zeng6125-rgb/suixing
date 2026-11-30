@@ -13,7 +13,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,11 +39,11 @@ import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
 import com.suixing.agent.ui.components.ActionMenu
 import com.suixing.agent.ui.components.ActionMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
+import com.suixing.agent.ui.components.suixingClickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -56,7 +55,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -70,7 +68,7 @@ import com.suixing.agent.R
 import com.suixing.agent.capability.allFilesAccessIntents
 import com.suixing.agent.tools.humanSize
 import com.suixing.agent.tools.workspaceDir
-import com.suixing.agent.ui.components.PageTopBar
+import com.suixing.agent.ui.components.PageBackdropScaffold
 import com.suixing.agent.ui.browser.BrowserTarget
 import com.suixing.agent.ui.browser.LocalOpenBrowser
 import com.suixing.agent.ui.browser.browserDocument
@@ -79,9 +77,12 @@ import com.suixing.agent.ui.components.RowChevron
 import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.navBarContentPadding
 import com.suixing.agent.ui.theme.FileTypeColors
+import com.suixing.agent.ui.theme.LocalMiuixCornerScale
 import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.ui.theme.MonoStyle
+import com.suixing.agent.ui.theme.miuixScaledCorner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -157,8 +158,17 @@ internal suspend fun readFileListing(directory: File): FileListing? {
     }
     currentCoroutineContext().ensureActive()
     // A stable sort keeps the original enumeration order of equal names.
-    entries.sortWith(compareBy({ !it.isDirectory }, { it.sortName }))
+    sortFileListingEntries(entries)
     return FileListing(entries, timeFormat)
+}
+
+internal fun sortFileListingEntries(entries: MutableList<FileListingEntry>) {
+    entries.sortWith(FileListingOrder)
+}
+
+private val FileListingOrder = Comparator<FileListingEntry> { first, second ->
+    val directoryOrder = second.isDirectory.compareTo(first.isDirectory)
+    if (directoryOrder == 0) first.sortName.compareTo(second.sortName) else directoryOrder
 }
 
 @Composable
@@ -174,8 +184,11 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
     // 不需要「所有文件访问权限」—— 那条闸门只属于 /sdcard。
     val pluginRoot = remember { File(context.filesDir, "plugins") }
     val supportsAllFiles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-    var allFilesGranted by remember {
-        mutableStateOf(supportsAllFiles && Environment.isExternalStorageManager())
+    var allFilesGranted by remember { mutableStateOf(false) }
+    LaunchedEffect(supportsAllFiles) {
+        if (supportsAllFiles) {
+            allFilesGranted = withContext(Dispatchers.IO) { Environment.isExternalStorageManager() }
+        }
     }
     var root by remember { mutableStateOf(appRoot) }
     var current by remember { mutableStateOf(root) }
@@ -236,16 +249,19 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
         listing = false
     }
 
+    val bottomPadding = navBarContentPadding().calculateBottomPadding()
     FilesPageLayout(
         rootMenu = rootMenuState,
         parentDirectory = parentDirectory,
         onNavigateParent = { current = it },
-    ) {
-        PageTopBar(
+    ) { pageModifier ->
+        PageBackdropScaffold(
             title = "文件",
             // 副标题（当前路径）去掉：顶栏不带副标题，而**面包屑就在下面**（同一屏可见），
             // 路径信息一点没丢。
             onBack = onBack,
+            isContentScrolled = listState.canScrollBackward,
+            modifier = pageModifier,
             actions = {
                 // 三个根 ⇒ 菜单，而不是继续循环。二态时那颗按钮的语义是"切到另一个"，一眼就懂；
                 // 三态之后循环按钮必须用文案说明"下一次点会去哪"，而其中一支还带权限闸门（/sdcard），
@@ -253,7 +269,7 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                 Box {
                     PageTopBarAction(
                         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open),
-                        glyphSize = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) 20.dp else 18.dp,
+                        glyphSize = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) 22.dp else 18.dp,
                         contentDescription = "切换目录根（当前：$rootLabel）",
                         onClick = { rootMenu = true },
                     )
@@ -320,117 +336,134 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                     PageTopBarAction(
                         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_arrow_up),
                         contentDescription = "上一级",
-                        glyphSize = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) 20.dp else 22.dp,
+                        glyphSize = 22.dp,
                         onClick = {
                             current = parentDirectory ?: root
                         },
                     )
                 }
             },
-        )
+            topBarBottomContent = {
+                Column(Modifier.padding(bottom = 8.dp)) {
+                    Breadcrumbs(root = root, current = current, rootLabel = rootLabel) { current = it }
+                }
+            },
+        ) { contentModifier, topPadding ->
+            val visibleListing = fileListing
+            LazyColumn(
+                state = listState,
+                modifier = contentModifier,
+                contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
+            ) {
+                if (current == root) {
+                    item(key = "root-hint", contentType = "files-hint") {
+                        Column {
+                            Text(
+                                text = when (root) {
+                                    appRoot -> if (allFilesGranted) {
+                                        "这里是JAgent的默认工作目录，模型用相对路径读写的文件都在这里。" +
+                                            "顶栏的文件夹按钮可以切到 /sdcard。"
+                                    } else {
+                                        "这里是JAgent的默认工作目录，模型用相对路径读写的文件都在这里。" +
+                                            "顶栏的文件夹按钮会带你去开「所有文件访问权限」，开完就能看 /sdcard。"
+                                    }
 
-        Breadcrumbs(root = root, current = current, rootLabel = rootLabel) { current = it }
+                                    externalRoot ->
+                                        "正在浏览 /sdcard：共享存储里的文件都能进。顶栏的文件夹按钮可以回到应用目录。"
 
-        Spacer(Modifier.height(8.dp))
-
-        if (current == root) {
-            Text(
-                text = when (root) {
-                    appRoot -> if (allFilesGranted) {
-                        "这里是JAgent的默认工作目录，模型用相对路径读写的文件都在这里。" +
-                            "顶栏的文件夹按钮可以切到 /sdcard。"
-                    } else {
-                        "这里是JAgent的默认工作目录，模型用相对路径读写的文件都在这里。" +
-                            "顶栏的文件夹按钮会带你去开「所有文件访问权限」，开完就能看 /sdcard。"
+                                    // 只读的说明写在这里：这个根是给"看"用的，插件由插件页管理，免得两条写入路径。
+                                    else ->
+                                        "这是已安装插件所在的目录（应用私有）。每个插件一个子目录，里面的 manifest.json " +
+                                            "就是它的说明书；这里只能查看，装卸与开关都在「工具 → 插件」页。"
+                                },
+                                modifier = Modifier.padding(horizontal = SettingsStyle.PageMargin),
+                                style = SettingsStyle.description,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
+                }
 
-                    externalRoot ->
-                        "正在浏览 /sdcard：共享存储里的文件都能进。顶栏的文件夹按钮可以回到应用目录。"
+                if (listing || loading) {
+                    item(key = "files-loading", contentType = "files-status") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                            SuixingCircularProgressIndicator(size = 20.dp, strokeWidth = 2.dp)
+                        }
+                    }
+                }
 
-                    // 只读的说明写在这里：这个根是给"看"用的，插件由插件页管理，免得两条写入路径。
-                    else ->
-                        "这是已安装插件所在的目录（应用私有）。每个插件一个子目录，里面的 manifest.json " +
-                            "就是它的说明书；这里只能查看，装卸与开关都在「工具 → 插件」页。"
-                },
-                modifier = Modifier.padding(horizontal = SettingsStyle.PageMargin),
-                style = SettingsStyle.description,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-        }
+                listError?.let { message ->
+                    item(key = "files-error", contentType = "files-status") {
+                        Text(
+                            text = message,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            style = SettingsStyle.description,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
 
-        if (listing || loading) {
-            Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                SuixingCircularProgressIndicator(size = 20.dp, strokeWidth = 2.dp)
-            }
-        }
+                notice?.let { message ->
+                    item(key = "files-notice", contentType = "files-status") {
+                        Text(
+                            text = message,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            style = SettingsStyle.description,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
 
-        listError?.let { message ->
-            Text(
-                text = message,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                style = SettingsStyle.description,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
+                if (!listing && entries.isEmpty() && listError == null) {
+                    item(key = "files-empty", contentType = "files-status") {
+                        Text(
+                            text = "这个目录是空的",
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                            textAlign = TextAlign.Center,
+                            style = SettingsStyle.body,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
 
-        notice?.let { message ->
-            Text(
-                text = message,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                style = SettingsStyle.description,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-
-        if (!listing && entries.isEmpty() && listError == null) {
-            Text(
-                text = "这个目录是空的",
-                modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
-                textAlign = TextAlign.Center,
-                style = SettingsStyle.body,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        val visibleListing = fileListing
-        LazyColumn(Modifier.fillMaxSize(), state = listState) {
-            if (visibleListing != null) items(
-                visibleListing.entries,
-                key = { it.file.absolutePath },
-                contentType = { "file-row" },
-            ) { entry ->
-                EntryRow(entry, visibleListing.timeFormat) {
-                    if (entry.isDirectory) {
-                        // 换目录：旧预览的结果不再有意义，取消在途读取
-                        previewJob?.cancel()
-                        previewJob = null
-                        loading = false
-                        current = entry.file
-                    } else if (openBrowser != null && browserDocument(entry.file.path) != null) {
-                        previewRequest++
-                        previewJob?.cancel()
-                        previewJob = null
-                        loading = false
-                        openBrowser(BrowserTarget.Document(entry.file.absolutePath))
-                    } else {
-                        val mine = ++previewRequest
-                        // 连点 A/B/A：只有最后一次显示，且 loading 只会被**当前**请求清掉
-                        // （原来后到的旧请求会把 loading 提前置 false）。
-                        previewJob?.cancel()
-                        previewJob = scope.launch {
-                            loading = true
-                            try {
-                                val text = withContext(Dispatchers.IO) { readPreview(entry.file) }
-                                if (mine == previewRequest && isActive) preview = entry to text
-                            } finally {
-                                if (mine == previewRequest) loading = false
+                if (visibleListing != null) items(
+                    visibleListing.entries,
+                    key = { it.file.absolutePath },
+                    contentType = { "file-row" },
+                ) { entry ->
+                    EntryRow(entry, visibleListing.timeFormat) {
+                        if (entry.isDirectory) {
+                            // 换目录：旧预览的结果不再有意义，取消在途读取
+                            previewJob?.cancel()
+                            previewJob = null
+                            loading = false
+                            current = entry.file
+                        } else if (openBrowser != null && browserDocument(entry.file.path) != null) {
+                            previewRequest++
+                            previewJob?.cancel()
+                            previewJob = null
+                            loading = false
+                            openBrowser(BrowserTarget.Document(entry.file.absolutePath))
+                        } else {
+                            val mine = ++previewRequest
+                            // 连点 A/B/A：只有最后一次显示，且 loading 只会被**当前**请求清掉
+                            // （原来后到的旧请求会把 loading 提前置 false）。
+                            previewJob?.cancel()
+                            previewJob = scope.launch {
+                                loading = true
+                                try {
+                                    val text = withContext(Dispatchers.IO) { readPreview(entry.file) }
+                                    if (mine == previewRequest && isActive) preview = entry to text
+                                } finally {
+                                    if (mine == previewRequest) loading = false
+                                }
                             }
                         }
                     }
                 }
+                item { Spacer(Modifier.height(12.dp)) }
             }
-            item { Spacer(Modifier.height(12.dp)) }
         }
     }
 
@@ -465,7 +498,7 @@ private fun FilesPageLayout(
     rootMenu: State<Boolean>,
     parentDirectory: File?,
     onNavigateParent: (File) -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable (Modifier) -> Unit,
 ) {
     val useMiuix = LocalUseMiuix.current
     val overlayOpen = useMiuix && rootMenu.value
@@ -473,31 +506,26 @@ private fun FilesPageLayout(
         parentDirectory?.let(onNavigateParent)
     }
 
-    // 页面转场需要不透明底，状态栏和导航栏的占位由原内容处理。
-    val page = @Composable {
-        val accessibility = if (overlayOpen) {
-            Modifier.clearAndSetSemantics { hideFromAccessibility() }
-        } else Modifier
-        Column(
-            Modifier.fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .navigationBarsPadding()
-                .then(accessibility),
-            content = content,
-        )
-    }
+    // 页面转场需要不透明底，状态栏和导航栏的占位由内层 Scaffold / LazyColumn 处理。
+    val accessibility = if (overlayOpen) {
+        Modifier.clearAndSetSemantics { hideFromAccessibility() }
+    } else Modifier
     if (useMiuix) {
         MiuixScaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        ) { page() }
+        ) { content(accessibility) }
     } else {
-        page()
+        content(accessibility)
     }
 }
 
 /** Path segments as tappable chips, so any ancestor is one tap away. */
+private val BreadcrumbChipShape = RoundedCornerShape(10.dp)
+private val EntryRowContentPadding = PaddingValues(horizontal = SettingsStyle.PageMargin)
+private val EntryChevronSlot: @Composable () -> Unit = { RowChevron() }
+
 @Composable
 private fun Breadcrumbs(root: File, current: File, rootLabel: String, onJump: (File) -> Unit) {
     val segments = remember(root, current) {
@@ -513,6 +541,14 @@ private fun Breadcrumbs(root: File, current: File, rootLabel: String, onJump: (F
             tail.forEach { add(it.name to it) }
         }
     }
+    val scheme = MaterialTheme.colorScheme
+    val selectedBg = remember(scheme.primary) { scheme.primary.copy(alpha = 0.14f) }
+    val chipShape = if (LocalUseMiuix.current) {
+        val corner = miuixScaledCorner(10.dp, LocalMiuixCornerScale.current)
+        remember(corner) { RoundedCornerShape(corner) }
+    } else {
+        BreadcrumbChipShape
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -522,28 +558,21 @@ private fun Breadcrumbs(root: File, current: File, rootLabel: String, onJump: (F
     ) {
         segments.forEachIndexed { index, (label, file) ->
             val last = index == segments.lastIndex
+            val click = remember(file, onJump) { { onJump(file) } }
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        if (last) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                        } else {
-                            Color.Transparent
-                        },
+                    .background(if (last) selectedBg else Color.Transparent, chipShape)
+                    .suixingClickable(
+                        shape = chipShape,
+                        onClick = click,
                     )
-                    .clickable { onJump(file) }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text(
                     text = label,
                     style = SettingsStyle.controlLabel,
                     maxLines = 1,
-                    color = if (last) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = if (last) scheme.primary else scheme.onSurfaceVariant,
                 )
             }
             if (!last) {
@@ -551,7 +580,7 @@ private fun Breadcrumbs(root: File, current: File, rootLabel: String, onJump: (F
                     com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_right),
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = scheme.outline,
                 )
             }
         }
@@ -572,9 +601,9 @@ private fun EntryRow(entry: FileListingEntry, timeFormat: SimpleDateFormat, onCl
         title = entry.name,
         subtitle = subtitle,
         leading = { SoftIcon(icon, size = 36.dp, tint = tint) },
-        control = if (entry.isDirectory) ({ RowChevron() }) else null,
+        control = if (entry.isDirectory) EntryChevronSlot else null,
         onClick = onClick,
-        contentPadding = PaddingValues(horizontal = SettingsStyle.PageMargin),
+        contentPadding = EntryRowContentPadding,
         titleMaxLines = 1,
     )
 }
@@ -615,10 +644,10 @@ private fun PreviewDialog(
                 )
             }
         },
-        confirmButton = { scope -> TextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") } },
+        confirmButton = { scope -> SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") } },
         dismissButton = { scope ->
             Row {
-                TextButton(onClick = {
+                SuixingTextButton(onClick = {
                     scope.closeThen {
                         onDismiss()
                         onReference()
@@ -626,7 +655,7 @@ private fun PreviewDialog(
                 }) {
                     Text("引用")
                 }
-                TextButton(onClick = onCopy) {
+                SuixingTextButton(onClick = onCopy) {
                     Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_copy), contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("复制")

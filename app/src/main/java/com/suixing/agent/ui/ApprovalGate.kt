@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -14,10 +15,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
+import com.suixing.agent.ui.components.CompactOutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -26,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
+import com.suixing.agent.agent.ApprovalGate
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.data.Conversation
 import kotlinx.coroutines.flow.StateFlow
@@ -38,16 +44,64 @@ internal fun PendingApprovals(conversations: StateFlow<List<Conversation>>) {
     val first = Core.gate.oldestPending(pending) ?: return
     val chats by conversations.collectAsStateWithLifecycle()
     key(first.value.id) {
-        ApprovalDialog(
-            chatId = first.key,
-            toolName = first.value.toolName,
-            args = first.value.args,
-            sourceTitle = first.value.sourceTitle ?: chats.firstOrNull { it.id == first.key }?.title,
-            otherWaiting = pending.size - 1,
-            rememberDecisions = first.value.rememberDecisions,
-            requestId = first.value.id,
-        )
+        val request = first.value
+        val sourceTitle = request.sourceTitle ?: chats.firstOrNull { it.id == first.key }?.title
+        val question = request.question
+        if (question != null) {
+            UserQuestionDialog(question, sourceTitle) { answer ->
+                Core.gate.answerQuestion(first.key, request.id, answer)
+            }
+        } else {
+            ApprovalDialog(
+                chatId = first.key,
+                toolName = request.toolName,
+                args = request.args,
+                sourceTitle = sourceTitle,
+                otherWaiting = pending.size - 1,
+                rememberDecisions = request.rememberDecisions,
+                requestId = request.id,
+            )
+        }
     }
+}
+
+@Composable
+private fun UserQuestionDialog(question: ApprovalGate.Question, sourceTitle: String?, onAnswer: (String?) -> Unit) {
+    var answer by rememberSaveable { mutableStateOf("") }
+    SuixingDialog(
+        onDismissRequest = { onAnswer(null) },
+        title = { Text("助手向你提问") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                sourceTitle?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(Modifier.heightIn(max = 232.dp).verticalScroll(rememberScrollState())) {
+                    Text(question.text)
+                    for (option in question.options) {
+                        SuixingTextButton(onClick = { answer = option }) { Text(option) }
+                    }
+                }
+                CompactOutlinedTextField(
+                    value = answer,
+                    onValueChange = { answer = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("输入回答") },
+                    maxLines = 3,
+                )
+            }
+        },
+        confirmButton = { scope ->
+            SuixingTextButton(enabled = answer.isNotBlank(), onClick = {
+                val submitted = answer
+                scope.closeThen { onAnswer(submitted) }
+            }) { Text("回答") }
+        },
+        dismissButton = { scope ->
+            SuixingTextButton(onClick = { scope.closeThen { onAnswer(null) } }) { Text("跳过") }
+        },
+    )
 }
 
 @Composable
@@ -127,11 +181,11 @@ internal fun ApprovalDialog(
                 )
             }
         },
-        confirmButton = { scope -> TextButton(onClick = { scope.closeThen { resolve(true) } }) { Text("允许一次") } },
+        confirmButton = { scope -> SuixingTextButton(onClick = { scope.closeThen { resolve(true) } }) { Text("允许一次") } },
         dismissButton = { scope ->
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (rememberDecisions) TextButton(onClick = { scope.closeThen { resolve(true, always = true) } }) { Text("总是允许") }
-                TextButton(onClick = { scope.closeThen { resolve(false) } }) { Text("拒绝") }
+                if (rememberDecisions) SuixingTextButton(onClick = { scope.closeThen { resolve(true, always = true) } }) { Text("总是允许") }
+                SuixingTextButton(onClick = { scope.closeThen { resolve(false) } }) { Text("拒绝") }
             }
         },
     )

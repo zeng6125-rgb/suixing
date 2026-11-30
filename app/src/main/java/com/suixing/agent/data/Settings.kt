@@ -59,6 +59,13 @@ val ApprovalMode.label: String
  */
 const val DEFAULT_CONTEXT_WINDOW = 256_000
 
+/**
+ * 新添加模型的默认上下文窗口与默认最大输出 token（十进制：1M = 1_000_000，128K = 128_000）。
+ * 仅在新增或首次启用模型且上游与用户均未指定对应上限时写入，不回填已存在的旧模型。
+ */
+const val DEFAULT_NEW_MODEL_CONTEXT_WINDOW = 1_000_000
+const val DEFAULT_NEW_MODEL_MAX_TOKENS = 128_000
+
 /** 字体预设：0 = 系统字体，1 = JAgent 字体（Serif）。 */
 const val FONT_PRESET_SYSTEM = 0
 const val FONT_PRESET_JAGENT = 1
@@ -124,23 +131,11 @@ fun groupModels(ids: List<String>): List<Pair<String, List<String>>> =
 @Serializable
 data class SubagentModelSelection(val providerId: String, val model: String)
 
-/**
- * What the composer's model picker offers: every endpoint with ticked models, in the
- * order the user set them up, each with its own list. The model in use is always
- * present — a provider list that lost it must still be able to re-pick it.
- */
-fun modelOffers(
-    providers: List<ProviderConfig>,
-    @Suppress("UNUSED_PARAMETER") model: String,
-    @Suppress("UNUSED_PARAMETER") active: ProviderConfig?,
-): List<Pair<ProviderConfig, List<String>>> =
-    // **只列已启用的模型**（用户：「没在启用的模型的列表，为什么会在分组里面显示，而且还会
-    // 默认被选中」）。这里原来会把"当前模型"强行塞进某个分组——哪怕它并不在 `enabled` 里——
-    // 于是未启用的模型既出现在分组中、又因为就是当前值而显示为选中。
-    // 想用它，就去模型页把它勾上；切换器的列表与"已启用"这一个事实保持同源。
-    providers
-        .filter { it.enabled.isNotEmpty() }
-        .map { it to it.enabled }
+/** Offers only enabled models, in the user's existing provider and model order. */
+fun modelOffers(providers: List<ProviderConfig>): List<Pair<ProviderConfig, List<String>>> =
+    providers.mapNotNull { provider ->
+        provider.enabled.takeIf { it.isNotEmpty() }?.let { provider to it }
+    }
 
 @Serializable
 /**
@@ -298,6 +293,7 @@ data class AppSettings(
      * 界面主题：0 = 默认 (Material 3)，1 = MIUIX（第三方 HyperOS 风格组件、图标与配色）。
      */
     val uiTheme: Int = 0,
+    val miuixGlass: Boolean = false,
     /**
      * 0 = JAgent（已移除并回落到 2）, 1 = system wallpaper (Material You), 2 = Claude, 3 = Codex（已移除并回落到 2）, 4 = MIUIX 默认.
      * Claude 为默认配色。已保存的设置不受默认值变化影响。
@@ -921,7 +917,28 @@ fun AppSettings.choiceFor(
     if (own != null && !conversationModel.isNullOrBlank()) {
         return LlmChoice(own.id, own.baseUrl, own.apiKey, conversationModel, own.protocol)
     }
-    return LlmChoice(activeProvider()?.id, baseUrl, apiKey, model, activeProvider()?.protocol.orEmpty())
+    val active = activeProvider()
+    return LlmChoice(active?.id, baseUrl, apiKey, model, active?.protocol.orEmpty())
+}
+
+/**
+ * 把解析好的端点与模型应用到执行配置上，并按 [choice.model] 重新解析 `maxTokens`，
+ * 避免按助手/旧全局模型解析后把另一个模型的输出上限带到当前对话所选模型上。
+ */
+fun AppSettings.withResolvedChoice(
+    choice: LlmChoice,
+    fallbackMaxTokens: Int = maxTokens,
+    reasoningEffort: String = this.reasoningEffort,
+): AppSettings {
+    val provider = choice.providerId?.let { id -> providers.firstOrNull { it.id == id } }
+    return copy(
+        baseUrl = choice.baseUrl,
+        apiKey = choice.apiKey,
+        model = choice.model,
+        protocol = choice.protocol,
+        maxTokens = maxTokensFor(choice.model).takeIf { it > 0 } ?: provider?.maxTokens ?: fallbackMaxTokens,
+        reasoningEffort = reasoningEffort,
+    )
 }
 
 internal fun SubagentModelSelection.resolve(providers: List<ProviderConfig>): ProviderConfig? =

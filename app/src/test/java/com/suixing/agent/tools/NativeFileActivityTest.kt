@@ -57,4 +57,26 @@ class NativeFileActivityTest {
             unmockkObject(NativeFileEdits)
         }
     }
+
+    @Test fun kotlinAndNativeActivityLineCountsMatchBoundaries() {
+        val pairs = listOf(
+            "" to "\n",
+            "\n" to "",
+            "a" to "a\n",
+            "a\n" to "a\r\n",
+            "a\nb\nc\n" to "a\nx\ny\nc\n",
+            "开头\n旧😀\n结尾" to "开头\n新😀\n新增\n结尾",
+            "same" to "same",
+            "a\u0000b" to "a\u0000b",
+            "a\n".repeat(4_001) to "b\n".repeat(4_001),
+            "a".repeat(128 * 1024 + 1) to "b",
+        )
+        for ((before, after) in pairs) {
+            val expected = activityLineCountsKotlin(before, after)
+            if (NativeFileSearch.available) {
+                assertEquals(expected, NativeFileEdits.activityCounts(before, after))
+            }
+            assertEquals(expected, activityLineCounts(before, after))
+        }
+    }
 }

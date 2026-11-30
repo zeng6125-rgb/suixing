@@ -2,6 +2,7 @@ package com.suixing.agent.ui.chat
 
 import com.suixing.agent.core.NativeCore
 import com.suixing.agent.data.StoredMessage
+import com.suixing.agent.ui.measureJvmBatches
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -120,6 +121,41 @@ class ConversationViewportCacheTest {
             assertEquals(keys, projected.keys)
             assertEquals(keys.withIndex().associate { it.value to it.index }, projected.keyIndices)
             previous = projected
+        }
+    }
+
+    @Test fun prependingOlderDuplicatesKeepsTheAlreadyPresentedKeys() {
+        fun row(id: String, role: String, run: String? = null) =
+            ChatRow(StoredMessage(id, role, id, runId = run), showTimeLabel = false)
+        val shown = listOf(
+            row("question", "user", "r"),
+            row("first", "assistant", "r"),
+            row("tool", "tool", "r"),
+            row("latest", "assistant", "r"),
+            row("question", "user"),
+        )
+        val keys = presentationKeys("chat", shown)
+        assertEquals(listOf("duplicate:1:message:chat:question", "message:chat:first",
+            "message:chat:tool", "run:chat:r", "message:chat:question"), keys)
+        val earlier = listOf(row("question", "user"), row("earlier", "assistant", "r"))
+        assertEquals(keys, presentationKeys("chat", earlier + shown).takeLast(shown.size))
+    }
+
+    @Test fun transcriptPresentationKeyCost() {
+        for ((size, iterations) in listOf(40 to 1600, 800 to 200, 4000 to 40)) {
+            val rows = List(size) { index ->
+                val role = when (index % 5) {
+                    0 -> "user"
+                    2 -> "tool"
+                    else -> "assistant"
+                }
+                val message = StoredMessage("message-${index % (size * 9 / 10)}", role, "line", runId = "run-${index / 5}")
+                ChatRow(message, showTimeLabel = false)
+            }
+            measureJvmBatches("chat-presentation-keys rows=$size", iterations) {
+                val keys = presentationKeys("chat", rows)
+                keys[keys.size / 2].length
+            }
         }
     }
 

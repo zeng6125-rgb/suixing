@@ -1,18 +1,12 @@
 package com.suixing.agent.ui.drawer
 
+import com.suixing.agent.core.NativeCore
 import com.suixing.agent.data.Conversation
+import com.suixing.agent.ui.measureJvmBatches
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * 抽屉列表投影的可复现成本对照（issue #66 P1-3）。
- *
- * 目的不是"证明它慢"，而是**先量**：20 / 200 / 2000 个会话下，每次投影要多久。
- * 只有量出真实成本，才谈得上要不要为"关闭态降频/缓存"加复杂度 —— 反过来，
- * 如果 2000 条也只要几百微秒，那任何缓存都只是把旧排序显示出来，属于净负债。
- *
- * 数字只作趋势参考（JVM ≠ ART），但它能回答"值不值得加缓存"这个判断本身。
- */
+/** Cost and result parity for drawer projection on the host JVM, including JNI when available. */
 class DrawerProjectionBenchmarkTest {
 
     private fun conversations(n: Int): List<Conversation> = (0 until n).map { i ->
@@ -32,25 +26,36 @@ class DrawerProjectionBenchmarkTest {
     )
 
     @Test
-    fun `projection cost at 20 200 and 2000 conversations`() {
-        val out = StringBuilder("P1-3 drawer projection:")
-        for (n in intArrayOf(20, 200, 2000)) {
-            val list = conversations(n)
+    fun `manual projection and pruning cost at 200 2000 and 10000 conversations`() {
+        for ((n, calls) in listOf(200 to 1000, 2000 to 200, 10000 to 40)) {
+            val list = conversations(n).asReversed()
             val ord = order(n)
-            repeat(50) { drawerSections(list, ord) }           // 预热
-            val runs = 200
-            val start = System.nanoTime()
-            var last: DrawerSections? = null
-            repeat(runs) { last = drawerSections(list, ord) }
-            val perCallUs = (System.nanoTime() - start) / 1_000.0 / runs
-            // 同输入必须给出同输出（后面若加缓存，这条就是等价性判据）
-            assertEquals(last, drawerSections(list, ord))
-            out.append(" | n=").append(n)
-                .append(" ").append("%.1f".format(perCallUs)).append("us/次")
-                .append(" 置顶=").append(last!!.pinned.size)
-                .append(" 普通=").append(last!!.normal.size)
+            val active = list.filterNot { it.archived }
+            val byId = active.associateBy { it.id }
+            val expected = DrawerSections(
+                ord.pinned.mapNotNull { byId[it]?.takeIf(Conversation::pinned) } +
+                    active.filter { it.pinned && it.id !in ord.pinned },
+                active.filter { !it.pinned && it.id !in ord.normal } +
+                    ord.normal.mapNotNull { byId[it]?.takeUnless(Conversation::pinned) },
+            )
+            assertEquals(expected, drawerSections(list, ord))
+            if (NativeCore.available) {
+                assertEquals(expected.takeIf { n >= 2000 }, NativeDrawerOrder.sections(list, ord))
+            }
+            measureJvmBatches("drawer-manual rows=$n", calls) {
+                val sections = drawerSections(list, ord)
+                sections.pinned.size + sections.normal.size
+            }
+
+            val saved = DrawerOrder(ord.pinned, list.filterNot { it.pinned }.map { it.id })
+            val known = list.filter { !it.archived }.mapTo(HashSet()) { it.id }
+            val pruned = DrawerOrder(saved.pinned.filter { it in known }, saved.normal.filter { it in known })
+            assertEquals(pruned, saved.prunedTo(known))
+            measureJvmBatches("drawer-prune rows=$n", calls) {
+                val result = saved.prunedTo(known)
+                result.pinned.size + result.normal.size
+            }
         }
-        println(out.toString())
     }
 
     @Test

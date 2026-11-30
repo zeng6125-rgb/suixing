@@ -1,15 +1,32 @@
 package com.suixing.agent.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Indication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -20,6 +37,7 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -48,12 +66,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -75,7 +96,13 @@ import androidx.compose.ui.window.DialogProperties
 import kotlin.math.max
 import kotlin.math.roundToInt
 import com.suixing.agent.ui.theme.LocalMiuixCornerScale
+import com.suixing.agent.ui.theme.LocalMiuixGlass
 import com.suixing.agent.ui.theme.miuixScaledCorner
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.takeOrElse
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -83,25 +110,50 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox as MiuixCheckbox
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator as MiuixCircularProgressIndicator
-import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.basic.DividerDefaults
+import top.yukonga.miuix.kmp.basic.HorizontalDivider as MiuixHorizontalDividerRaw
+import top.yukonga.miuix.kmp.basic.IconButtonDefaults as MiuixIconButtonDefaults
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator as MiuixLinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.ListPopupDefaults
+import top.yukonga.miuix.kmp.basic.PopupPositionProvider as MiuixPopupPositionProvider
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.basic.RadioButton as MiuixRadioButton
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Surface as MiuixSurface
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.TextButton
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangedIgnoreConsumed
+import androidx.compose.ui.semantics.disabled
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassBottomSheet
+import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.glassPress
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.basic.ArrowRight
 import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.layout.BottomSheetDefaults
 import top.yukonga.miuix.kmp.layout.DialogDefaults
+import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
+import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.MiuixIndication
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.window.WindowBottomSheet
 import top.yukonga.miuix.kmp.window.WindowDialog
@@ -113,7 +165,7 @@ import top.yukonga.miuix.kmp.window.WindowListPopup
  * 读取 Material3 [LocalContentColor]，合并提供才能保证文字/图标在浅色与暗黑 HyperOS 卡片下始终清晰。
  */
 @Composable
-private fun ProvideDualContentColor(
+internal fun ProvideDualContentColor(
     color: Color,
     content: @Composable () -> Unit,
 ) {
@@ -124,12 +176,14 @@ private fun ProvideDualContentColor(
     )
 }
 
+private val DefaultMiuixCardPadding = PaddingValues(SettingsStyle.CardPadding)
+
 @Composable
 internal fun MiuixCardContainer(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     containerColor: Color = MiuixTheme.colorScheme.surfaceContainer,
-    contentPadding: PaddingValues = PaddingValues(SettingsStyle.CardPadding),
+    contentPadding: PaddingValues = DefaultMiuixCardPadding,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val corner = miuixScaledCorner(CardDefaults.CornerRadius, LocalMiuixCornerScale.current)
@@ -153,11 +207,179 @@ internal fun MiuixCardContainer(
             cornerRadius = corner,
             insideMargin = contentPadding,
             colors = colors,
-            pressFeedbackType = PressFeedbackType.Sink,
+            pressFeedbackType = PressFeedbackType.None,
             showIndication = true,
             onClick = onClick,
         ) {
             ProvideDualContentColor(contentColor) { content() }
+        }
+    }
+}
+
+private val LocalGlassTopBarBackdrop = staticCompositionLocalOf<Backdrop?> { null }
+
+@Composable
+private fun rememberGlassPressIndication(): MiuixIndication {
+    val overlay = GlassTopAppBarDefaults.buttonPressedOverlay()
+    return remember(overlay) {
+        MiuixIndication(
+            color = overlay.copy(alpha = 1f),
+            pressAlpha = overlay.alpha,
+        )
+    }
+}
+
+private fun Modifier.observePressInteractions(
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean,
+): Modifier = if (!enabled) {
+    this
+} else {
+    pointerInput(interactionSource) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val press = PressInteraction.Press(down.position)
+            interactionSource.tryEmit(press)
+            var active = true
+            try {
+                while (active) {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                    var primary: PointerInputChange? = null
+                    val changes = event.changes
+                    for (i in changes.indices) {
+                        val candidate = changes[i]
+                        if (candidate.id == down.id) {
+                            primary = candidate
+                            break
+                        }
+                    }
+                    if (primary == null) {
+                        interactionSource.tryEmit(PressInteraction.Cancel(press))
+                        active = false
+                    } else {
+                        val inBounds = primary.position.x in 0f..size.width.toFloat() &&
+                            primary.position.y in 0f..size.height.toFloat()
+                        if (!primary.pressed) {
+                            interactionSource.tryEmit(
+                                if (inBounds) PressInteraction.Release(press) else PressInteraction.Cancel(press),
+                            )
+                            active = false
+                        } else if (!inBounds || (primary.positionChangedIgnoreConsumed() && primary.isConsumed)) {
+                            interactionSource.tryEmit(PressInteraction.Cancel(press))
+                            active = false
+                        }
+                    }
+                }
+            } finally {
+                if (active) interactionSource.tryEmit(PressInteraction.Cancel(press))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun miuixGlassPressIndication(): Indication = rememberGlassPressIndication()
+
+/**
+ * Splits a screen into a captured scrolling/content layer and a sibling overlay layer sharing a
+ * local [Backdrop], so floating glass controls refract the content behind them without sampling themselves.
+ */
+@Composable
+internal fun MiuixGlassSceneHost(
+    backdropColor: Color,
+    backgroundContent: @Composable () -> Unit,
+    overlayContent: @Composable BoxScope.() -> Unit,
+) {
+    val backdrop = if (LocalMiuixGlass.current) rememberLayerBackdrop(backgroundColor = backdropColor) else null
+    val base = Modifier.fillMaxSize()
+    Box(if (backdrop != null) base.layerBackdrop(backdrop) else base) {
+        backgroundContent()
+    }
+    CompositionLocalProvider(LocalGlassTopBarBackdrop provides backdrop) {
+        Box(Modifier.fillMaxSize(), content = overlayContent)
+    }
+}
+
+@Composable
+internal fun MiuixGlassCircleButton(
+    painter: Painter,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    size: Dp = GlassTopAppBarDefaults.ButtonSize,
+    glyphSize: Dp = 22.dp,
+    tint: Color = MiuixTheme.colorScheme.onSurface,
+    backdrop: Backdrop? = LocalGlassTopBarBackdrop.current,
+    inheritTopBarMaterial: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    GlassIconButton(
+        onClick = { if (enabled) onClick() },
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.5f)
+            .glassPress(interactionSource = interaction, enabled = enabled)
+            .observePressInteractions(interaction, enabled = enabled)
+            .semantics { if (!enabled) disabled() },
+        inheritTopBarMaterial = inheritTopBarMaterial,
+        backdrop = if (inheritTopBarMaterial) null else backdrop,
+        size = size,
+    ) {
+        // MIUIX 0.9.5-rc02 does not pass the button's interaction source to its press overlay.
+        val feedback = if (enabled) {
+            Modifier.clip(CircleShape).indication(interaction, rememberGlassPressIndication())
+        } else {
+            Modifier
+        }
+        Box(
+            modifier = Modifier.fillMaxSize().then(feedback),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painter,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(glyphSize),
+                tint = tint,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MiuixGlassToolbarCapsule(
+    modifier: Modifier = Modifier,
+    height: Dp = GlassTopAppBarDefaults.ButtonSize,
+    fillWidth: Boolean = false,
+    contentColor: Color = MiuixTheme.colorScheme.onSurface,
+    backdrop: Backdrop? = LocalGlassTopBarBackdrop.current,
+    interactionSource: MutableInteractionSource? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val capsuleModifier = if (interactionSource != null) {
+        modifier
+            .glassPress(interactionSource = interactionSource, enabled = true)
+            .observePressInteractions(interactionSource, enabled = true)
+    } else {
+        modifier
+    }
+    GlassFloatingToolbar(
+        modifier = capsuleModifier,
+        backdrop = backdrop,
+        cornerRadius = height / 2,
+        outSidePadding = PaddingValues(0.dp),
+        material = GlassTopAppBarDefaults.buttonMaterial(),
+        fill = GlassTopAppBarDefaults.buttonFill(),
+        stroke = GlassTopAppBarDefaults.buttonStroke(),
+        shadow = GlassShadows.Regular,
+    ) {
+        ProvideDualContentColor(contentColor) {
+            Row(
+                modifier = Modifier
+                    .height(height)
+                    .let { if (fillWidth) it.fillMaxWidth() else it },
+                verticalAlignment = Alignment.CenterVertically,
+                content = content,
+            )
         }
     }
 }
@@ -168,13 +390,38 @@ internal fun MiuixPageTopBarAction(
     contentDescription: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    glyphSize: Dp = 20.dp,
+    glyphSize: Dp = 22.dp,
 ) {
     val scheme = MiuixTheme.colorScheme
-    MiuixIconButton(
-        onClick = onClick,
-        enabled = enabled,
-        backgroundColor = Color.Transparent,
+    if (LocalMiuixGlass.current) {
+        MiuixGlassCircleButton(
+            painter = rememberVectorPainter(icon),
+            contentDescription = contentDescription,
+            onClick = onClick,
+            enabled = enabled,
+            glyphSize = glyphSize,
+            tint = if (enabled) scheme.onSurface else scheme.disabledOnSurface,
+            inheritTopBarMaterial = true,
+        )
+        return
+    }
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .defaultMinSize(
+                minWidth = MiuixIconButtonDefaults.MinWidth,
+                minHeight = MiuixIconButtonDefaults.MinHeight,
+            )
+            .suixingPressScale(interaction, enabled = enabled, pressedScale = 0.90f)
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
@@ -186,13 +433,129 @@ internal fun MiuixPageTopBarAction(
 }
 
 @Composable
+internal fun MiuixPageTopBarTextAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val ink = when {
+        !enabled -> scheme.disabledOnSurface
+        primary -> scheme.primary
+        else -> scheme.onSurface
+    }
+    if (LocalMiuixGlass.current) {
+        val interaction = remember { MutableInteractionSource() }
+        val pressIndication = rememberGlassPressIndication()
+        val buttonSize = GlassTopAppBarDefaults.ButtonSize
+        MiuixGlassToolbarCapsule(
+            modifier = modifier
+                .alpha(if (enabled) 1f else 0.5f)
+                .glassPress(interactionSource = interaction, enabled = enabled),
+            height = buttonSize,
+        ) {
+            Box(
+                modifier = Modifier
+                    .height(buttonSize)
+                    .defaultMinSize(minWidth = buttonSize)
+                    .clip(CircleShape)
+                    .clickable(
+                        enabled = enabled,
+                        role = Role.Button,
+                        interactionSource = interaction,
+                        indication = pressIndication,
+                        onClick = onClick,
+                    )
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MiuixTheme.textStyles.button,
+                    color = ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        return
+    }
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .defaultMinSize(minWidth = 48.dp)
+            .suixingPressScale(interaction, enabled = enabled, pressedScale = 0.94f)
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MiuixTheme.textStyles.button,
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 internal fun MiuixPageTopBar(
     title: String,
     onBack: () -> Unit,
     subtitle: String? = null,
+    backdrop: Backdrop? = null,
+    isContentScrolled: Boolean = false,
+    bottomContent: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val scheme = MiuixTheme.colorScheme
+    val pageColor = MaterialTheme.colorScheme.background
+    if (LocalMiuixGlass.current) {
+        val band = remember(pageColor) { GlassTopAppBarDefaults.bandBrush(pageColor) }
+        val overhang = if (backdrop == null) 0.dp else GlassTopAppBarDefaults.BandOverhang
+        CompositionLocalProvider(LocalGlassTopBarBackdrop provides backdrop) {
+            GlassTopAppBar(
+                title = title,
+                isContentScrolled = isContentScrolled,
+                expandable = false,
+                backdrop = backdrop,
+                subtitle = subtitle.orEmpty(),
+                bandBrush = band,
+                bandOverhang = overhang,
+                navigationIcon = {
+                    MiuixPageTopBarAction(
+                        onClick = onBack,
+                        icon = MiuixIcons.Regular.Back,
+                        contentDescription = "返回",
+                        glyphSize = 24.dp,
+                    )
+                },
+                actions = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ProvideDualContentColor(scheme.onSurface) {
+                            actions()
+                        }
+                    }
+                },
+                bottomContent = bottomContent ?: {},
+            )
+        }
+        return
+    }
     val styles = MiuixTheme.textStyles
     val titleStyle = remember(styles.title3) {
         styles.title3.copy(
@@ -200,12 +563,12 @@ internal fun MiuixPageTopBar(
             platformStyle = PlatformTextStyle(includeFontPadding = false),
         )
     }
-    val hasSubtitle = !subtitle.isNullOrEmpty()
+    val hasSubtitle = !subtitle.isNullOrBlank()
     val opticalShift = remember(title, subtitle, titleStyle) { FloatArray(1) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(scheme.surface)
+            .background(pageColor)
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
             .statusBarsPadding(),
@@ -213,17 +576,12 @@ internal fun MiuixPageTopBar(
         Layout(
             content = {
                 Box(Modifier.layoutId("navigationIcon").padding(start = 16.dp)) {
-                    MiuixIconButton(
+                    MiuixPageTopBarAction(
                         onClick = onBack,
-                        backgroundColor = Color.Transparent,
-                    ) {
-                        Icon(
-                            imageVector = MiuixIcons.Regular.Back,
-                            contentDescription = "返回",
-                            tint = scheme.onSurface,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
+                        icon = MiuixIcons.Regular.Back,
+                        contentDescription = "返回",
+                        glyphSize = 24.dp,
+                    )
                 }
                 Box(Modifier.layoutId("smallTitle")) {
                     Text(
@@ -238,6 +596,7 @@ internal fun MiuixPageTopBar(
                 }
                 Row(
                     modifier = Modifier.layoutId("actionIcons").padding(end = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ProvideDualContentColor(scheme.onSurface) {
@@ -266,14 +625,20 @@ internal fun MiuixPageTopBar(
             val titlePlaceable = measurables.first { it.layoutId == "smallTitle" }.measure(titleConstraints)
             val subPlaceable = measurables.firstOrNull { it.layoutId == "smallSubtitle" }?.measure(titleConstraints)
 
-            val centerY = 50.dp.roundToPx() / 2
-            val collapsedHeightPx = 52.dp.roundToPx()
-            val subY = centerY + titlePlaceable.height / 2
-            val barHeight = if (subPlaceable != null) {
-                max(collapsedHeightPx, subY + subPlaceable.height + 8.dp.roundToPx())
-            } else {
-                max(collapsedHeightPx, titlePlaceable.height)
-            }
+            val metrics = miuixTopBarVerticalMetrics(
+                collapsedHeightPx = 64.dp.roundToPx(),
+                desiredCenterY = if (hasSubtitle) 36.dp.roundToPx() else 32.dp.roundToPx(),
+                navHeight = navPlaceable.height,
+                titleHeight = titlePlaceable.height,
+                actionsHeight = actionsPlaceable.height,
+                subtitleHeight = subPlaceable?.height ?: 0,
+                minEdgeInsetPx = 4.dp.roundToPx(),
+                subtitleGapPx = 2.dp.roundToPx(),
+                subtitleBottomInsetPx = 8.dp.roundToPx(),
+            )
+            val centerY = metrics.centerY
+            val subY = metrics.subtitleY
+            val barHeight = metrics.barHeight
 
             fun centeredX(width: Int): Int {
                 val maxRight = constraints.maxWidth - actionsPlaceable.width
@@ -295,7 +660,8 @@ internal fun MiuixPageTopBar(
                 subPlaceable?.placeRelative(centeredX(subPlaceable.width), subY)
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(8.dp))
+        bottomContent?.invoke()
     }
 }
 
@@ -314,12 +680,17 @@ internal fun MiuixSettingRow(
     val scheme = MiuixTheme.colorScheme
     val styles = MiuixTheme.textStyles
     val direction = LocalLayoutDirection.current
-    val insideMargin = PaddingValues(
-        start = contentPadding.calculateStartPadding(direction),
-        top = verticalPadding,
-        end = contentPadding.calculateEndPadding(direction),
-        bottom = verticalPadding,
-    )
+    val insideMargin = remember(direction, contentPadding, verticalPadding) {
+        PaddingValues(
+            start = contentPadding.calculateStartPadding(direction),
+            top = verticalPadding,
+            end = contentPadding.calculateEndPadding(direction),
+            bottom = verticalPadding,
+        )
+    }
+    val titleStyle = remember(styles.headline1) {
+        styles.headline1.copy(fontWeight = FontWeight.Medium)
+    }
     BasicComponent(
         modifier = modifier.fillMaxWidth(),
         insideMargin = insideMargin,
@@ -337,7 +708,7 @@ internal fun MiuixSettingRow(
     ) {
         Text(
             text = title,
-            style = styles.headline1.copy(fontWeight = FontWeight.Medium),
+            style = titleStyle,
             color = scheme.onSurface,
             maxLines = titleMaxLines,
             overflow = TextOverflow.Ellipsis,
@@ -399,19 +770,13 @@ internal fun MiuixDialog(
             visible = false
         }
     }
-    WindowDialog(
-        show = visible,
-        onDismissRequest = if (properties.dismissOnClickOutside) {
-            { scope.closeThen { latestDismiss() } }
-        } else {
-            null
-        },
-        onDismissFinished = {
-            pendingAfter?.invoke()
-            pendingAfter = null
-        },
-        cornerRadius = miuixScaledCorner(DialogDefaults.CornerRadius, LocalMiuixCornerScale.current),
-    ) {
+    val corner = miuixScaledCorner(DialogDefaults.CornerRadius, LocalMiuixCornerScale.current)
+    val dismiss = { scope.closeThen { latestDismiss() } }
+    val finish: () -> Unit = {
+        pendingAfter?.invoke()
+        pendingAfter = null
+    }
+    val dialogContent: @Composable () -> Unit = {
         ProvideDualContentColor(scheme.onBackground) {
             Column(Modifier.fillMaxWidth()) {
                 if (icon != null) {
@@ -433,21 +798,40 @@ internal fun MiuixDialog(
                 }
                 if (text != null) {
                     ProvideTextStyle(styles.body1.copy(color = scheme.onBackgroundVariant)) {
-                        Box(Modifier.padding(bottom = 16.dp)) {
+                        Box(Modifier.weight(1f, fill = false).padding(bottom = 16.dp)) {
                             text()
                         }
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     dismissButton?.invoke(scope)
                     confirmButton(scope)
                 }
             }
         }
+    }
+    if (LocalMiuixGlass.current && properties.dismissOnBackPress == properties.dismissOnClickOutside) {
+        GlassDialog(
+            show = visible,
+            backdrop = glassOverlayBackdrop(),
+            cornerRadius = corner,
+            onDismissRequest = { if (properties.dismissOnClickOutside) dismiss() },
+            onDismissFinished = finish,
+            content = dialogContent,
+        )
+    } else {
+        WindowDialog(
+            show = visible,
+            onDismissRequest = dismiss.takeIf { properties.dismissOnClickOutside },
+            onDismissFinished = finish,
+            cornerRadius = corner,
+            content = dialogContent,
+        )
     }
 }
 
@@ -458,17 +842,46 @@ internal fun MiuixActionMenu(
     modifier: Modifier = Modifier,
     minWidth: Dp,
     maxHeight: Dp,
+    anchorWidth: Dp? = null,
     overlayPaneTitle: String?,
+    alignOverlayToAnchorEnd: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
+    val resolvedMinWidth = anchorWidth?.takeIf { it > 0.dp } ?: minWidth
+    if (LocalMiuixGlass.current) {
+        val panel = if (overlayPaneTitle != null) {
+            modifier.semantics { paneTitle = overlayPaneTitle }
+        } else modifier
+        MiuixGlassActionMenu(expanded, onDismissRequest, resolvedMinWidth, maxHeight, anchorWidth) {
+            ProvideDualContentColor(scheme.onSurfaceContainer) {
+                val widthMod = if (anchorWidth != null && anchorWidth > 0.dp) {
+                    panel.width(anchorWidth)
+                } else {
+                    panel.fillMaxWidth()
+                }
+                Column(widthMod, content = content)
+            }
+        }
+        return
+    }
     val menuContent: @Composable () -> Unit = {
         ListPopupColumn {
             ProvideDualContentColor(scheme.onSurfaceContainer) {
-                val menuModifier = if (overlayPaneTitle != null) {
-                    modifier.semantics { paneTitle = overlayPaneTitle }
-                } else Modifier
-                Column(menuModifier.fillMaxWidth(), content = content)
+                val menuModifier = when {
+                    overlayPaneTitle != null -> modifier.semantics { paneTitle = overlayPaneTitle }
+                    anchorWidth != null && anchorWidth > 0.dp -> Modifier.width(anchorWidth)
+                    else -> Modifier
+                }
+                val sizedModifier = if (anchorWidth != null && anchorWidth > 0.dp) {
+                    menuModifier
+                } else {
+                    menuModifier.fillMaxWidth()
+                }
+                Column(
+                    sizedModifier.padding(vertical = MIUIX_MENU_CONTAINER_VERTICAL_PADDING_DP.dp),
+                    content = content,
+                )
             }
         }
     }
@@ -477,8 +890,10 @@ internal fun MiuixActionMenu(
             show = expanded,
             onDismissRequest = onDismissRequest,
             popupPositionProvider = MiuixOverlayMenuPositionProvider,
+            alignment = if (alignOverlayToAnchorEnd) MiuixPopupPositionProvider.Align.End
+                else MiuixPopupPositionProvider.Align.Start,
             maxHeight = maxHeight,
-            minWidth = minWidth,
+            minWidth = resolvedMinWidth,
             renderInRootScaffold = false,
             content = menuContent,
         )
@@ -489,12 +904,13 @@ internal fun MiuixActionMenu(
         popupModifier = modifier,
         onDismissRequest = onDismissRequest,
         maxHeight = maxHeight,
-        minWidth = minWidth,
+        minWidth = resolvedMinWidth,
         content = menuContent,
     )
 }
 
 internal val MiuixOverlayMenuPositionProvider = ListPopupDefaults.dropdownPositionProvider(horizontalMargin = 16.dp)
+internal val LocalGlassMenu = staticCompositionLocalOf { false }
 
 @Composable
 internal fun MiuixActionMenuItem(
@@ -505,29 +921,61 @@ internal fun MiuixActionMenuItem(
     trailingIcon: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
     selected: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(
-        horizontal = 20.dp,
-        vertical = 8.dp,
-    ),
+    destructive: Boolean = false,
+    contentPadding: PaddingValues,
 ) {
     val scheme = MiuixTheme.colorScheme
+    val styles = MiuixTheme.textStyles
+    val glass = LocalGlassMenu.current
     val contentColor = when {
+        !enabled && glass -> scheme.onSurfaceContainer.copy(alpha = 0.4f)
         !enabled -> scheme.disabledOnSecondaryVariant
+        destructive -> scheme.error
+        glass && selected -> scheme.primary
         selected -> scheme.onTertiaryContainer
         else -> scheme.onSurfaceContainer
     }
-    val rowBackground = if (selected) scheme.tertiaryContainer else scheme.surfaceContainer
+    val interaction = remember { MutableInteractionSource() }
+    val layoutDirection = LocalLayoutDirection.current
+    val pressInset = if (glass) GlassPopupDefaults.ItemPressInset else 0.dp
+    val itemMinHeight = if (glass) GlassPopupDefaults.ItemMinHeight else MIUIX_MENU_ROW_MIN_HEIGHT_DP.dp
+    val innerStart = resolvedMenuItemInnerHorizontalDp(contentPadding.calculateStartPadding(layoutDirection), pressInset)
+    val innerEnd = resolvedMenuItemInnerHorizontalDp(contentPadding.calculateEndPadding(layoutDirection), pressInset)
+    val rowIndication = if (glass) {
+        val pressedColor = GlassPopupDefaults.itemPressedColor()
+        remember(pressedColor) {
+            MiuixIndication(color = pressedColor.copy(alpha = 1f), pressAlpha = pressedColor.alpha)
+        }
+    } else {
+        androidx.compose.foundation.LocalIndication.current
+    }
     val baseModifier = modifier
         .fillMaxWidth()
-        .heightIn(min = ActionMenuStyle.RowHeight)
-        .background(rowBackground)
+        .heightIn(min = itemMinHeight)
+        .let {
+            if (glass) {
+                it
+                    .padding(horizontal = pressInset)
+                    .clip(RoundedCornerShape(GlassPopupDefaults.ItemPressRadius))
+            } else {
+                it
+            }
+        }
+        .then(if (selected && !glass) Modifier.background(scheme.tertiaryContainer) else Modifier)
         .let { if (selected) it.semantics { this.selected = true } else it }
         .clickable(
+            interactionSource = interaction,
+            indication = rowIndication,
             enabled = enabled,
             role = Role.Button,
             onClick = onClick,
         )
-        .padding(contentPadding)
+        .padding(
+            start = innerStart,
+            end = innerEnd,
+            top = contentPadding.calculateTopPadding(),
+            bottom = contentPadding.calculateBottomPadding(),
+        )
     Row(
         modifier = baseModifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -538,13 +986,18 @@ internal fun MiuixActionMenuItem(
                 leadingIcon()
             }
         }
+        val itemTextStyle = remember(styles.body1, contentColor, glass, selected) {
+            styles.body1.copy(
+                color = contentColor,
+                fontWeight = when {
+                    glass -> FontWeight.Medium
+                    selected -> FontWeight.SemiBold
+                    else -> FontWeight.Normal
+                },
+            )
+        }
         Box(Modifier.weight(1f)) {
-            ProvideTextStyle(
-                MiuixTheme.textStyles.body1.copy(
-                    color = contentColor,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-            ) {
+            ProvideTextStyle(itemTextStyle) {
                 text()
             }
         }
@@ -552,8 +1005,8 @@ internal fun MiuixActionMenuItem(
             {
                 Icon(
                     imageVector = MiuixIcons.Basic.Check,
-                    contentDescription = "已选中",
-                    tint = scheme.onTertiaryContainer,
+                    contentDescription = null,
+                    tint = contentColor,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -576,18 +1029,32 @@ internal fun MiuixBottomSheetHost(
 ) {
     val scheme = MiuixTheme.colorScheme
     var visible by remember { mutableStateOf(true) }
-    WindowBottomSheet(
-        show = visible,
-        title = title,
-        backgroundColor = scheme.background,
-        cornerRadius = miuixScaledCorner(BottomSheetDefaults.cornerRadius, LocalMiuixCornerScale.current),
-        onDismissRequest = { visible = false },
-        onDismissFinished = onDismiss,
-    ) {
+    val corner = miuixScaledCorner(BottomSheetDefaults.cornerRadius, LocalMiuixCornerScale.current)
+    val sheetContent: @Composable () -> Unit = {
         ProvideDualContentColor(scheme.onBackground) {
             Column(Modifier.fillMaxWidth(), content = content)
         }
     }
+    if (LocalMiuixGlass.current) {
+        GlassBottomSheet(
+            show = visible,
+            backdrop = glassOverlayBackdrop(),
+            title = title,
+            insideMargin = BottomSheetDefaults.insideMargin,
+            cornerRadius = corner,
+            onDismissRequest = { visible = false },
+            onDismissFinished = onDismiss,
+        ) { sheetContent() }
+        return
+    }
+    WindowBottomSheet(
+        show = visible,
+        title = title,
+        backgroundColor = scheme.background,
+        cornerRadius = corner,
+        onDismissRequest = { visible = false },
+        onDismissFinished = onDismiss,
+    ) { sheetContent() }
 }
 
 @Composable
@@ -611,14 +1078,17 @@ internal fun MiuixSettingsSlider(
     steps: Int,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+    showKeyPoints: Boolean = steps in 1..10,
 ) {
     Slider(
         value = value,
         onValueChange = onValueChange,
+        modifier = modifier,
         valueRange = range,
         steps = steps,
         onValueChangeFinished = onValueChangeFinished,
-        showKeyPoints = steps in 1..10,
+        showKeyPoints = showKeyPoints,
     )
 }
 
@@ -634,36 +1104,43 @@ internal fun MiuixActionButton(
 ) {
     val corner = miuixScaledCorner(12.dp, LocalMiuixCornerScale.current)
     val colors = if (primary) ButtonDefaults.buttonColorsPrimary() else ButtonDefaults.buttonColors()
+    val effectiveEnabled = enabled && !busy
+    val interaction = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = SettingsStyle.ControlHeight),
-        enabled = enabled && !busy,
+        modifier = modifier
+            .heightIn(min = SettingsStyle.ControlHeight)
+            .suixingPressScale(interaction, enabled = effectiveEnabled, pressedScale = 0.96f),
+        enabled = effectiveEnabled,
         cornerRadius = corner,
         minWidth = ButtonDefaults.MinWidth,
         minHeight = SettingsStyle.ControlHeight,
         colors = colors,
         insideMargin = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        interactionSource = interaction,
     ) {
-        if (busy) {
-            MiuixCircularProgressIndicator(
-                size = 14.dp,
-                strokeWidth = 2.dp,
+        ProvideDualContentColor(MiuixLocalContentColor.current) {
+            if (busy) {
+                MiuixCircularProgressIndicator(
+                    size = 14.dp,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+            } else if (icon != null) {
+                Icon(
+                    painter = suixingIconPainter(icon),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text = text,
+                style = SettingsStyle.controlLabel,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.width(6.dp))
-        } else if (icon != null) {
-            Icon(
-                painter = suixingIconPainter(icon),
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
         }
-        Text(
-            text = text,
-            style = SettingsStyle.controlLabel,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -677,13 +1154,15 @@ internal fun MiuixActionTextButton(
 ) {
     val corner = miuixScaledCorner(12.dp, LocalMiuixCornerScale.current)
     val colors = if (primary) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors()
+    val interaction = remember { MutableInteractionSource() }
     TextButton(
         text = text,
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.suixingPressScale(interaction, enabled = enabled, pressedScale = 0.95f),
         enabled = enabled,
         cornerRadius = corner,
         colors = colors,
+        interactionSource = interaction,
     )
 }
 
@@ -739,18 +1218,35 @@ internal fun MiuixCompactTextField(
         else -> scheme.onSurfaceVariantSummary
     }
     val secondaryTextColor = if (isError) scheme.error else scheme.onSurfaceVariantSummary
+    val labelStyle = remember(styles.footnote1, labelColor) {
+        styles.footnote1.copy(
+            color = labelColor,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+    val resolvedTextColor = if (textStyle.color == Color.Unspecified) textColor else textStyle.color
+    val mergedTextStyle = remember(textStyle, resolvedTextColor) {
+        textStyle.merge(TextStyle(color = resolvedTextColor))
+    }
+    val affixStyle = remember(textStyle, scheme.onSurfaceVariantSummary) {
+        textStyle.copy(color = scheme.onSurfaceVariantSummary)
+    }
+    val placeholderStyle = remember(textStyle, scheme.onSurfaceContainerVariant) {
+        textStyle.copy(color = scheme.onSurfaceContainerVariant)
+    }
+    val supportingStyle = remember(styles.footnote1, secondaryTextColor) {
+        styles.footnote1.copy(color = secondaryTextColor)
+    }
+    val borderStroke = remember(borderWidth, borderColor) {
+        if (borderWidth > 0.dp) BorderStroke(borderWidth, borderColor) else null
+    }
     Column(
         modifier = modifier.semantics(mergeDescendants = true) {
             if (isError) error("输入内容有误")
         },
     ) {
         if (label != null) {
-            ProvideTextStyle(
-                styles.footnote1.copy(
-                    color = labelColor,
-                    fontWeight = FontWeight.Medium,
-                ),
-            ) {
+            ProvideTextStyle(labelStyle) {
                 ProvideDualContentColor(labelColor) {
                     Box(Modifier.padding(start = 4.dp, bottom = 6.dp)) {
                         label()
@@ -766,11 +1262,7 @@ internal fun MiuixCompactTextField(
                 .heightIn(min = SettingsStyle.ControlHeight),
             enabled = enabled,
             readOnly = readOnly,
-            textStyle = textStyle.merge(
-                TextStyle(
-                    color = if (textStyle.color == Color.Unspecified) textColor else textStyle.color,
-                ),
-            ),
+            textStyle = mergedTextStyle,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
             singleLine = singleLine,
@@ -787,8 +1279,8 @@ internal fun MiuixCompactTextField(
                         .clip(shape)
                         .background(containerColor, shape)
                         .then(
-                            if (borderWidth > 0.dp) {
-                                Modifier.border(BorderStroke(borderWidth, borderColor), shape)
+                            if (borderStroke != null) {
+                                Modifier.border(borderStroke, shape)
                             } else {
                                 Modifier
                             },
@@ -803,7 +1295,7 @@ internal fun MiuixCompactTextField(
                         }
                     }
                     if (prefix != null) {
-                        ProvideTextStyle(textStyle.copy(color = scheme.onSurfaceVariantSummary)) {
+                        ProvideTextStyle(affixStyle) {
                             ProvideDualContentColor(scheme.onSurfaceVariantSummary) {
                                 prefix()
                             }
@@ -814,7 +1306,7 @@ internal fun MiuixCompactTextField(
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (value.isEmpty() && placeholder != null) {
-                            ProvideTextStyle(textStyle.copy(color = scheme.onSurfaceContainerVariant)) {
+                            ProvideTextStyle(placeholderStyle) {
                                 ProvideDualContentColor(scheme.onSurfaceContainerVariant) {
                                     placeholder()
                                 }
@@ -823,7 +1315,7 @@ internal fun MiuixCompactTextField(
                         inner()
                     }
                     if (suffix != null) {
-                        ProvideTextStyle(textStyle.copy(color = scheme.onSurfaceVariantSummary)) {
+                        ProvideTextStyle(affixStyle) {
                             ProvideDualContentColor(scheme.onSurfaceVariantSummary) {
                                 suffix()
                             }
@@ -838,7 +1330,7 @@ internal fun MiuixCompactTextField(
             },
         )
         if (supportingText != null) {
-            ProvideTextStyle(styles.footnote1.copy(color = secondaryTextColor)) {
+            ProvideTextStyle(supportingStyle) {
                 ProvideDualContentColor(secondaryTextColor) {
                     Box(Modifier.padding(start = 4.dp, top = 4.dp)) {
                         supportingText()
@@ -920,12 +1412,13 @@ internal fun MiuixButtonControl(
             disabledContentColor = scheme.disabledOnSecondaryVariant,
         )
     }
-    val shape = remember(scaledCorner) { RoundedCornerShape(scaledCorner) }
+    val interaction = remember { MutableInteractionSource() }
+    val scaledModifier = modifier.suixingPressScale(interaction, enabled = enabled, pressedScale = 0.96f)
     val resolvedModifier = if (variant == MiuixButtonVariant.Outlined) {
         val borderColor = if (enabled) scheme.outline else scheme.dividerLine
-        modifier.border(1.dp, borderColor, shape)
+        scaledModifier.squircleBorder(1.dp, borderColor, scaledCorner)
     } else {
-        modifier
+        scaledModifier
     }
     Button(
         onClick = onClick,
@@ -936,9 +1429,10 @@ internal fun MiuixButtonControl(
         minHeight = 40.dp,
         colors = colors,
         insideMargin = contentPadding ?: ButtonDefaults.InsideMargin,
+        interactionSource = interaction,
     ) {
         ProvideDualContentColor(MiuixLocalContentColor.current) {
-            content()
+            ProvideTextStyle(MiuixTheme.textStyles.button) { content() }
         }
     }
 }
@@ -954,24 +1448,41 @@ internal fun MiuixFilterChip(
     val scheme = MiuixTheme.colorScheme
     val chipCorner = miuixScaledCorner(10.dp, LocalMiuixCornerScale.current)
     val shape = remember(chipCorner) { RoundedCornerShape(chipCorner) }
-    val bg = if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.secondaryVariant
-    val fg = when {
+    val selectedBg = remember(scheme.primary) { scheme.primary.copy(alpha = 0.14f) }
+    val bg by animateColorAsState(
+        targetValue = if (selected) selectedBg else scheme.secondaryVariant,
+        animationSpec = SuixingMotion.ColorTween,
+        label = "miuixChipBg",
+    )
+    val targetFg = when {
         !enabled -> scheme.disabledOnSecondaryVariant
         selected -> scheme.primary
         else -> scheme.onSecondaryVariant
     }
-    val border = if (selected) {
-        BorderStroke(1.dp, scheme.primary.copy(alpha = if (enabled) 0.55f else 0.25f))
-    } else {
-        null
+    val fg by animateColorAsState(
+        targetValue = targetFg,
+        animationSpec = SuixingMotion.ColorTween,
+        label = "miuixChipFg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) scheme.primary.copy(alpha = if (enabled) 0.55f else 0.25f) else Color.Transparent,
+        animationSpec = SuixingMotion.ColorTween,
+        label = "miuixChipBorder",
+    )
+    val styles = MiuixTheme.textStyles
+    val border = remember(borderColor) { BorderStroke(1.dp, borderColor) }
+    val labelStyle = remember(styles.footnote1, fg) {
+        styles.footnote1.merge(TextStyle(color = fg))
     }
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = 32.dp)
             .clip(shape)
             .background(bg, shape)
-            .then(if (border != null) Modifier.border(border, shape) else Modifier)
+            .border(border, shape)
             .clickable(
+                interactionSource = null,
+                indication = androidx.compose.foundation.LocalIndication.current,
                 enabled = enabled,
                 role = Role.Checkbox,
                 onClick = onClick,
@@ -981,7 +1492,15 @@ internal fun MiuixFilterChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (selected) {
+        AnimatedVisibility(
+            visible = selected,
+            enter = fadeIn(tween(120)) + scaleIn(
+                initialScale = 0.6f,
+                animationSpec = spring(dampingRatio = 0.7f, stiffness = 800f),
+            ) + expandHorizontally(),
+            exit = fadeOut(tween(90)) + scaleOut(targetScale = 0.6f) + shrinkHorizontally(),
+            label = "miuixChipCheck",
+        ) {
             Icon(
                 imageVector = MiuixIcons.Basic.Check,
                 contentDescription = null,
@@ -990,7 +1509,7 @@ internal fun MiuixFilterChip(
             )
         }
         ProvideDualContentColor(fg) {
-            ProvideTextStyle(MiuixTheme.textStyles.footnote1.merge(TextStyle(color = fg))) {
+            ProvideTextStyle(labelStyle) {
                 label()
             }
         }
@@ -1047,4 +1566,215 @@ internal fun MiuixCircularProgressControl(
         strokeWidth = strokeWidth,
         size = size,
     )
+}
+
+@Composable
+internal fun MiuixHorizontalDivider(
+    modifier: Modifier = Modifier,
+    thickness: Dp = DividerDefaults.Thickness,
+    color: Color = Color.Unspecified,
+) {
+    MiuixHorizontalDividerRaw(
+        modifier = modifier,
+        thickness = if (thickness == Dp.Unspecified) DividerDefaults.Thickness else thickness,
+        color = color.takeOrElse { MiuixTheme.colorScheme.dividerLine },
+    )
+}
+
+@Composable
+internal fun MiuixSurfaceContainer(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(miuixScaledCorner(16.dp, LocalMiuixCornerScale.current)),
+    color: Color = Color.Unspecified,
+    contentColor: Color = Color.Unspecified,
+    border: BorderStroke? = null,
+    shadowElevation: Dp = 0.dp,
+    onClick: (() -> Unit)? = null,
+    interactionSource: MutableInteractionSource? = null,
+    content: @Composable () -> Unit,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val resolvedColor = color.takeOrElse { scheme.surfaceContainer }
+    val resolvedContent = contentColor.takeOrElse { scheme.onSurface }
+    if (onClick == null) {
+        MiuixSurface(
+            modifier = modifier,
+            shape = shape,
+            color = resolvedColor,
+            contentColor = resolvedContent,
+            border = border,
+            shadowElevation = shadowElevation,
+        ) {
+            ProvideDualContentColor(resolvedContent, content)
+        }
+    } else {
+        MiuixSurface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = shape,
+            color = resolvedColor,
+            contentColor = resolvedContent,
+            border = border,
+            shadowElevation = shadowElevation,
+            interactionSource = interactionSource,
+        ) {
+            ProvideDualContentColor(resolvedContent, content)
+        }
+    }
+}
+
+@Composable
+internal fun MiuixLevelSlider(
+    levelIndex: Int,
+    levels: Int,
+    onChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val last = (levels - 1).coerceAtLeast(1)
+    var dragging by remember { mutableStateOf(false) }
+    var localValue by remember(levels) { mutableFloatStateOf(levelIndex.coerceIn(0, last).toFloat()) }
+    val currentLevel by rememberUpdatedState(levelIndex.coerceIn(0, last))
+    val currentOnChange by rememberUpdatedState(onChange)
+    LaunchedEffect(levelIndex, levels) {
+        if (!dragging) localValue = currentLevel.toFloat()
+    }
+    MiuixSettingsSlider(
+        value = localValue,
+        range = 0f..last.toFloat(),
+        steps = levelSliderStepCount(levels),
+        onValueChange = { next ->
+            dragging = true
+            localValue = next
+            val picked = levelSliderIndexFromValue(next, levels)
+            if (picked != currentLevel) currentOnChange(picked)
+        },
+        onValueChangeFinished = {
+            dragging = false
+            localValue = currentLevel.toFloat()
+        },
+        modifier = modifier.fillMaxWidth(),
+        showKeyPoints = levels >= 2,
+    )
+}
+
+@Composable
+internal fun MiuixMenuItemRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    selected: Boolean = false,
+    iconModifier: Modifier = Modifier,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val styles = MiuixTheme.textStyles
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = ActionMenuStyle.RowHeight)
+            .semantics { this.selected = selected }
+            .menuRippleClickable(onClick = onClick)
+            .padding(vertical = 9.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) scheme.primary else scheme.onSurfaceContainerVariant,
+            modifier = Modifier.size(18.dp).then(iconModifier),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            style = styles.body1.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = if (selected) scheme.primary else scheme.onSurfaceContainer,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) {
+            Spacer(Modifier.width(10.dp))
+            Icon(
+                imageVector = MiuixIcons.Basic.Check,
+                contentDescription = "已选中",
+                tint = scheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MiuixMenuRippleTextButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val corner = miuixScaledCorner(12.dp, LocalMiuixCornerScale.current)
+    val shape = remember(corner) { RoundedCornerShape(corner) }
+    val feedback = rememberMenuRippleItem(shape)
+    val interaction = feedback?.interactionSource ?: remember { MutableInteractionSource() }
+    val indication = if (feedback == null) LocalIndication.current else null
+    val scheme = MiuixTheme.colorScheme
+    val ink = if (enabled) scheme.primary else scheme.disabledOnSurface
+    Row(
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+            .menuRipplePosition(feedback)
+            .let { if (feedback == null) it.clip(shape) else it }
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interaction,
+                indication = indication,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        ProvideDualContentColor(ink) {
+            ProvideTextStyle(MiuixTheme.textStyles.button) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MiuixMenuRippleSurface(
+    onClick: () -> Unit,
+    shape: Shape,
+    color: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val feedback = rememberMenuRippleItem(shape)
+    val resolvedColor = color.takeOrElse { MiuixTheme.colorScheme.surfaceContainer }
+    val contentColor = MiuixTheme.colorScheme.onSurface
+    if (feedback != null) {
+        MiuixSurface(
+            onClick = onClick,
+            modifier = modifier.menuRipplePosition(feedback),
+            shape = shape,
+            color = resolvedColor,
+            contentColor = contentColor,
+            interactionSource = feedback.interactionSource,
+            indication = null,
+        ) {
+            ProvideDualContentColor(contentColor, content)
+        }
+    } else {
+        MiuixSurface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = shape,
+            color = resolvedColor,
+            contentColor = contentColor,
+        ) {
+            ProvideDualContentColor(contentColor, content)
+        }
+    }
 }

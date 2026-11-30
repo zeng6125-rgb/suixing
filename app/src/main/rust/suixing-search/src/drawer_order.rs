@@ -1,6 +1,6 @@
 //! Pure drawer partition/order/prune plans over numeric IDs and source indices.
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer};
-use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{ptr, slice};
 
@@ -53,6 +53,7 @@ enum Sources {
     Known(Vec<u32>),
 }
 struct Request {
+    pool: usize,
     sources: Sources,
     pinned: Vec<u32>,
     normal: Vec<u32>,
@@ -109,6 +110,7 @@ impl Request {
             return Err(STATUS_REQUEST_ERROR);
         }
         Ok(Self {
+            pool: pool as usize,
             sources,
             pinned,
             normal,
@@ -116,65 +118,78 @@ impl Request {
     }
 }
 
-fn set(ids: &[u32]) -> Result<HashSet<u32>, i32> {
-    let mut set = HashSet::new();
-    set.try_reserve(ids.len()).map_err(|_| COMPATIBILITY)?;
-    set.extend(ids.iter().copied());
-    Ok(set)
-}
-fn indices(capacity: usize) -> Result<Vec<usize>, i32> {
+fn reserved<T>(capacity: usize) -> Result<Vec<T>, i32> {
     let mut result = Vec::new();
     result.try_reserve(capacity).map_err(|_| COMPATIBILITY)?;
     Ok(result)
 }
+
+#[derive(Clone, Copy, Default)]
+struct OrderEntry {
+    source_index: Option<NonZeroU32>,
+    manual_sections: u8,
+}
+
 fn sections(
+    pool: usize,
     source: &[Conversation],
     pinned: &[u32],
     normal: &[u32],
 ) -> Result<(Vec<usize>, Vec<usize>), i32> {
-    // Unknown IDs participate in membership just as they do in the original Kotlin sets.
-    let pin_ids = set(pinned)?;
-    let normal_ids = set(normal)?;
-    let mut by_id = HashMap::new();
-    by_id.try_reserve(source.len()).map_err(|_| COMPATIBILITY)?;
-    let mut unlisted_pin = indices(source.len())?;
-    let mut normal_rows = indices(
+    let mut by_id = reserved(pool)?;
+    by_id.resize(pool, OrderEntry::default());
+    for &id in pinned {
+        by_id[id as usize].manual_sections |= 1;
+    }
+    for &id in normal {
+        by_id[id as usize].manual_sections |= 2;
+    }
+    let mut unlisted_pin = reserved(source.len())?;
+    let mut normal_rows = reserved(
         source
             .len()
             .checked_add(normal.len())
             .ok_or(COMPATIBILITY)?,
     )?;
+    let mut newest_first = true;
+    let mut last_updated = i64::MAX;
     for (index, conversation) in source.iter().enumerate() {
         if conversation.flags & 2 != 0 {
             continue;
         }
+        newest_first &= conversation.updated <= last_updated;
+        last_updated = conversation.updated;
+        let entry = &mut by_id[conversation.id as usize];
         // Only the last non-archived source with a duplicate ID wins manual-list lookup.
-        by_id.insert(conversation.id, index);
+        entry.source_index = NonZeroU32::new(index as u32 + 1);
         if conversation.flags & 1 != 0 {
-            if !pin_ids.contains(&conversation.id) {
+            if entry.manual_sections & 1 == 0 {
                 unlisted_pin.push(index);
             }
-        } else if !normal_ids.contains(&conversation.id) {
+        } else if entry.manual_sections & 2 == 0 {
             normal_rows.push(index);
         }
     }
-    // Source index breaks equal timestamps in original input order, without sort scratch space.
-    let compare = |a: &usize, b: &usize| {
-        source[*b]
-            .updated
-            .cmp(&source[*a].updated)
-            .then_with(|| a.cmp(b))
-    };
-    unlisted_pin.sort_unstable_by(compare);
-    normal_rows.sort_unstable_by(compare);
-    let mut pinned_rows = indices(
+    if !newest_first {
+        // Source index breaks equal timestamps in original input order.
+        let compare = |a: &usize, b: &usize| {
+            source[*b]
+                .updated
+                .cmp(&source[*a].updated)
+                .then_with(|| a.cmp(b))
+        };
+        unlisted_pin.sort_unstable_by(compare);
+        normal_rows.sort_unstable_by(compare);
+    }
+    let mut pinned_rows = reserved(
         pinned
             .len()
             .checked_add(unlisted_pin.len())
             .ok_or(COMPATIBILITY)?,
     )?;
     for id in pinned {
-        if let Some(&index) = by_id.get(id) {
+        if let Some(index) = by_id[*id as usize].source_index {
+            let index = index.get() as usize - 1;
             if source[index].flags & 1 != 0 {
                 pinned_rows.push(index);
             }
@@ -182,7 +197,8 @@ fn sections(
     }
     pinned_rows.extend(unlisted_pin);
     for id in normal {
-        if let Some(&index) = by_id.get(id) {
+        if let Some(index) = by_id[*id as usize].source_index {
+            let index = index.get() as usize - 1;
             if source[index].flags & 1 == 0 {
                 normal_rows.push(index);
             }
@@ -190,17 +206,26 @@ fn sections(
     }
     Ok((pinned_rows, normal_rows))
 }
-fn prune(known: &[u32], pinned: &[u32], normal: &[u32]) -> Result<(Vec<usize>, Vec<usize>), i32> {
-    let known = set(known)?;
-    let mut pinned_rows = indices(pinned.len())?;
-    let mut normal_rows = indices(normal.len())?;
+fn prune(
+    pool: usize,
+    known: &[u32],
+    pinned: &[u32],
+    normal: &[u32],
+) -> Result<(Vec<usize>, Vec<usize>), i32> {
+    let mut present = reserved(pool)?;
+    present.resize(pool, false);
+    for &id in known {
+        present[id as usize] = true;
+    }
+    let mut pinned_rows = reserved(pinned.len())?;
+    let mut normal_rows = reserved(normal.len())?;
     for (index, id) in pinned.iter().enumerate() {
-        if known.contains(id) {
+        if present[*id as usize] {
             pinned_rows.push(index);
         }
     }
     for (index, id) in normal.iter().enumerate() {
-        if known.contains(id) {
+        if present[*id as usize] {
             normal_rows.push(index);
         }
     }
@@ -258,11 +283,13 @@ pub unsafe extern "C" fn sx_drawer_order(
         let request = Request::parse(bytes)?;
         let (mode, pinned, normal) = match request.sources {
             Sources::Sections(source) => {
-                let (pinned, normal) = sections(&source, &request.pinned, &request.normal)?;
+                let (pinned, normal) =
+                    sections(request.pool, &source, &request.pinned, &request.normal)?;
                 (1, pinned, normal)
             }
             Sources::Known(known) => {
-                let (pinned, normal) = prune(&known, &request.pinned, &request.normal)?;
+                let (pinned, normal) =
+                    prune(request.pool, &known, &request.pinned, &request.normal)?;
                 (2, pinned, normal)
             }
         };

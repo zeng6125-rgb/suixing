@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.assistant
 
+import com.suixing.agent.core.formatFixed1
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.settingsPagePadding
 import android.graphics.Bitmap
@@ -42,7 +43,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
@@ -60,9 +61,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.suixing.agent.R
+import com.suixing.agent.ui.components.MiuixSurfaceContainer
+import com.suixing.agent.ui.theme.LocalUseMiuix
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.suixing.agent.data.ASSISTANT_AVATARS
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.Assistant
@@ -71,6 +77,7 @@ import com.suixing.agent.data.DEFAULT_SYSTEM_PROMPT
 import com.suixing.agent.ui.components.LocalOpenSidebar
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.components.SuixingTopBar
+import com.suixing.agent.ui.components.PageTopBarTextAction
 import com.suixing.agent.ui.components.SectionCard
 import com.suixing.agent.ui.components.SettingRow
 import kotlinx.coroutines.delay
@@ -198,9 +205,16 @@ fun AssistantEditor(
     // 设置页就地画，聊天页画在根覆盖层（见 AssistantSheet 的 editorHost）。BACK 由 BackHandler 收。
     Box(Modifier.fillMaxSize()) {
         BackHandler(enabled = backEnabled) { onDismiss() }
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        val pageColor = MaterialTheme.colorScheme.background
+        val backdrop = com.suixing.agent.ui.components.rememberGlassTopBarBackdrop(pageColor)
+        val scrollState = rememberScrollState()
+        var verticalOverscrollOffsetPx by remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(backdrop) {
+            if (backdrop == null) verticalOverscrollOffsetPx = 0f
+        }
+        Surface(Modifier.fillMaxSize(), color = pageColor) {
             Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = pageColor,
                 // 系统栏内边距交给顶栏自己吃（SuixingTopBar 内部就是 statusBarsPadding()），
                 // Scaffold 不再算一份：默认的 contentWindowInsets 会把这套 inset 消费掉，顶栏那句
                 // 便读成 0，于是窗口铺到状态栏了、内容却没让开——用户看到的「状态栏不沉浸」。
@@ -222,6 +236,13 @@ fun AssistantEditor(
                             // 没有抽屉手柄的页：头像直接顶到 8dp 会显得比别的页更贴边，
                             // 与页面内容对齐到 16dp（用户：「左边距大一点点」）。
                             startPadding = 16.dp,
+                            onBack = onDismiss,
+                            backdrop = backdrop,
+                            isContentScrolled = com.suixing.agent.ui.components.pageBackdropScrolled(
+                                backdrop != null,
+                                scrollState.canScrollBackward,
+                                verticalOverscrollOffsetPx,
+                            ),
                             leading = {
                                 AssistantAvatar(
                                     face = draft.face,
@@ -232,31 +253,52 @@ fun AssistantEditor(
                                 )
                             },
                             actions = {
-                                TextButton(onClick = {
-                                    // 文本字段的防抖可能还有没推完的部分：保存前合成最新值。
-                                    val latest = draft.copy(
-                                        name = nameText,
-                                        description = descriptionText,
-                                        systemPrompt = promptText,
-                                    )
-                                    lastPushed = Triple(nameText, descriptionText, promptText)
-                                    draft = latest
-                                    onSave(latest)
-                                }) { Text("保存") }
+                                PageTopBarTextAction(
+                                    label = "保存",
+                                    primary = true,
+                                    onClick = {
+                                        // 文本字段的防抖可能还有没推完的部分：保存前合成最新值。
+                                        val latest = draft.copy(
+                                            name = nameText,
+                                            description = descriptionText,
+                                            systemPrompt = promptText,
+                                        )
+                                        lastPushed = Triple(nameText, descriptionText, promptText)
+                                        draft = latest
+                                        onSave(latest)
+                                    },
+                                )
                             },
                         )
                     }
                 },
             ) { padding ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding)
-                        .verticalScroll(rememberScrollState())
-                        .padding(settingsPagePadding())
-                        .padding(top = SettingsStyle.SectionGap),
-                    verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
-                ) {
+                com.suixing.agent.ui.components.GlassBackdropOverscrollHost(
+                    backdrop = backdrop,
+                    onVerticalOverscrollOffsetChange = { offset ->
+                        if (verticalOverscrollOffsetPx != offset) {
+                            verticalOverscrollOffsetPx = offset
+                        }
+                    },
+                ) { overscrollBackdropModifier ->
+                    val bodyModifier = if (backdrop == null) {
+                        Modifier
+                            .fillMaxSize()
+                            .padding(padding)
+                            .verticalScroll(scrollState)
+                            .padding(settingsPagePadding())
+                    } else {
+                        Modifier
+                            .fillMaxSize()
+                            .padding(bottom = padding.calculateBottomPadding())
+                            .then(overscrollBackdropModifier)
+                            .verticalScroll(scrollState)
+                            .padding(settingsPagePadding(padding.calculateTopPadding()))
+                    }
+                    Column(
+                        modifier = bodyModifier.padding(top = SettingsStyle.SectionGap),
+                        verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+                    ) {
                     IdentitySection(
                         draft = draft,
                         nameText = nameText,
@@ -323,6 +365,7 @@ fun AssistantEditor(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                }
             }
         }
     }
@@ -334,7 +377,7 @@ fun AssistantEditor(
             title = { Text("删除这个助手") },
             text = { Text("确定要删除「${draft.label}」吗？它的提示词和头像会一起删除，无法恢复。") },
             confirmButton = { scope ->
-                TextButton(onClick = {
+                SuixingTextButton(onClick = {
                     scope.closeThen {
                         confirmingDelete = false
                         onDelete()
@@ -342,7 +385,7 @@ fun AssistantEditor(
                 }) { Text("删除") }
             },
             dismissButton = { scope ->
-                TextButton(onClick = { scope.closeThen { confirmingDelete = false } }) { Text("取消") }
+                SuixingTextButton(onClick = { scope.closeThen { confirmingDelete = false } }) { Text("取消") }
             },
         )
     }
@@ -388,6 +431,9 @@ fun AssistantEditor(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+private val AvatarActionPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IdentitySection(
     draft: Assistant,
@@ -419,64 +465,27 @@ private fun IdentitySection(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                TextButton(
+                SuixingTextButton(
                     onClick = onPickPicture,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    contentPadding = AvatarActionPadding,
                 ) {
                     Text(if (draft.avatarPath.isBlank()) "上传图片" else "换一张")
                 }
                 if (draft.avatarPath.isNotBlank()) {
-                    TextButton(
+                    SuixingTextButton(
                         onClick = onClearPicture,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        contentPadding = AvatarActionPadding,
                     ) { Text("恢复默认图标") }
                 }
             }
         }
         Spacer(Modifier.height(10.dp))
-        // 列数与格子尺寸按**可用宽度算**，不写死：先按理想格子（48dp）估能放几列，再把余量平均
-        // 分给每个格子，于是最后一列的右缘正好落在容器右缘——不再出现「5 列挤在左边、右边一大片
-        // 空白」。格子有 40..56dp 的夹取，超宽屏上按整行居中，而不是把圆圈撑成巨无霸。
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val gap = 8.dp
-            val ideal = 48.dp
-            val columns = (((maxWidth + gap) / (ideal + gap)).toInt()).coerceIn(4, ASSISTANT_AVATARS.size)
-            val cell = ((maxWidth - gap * (columns - 1)) / columns).coerceIn(40.dp, 56.dp)
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(gap),
-                maxItemsInEachRow = columns,
-            ) {
-                ASSISTANT_AVATARS.forEach { emoji ->
-                    val selected = draft.avatarPath.isBlank() && draft.avatar == emoji
-                    Surface(
-                        onClick = { onPickEmoji(emoji) },
-                        shape = CircleShape,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant
-                            },
-                        ),
-                    ) {
-                        Box(Modifier.size(cell), contentAlignment = Alignment.Center) {
-                            // 19sp 不写死：按 titleLarge 的比例给，用户调「外观→字号」时这个
-                            // emoji 跟着缩放（写死 sp 会把缩放静默关掉）。
-                            val face = MaterialTheme.typography.titleLarge
-                            Text(emoji, style = face.copy(fontSize = face.fontSize * (19f / 22f)))
-                        }
-                    }
-                }
-            }
-        }
+        // Isolate the 16-emoji grid so keystrokes in Name/Description skip re-composing it.
+        AvatarPickerGrid(
+            selectedEmoji = draft.avatar,
+            hasCustomAvatar = draft.avatarPath.isNotBlank(),
+            onPickEmoji = onPickEmoji,
+        )
         Spacer(Modifier.height(14.dp))
         OutlinedTextField(
             // bodyMedium(14sp)：bodySmall 那次是「为了压高度把字缩了」，用户直接否掉（「字体还
@@ -510,6 +519,65 @@ private fun IdentitySection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AvatarPickerGrid(
+    selectedEmoji: String,
+    hasCustomAvatar: Boolean,
+    onPickEmoji: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val selectedBorder = remember(scheme.primary) { BorderStroke(1.dp, scheme.primary) }
+    val unselectedBorder = remember(scheme.outlineVariant) { BorderStroke(1.dp, scheme.outlineVariant) }
+    val face = MaterialTheme.typography.titleLarge
+    val emojiStyle = remember(face) { face.copy(fontSize = face.fontSize * (19f / 22f)) }
+    // 列数与格子尺寸按**可用宽度算**，不写死：先按理想格子（48dp）估能放几列，再把余量平均
+    // 分给每个格子，于是最后一列的右缘正好落在容器右缘——不再出现「5 列挤在左边、右边一大片
+    // 空白」。格子有 40..56dp 的夹取，超宽屏上按整行居中，而不是把圆圈撑成巨无霸。
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = 8.dp
+        val ideal = 48.dp
+        val columns = (((maxWidth + gap) / (ideal + gap)).toInt()).coerceIn(4, ASSISTANT_AVATARS.size)
+        val cell = ((maxWidth - gap * (columns - 1)) / columns).coerceIn(40.dp, 56.dp)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(gap),
+            maxItemsInEachRow = columns,
+        ) {
+            ASSISTANT_AVATARS.forEach { emoji ->
+                val selected = !hasCustomAvatar && selectedEmoji == emoji
+                val click = remember(emoji, onPickEmoji) { { onPickEmoji(emoji) } }
+                val emojiContent: @Composable () -> Unit = {
+                    Box(Modifier.size(cell), contentAlignment = Alignment.Center) {
+                        Text(emoji, style = emojiStyle)
+                    }
+                }
+                if (LocalUseMiuix.current) {
+                    val colors = MiuixTheme.colorScheme
+                    MiuixSurfaceContainer(
+                        onClick = click,
+                        modifier = Modifier.semantics { this.selected = selected },
+                        shape = CircleShape,
+                        color = if (selected) colors.primaryContainer else colors.surfaceContainerHigh,
+                        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurfaceContainerHigh,
+                        border = selectedBorder.takeIf { selected },
+                        content = emojiContent,
+                    )
+                } else {
+                    Surface(
+                        onClick = click,
+                        shape = CircleShape,
+                        color = if (selected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                        border = if (selected) selectedBorder else unselectedBorder,
+                        content = emojiContent,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PromptSection(
     promptText: String,
@@ -522,7 +590,7 @@ private fun PromptSection(
         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_sliders_horizontal),
         subtitle = "这个助手是谁、该怎么做事",
         trailing = {
-            TextButton(onClick = onRestoreDefault) { Text("用默认") }
+            SuixingTextButton(onClick = onRestoreDefault) { Text("用默认") }
         },
     ) {
         OutlinedTextField(
@@ -584,7 +652,7 @@ private fun TemperatureSection(
                 )
             }
             Text(
-                text = "温度 ${"%.1f".format(local)}",
+                text = "温度 ${formatFixed1(local.toDouble(), java.util.Locale.getDefault())}",
                 style = SettingsStyle.metadata,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -608,7 +676,7 @@ private fun ToolSection(
         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_wrench),
         subtitle = "关掉的工具这个助手不能调用",
         trailing = {
-            TextButton(onClick = { onDraft(draft.copy(disabledTools = emptyList())) }) {
+            SuixingTextButton(onClick = { onDraft(draft.copy(disabledTools = emptyList())) }) {
                 Text("全开")
             }
         },

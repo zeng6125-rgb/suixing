@@ -37,9 +37,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
@@ -189,7 +189,8 @@ internal fun Modifier.blockPress(shape: Shape, expanded: Boolean? = null, label:
     val position = LocalTranscriptPosition.current
     val interaction = remember { MutableInteractionSource() }
     val pressedState = interaction.collectIsPressedAsState()
-    val pressOverlay = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val pressOverlay = remember(onSurface) { onSurface.copy(alpha = 0.08f) }
     return this
         .semantics(mergeDescendants = true) {
             if (expanded != null) stateDescription = if (expanded) "已展开" else "已折叠"
@@ -540,7 +541,7 @@ internal fun ReasoningBlock(
                 // 首行上边距放在**列表内部**（contentPadding），不是容器上：容器内边距在滚动区
                 // 外面，滑到哪它都留在那儿 —— 用户说的「列表滑下去那个空白条还在」就是它。
                 // contentPadding 属于可滚动内容，第一行滚上去时这段空白一起滚走。
-                contentPadding = PaddingValues(top = BLOCK_CONTENT_TOP),
+                contentPadding = BlockTopContentPadding,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(
@@ -718,6 +719,10 @@ internal fun ReasoningBlock(
  * （用户：「所有块基本的东西都要保持一致」）。现在统一取它。
  */
 internal val BLOCK_CONTENT_TOP = 6.dp
+private val BlockTopContentPadding = PaddingValues(top = BLOCK_CONTENT_TOP)
+private val ToolArgsModifier = Modifier.fillMaxWidth().padding(top = BLOCK_CONTENT_TOP)
+private val OutputHeadModifier = Modifier.padding(top = BLOCK_CONTENT_TOP)
+private val OutputDividerModifier = Modifier.padding(top = 6.dp)
 
 /** 13sp / 20sp leading, scaled off bodySmall so 字号 still applies to both. */
 // 两个补偿是纯配置对象，提为常量（原来每次调用新建 3 个对象）。
@@ -903,7 +908,7 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
                     // 上 6dp：卡片内容区顶部现在是 0，命令直接贴着折叠条分割线太挤
                     // （用户：「输入那个指令就相当于贴边了」）。只给 args 自己留，不给整块内容区留 ——
                     // 这样「只有输出」的卡片上方仍然是干净的 2dp。
-                    modifier = Modifier.fillMaxWidth().padding(top = BLOCK_CONTENT_TOP),
+                    modifier = ToolArgsModifier,
                 )
             }
         }
@@ -914,9 +919,9 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
                 item(key = "divider", contentType = "tool-divider") {
                     // 只留上方 6dp：下方再留就成了「分割线与「输出」之间 6+8=14dp」的空白
                     // （用户看出来的「这一行离分割线的间距很大」）。
-                    HorizontalDivider(
+                    SuixingHorizontalDivider(
                         color = scheme.outlineVariant,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = OutputDividerModifier,
                     )
                 }
             }
@@ -927,7 +932,7 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
                     verticalAlignment = Alignment.CenterVertically,
                     // 卡片内容区上方已经是 0dp，所以这里固定 2dp：有输入时距分割线 2dp、
                     // 只有输出时距卡片分割线也是 2dp —— 两种卡片看起来一样。
-                    modifier = Modifier.padding(top = BLOCK_CONTENT_TOP),
+                    modifier = OutputHeadModifier,
                 ) {
                     if (!line.ok) {
                         // A failed call's output is the evidence; the bar marks it as such.
@@ -948,7 +953,7 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
                         color = scheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.weight(1f))
-                    IconButton(
+                    SuixingIconButton(
                         onClick = { copyOutput(output) },
                         modifier = Modifier.size(28.dp),
                     ) {

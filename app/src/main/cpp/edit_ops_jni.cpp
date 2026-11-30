@@ -17,12 +17,17 @@ int sx_edit_apply(
         const std::uint16_t* replacement, std::size_t replacement_len,
         bool replace_all, bool oversized_replacement, std::uint32_t max_units,
         SearchBuffer* output);
+int sx_edit_activity_counts(
+        const std::uint16_t* before, std::size_t before_len,
+        const std::uint16_t* after, std::size_t after_len,
+        std::int32_t* out_added, std::int32_t* out_removed);
 void sx_search_free(std::uint8_t* data, std::size_t len);
 }
 
 namespace {
 
 constexpr jint kMaxUnits = 4 * 1024 * 1024;
+constexpr jsize kActivityTextLimit = 128 * 1024;
 constexpr std::size_t kHeaderBytes = 32;
 constexpr std::size_t kMaxResponseBytes = kHeaderBytes + 8 * 4 + kMaxUnits * 2;
 
@@ -155,4 +160,59 @@ Java_com_suixing_agent_tools_NativeFileEditsJni_nativeApply(
         throwIo(env, "Native text edit bridge failed unexpectedly.");
     }
     return nullptr;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_suixing_agent_tools_NativeFileEditsJni_nativeActivityCounts(
+        JNIEnv* env, jobject, jstring before, jstring after) {
+    if (before == nullptr || after == nullptr) return -1L;
+    try {
+        const jsize before_len = env->GetStringLength(before);
+        if (env->ExceptionCheck()) return -1L;
+        const jsize after_len = env->GetStringLength(after);
+        if (env->ExceptionCheck()) return -1L;
+        if (before_len > kActivityTextLimit || after_len > kActivityTextLimit) return -1L;
+
+        const std::uint16_t* before_ptr = nullptr;
+        const std::uint16_t* after_ptr = nullptr;
+        jboolean ignored = JNI_FALSE;
+        const jchar* before_chars = nullptr;
+        const jchar* after_chars = nullptr;
+        if (before_len > 0) {
+            before_chars = env->GetStringChars(before, &ignored);
+            if (before_chars == nullptr || env->ExceptionCheck()) return -1L;
+            before_ptr = reinterpret_cast<const std::uint16_t*>(before_chars);
+        }
+        if (after_len > 0) {
+            after_chars = env->GetStringChars(after, &ignored);
+            if (after_chars == nullptr || env->ExceptionCheck()) {
+                if (before_chars != nullptr) env->ReleaseStringChars(before, before_chars);
+                return -1L;
+            }
+            after_ptr = reinterpret_cast<const std::uint16_t*>(after_chars);
+        }
+        std::int32_t added = -1;
+        std::int32_t removed = -1;
+        const int status = sx_edit_activity_counts(
+                before_ptr, static_cast<std::size_t>(before_len),
+                after_ptr, static_cast<std::size_t>(after_len),
+                &added, &removed);
+        if (after_chars != nullptr) env->ReleaseStringChars(after, after_chars);
+        if (before_chars != nullptr) env->ReleaseStringChars(before, before_chars);
+        if (env->ExceptionCheck()) return -1L;
+        if (status != 0) {
+            throwEditStatus(env, status);
+            return -1L;
+        }
+        if (added < 0 || removed < 0) return -1L;
+        return (static_cast<jlong>(static_cast<std::uint32_t>(added)) << 32) |
+                static_cast<jlong>(static_cast<std::uint32_t>(removed));
+    } catch (const std::bad_alloc&) {
+        throwJava(env, "java/lang/OutOfMemoryError", "Unable to allocate native activity count input.");
+    } catch (const std::exception&) {
+        throwIo(env, "Native activity count bridge failed.");
+    } catch (...) {
+        throwIo(env, "Native activity count bridge failed unexpectedly.");
+    }
+    return -1L;
 }

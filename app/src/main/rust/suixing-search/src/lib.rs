@@ -205,7 +205,7 @@ impl<'a> Request<'a> {
         let ignore_ascii_case = flags & 2 != 0;
         if query.is_empty()
             || query.len() > MAX_QUERY_BYTES
-            || (ignore_ascii_case && !query.is_ascii())
+            || (ignore_ascii_case && !is_native_case_fold_query(query))
         {
             return None;
         }
@@ -342,7 +342,9 @@ impl<'a> LiteralNeedle<'a> {
     fn new(query: &'a str, ignore_ascii_case: bool, cancelled: &AtomicBool) -> Result<Self, i32> {
         check_cancelled(cancelled)?;
         let bytes = query.as_bytes();
-        if ignore_ascii_case {
+        // When a case-insensitive query has no ASCII letters (e.g. CJK + digits/symbols),
+        // exact UTF-8 SIMD search matches Kotlin `contains(ignoreCase = true)` directly.
+        if ignore_ascii_case && bytes.iter().any(|byte| byte.is_ascii_alphabetic()) {
             Ok(Self::AsciiCaseFold {
                 bytes,
                 first_lo: bytes[0].to_ascii_lowercase(),
@@ -393,14 +395,71 @@ impl<'a> LiteralNeedle<'a> {
 }
 
 #[inline]
+pub(crate) fn is_caseless_non_ascii(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{2000}'..='\u{206F}'
+            | '\u{2190}'..='\u{24B5}'
+            | '\u{2500}'..='\u{27BF}'
+            | '\u{3000}'..='\u{31EF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FE10}'..='\u{FE6F}'
+            | '\u{FF01}'..='\u{FF20}'
+            | '\u{FF3B}'..='\u{FF40}'
+            | '\u{FF5B}'..='\u{FF9F}'
+    )
+}
+
+#[inline]
+pub(crate) fn is_native_case_fold_query(query: &str) -> bool {
+    query.is_ascii()
+        || query
+            .chars()
+            .all(|ch| ch.is_ascii() || is_caseless_non_ascii(ch))
+}
+
+#[inline]
+pub(crate) fn all_ascii_or_caseless_non_ascii(text: &str) -> bool {
+    if text.is_ascii() {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] < 0x80 {
+            i += 1;
+        } else {
+            let Some(ch) = text[i..].chars().next() else {
+                return false;
+            };
+            if !is_caseless_non_ascii(ch) {
+                return false;
+            }
+            i += ch.len_utf8();
+        }
+    }
+    true
+}
+
+#[inline]
 fn find_ascii_case_fold(window: &[u8], needle: &[u8], first_lo: u8, first_hi: u8) -> bool {
+    let find_first = |slice: &[u8]| {
+        if first_lo == first_hi {
+            memchr::memchr(first_lo, slice)
+        } else {
+            memchr::memchr2(first_lo, first_hi, slice)
+        }
+    };
     if needle.len() == 1 {
-        return memchr::memchr2(first_lo, first_hi, window).is_some();
+        return find_first(window).is_some();
     }
     let limit = window.len() - needle.len() + 1;
     let mut pos = 0usize;
     while pos < limit {
-        let Some(rel) = memchr::memchr2(first_lo, first_hi, &window[pos..limit]) else {
+        let Some(rel) = find_first(&window[pos..limit]) else {
             return false;
         };
         let at = pos + rel;
@@ -541,6 +600,7 @@ fn open_regular(path: &str) -> io::Result<File> {
 fn scan(request: &Request<'_>, cancelled: &AtomicBool) -> Result<Vec<u8>, i32> {
     let mut response = Response::new();
     let needle = LiteralNeedle::new(request.query, request.ignore_ascii_case, cancelled)?;
+    let needs_caseless_text = matches!(needle, LiteralNeedle::AsciiCaseFold { .. });
     let mut processed = 0;
     let mut compatibility = NO_COMPATIBILITY_FILE;
     for (path_index, path) in request.paths.iter().enumerate() {
@@ -569,7 +629,7 @@ fn scan(request: &Request<'_>, cancelled: &AtomicBool) -> Result<Vec<u8>, i32> {
                 break;
             }
         };
-        if request.ignore_ascii_case && !text.is_ascii() {
+        if needs_caseless_text && !all_ascii_or_caseless_non_ascii(text) {
             compatibility = path_index as u32;
             break;
         }
@@ -702,11 +762,13 @@ mod loop_policy;
 pub mod markdown_native;
 mod memory_prompt;
 mod plugin_ops;
+mod profile_ops;
 #[cfg(target_os = "android")]
 mod pty_android;
 mod request_budget;
 pub mod run_ledger;
 pub mod sha256;
+mod shell_inspect;
 mod skill_catalog;
 mod speech_clean;
 mod sse_stream;
@@ -732,3 +794,118 @@ pub mod text_parsers;
 #[cfg(feature = "rust-app")]
 pub mod tool_plan;
 mod wire_text;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_test_dir(tag: &str) -> std::path::PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sx-search-{tag}-{nonce}"));
+        fs_create(&dir);
+        dir
+    }
+
+    fn fs_create(dir: &Path) {
+        std::fs::create_dir_all(dir).expect("create temp test dir");
+    }
+
+    fn build_request(query: &str, flags: u32, paths: &[&Path]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&MAGIC.to_le_bytes());
+        out.extend_from_slice(&(paths.len() as u32).to_le_bytes());
+        out.extend_from_slice(&60u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&(MAX_FILE_BYTES as u32).to_le_bytes());
+        for s in std::iter::once(query).chain(paths.iter().map(|p| p.to_str().unwrap())) {
+            let b = s.as_bytes();
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        out
+    }
+
+    fn decode_header(buf: &[u8]) -> (u32, u32, u32) {
+        assert_eq!(u32::from_le_bytes(buf[0..4].try_into().unwrap()), MAGIC);
+        let processed = u32::from_le_bytes(buf[4..8].try_into().unwrap());
+        let rows = u32::from_le_bytes(buf[8..12].try_into().unwrap());
+        let compatibility = u32::from_le_bytes(buf[12..16].try_into().unwrap());
+        (processed, rows, compatibility)
+    }
+
+    #[test]
+    fn caseless_non_ascii_table_has_no_unicode_case_mappings() {
+        for cp in 0u32..=0x10_FFFF {
+            let Some(ch) = char::from_u32(cp) else {
+                continue;
+            };
+            if is_caseless_non_ascii(ch) {
+                assert!(
+                    !ch.is_ascii(),
+                    "caseless non-ascii must exclude ASCII {ch:?}"
+                );
+                let lower: Vec<char> = ch.to_lowercase().collect();
+                let upper: Vec<char> = ch.to_uppercase().collect();
+                assert_eq!(lower, vec![ch], "{ch:?} has lowercase mapping");
+                assert_eq!(upper, vec![ch], "{ch:?} has uppercase mapping");
+            } else {
+                for target in ch.to_lowercase().chain(ch.to_uppercase()) {
+                    assert!(
+                        !is_caseless_non_ascii(target) || target == ch,
+                        "{ch:?} folds into caseless set {target:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn case_insensitive_scan_handles_cjk_and_mixed_utf8_natively_and_falls_back_on_cased_utf8() {
+        let dir = temp_test_dir("cjk");
+        let chinese = dir.join("chinese.txt");
+        let mixed_chunk = dir.join("chunk.txt");
+        let german = dir.join("german.txt");
+        std::fs::write(&chinese, "第一行：中文配置说明\n第二行：KEY\n").unwrap();
+        let big_line = format!("{}中文Key{}\n", "a".repeat(8188), "b".repeat(16));
+        std::fs::write(&mixed_chunk, big_line).unwrap();
+        std::fs::write(&german, "Äudit 配置_01\n").unwrap();
+
+        let cancelled = AtomicBool::new(false);
+
+        // Pure CJK case-insensitive query stays native even across files containing Äudit.
+        let req = build_request("配置_01", 2, &[&german]);
+        let parsed = Request::parse(&req).expect("cjk query accepted");
+        let res = scan(&parsed, &cancelled).unwrap();
+        let (processed, rows, compatibility) = decode_header(&res);
+        assert_eq!(
+            (processed, rows, compatibility),
+            (1, 1, NO_COMPATIBILITY_FILE)
+        );
+
+        // Mixed CJK + ASCII case-insensitive query matches across 8192-byte chunk overlap.
+        let req = build_request("中文key", 2, &[&chinese, &mixed_chunk]);
+        let parsed = Request::parse(&req).expect("mixed cjk+ascii accepted");
+        let res = scan(&parsed, &cancelled).unwrap();
+        let (processed, rows, compatibility) = decode_header(&res);
+        assert_eq!(
+            (processed, rows, compatibility),
+            (2, 1, NO_COMPATIBILITY_FILE)
+        );
+
+        // Cased non-ASCII query (Ä) still stays out of native case-insensitive parsing.
+        assert!(Request::parse(&build_request("äudit", 2, &[&german])).is_none());
+        // ASCII case-insensitive query hitting file with cased non-ASCII triggers compatibility.
+        let req = build_request("audit", 2, &[&chinese, &german]);
+        let parsed = Request::parse(&req).unwrap();
+        let res = scan(&parsed, &cancelled).unwrap();
+        let (processed, rows, compatibility) = decode_header(&res);
+        assert_eq!((processed, rows, compatibility), (2, 0, 1));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

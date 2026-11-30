@@ -13,6 +13,7 @@ import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.data.StoredToolCall
 import com.suixing.agent.ui.chat.NativeTranscript
 import com.suixing.agent.ui.chat.groupRowsJvm
+import com.suixing.agent.ui.chat.turnPage
 import com.suixing.agent.ui.chat.markdown.LiveBlocks
 import com.suixing.agent.ui.chat.markdown.MdBlock
 import com.suixing.agent.ui.chat.markdown.MessageSegment
@@ -94,12 +95,16 @@ class NativeMigrationDeviceTest {
             StoredMessage("a3", Roles.ASSISTANT, "旧回答", runId = "r2", timestamp = 8),
             StoredMessage("a4", Roles.ASSISTANT, "新回答", runId = "r3", timestamp = 9),
         )
+        val nativeMessages = List(128) { index ->
+            StoredMessage("previous-$index", Roles.USER, "之前的轮次", timestamp = 0)
+        } + messages
         for (pick in listOf(emptyMap(), mapOf("u2" to "r2"), mapOf("u2" to "r3"))) {
-            assertEquals(groupRowsJvm(messages, pick, false), NativeTranscript.rows(messages, pick, false, null))
+            assertEquals(groupRowsJvm(nativeMessages, pick, false), NativeTranscript.rows(nativeMessages, pick, false, null))
         }
-        assertEquals(groupRowsJvm(messages, mapOf("u2" to "r4"), true, "r4"), NativeTranscript.rows(messages, mapOf("u2" to "r4"), true, "r4"))
-        assertEquals(2, NativeTranscript.page(messages, 1)?.turns)
-        assertEquals(6, NativeTranscript.page(messages, 1)?.from)
+        assertEquals(groupRowsJvm(nativeMessages, mapOf("u2" to "r4"), true, "r4"), NativeTranscript.rows(nativeMessages, mapOf("u2" to "r4"), true, "r4"))
+        val page = turnPage(messages, 1)
+        assertEquals(2, page.turns)
+        assertEquals(6, page.from)
         val profile = List(600) { index ->
             val role = when (index % 6) {
                 0, 4 -> Roles.USER
@@ -116,7 +121,7 @@ class NativeMigrationDeviceTest {
                 timestamp = index.toLong(),
             )
         }
-        for (size in listOf(24, 600)) {
+        for (size in listOf(128, 600)) {
             val input = profile.take(size)
             fun measure(name: String, build: () -> List<com.suixing.agent.ui.chat.ChatRow>) {
                 val allocated = java.lang.Long.parseLong(android.os.Debug.getRuntimeStat("art.gc.bytes-allocated"))

@@ -29,11 +29,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -54,7 +51,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.material3.ripple
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -95,6 +91,8 @@ import java.util.Locale
 
 @Composable
 internal fun LoadingSkeleton() {
+    val variant = MaterialTheme.colorScheme.onSurfaceVariant
+    val mutedColor = remember(variant) { variant.copy(alpha = 0.6f) }
     Box(Modifier.fillMaxSize().semantics(mergeDescendants = true) {
         liveRegion = LiveRegionMode.Polite
         progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
@@ -102,7 +100,7 @@ internal fun LoadingSkeleton() {
         Text(
             text = "加载会话中…",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            color = mutedColor,
         )
     }
 }

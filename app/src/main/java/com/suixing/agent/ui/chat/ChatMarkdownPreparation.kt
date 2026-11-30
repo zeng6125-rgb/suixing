@@ -8,6 +8,25 @@ import com.suixing.agent.ui.chat.markdown.prepareMarkdownTexts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal class PendingRowMarkdown(
+    val id: String,
+    private val texts: List<String>,
+    private val cached: RowMarkdownDocuments,
+    val segments: Map<String, List<MessageSegment>>,
+) {
+    fun collectMissingTexts(destination: MutableList<String>) {
+        for (text in texts) {
+            if (text.length >= SettledBlocks.MIN_CHARS && text !in cached) destination.add(text)
+        }
+    }
+
+    fun documentsFrom(prepared: RowMarkdownDocuments): RowMarkdownDocuments = buildMap {
+        for (text in texts) {
+            (cached[text] ?: prepared[text])?.let { put(text, it) }
+        }
+    }
+}
+
 /** A parser may finish after paging, editing, or switching chats; only a current projection publishes. */
 @Composable
 internal fun rememberChatMarkdownPreparation(
@@ -58,12 +77,12 @@ internal fun rememberChatMarkdownPreparation(
                         if (segments === cachedSegments || segments.keys == cachedSegments.keys) documents else null,
                         segments,
                     )
-                    if (texts == null) null else Triple(row.message.id, texts, segments)
+                    if (texts == null) null else PendingRowMarkdown(row.message.id, texts, documents.orEmpty(), segments)
                 }
-                val hasLongText = pending.any { (_, texts, _) ->
-                    texts.any { it.length >= SettledBlocks.MIN_CHARS }
+                val missing = buildList {
+                    for (row in pending) row.collectMissingTexts(this)
                 }
-                val prepared = if (hasLongText) prepareMarkdownTexts(pending.flatMap { it.second }) else emptyMap()
+                val prepared = if (missing.isNotEmpty()) prepareMarkdownTexts(missing) else emptyMap()
                 pending to prepared
             }
             // A parser may finish after a branch/page/chat changed during suspension.
@@ -72,13 +91,8 @@ internal fun rememberChatMarkdownPreparation(
             readyToPublish?.forEach { (id, documents, segments) ->
                 rowDocuments.publish(id, documents, segments)
             }
-            for ((id, texts, segments) in pending) {
-                // 每行只拿自己那几个文本的解析结果（与原来逐行调用时的内容一致）。
-                // Look up this row's texts directly instead of scanning the whole batch for every row.
-                val documents = if (prepared.isEmpty()) emptyMap() else buildMap {
-                    for (text in texts) prepared[text]?.let { put(text, it) }
-                }
-                rowDocuments.publish(id, documents, segments)
+            for (row in pending) {
+                rowDocuments.publish(row.id, row.documentsFrom(prepared), row.segments)
             }
         } else if (readyToPublish != null) {
             if (!sourceIsCurrent()) return

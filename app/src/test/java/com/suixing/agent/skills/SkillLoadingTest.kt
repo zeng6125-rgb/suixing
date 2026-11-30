@@ -85,4 +85,20 @@ class SkillLoadingTest {
         assertTrue(recovered.getValue("a").enabled)
         assertFalse(recovered.getValue("b").enabled)
     }
+
+    @Test fun `oneLineFallback normalizes control zero-width chars and truncation without regex`() {
+        assertEquals("", oneLineFallback("  \t\u200b\u00A0  ", 20))
+        assertEquals("alpha beta", oneLineFallback("  alpha\n\t\u200b beta\u00A0 ", 20))
+        assertEquals("ab…", oneLineFallback("ab\u00A0\u00A0\u00A0c", 3))
+        assertEquals("ab c…", oneLineFallback("ab c\u00A0  def", 4))
+    }
+
+    @Test fun `listHeaders sorts ASCII names case-insensitively and handles CJK names`() = runBlocking {
+        addSkill("Beta", "---\nname: beta\n---\nb")
+        addSkill("alpha", "---\nname: Alpha\n---\na")
+        addSkill("_under", "---\nname: _under\n---\nu")
+        addSkill("中文", "---\nname: 中文技能\n---\nz")
+        val headers = store().listHeaders()
+        assertEquals(listOf("_under", "alpha", "Beta", "中文"), headers.map { it.id })
+    }
 }

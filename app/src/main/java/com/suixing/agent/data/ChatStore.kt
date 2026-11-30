@@ -80,7 +80,7 @@ internal data class ChatTotals(
  * `plus` 做不到，只能在这种有序折叠里顺路算。
  */
 internal fun foldTotals(messages: List<StoredMessage>, initial: ChatTotals = ChatTotals.EMPTY): ChatTotals {
-    NativeUsageAggregation.foldTotals(messages, initial)?.let { return foldWallElapsed(messages, initial, it) }
+    NativeUsageAggregation.foldTotals(messages, initial)?.let { return it }
     var acc = initial
     var runId = initial.trailingRunId.orEmpty()
     var runPrompt = initial.trailingRunPromptTokens

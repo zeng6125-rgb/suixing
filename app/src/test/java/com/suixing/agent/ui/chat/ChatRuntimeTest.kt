@@ -7,8 +7,10 @@ import com.suixing.agent.data.Assistant
 import com.suixing.agent.data.ChatRepository
 import com.suixing.agent.data.Conversation
 import com.suixing.agent.data.GoalStore
+import com.suixing.agent.data.ProviderConfig
 import com.suixing.agent.data.SettingsRepository
 import com.suixing.agent.data.StoredMessage
+import com.suixing.agent.llm.ProviderModel
 import io.mockk.coVerify
 import io.mockk.coEvery
 import io.mockk.every
@@ -70,6 +72,52 @@ class ChatRuntimeTest {
         assertEquals("", runtime.state.value.conversationId)
         coVerify(exactly = 0) { chats.readLastOpened() }
         coVerify(exactly = 0) { goals.read() }
+    }
+
+    @Test fun modelWindowPrefetchReusesSettingsAndSkipsWritesForKnownWindows(): Unit = runBlocking {
+        val environment = environment(runtimeScope)
+        val repository = environment.settings
+        val client = environment.llm
+        val settings = AppSettings(
+            providers = listOf(ProviderConfig(id = "p", baseUrl = "https://example.test/v1")),
+            modelContexts = mapOf("model" to 32_000),
+        )
+        every { repository.flow } returns MutableStateFlow(settings)
+        coEvery { repository.current() } returns settings
+        coEvery { client.listModelDetails(any()) } returns listOf(ProviderModel("model", 128_000))
+        val runtime = ChatRuntime(runtimeScope, environment)
+        withTimeout(5_000) { runtime.settingsSnapshot.first { it === settings } }
+
+        runtime.prefetchWindows()
+        runtime.prefetchWindows()
+
+        coVerify(exactly = 1) { client.listModelDetails(any()) }
+        coVerify(exactly = 0) { repository.current() }
+        coVerify(exactly = 0) { repository.update(any()) }
+    }
+
+    @Test fun modelWindowPrefetchMergesNewWindowsIntoTheLatestSettings(): Unit = runBlocking {
+        val environment = environment(runtimeScope)
+        val repository = environment.settings
+        val client = environment.llm
+        val settings = AppSettings(providers = listOf(ProviderConfig(id = "p", baseUrl = "https://example.test/v1")))
+        val latest = settings.copy(modelContexts = mapOf("edited" to 64_000))
+        val saved = CompletableDeferred<AppSettings>()
+        every { repository.flow } returns MutableStateFlow(settings)
+        coEvery { client.listModelDetails(any()) } returns listOf(
+            ProviderModel("edited", 128_000),
+            ProviderModel("new", 96_000),
+        )
+        coEvery { repository.update(any()) } coAnswers {
+            saved.complete(firstArg<(AppSettings) -> AppSettings>()(latest))
+            true
+        }
+        val runtime = ChatRuntime(runtimeScope, environment)
+        withTimeout(5_000) { runtime.settingsSnapshot.first { it === settings } }
+
+        runtime.prefetchWindows()
+
+        assertEquals(mapOf("edited" to 64_000, "new" to 96_000), withTimeout(5_000) { saved.await() }.modelContexts)
     }
 
     @Test fun aNotificationConversationCannotBeOverwrittenBySuspendedStartupRecovery(): Unit = runBlocking {

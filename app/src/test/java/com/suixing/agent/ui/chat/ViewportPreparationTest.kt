@@ -183,6 +183,25 @@ class ViewportPreparationTest {
         )
     }
 
+    @Test fun `partial preparation sends only missing long text and keeps cached blocks`() {
+        val existing = "already prepared ".repeat(40)
+        val added = "new paragraph ".repeat(40)
+        val removed = "removed paragraph ".repeat(40)
+        val existingBlocks = parseMarkdown(existing)
+        val cached = mapOf(existing to existingBlocks, removed to parseMarkdown(removed))
+        val parts = listOf(Part.Text(existing), Part.Text("short"), Part.Text(added))
+        val texts = requireNotNull(markdownTextsToPrepare(parts, cached))
+        val row = PendingRowMarkdown("row", texts, cached, emptyMap())
+        val missing = buildList { row.collectMissingTexts(this) }
+
+        assertEquals(listOf(added), missing)
+        val addedBlocks = parseMarkdown(added)
+        val documents = row.documentsFrom(mapOf(added to addedBlocks))
+        assertEquals(setOf(existing, added), documents.keys)
+        assertSame(existingBlocks, documents[existing])
+        assertSame(addedBlocks, documents[added])
+    }
+
     private class CountingRows(override val size: Int) : AbstractList<Int>() {
         var reads = 0
         override fun get(index: Int): Int {

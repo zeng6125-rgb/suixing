@@ -1,5 +1,7 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.foundation.lazy.LazyListItemInfo
+
 /**
  * 导航条「当前是第几轮」的换算。
  *
@@ -12,6 +14,18 @@ internal object TurnMarks {
 
     fun probeOffset(viewportStart: Int, viewportEnd: Int): Float =
         viewportStart + (viewportEnd - viewportStart) * PROBE_FRACTION
+
+    /** Visible items in the chronological chat list are ordered by vertical offset. */
+    fun rowAtProbe(items: List<LazyListItemInfo>, probe: Float): Int {
+        if (items.isEmpty()) return 0
+        var low = 0
+        var high = items.size
+        while (low < high) {
+            val middle = low + (high - low) / 2
+            if (items[middle].offset <= probe) low = middle + 1 else high = middle
+        }
+        return items[(low - 1).coerceAtLeast(0)].index
+    }
 
     /** Native normal-list offsets: a negative scroll offset places the item below its start. */
     fun navigationScrollOffset(viewportStart: Int, viewportEnd: Int): Int =

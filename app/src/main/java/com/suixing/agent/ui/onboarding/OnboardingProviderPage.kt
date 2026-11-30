@@ -3,6 +3,10 @@ package com.suixing.agent.ui.onboarding
 
 
 import com.suixing.agent.R
+import com.suixing.agent.ui.components.MiuixCardContainer
+import com.suixing.agent.ui.components.SettingRow
+import com.suixing.agent.ui.components.SuixingRadioButton
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import androidx.compose.foundation.BorderStroke
 
 import androidx.compose.foundation.ScrollState
@@ -14,6 +18,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 
 import androidx.compose.foundation.layout.Row
 
@@ -46,7 +51,7 @@ import com.suixing.agent.ui.components.SuixingFilterChip
 
 import androidx.compose.material3.Icon
 
-import androidx.compose.material3.IconButton
+import com.suixing.agent.ui.components.SuixingIconButton
 
 import androidx.compose.material3.MaterialTheme
 
@@ -79,17 +84,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 import androidx.compose.ui.text.input.VisualTransformation
 
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 import com.suixing.agent.core.Core
 
 import com.suixing.agent.data.AppSettings
-
+import com.suixing.agent.data.LlmChoice
 import com.suixing.agent.data.PROTOCOL_ANTHROPIC
-
 import com.suixing.agent.data.PROTOCOL_OPENAI
-
 import com.suixing.agent.data.PROTOCOL_RESPONSES
+import com.suixing.agent.data.withResolvedChoice
 
 import com.suixing.agent.llm.ChatMessage
 
@@ -376,7 +382,7 @@ fun ProviderPage(
 
             trailingIcon = {
 
-                IconButton(onClick = { revealKey = !revealKey }) {
+                SuixingIconButton(onClick = { revealKey = !revealKey }) {
 
                     Icon(
 
@@ -460,11 +466,17 @@ fun ProviderPage(
 
                     val probe = stored.mergeOnboarding(draft)
 
+                    val resolvedProbe = probe.withResolvedChoice(
+
+                        LlmChoice(probe.activeProvider()?.id, probe.baseUrl, probe.apiKey, probe.model, probe.protocol),
+
+                    )
+
                     outcome = runCatching {
 
                         client.complete(
 
-                            settings = probe,
+                            settings = resolvedProbe,
 
                             messages = listOf(ChatMessage.user("你好，请只回复两个字：可用")),
 
@@ -568,6 +580,20 @@ private fun PresetCard(
     onClick: () -> Unit,
 
 ) {
+    if (LocalUseMiuix.current) {
+        MiuixCardContainer(contentPadding = PaddingValues(0.dp)) {
+            SettingRow(
+                title = preset.name,
+                subtitle = preset.note,
+                control = { SuixingRadioButton(selected = selected, onClick = null) },
+                onClick = onClick,
+                modifier = Modifier.semantics { this.selected = selected },
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                verticalPadding = 14.dp,
+            )
+        }
+        return
+    }
 
     Surface(
 
@@ -633,35 +659,18 @@ private fun PresetCard(
 
             Spacer(Modifier.width(10.dp))
 
-            if (selected || !com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-                Icon(
-
-                    painter = com.suixing.agent.ui.components.suixingIconPainter(
-                        if (selected) R.drawable.ic_circle_check else R.drawable.ic_circle,
-                    ),
-
-                    contentDescription = if (selected) "已选" else "未选",
-
-                    tint = if (selected) {
-
-                        MaterialTheme.colorScheme.primary
-
-                    } else {
-
-                        MaterialTheme.colorScheme.outline
-
-                    },
-
-                    modifier = Modifier.size(20.dp),
-                )
-            } else {
-                Surface(
-                    modifier = Modifier.size(20.dp),
-                    shape = androidx.compose.foundation.shape.CircleShape,
-                    color = androidx.compose.ui.graphics.Color.Transparent,
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
-                ) {}
-            }
+            Icon(
+                painter = com.suixing.agent.ui.components.suixingIconPainter(
+                    if (selected) R.drawable.ic_circle_check else R.drawable.ic_circle,
+                ),
+                contentDescription = if (selected) "已选" else "未选",
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outline
+                },
+                modifier = Modifier.size(20.dp),
+            )
 
         }
 

@@ -540,4 +540,17 @@ class MarkdownTest {
         // 0. 是 CommonMark 允许的起点，序号就是 0、1、2。
         assertEquals("0. 1.", markers(parseMarkdown("0. a\n0. b")))
     }
+
+    @Test
+    fun `seven hashes stay paragraph and padded closing fence terminates code`() {
+        val blocks = parseMarkdown("####### seven\n\n* * *\n\n```kt\nval x = 1\n  ```  ")
+        assertEquals(
+            listOf<MdBlock>(
+                MdBlock.Paragraph("####### seven"),
+                MdBlock.Rule,
+                MdBlock.Code("kt", "val x = 1"),
+            ),
+            blocks,
+        )
+    }
 }

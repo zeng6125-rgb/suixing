@@ -6,11 +6,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.KeyboardOptions
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingDialog
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -99,7 +99,7 @@ internal fun ContextWindowDialog(
                         style = SettingsStyle.description,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    TextButton(onClick = { text = kiloText(suggested) }) {
+                    SuixingTextButton(onClick = { text = kiloText(suggested) }) {
                         Text("用建议值")
                     }
                 }
@@ -113,12 +113,12 @@ internal fun ContextWindowDialog(
         confirmButton = { scope ->
             // 非法时不写回：这个按钮会一直显示，点了却没有反应比不显示更让人困惑，所以
             // 只在合法时启用。
-            TextButton(
+            SuixingTextButton(
                 onClick = { scope.closeThen { onConfirm(parseWindowTokens(text) ?: 0) } },
                 enabled = !invalid,
             ) { Text("确定") }
         },
-        dismissButton = { scope -> TextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") } },
+        dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") } },
     )
 }
 

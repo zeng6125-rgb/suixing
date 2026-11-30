@@ -209,6 +209,13 @@ class UsageStoreTest {
         val lateUtc = Instant.parse("2026-03-01T23:30:00Z").toEpochMilli()
         assertEquals("2026-03-01", dayKey(lateUtc, ZoneId.of("UTC")))
         assertEquals("2026-03-02", dayKey(lateUtc, ZoneId.of("Asia/Shanghai")))
+        // Repeating cached lookups and DST boundaries keep exact calendar boundaries.
+        val ny = ZoneId.of("America/New_York")
+        val beforeSpringDst = Instant.parse("2026-03-08T04:59:59Z").toEpochMilli()
+        val afterSpringDst = Instant.parse("2026-03-08T05:00:00Z").toEpochMilli()
+        assertEquals("2026-03-07", dayKey(beforeSpringDst, ny))
+        assertEquals("2026-03-08", dayKey(afterSpringDst, ny))
+        assertEquals("2026-03-01", dayKey(lateUtc, ZoneId.of("UTC")))
     }
 
     @Test

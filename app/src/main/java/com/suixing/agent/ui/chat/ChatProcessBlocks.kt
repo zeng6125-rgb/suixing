@@ -36,11 +36,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -217,7 +215,7 @@ internal fun ProcessCard(
             RevealHeight(visible = expanded, durationMs = PROCESS_EXPAND_MS) {
                 Column {
                     // Header and content are one card; the hairline is their only seam.
-                    if (expandable) HorizontalDivider(color = scheme.outlineVariant)
+                    if (expandable) SuixingHorizontalDivider(color = scheme.outlineVariant)
                     // The grid the expanded rows share: 12dp of side air, 8dp above and
                     // below, and every row inside lines its own column up to this edge.
                     Column(
@@ -339,12 +337,16 @@ internal fun CompressionBlock(
     blockId: String,
 ) {
     val expanded = expansion.stored(blockId) ?: false
+    val onToggle = remember(expansion, blockId, expanded) { { expansion.set(blockId, !expanded) } }
+    val preview = remember(checkpoint.messages, checkpoint.promptTokens) {
+        "${checkpoint.messages} 条消息 → 摘要 · 压缩前约 ${shortTokens(checkpoint.promptTokens)}"
+    }
     ProcessCard(
         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_minimize_2),
         title = "已压缩上下文",
         expanded = expanded,
-        onToggle = { expansion.set(blockId, !expanded) },
-        preview = "${checkpoint.messages} 条消息 → 摘要 · 压缩前约 ${shortTokens(checkpoint.promptTokens)}",
+        onToggle = onToggle,
+        preview = preview,
     ) {
         Box(
             Modifier

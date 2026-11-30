@@ -103,6 +103,21 @@ class DeltaBufferTest {
         assertEquals("", b.locked { b.peek("nobody") }.first)
     }
 
+    @Test
+    fun `peek and size stay correct as text and reasoning start batching separately`() {
+        val buffer = DeltaBuffer()
+        buffer.locked {
+            buffer.append("chat", "甲", "想")
+            val snapshot = buffer.peek("chat")
+            buffer.append("chat", "🙂", null)
+            assertEquals(3 to 1, buffer.sizes("chat"))
+            buffer.append("chat", null, "法")
+            assertEquals("甲" to "想", snapshot)
+            assertEquals("甲🙂" to "想法", buffer.take("chat"))
+            assertEquals(0 to 0, buffer.sizes("chat"))
+        }
+    }
+
     /**
      * 多会话并行：一个会话的节流时钟与内容不能影响另一个（issue #59 A4 的验收项之一）。
      * 尾部补发定时器是**按 chatId** 排的，时钟若串了，切走的会话会提前发布、或永远不发。

@@ -189,6 +189,11 @@ internal class PreparedMarkdownCache(
         }
     }
 
+    /** Precomputed size for an exact prepared result so mounting skips tree traversal on Main. */
+    internal fun estimatedBytesFor(text: String, blocks: List<MdBlock>): Long? = synchronized(lock) {
+        entries[text]?.takeIf { it.blocks === blocks }?.estimatedBytes
+    }
+
     internal fun sizeForTest(): Int = synchronized(lock) { entries.size }
     internal fun estimatedBytesForTest(): Long = synchronized(lock) { estimatedBytes }
     internal fun maxEstimatedBytesForTest(): Long = maxEstimatedBytes
@@ -203,6 +208,9 @@ internal class PreparedMarkdownCache(
 // These are settled historical rows in a small viewport window. Live rows are filtered out by
 // ChatScreen before it calls this function, so streaming prefixes never enter the preparse LRU.
 private val preparedMarkdownCache = PreparedMarkdownCache()
+
+internal fun preparedMarkdownEstimatedBytes(text: String, blocks: List<MdBlock>): Long? =
+    preparedMarkdownCache.estimatedBytesFor(text, blocks)
 
 internal suspend fun prepareMarkdownTexts(texts: List<String>): Map<String, List<MdBlock>> {
     if (texts.isEmpty()) return emptyMap()
@@ -241,6 +249,12 @@ internal suspend fun prepareMarkdownTexts(texts: List<String>): Map<String, List
                     }
                 }
             })
+        }
+        if (NativeMarkdown.runtimeAvailable) {
+            for (blocks in ready.values) {
+                context.ensureActive()
+                NativeMarkdown.warmInline(blocks)
+            }
         }
         ready
     }

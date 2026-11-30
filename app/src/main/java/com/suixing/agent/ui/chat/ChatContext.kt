@@ -1,9 +1,12 @@
 package com.suixing.agent.ui.chat
 
+import com.suixing.agent.core.formatFixed1
+import com.suixing.agent.core.formatGroupedUs
 import com.suixing.agent.ui.chat.markdown.MarkdownText
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,11 +31,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,6 +47,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.suixing.agent.ui.components.MiuixSurfaceContainer
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -146,6 +152,7 @@ internal fun TopBarContextEntry(
                 }
             }
         }
+        val windowWidth = LocalConfiguration.current.screenWidthDp.dp
         MenuCard(
             visible = open,
             onDismiss = { open = false },
@@ -156,6 +163,10 @@ internal fun TopBarContextEntry(
             offset = IntOffset.Zero,
             popupPositionProvider = ringProvider,
             focusable = false,
+            glassMinWidth = 244.dp,
+            glassMaxWidth = popupCap(300.dp, windowWidth),
+            glassPreferAbove = false,
+            glassAnchorMode = com.suixing.agent.ui.components.GlassPopupAnchorMode.TriggerLeft(),
         ) {
             val live by statsFlow.collectAsStateWithLifecycle()
             Box {
@@ -206,16 +217,20 @@ internal fun RingDetail(label: String, value: String) {
         )
         Spacer(Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
+        val baseValueStyle = MaterialTheme.typography.labelSmall
+        val valueStyle = remember(baseValueStyle) { baseValueStyle.copy(fontWeight = FontWeight.SemiBold) }
+        val onSurface = MaterialTheme.colorScheme.onSurface
+        val valueColor = remember(onSurface) { onSurface.copy(alpha = 0.72f) }
         Text(
             text = value,
             // A size under the label: the numbers are the detail of the line, and at the
             // label's own size they read as a second heading beside it. SemiBold, so that a
             // size down is still the heavier of the two: the number is what the line is for,
             // and the label carries it in the regular weight.
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            style = valueStyle,
             // A shade under the label's own tone: the numbers are the detail, and at full
             // onSurface they read heavier than the labels they belong to.
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End,
@@ -232,8 +247,8 @@ internal fun RingDetail(label: String, value: String) {
  */
 internal fun shortTokens(tokens: Int): String = when {
     tokens < 1000 -> "$tokens"
-    tokens < 1_000_000 -> String.format(Locale.US, "%.1fk", tokens / 1000.0)
-    else -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
+    tokens < 1_000_000 -> formatFixed1(tokens / 1000.0, Locale.US, "k")
+    else -> formatFixed1(tokens / 1_000_000.0, Locale.US, "M")
 }
 
 /**
@@ -243,7 +258,7 @@ internal fun shortTokens(tokens: Int): String = when {
  * The three rows of the ring's split are read against a bill instead, so they are given in
  * full — a rounded figure cannot be checked against anything.
  */
-internal fun fullTokens(tokens: Long): String = String.format(Locale.US, "%,d", tokens)
+internal fun fullTokens(tokens: Long): String = formatGroupedUs(tokens)
 
 /** The three parts of a conversation's spend, as the endpoint itself reports them. */
 data class SessionSplit(val uncached: Long, val cached: Long, val output: Long)
@@ -340,8 +355,12 @@ internal fun CheckpointCard(
             modifier = Modifier.fillMaxWidth().padding(end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(
+            SuixingTextButton(
                 onClick = { showOriginal = !showOriginal },
+                colors = ButtonDefaults.textButtonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = scheme.primary,
+                ),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                 modifier = Modifier.heightIn(min = 0.dp),
             ) {
@@ -474,7 +493,7 @@ internal fun SteerQueueRow(
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
-                            indication = ripple(),
+                            indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
                         ) {
                             val base64 = firstImage ?: return@clickable
                             rowScope.launch {
@@ -591,7 +610,15 @@ internal fun TodoQueueRow(
             }
         }
     }
-    if (onClick == null) {
+    if (LocalUseMiuix.current) {
+        MiuixSurfaceContainer(
+            onClick = onClick,
+            shape = shape,
+            color = scheme.surfaceContainerHigh,
+            modifier = modifier,
+            content = body,
+        )
+    } else if (onClick == null) {
         Surface(shape = shape, color = scheme.surfaceContainerHigh, modifier = modifier) { body() }
     } else {
         // 可点：整行就是「看完整清单」的入口，形状/颜色/高度与不可点时完全一致。
@@ -651,7 +678,7 @@ private fun CopyGlyphIcon(
                 // 上一版用的是**无界**涟漪（跟着手指走的小圆，半径只有图标的一半）——
                 // 于是它既小、又和图标对不上（用户：「涟漪和icon位置没不上…涟漪很小」）。
                 // 有界涟漪 + 图标居中 ⇒ 按在图标上时，涟漪的圆心就是图标的圆心。
-                indication = ripple(),
+                indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
@@ -713,7 +740,7 @@ internal fun RunReasonLine(reason: String) {
 internal fun FailureReceiptRow(text: String) {
     val scheme = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().readingRowContent(),
         shape = RoundedCornerShape(12.dp),
         color = scheme.errorContainer.copy(alpha = 0.5f),
     ) {

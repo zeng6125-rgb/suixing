@@ -25,7 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.SuixingOutlinedButton
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +34,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.AppSettings
@@ -42,7 +44,11 @@ import com.suixing.agent.llm.ProviderModel
 import com.suixing.agent.llm.describeError
 import com.suixing.agent.ui.components.REASONING_LEVELS
 import com.suixing.agent.ui.components.suixingClickable
+import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingRadioButton
+import com.suixing.agent.ui.theme.LocalUseMiuix
+import top.yukonga.miuix.kmp.theme.LocalDismissState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -182,9 +188,10 @@ fun ModelPage(
             current = draft.model,
             onDismiss = { pickerOpen = false },
             onPick = { picked ->
-                // 上游报的窗口顺手记下来：设过就不会被下次拉清单覆盖（与设置页同一套规则），
-                // 没报就不写——不猜。
+                // 上游报的上限顺手记下来：设过就不会被覆盖（与设置页同一套规则），
+                // 没报的项在合入设置时按新增模型默认补 1M / 128K。
                 val window = picked.contextLength
+                val maxOutput = picked.maxOutputTokens
                 onChange(
                     draft.copy(
                         model = picked.id,
@@ -194,9 +201,13 @@ fun ModelPage(
                         } else {
                             draft.modelContexts
                         },
+                        modelMaxTokens = if (maxOutput != null && maxOutput > 0) {
+                            draft.modelMaxTokens + (picked.id to maxOutput)
+                        } else {
+                            draft.modelMaxTokens
+                        },
                     ),
                 )
-                pickerOpen = false
             },
         )
     }
@@ -212,10 +223,12 @@ private fun ModelPickerDialog(
     onDismiss: () -> Unit,
     onPick: (ProviderModel) -> Unit,
 ) {
+    val useMiuix = LocalUseMiuix.current
     SuixingDialog(
         onDismissRequest = onDismiss,
         title = { Text("选模型") },
         text = {
+            val dismissPicker = if (useMiuix) LocalDismissState.current ?: onDismiss else onDismiss
             val grouped = remember(models) { groupModels(models.map { it.id }) }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
                 grouped.forEach { (group, ids) ->
@@ -230,6 +243,21 @@ private fun ModelPickerDialog(
                         }
                     }
                     items(ids, key = { "model:$it" }, contentType = { "model" }) { id ->
+                        if (useMiuix) {
+                            val selected = id == current
+                            SettingRow(
+                                title = id,
+                                control = { SuixingRadioButton(selected = selected, onClick = null) },
+                                onClick = {
+                                    onPick(models.first { it.id == id })
+                                    dismissPicker()
+                                },
+                                titleMaxLines = 1,
+                                verticalPadding = 8.dp,
+                                modifier = Modifier.semantics { this.selected = selected },
+                            )
+                            return@items
+                        }
                         Column {
                             Text(
                                 text = id,
@@ -245,6 +273,7 @@ private fun ModelPickerDialog(
                                     .fillMaxWidth()
                                     .suixingClickable(MaterialTheme.shapes.small) {
                                         onPick(models.first { it.id == id })
+                                        dismissPicker()
                                     }
                                     .padding(vertical = 8.dp),
                             )
@@ -263,6 +292,6 @@ private fun ModelPickerDialog(
                 }
             }
         },
-        confirmButton = { scope -> TextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") } },
+        confirmButton = { scope -> SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") } },
     )
 }

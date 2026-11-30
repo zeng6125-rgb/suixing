@@ -75,4 +75,19 @@ class FileMutationObservationTest {
         assertTrue(one.finish().activities.isEmpty())
         assertTrue(two.finish().activities.isEmpty())
     }
+
+    @Test fun `fileObservationRoots extracts quoted and unquoted safe paths and filters pseudo fs`() {
+        val workspace = folder.newFolder("ws")
+        val cwd = folder.newFolder("cwd")
+        val cmd = """cp "/data/local/tmp/my file.txt" '/sdcard/Download/out' /proc/cpuinfo /sys/a /dev/null /tmp/${'$'}var /tmp/*.txt /data/a|cat "/tmp/unclosed /data/b"""
+        val roots = fileObservationRoots(workspace, cmd, cwd = cwd)
+        val paths = roots.map { it.path }
+        assertTrue(paths.contains(File("/data/local/tmp/my file.txt").path))
+        assertTrue(paths.contains(File("/sdcard/Download/out").path))
+        assertTrue(paths.contains(File("/data/a").path))
+        assertTrue(paths.contains(File("/data/b").path))
+        assertTrue(paths.none { it.contains("proc") || it.contains("sys") || it.contains("dev") || it.contains("*") || it.contains("var") || it.contains("unclosed") })
+        assertTrue(paths.contains(workspace.path))
+        assertTrue(paths.contains(cwd.path))
+    }
 }

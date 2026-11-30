@@ -1,7 +1,6 @@
 package com.suixing.agent.ui.settings
 
 import com.suixing.agent.data.SecretBox
-import com.suixing.agent.ui.components.settingsPagePadding
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.CompletionDot
 import android.text.format.DateUtils
@@ -17,8 +16,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -33,23 +30,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -103,13 +90,14 @@ import com.suixing.agent.ui.drawer.DrawerOrder
 import com.suixing.agent.ui.drawer.DrawerOrderStore
 import com.suixing.agent.ui.drawer.drawerSections
 import com.suixing.agent.ui.components.EmptyState
-import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.REASONING_LEVELS
 import com.suixing.agent.ui.components.RowChevron
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
+import com.suixing.agent.ui.components.SuixingIconButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.suixingClickable
 import com.suixing.agent.ui.components.SuixingDialog
@@ -140,20 +128,17 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
     val allowSorted = remember(allowed) { allowed.sorted() }
     val denySorted = remember(denied) { denied.sorted() }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = SettingsPage.CONVERSATION.title, onBack = onBack) },
+    SettingsListScaffold(
+        title = SettingsPage.CONVERSATION.title,
+        onBack = onBack,
         snackbarHost = {
             SnackbarHost(snackbar, modifier = Modifier.navigationBarsPadding())
         },
-    ) { padding ->
+    ) { listModifier, listPadding, listState ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
-            contentPadding = settingsPagePadding(),
+            state = listState,
+            modifier = listModifier,
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(SettingsStyle.RowGap),
         ) {
             item { SectionHeader("输入与插话", first = true) }
@@ -179,7 +164,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                         "中途听到的话；立即：打断在途的回复，模型马上看到，代价是这一轮输出作废。",
                 ) {
                     SegmentedPill(
-                        options = listOf("排队", "立即"),
+                        options = SteerModeOptions,
                         selectedIndex = stored.steerMode.coerceIn(0, 1),
                         onSelect = { index -> scope.persist { it.copy(steerMode = index) } },
                     )
@@ -231,8 +216,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
             item {
                 LabeledBlock(label = "工具审批", hint = "全局默认；未单独设置审批的会话跟随此项。") {
                     SegmentedPill(
-                        options = ApprovalMode.entries.map { it.label },
-                        selectedIndex = ApprovalMode.entries.indexOf(stored.approvalMode),
+                        options = ApprovalModeLabels,
+                        selectedIndex = stored.approvalMode.ordinal,
                         onSelect = { index ->
                             scope.persist { it.copy(approvalMode = ApprovalMode.entries[index]) }
                         },
@@ -266,7 +251,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             )
                         }
                         if (allowed.isNotEmpty()) {
-                            TextButton(
+                            SuixingTextButton(
                                 onClick = {
                                     Core.gate.forgetAlways()
                                     scope.launch { snackbar.showSnackbar("已清除全部记忆") }
@@ -287,7 +272,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             style = SettingsStyle.body,
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { Core.gate.forgetAlways(name) }) {
+                        val forgetAllowed = remember(name) { { Core.gate.forgetAlways(name) } }
+                        SuixingIconButton(onClick = forgetAllowed) {
                             Icon(
                                 com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
                                 contentDescription = "忘记 $name",
@@ -313,7 +299,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             )
                         }
                         if (denied.isNotEmpty()) {
-                            TextButton(
+                            SuixingTextButton(
                                 onClick = {
                                     Core.gate.forgetDenied()
                                     scope.launch { snackbar.showSnackbar("已清除全部拒绝记忆") }
@@ -332,7 +318,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             style = SettingsStyle.body,
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { Core.gate.forgetDenied(name) }) {
+                        val forgetDenied = remember(name) { { Core.gate.forgetDenied(name) } }
+                        SuixingIconButton(onClick = forgetDenied) {
                             Icon(
                                 com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
                                 contentDescription = "不再拒绝 $name",
@@ -369,7 +356,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.alpha(if (stored.autoCompress) 1f else 0.38f),
                         ) {
-                            IconButton(
+                            SuixingIconButton(
                                 enabled = stored.autoCompress,
                                 onClick = {
                                     scope.persist { s ->
@@ -390,7 +377,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.widthIn(min = 44.dp),
                             )
-                            IconButton(
+                            SuixingIconButton(
                                 enabled = stored.autoCompress,
                                 onClick = {
                                     scope.persist { s ->
@@ -570,3 +557,6 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
         }
     }
 }
+
+private val SteerModeOptions = listOf("排队", "立即")
+private val ApprovalModeLabels = ApprovalMode.entries.map { it.label }

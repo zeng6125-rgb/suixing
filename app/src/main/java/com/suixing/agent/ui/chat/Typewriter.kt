@@ -13,6 +13,8 @@ import kotlin.math.ceil
 import androidx.compose.ui.MotionDurationScale
 import kotlinx.coroutines.currentCoroutineContext
 
+private const val COMPLETED_REVEAL_BUDGET_NS = 240_000_000L
+
 /** Run/part identity retains progress through live-to-stored handoff. */
 internal class TextRevealState {
     var revealed by mutableIntStateOf(-1)
@@ -44,6 +46,7 @@ internal fun rememberTypedText(
     bornAtMs: Long = 0L,
     startAtZero: Boolean = false,
     retained: TextRevealState? = null,
+    finishing: Boolean = !enabled,
 ): String {
     if (!LocalTypewriter.current) return text
     val progress = retained ?: remember { TextRevealState() }
@@ -56,6 +59,7 @@ internal fun rememberTypedText(
         progress
     }
     val enabledNow = rememberUpdatedState(enabled)
+    val finishingNow = rememberUpdatedState(finishing)
     LaunchedEffect(progress) {
         val motion = currentCoroutineContext()[MotionDurationScale]
         snapshotFlow { target.value.length to enabledNow.value }.collect {
@@ -64,7 +68,9 @@ internal fun rememberTypedText(
                 return@collect
             }
             progress.startIfNeeded(enabledNow.value)
+            if (progress.revealed >= target.value.length) return@collect
             var previousFrame = withFrameNanos { it }
+            var finishingSince: Long? = null
             var credit = 0.0
             while (progress.revealed < target.value.length) {
                 if (motion?.scaleFactor == 0f) {
@@ -72,15 +78,25 @@ internal fun rememberTypedText(
                     break
                 }
                 val frame = withFrameNanos { it }
-                // Preserve speed across 60/90/120 Hz; avoid a huge jump after a stalled frame.
+                val length = target.value.length
+                if (finishingNow.value) {
+                    val since = finishingSince ?: previousFrame
+                    finishingSince = since
+                    if (frame - since >= COMPLETED_REVEAL_BUDGET_NS) {
+                        progress.revealed = length
+                        break
+                    }
+                } else {
+                    finishingSince = null
+                }
+                // Keep live batches gradual. A completed reply uses the actual clock above.
                 val elapsed = ((frame - previousFrame) / 1_000_000.0).coerceIn(0.0, 32.0)
                 previousFrame = frame
-                val latest = target.value
-                credit += typeStep(latest.length - progress.revealed.coerceAtLeast(0)) * elapsed / 16.0
+                credit += typeStep(length - progress.revealed.coerceAtLeast(0)) * elapsed / 16.0
                 val step = credit.toInt()
                 if (step > 0) {
                     credit -= step
-                    progress.advanceBy(latest.length, step)
+                    progress.advanceBy(length, step)
                 }
             }
         }

@@ -1,6 +1,7 @@
 package com.suixing.agent.data
 
 import com.suixing.agent.core.encodeCoreBytes
+import com.suixing.agent.core.formatHexLower
 import com.suixing.agent.core.AtomicFiles
 import com.suixing.agent.core.NativeCore
 import java.io.File
@@ -37,8 +38,7 @@ internal class DeletedUsageStore(private val directory: File) {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法保存删除前的用量记录。")
         val saved = usage.copy(deletedAt = usage.deletedAt.takeIf { it > 0L }
             ?: System.currentTimeMillis().coerceAtLeast(1L))
-        val name = NativeCore.sha256Digest(id.toByteArray(Charsets.UTF_8))
-            .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+        val name = formatHexLower(NativeCore.sha256Digest(id.toByteArray(Charsets.UTF_8)))
         AtomicFiles.writeBytes(File(directory, "$name.json"),
             json.encodeCoreBytes(DeletedUsageEntry.serializer(), DeletedUsageEntry(id, saved, zoneId)))
         return saved

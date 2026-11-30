@@ -9,6 +9,7 @@ import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.data.choiceFor
 import com.suixing.agent.data.forAssistant
 import com.suixing.agent.data.withConversationApproval
+import com.suixing.agent.data.withResolvedChoice
 import com.suixing.agent.llm.LlmException
 import com.suixing.agent.llm.ToolCallRequest
 import com.suixing.agent.llm.describeError
@@ -189,16 +190,9 @@ internal fun ChatRuntime.start(
             // conversation's own pick, then the persona's pins, then the app-wide
             // default. Everything else keeps the persona's overrides.
             val choice = settings.choiceFor(shown.providerId, shown.model)
-            val effective = persona.copy(
-                baseUrl = choice.baseUrl,
-                apiKey = choice.apiKey,
-                model = choice.model,
-                // 协议也走这条链：这条会话落在哪个端点，就按那个端点的格式发。
-                // 少了它，Anthropic/Responses 端点会收到 OpenAI 形状的请求体。
-                protocol = choice.protocol,
-                // The level follows the same chain as the model: this chat's own pick
-                // wins, then whatever the persona's provider declared, then the
-                // app-wide default the persona already carries.
+            val effective = persona.withResolvedChoice(
+                choice = choice,
+                fallbackMaxTokens = settings.maxTokens,
                 reasoningEffort = shown.reasoningEffort ?: persona.reasoningEffort,
             ).withConversationApproval(shown.approvalMode)
             val registry = environment.tools.excluding(assistant?.disabledTools?.toSet().orEmpty())

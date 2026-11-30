@@ -141,21 +141,7 @@ data class UsageSnapshot(
     }
     @kotlinx.serialization.Transient
     private val aggregate: Lazy<UsageAggregate> = lazy {
-        NativeUsageAggregation.aggregate(chats.values) ?: run {
-            val days = mutableMapOf<String, TokenTally>()
-            val models = mutableMapOf<String, TokenTally>()
-            var coverage = UsageBucket()
-            var deletedCoverage = UsageBucket()
-            chats.values.forEach { usage ->
-                usage.days.forEach { (key, tally) -> days[key] = (days[key] ?: TokenTally()) + tally }
-                usage.models.forEach { (key, tally) -> models[key] = (models[key] ?: TokenTally()) + tally }
-                val bucket = usage.usageBucket()
-                coverage += bucket
-                if (usage.deletedAt > 0L) deletedCoverage += bucket
-            }
-            UsageAggregate(days, models, days.values.fold(TokenTally()) { acc, tally -> acc + tally },
-                coverage, deletedCoverage)
-        }
+        foldUsageSnapshot(chats.values)
     }
 
     val days: Map<String, TokenTally> get() = aggregate.value.days
@@ -164,10 +150,6 @@ data class UsageSnapshot(
 
     val coverage: UsageBucket get() = aggregate.value.coverage
     val deletedCoverage: UsageBucket get() = aggregate.value.deletedCoverage
-}
-
-private fun ChatUsage.usageBucket(): UsageBucket = dailyModels.values.fold(UsageBucket()) { sum, models ->
-    models.values.fold(sum) { acc, bucket -> acc + bucket }
 }
 
 internal data class UsageAggregate(
@@ -480,9 +462,46 @@ internal fun accumulateSlices(
     return UsageSnapshot(chats = chats)
 }
 
+private class DayKeyCache {
+    var zone0: ZoneId? = null
+    var start0: Long = 0L
+    var next0: Long = 0L
+    var key0: String = ""
+    var zone1: ZoneId? = null
+    var start1: Long = 0L
+    var next1: Long = 0L
+    var key1: String = ""
+}
+
+private val dayKeyCache = object : ThreadLocal<DayKeyCache>() {
+    override fun initialValue(): DayKeyCache = DayKeyCache()
+}
+
 /** `yyyy-MM-dd` in [zone] — the local calendar day the tokens were spent on. */
-internal fun dayKey(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =
-    Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate().toString()
+internal fun dayKey(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+    val cache = dayKeyCache.get() ?: DayKeyCache().also(dayKeyCache::set)
+    if (zone == cache.zone0 && epochMs >= cache.start0 && epochMs < cache.next0) {
+        return cache.key0
+    }
+    if (zone == cache.zone1 && epochMs >= cache.start1 && epochMs < cache.next1) {
+        return cache.key1
+    }
+    val date = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
+    val startMs = date.atStartOfDay(zone).toInstant().toEpochMilli()
+    val nextStartMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    val key = date.toString()
+    if (nextStartMs > startMs) {
+        cache.zone1 = cache.zone0
+        cache.start1 = cache.start0
+        cache.next1 = cache.next0
+        cache.key1 = cache.key0
+        cache.zone0 = zone
+        cache.start0 = startMs
+        cache.next0 = nextStartMs
+        cache.key0 = key
+    }
+    return key
+}
 
 internal fun byDayOf(snapshot: UsageSnapshot, limit: Int): List<DayUsage> =
     snapshot.days.entries
@@ -502,7 +521,6 @@ data class UsageWindow(val days: List<DayUsage>, val models: List<ModelUsage>, v
 fun usageWindow(snapshot: UsageSnapshot, count: Int, end: LocalDate = LocalDate.now()): UsageWindow {
     require(count in 1..366)
     val dates = (count - 1 downTo 0).map { end.minusDays(it.toLong()).toString() }
-    NativeUsageAggregation.window(snapshot.chats.values, dates)?.let { return it }
     return foldUsageWindow(snapshot.chats.values.asSequence().map { it.dailyModels }.asIterable(), dates)
 }
 
@@ -511,42 +529,197 @@ internal fun usageWindows(snapshot: UsageSnapshot, counts: List<Int>, end: Local
     require(counts.all { it in 1..366 })
     val longest = counts.maxOrNull() ?: return emptyMap()
     val dates = (longest - 1 downTo 0).map { end.minusDays(it.toLong()).toString() }
-    val selected = dates.toHashSet()
-    val byDate = HashMap<String, MutableMap<String, UsageBucket>>()
+    val positions = dates.withIndex().associate { (index, date) -> date to index }
+    val byDate = arrayOfNulls<MutableMap<String, UsageWindowCounter>>(longest)
     for (chat in snapshot.chats.values) {
         for ((date, dailyModels) in chat.dailyModels) {
-            if (date !in selected || dailyModels.isEmpty()) continue
-            val totals = byDate.getOrPut(date) { HashMap() }
+            val position = positions[date] ?: continue
+            if (dailyModels.isEmpty()) continue
+            val totals = byDate[position] ?: HashMap<String, UsageWindowCounter>().also { byDate[position] = it }
             for ((model, bucket) in dailyModels) {
-                val old = totals[model]
-                totals[model] = if (old == null) bucket else old + bucket
+                totals.getOrPut(model, ::UsageWindowCounter).add(bucket)
             }
         }
     }
-    val merged = listOf(byDate)
-    return counts.associateWith { count -> foldUsageWindow(merged, dates.takeLast(count)) }
+    val requested = counts.toHashSet()
+    val windows = HashMap<Int, UsageWindow>(requested.size)
+    val newestFirst = ArrayList<DayUsage>(longest)
+    val models = HashMap<String, UsageWindowCounter>()
+    val total = UsageWindowCounter()
+    for (position in dates.indices.reversed()) {
+        val daily = UsageWindowCounter()
+        byDate[position]?.forEach { (model, value) ->
+            daily.add(value)
+            models.getOrPut(model, ::UsageWindowCounter).add(value)
+        }
+        total.add(daily)
+        newestFirst.add(DayUsage(dates[position], daily.tokens(), daily.reported, daily.unreported))
+        val count = newestFirst.size
+        if (count in requested) {
+            val ranked = models.entries.sortedWith(
+                compareByDescending<Map.Entry<String, UsageWindowCounter>> { it.value.total }.thenBy { it.key },
+            ).map { (model, value) -> ModelUsage(model, value.tokens(), value.reported, value.unreported) }
+            windows[count] = UsageWindow(newestFirst.asReversed().toList(), ranked, total.snapshot())
+        }
+    }
+    return counts.associateWith(windows::getValue)
 }
 
-private fun foldUsageWindow(
+private class UsageWindowCounter {
+    private var prompt = 0L
+    private var completion = 0L
+    private var reasoning = 0L
+    private var cached = 0L
+    var reported = 0L
+        private set
+    var unreported = 0L
+        private set
+
+    val total: Long get() = prompt + completion
+
+    fun add(value: UsageBucket) {
+        prompt += value.tokens.prompt
+        completion += value.tokens.completion
+        reasoning += value.tokens.reasoning
+        cached += value.tokens.cached
+        reported += value.reported
+        unreported += value.unreported
+    }
+
+    fun add(value: UsageWindowCounter) {
+        prompt += value.prompt
+        completion += value.completion
+        reasoning += value.reasoning
+        cached += value.cached
+        reported += value.reported
+        unreported += value.unreported
+    }
+
+    fun tokens() = TokenTally(prompt, completion, reasoning, cached)
+    fun snapshot() = UsageBucket(tokens(), reported, unreported)
+}
+
+private class UsageTallyCounter {
+    var prompt = 0L
+    var completion = 0L
+    var reasoning = 0L
+    var cached = 0L
+
+    fun add(value: TokenTally) {
+        prompt += value.prompt
+        completion += value.completion
+        reasoning += value.reasoning
+        cached += value.cached
+    }
+
+    fun snapshot() = TokenTally(prompt, completion, reasoning, cached)
+}
+
+internal fun foldUsageSnapshot(chats: Collection<ChatUsage>): UsageAggregate {
+    val dayTotals = LinkedHashMap<String, UsageTallyCounter>()
+    val modelTotals = LinkedHashMap<String, UsageTallyCounter>()
+    var covPrompt = 0L
+    var covCompletion = 0L
+    var covReasoning = 0L
+    var covCached = 0L
+    var covReported = 0L
+    var covUnreported = 0L
+    var delPrompt = 0L
+    var delCompletion = 0L
+    var delReasoning = 0L
+    var delCached = 0L
+    var delReported = 0L
+    var delUnreported = 0L
+    for (usage in chats) {
+        for ((key, tally) in usage.days) {
+            dayTotals.getOrPut(key, ::UsageTallyCounter).add(tally)
+        }
+        for ((key, tally) in usage.models) {
+            modelTotals.getOrPut(key, ::UsageTallyCounter).add(tally)
+        }
+        val deleted = usage.deletedAt > 0L
+        for (byModel in usage.dailyModels.values) {
+            for (bucket in byModel.values) {
+                val t = bucket.tokens
+                covPrompt += t.prompt
+                covCompletion += t.completion
+                covReasoning += t.reasoning
+                covCached += t.cached
+                covReported += bucket.reported
+                covUnreported += bucket.unreported
+                if (deleted) {
+                    delPrompt += t.prompt
+                    delCompletion += t.completion
+                    delReasoning += t.reasoning
+                    delCached += t.cached
+                    delReported += bucket.reported
+                    delUnreported += bucket.unreported
+                }
+            }
+        }
+    }
+    var totalPrompt = 0L
+    var totalCompletion = 0L
+    var totalReasoning = 0L
+    var totalCached = 0L
+    val days = LinkedHashMap<String, TokenTally>(dayTotals.size)
+    for ((key, counter) in dayTotals) {
+        days[key] = counter.snapshot()
+        totalPrompt += counter.prompt
+        totalCompletion += counter.completion
+        totalReasoning += counter.reasoning
+        totalCached += counter.cached
+    }
+    val models = LinkedHashMap<String, TokenTally>(modelTotals.size)
+    for ((key, counter) in modelTotals) {
+        models[key] = counter.snapshot()
+    }
+    return UsageAggregate(
+        days = days,
+        models = models,
+        totals = TokenTally(totalPrompt, totalCompletion, totalReasoning, totalCached),
+        coverage = UsageBucket(
+            TokenTally(covPrompt, covCompletion, covReasoning, covCached),
+            covReported,
+            covUnreported,
+        ),
+        deletedCoverage = UsageBucket(
+            TokenTally(delPrompt, delCompletion, delReasoning, delCached),
+            delReported,
+            delUnreported,
+        ),
+    )
+}
+
+internal fun foldUsageWindow(
     sources: Iterable<Map<String, Map<String, UsageBucket>>>,
     dates: List<String>,
 ): UsageWindow {
     val dateSet = dates.toHashSet()
-    val daily = mutableMapOf<String, UsageBucket>()
-    val models = mutableMapOf<String, UsageBucket>()
-    sources.forEach { dailyModels ->
-        dailyModels.forEach { (date, byModel) ->
-            if (date in dateSet) byModel.forEach { (model, bucket) ->
-                daily[date] = (daily[date] ?: UsageBucket()) + bucket
-                models[model] = (models[model] ?: UsageBucket()) + bucket
+    val daily = LinkedHashMap<String, UsageWindowCounter>(dates.size)
+    val models = LinkedHashMap<String, UsageWindowCounter>()
+    for (dailyModels in sources) {
+        for ((date, byModel) in dailyModels) {
+            if (date !in dateSet) continue
+            val dayCounter = daily.getOrPut(date, ::UsageWindowCounter)
+            for ((model, bucket) in byModel) {
+                dayCounter.add(bucket)
+                models.getOrPut(model, ::UsageWindowCounter).add(bucket)
             }
         }
     }
+    val total = UsageWindowCounter()
     val days = dates.map { date ->
-        val bucket = daily[date] ?: UsageBucket()
-        DayUsage(date, bucket.tokens, bucket.reported, bucket.unreported)
+        val bucket = daily[date]
+        if (bucket != null) {
+            total.add(bucket)
+            DayUsage(date, bucket.tokens(), bucket.reported, bucket.unreported)
+        } else {
+            DayUsage(date)
+        }
     }
-    return UsageWindow(days, models.entries.sortedWith(compareByDescending<Map.Entry<String, UsageBucket>> { it.value.tokens.total }
-        .thenBy { it.key }).map { (model, bucket) -> ModelUsage(model, bucket.tokens, bucket.reported, bucket.unreported) },
-        daily.values.fold(UsageBucket()) { sum, bucket -> sum + bucket })
+    val ranked = models.entries.sortedWith(
+        compareByDescending<Map.Entry<String, UsageWindowCounter>> { it.value.total }.thenBy { it.key },
+    ).map { (model, value) -> ModelUsage(model, value.tokens(), value.reported, value.unreported) }
+    return UsageWindow(days, ranked, total.snapshot())
 }

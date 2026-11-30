@@ -18,12 +18,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,13 +36,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
+import com.suixing.agent.ui.components.MiuixSurfaceContainer
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.data.ProviderConfig
 import com.suixing.agent.data.hasProviderDetails
 import com.suixing.agent.ui.components.CompactOutlinedTextField
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.actionIconButtonColors
+import com.suixing.agent.ui.components.SuixingIconButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingDialog
 
 @Composable
@@ -64,7 +68,7 @@ internal fun ProviderApiKeyField(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
-            IconButton(enabled = value.isNotEmpty(), onClick = { revealed = !revealed }, colors = actionIconButtonColors()) {
+            SuixingIconButton(enabled = value.isNotEmpty(), onClick = { revealed = !revealed }, colors = actionIconButtonColors()) {
                 Icon(
                     com.suixing.agent.ui.components.suixingIcon(if (revealed) R.drawable.ic_eye_off else R.drawable.ic_eye),
                     if (revealed) "隐藏 API Key" else "显示 API Key",
@@ -97,7 +101,7 @@ internal fun ModelActionButton(
     Button(
         onClick = onClick, enabled = enabled && !busy,
         modifier = modifier.heightIn(min = SettingsStyle.ControlHeight), shape = MaterialTheme.shapes.small,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        contentPadding = ModelActionButtonPadding,
         colors = ButtonDefaults.buttonColors(
             containerColor = if (primary) colors.primary else colors.surfaceContainerHigh,
             contentColor = if (primary) colors.onPrimary else colors.onSurface,
@@ -181,8 +185,8 @@ internal fun AddProviderDialog(onDismiss: () -> Unit, onAdd: (ProviderConfig) ->
         },
         dismissButton = { dialog ->
             Row {
-                if (!choosing) TextButton(onClick = { choosing = true }) { Text("上一步") }
-                TextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("取消") }
+                if (!choosing) SuixingTextButton(onClick = { choosing = true }) { Text("上一步") }
+                SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("取消") }
             }
         },
     )
@@ -195,14 +199,14 @@ internal fun EnabledModelCard(
     onTest: () -> Unit, onEdit: (String, Int, Int) -> Unit, onRemove: () -> Unit,
 ) {
     var editing by remember(id) { mutableStateOf(false) }
+    val primary = MaterialTheme.colorScheme.primary
+    val testBorder = remember(testModel, primary) {
+        if (testModel) BorderStroke(1.dp, primary.copy(alpha = 0.25f)) else null
+    }
     // 点击区就是整张可见卡片：原来 clickable 挂在内层文字列上，左侧与右侧都留出了
     // 卡片内边距的空档；右侧编辑按钮仍是子节点，不会被整卡点击抢走。
-    Surface(
-        onClick = onTest,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = if (testModel) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)) else null,
-    ) {
+    val cardModifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+    val cardContent: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 4.dp),
@@ -219,18 +223,35 @@ internal fun EnabledModelCard(
                     style = SettingsStyle.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (testModel) Text("测试连接使用此模型", style = SettingsStyle.badge, color = MaterialTheme.colorScheme.primary)
             }
-            IconButton(onClick = { editing = true }) {
+            SuixingIconButton(onClick = { editing = true }) {
                 Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_sliders_horizontal), "编辑模型参数", Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+    if (LocalUseMiuix.current) {
+        MiuixSurfaceContainer(
+            onClick = onTest,
+            modifier = cardModifier.semantics { selected = testModel },
+            border = testBorder,
+            content = cardContent,
+        )
+    } else {
+        Surface(
+            onClick = onTest,
+            modifier = cardModifier,
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = testBorder,
+            content = cardContent,
+        )
     }
     if (editing) {
         var aliasText by remember(id) { mutableStateOf(alias) }
         var contextText by remember(id) { mutableStateOf(contextWindow.takeIf { it > 0 }?.toString().orEmpty()) }
         var outputText by remember(id) { mutableStateOf(maxTokens.takeIf { it > 0 }?.toString().orEmpty()) }
         val parsedContext = if (contextText.isBlank()) 0 else parseWindowTokens(contextText)
-        val parsedOutput = if (outputText.isBlank()) 0 else outputText.toIntOrNull()?.takeIf { it >= 0 }
+        val parsedOutput = if (outputText.isBlank()) 0 else parseWindowTokens(outputText)
         SuixingDialog(
             onDismissRequest = { editing = false }, title = { Text("模型参数") },
             text = {
@@ -240,13 +261,12 @@ internal fun EnabledModelCard(
                     CompactOutlinedTextField(aliasText, { aliasText = it }, label = { Text("显示名称（可选）") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                     CompactOutlinedTextField(contextText, { contextText = it }, label = { Text("上下文窗口") },
-                        placeholder = { Text("如 128k，留空不限") }, singleLine = true,
+                        placeholder = { Text("如 1m / 256k，留空不限") }, singleLine = true,
                         isError = parsedContext == null, modifier = Modifier.fillMaxWidth())
                     CompactOutlinedTextField(outputText, { outputText = it }, label = { Text("最大输出 token") },
-                        placeholder = { Text("留空使用模型默认值") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        placeholder = { Text("如 128k / 64k，留空默认") }, singleLine = true,
                         isError = parsedOutput == null, modifier = Modifier.fillMaxWidth())
-                    TextButton(onClick = { editing = false; onRemove() }) {
+                    SuixingTextButton(onClick = { editing = false; onRemove() }) {
                         Text("停用此模型", color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -255,7 +275,9 @@ internal fun EnabledModelCard(
                 ModelActionButton("确定", primary = true, enabled = parsedContext != null && parsedOutput != null,
                     onClick = { dialog.closeThen { onEdit(aliasText.trim(), parsedContext ?: 0, parsedOutput ?: 0); editing = false } })
             },
-            dismissButton = { dialog -> TextButton(onClick = { dialog.closeThen { editing = false } }) { Text("取消") } },
+            dismissButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { editing = false } }) { Text("取消") } },
         )
     }
 }
+
+private val ModelActionButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)

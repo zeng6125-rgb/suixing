@@ -22,6 +22,7 @@ import java.util.concurrent.Semaphore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -38,6 +39,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InlineMarkdownWorkerTest {
+    @Test fun settledSpansReleaseTheirCollectorAndAnEditRestartsIt() = runBlocking {
+        withTimeout(5_000) {
+            val harness = Harness(this, InlineMarkdownSource("**finishing**"))
+            try {
+                harness.start()
+                harness.await { harness.output.text == "finishing" }
+                val displayed = harness.output
+                val activeBefore = harness.activeEffects
+                assertTrue(activeBefore > 0)
+
+                harness.settled.value = true
+                harness.frames()
+                assertSame(displayed, harness.output)
+                assertTrue("settled text should no longer keep the inline worker running", harness.activeEffects < activeBefore)
+
+                harness.source.value = InlineMarkdownSource("**finishing** with an edit")
+                harness.await { harness.output.text == "finishing with an edit" }
+                harness.frames()
+                assertTrue("the edit's worker must also release after publication", harness.activeEffects < activeBefore)
+            } finally {
+                harness.close()
+            }
+        }
+    }
+
     @Test fun completedInlineTextSurvivesReplacingTheLiveCompositionOwner() = runBlocking {
         withTimeout(10_000) {
             mockkObject(NativeMarkdown)
@@ -270,6 +296,7 @@ class InlineMarkdownWorkerTest {
     private class Harness(scope: CoroutineScope, initial: InlineMarkdownSource, private val retainParser: Boolean = false) {
         val source = mutableStateOf(initial)
         val owner = mutableStateOf(0)
+        val settled = mutableStateOf(false)
         val publications = mutableListOf<AnnotatedString>()
         private val parser = LiveBlocks()
         var output = AnnotatedString("")
@@ -278,6 +305,7 @@ class InlineMarkdownWorkerTest {
             private set
         private val clock = BroadcastFrameClock()
         private val recomposer = Recomposer(scope.coroutineContext)
+        val activeEffects get() = checkNotNull(recomposer.effectCoroutineContext[Job]).children.count { it.isActive }
         private val composition = Composition(object : AbstractApplier<Unit>(Unit) {
             override fun insertTopDown(index: Int, instance: Unit) = Unit
             override fun insertBottomUp(index: Int, instance: Unit) = Unit
@@ -297,7 +325,7 @@ class InlineMarkdownWorkerTest {
                     LocalReadingTextKey provides if (retainParser) "run:text:0:block:0" else null,
                 ) {
                     key(owner.value) {
-                        val prepared = rememberInlineMarkdown(source.value)
+                        val prepared = rememberInlineMarkdown(source.value, settled = settled.value)
                         SideEffect {
                             if (firstOutput == null) firstOutput = prepared
                             output = prepared

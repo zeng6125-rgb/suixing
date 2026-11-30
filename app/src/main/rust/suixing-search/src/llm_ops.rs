@@ -176,25 +176,42 @@ fn positive_i32_from_value(value: Option<&Value>) -> Result<Option<i32>, i32> {
     }
 }
 
+fn first_positive_i32(candidates: &[Option<&Value>]) -> Result<Option<i32>, i32> {
+    for &candidate in candidates {
+        if let Some(len) = positive_i32_from_value(candidate)? {
+            return Ok(Some(len));
+        }
+    }
+    Ok(None)
+}
+
 fn context_length_of(obj: &serde_json::Map<String, Value>) -> Result<Option<i32>, i32> {
     let top_provider_len = obj
         .get("top_provider")
         .and_then(Value::as_object)
         .and_then(|tp| tp.get("context_length"));
-    let candidates = [
+    first_positive_i32(&[
         obj.get("context_window"),
         obj.get("context_length"),
         top_provider_len,
         obj.get("max_context_length"),
         obj.get("max_model_len"),
         obj.get("max_input_tokens"),
-    ];
-    for candidate in candidates {
-        if let Some(len) = positive_i32_from_value(candidate)? {
-            return Ok(Some(len));
-        }
-    }
-    Ok(None)
+    ])
+}
+
+fn max_output_tokens_of(obj: &serde_json::Map<String, Value>) -> Result<Option<i32>, i32> {
+    let top_provider = obj.get("top_provider").and_then(Value::as_object);
+    let top_completion = top_provider.and_then(|tp| tp.get("max_completion_tokens"));
+    let top_output = top_provider.and_then(|tp| tp.get("max_output_tokens"));
+    first_positive_i32(&[
+        obj.get("max_output_tokens"),
+        obj.get("max_completion_tokens"),
+        top_completion,
+        top_output,
+        obj.get("output_token_limit"),
+        obj.get("outputTokenLimit"),
+    ])
 }
 
 fn parse_models_units(units: &[u16], with_details: bool) -> Result<Vec<u8>, i32> {
@@ -224,7 +241,7 @@ fn parse_models_units(units: &[u16], with_details: bool) -> Result<Vec<u8>, i32>
     };
 
     let mut seen = HashSet::with_capacity(array.len().min(512));
-    let mut models: Vec<(String, i32)> = Vec::with_capacity(array.len().min(512));
+    let mut models: Vec<(String, i32, i32)> = Vec::with_capacity(array.len().min(512));
 
     for item in array {
         match item {
@@ -239,14 +256,17 @@ fn parse_models_units(units: &[u16], with_details: bool) -> Result<Vec<u8>, i32>
                 if seen.contains(id.as_ref()) {
                     continue;
                 }
-                let ctx = if with_details {
-                    context_length_of(obj)?.unwrap_or(-1)
+                let (ctx, max_out) = if with_details {
+                    (
+                        context_length_of(obj)?.unwrap_or(-1),
+                        max_output_tokens_of(obj)?.unwrap_or(-1),
+                    )
                 } else {
-                    -1
+                    (-1, -1)
                 };
                 let owned = id.into_owned();
                 seen.insert(owned.clone());
-                models.push((owned, ctx));
+                models.push((owned, ctx, max_out));
             }
             primitive => {
                 let Some(id) = non_blank_primitive(Some(primitive))? else {
@@ -257,7 +277,7 @@ fn parse_models_units(units: &[u16], with_details: bool) -> Result<Vec<u8>, i32>
                 }
                 let owned = id.into_owned();
                 seen.insert(owned.clone());
-                models.push((owned, -1));
+                models.push((owned, -1, -1));
             }
         }
     }
@@ -266,9 +286,10 @@ fn parse_models_units(units: &[u16], with_details: bool) -> Result<Vec<u8>, i32>
         return Err(STATUS_NO_MODELS);
     }
 
-    let total_utf16: usize = models.iter().map(|(id, _)| id.encode_utf16().count()).sum();
+    let total_utf16: usize = models.iter().map(|(id, _, _)| id.encode_utf16().count()).sum();
+    let per_entry_header = if with_details { 12usize } else { 8usize };
     let byte_len = 4usize
-        .checked_add(models.len().saturating_mul(8))
+        .checked_add(models.len().saturating_mul(per_entry_header))
         .and_then(|n| n.checked_add(total_utf16.saturating_mul(2)))
         .ok_or(STATUS_COMPATIBILITY)?;
     if byte_len > MAX_OUTPUT_BYTES {
@@ -277,8 +298,11 @@ fn parse_models_units(units: &[u16], with_details: bool) -> Result<Vec<u8>, i32>
 
     let mut out = Vec::with_capacity(byte_len);
     out.extend_from_slice(&(models.len() as u32).to_le_bytes());
-    for (id, ctx) in models {
+    for (id, ctx, max_out) in models {
         out.extend_from_slice(&ctx.to_le_bytes());
+        if with_details {
+            out.extend_from_slice(&max_out.to_le_bytes());
+        }
         let unit_count = id.encode_utf16().count() as u32;
         out.extend_from_slice(&unit_count.to_le_bytes());
         for unit in id.encode_utf16() {
@@ -356,12 +380,14 @@ mod tests {
         s.encode_utf16().collect()
     }
 
-    fn decode_models_blob(bytes: &[u8]) -> Vec<(String, i32)> {
+    fn decode_models_blob(bytes: &[u8]) -> Vec<(String, i32, i32)> {
         let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
         let mut at = 4usize;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
             let ctx = i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            at += 4;
+            let max_out = i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
             at += 4;
             let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
             at += 4;
@@ -369,7 +395,7 @@ mod tests {
                 .map(|i| u16::from_le_bytes(bytes[at + i * 2..at + i * 2 + 2].try_into().unwrap()))
                 .collect();
             at += len * 2;
-            out.push((String::from_utf16(&units).unwrap(), ctx));
+            out.push((String::from_utf16(&units).unwrap(), ctx, max_out));
         }
         assert_eq!(at, bytes.len());
         out
@@ -390,9 +416,9 @@ mod tests {
                 {"id": "gpt-4o", "context_window": 128000},
                 {"id": "gpt-4o", "context_window": 64000},
                 {"id": null, "name": "skip-null-id"},
-                {"name": "claude-3", "top_provider": {"context_length": "200000"}},
-                {"model": "float-ctx", "context_window": 8192.0, "max_input_tokens": 4096},
-                {"id": "zero-ctx", "max_model_len": 0},
+                {"name": "claude-3", "top_provider": {"context_length": "200000", "max_completion_tokens": 64000}},
+                {"model": "float-ctx", "context_window": 8192.0, "max_input_tokens": 4096, "max_output_tokens": 16384},
+                {"id": "zero-ctx", "max_model_len": 0, "output_token_limit": 32000},
                 "bare-model"
             ]
         }"#;
@@ -401,11 +427,11 @@ mod tests {
         assert_eq!(
             parsed,
             vec![
-                ("gpt-4o".into(), 128000),
-                ("claude-3".into(), 200000),
-                ("float-ctx".into(), 4096),
-                ("zero-ctx".into(), -1),
-                ("bare-model".into(), -1),
+                ("gpt-4o".into(), 128000, -1),
+                ("claude-3".into(), 200000, 64000),
+                ("float-ctx".into(), 4096, 16384),
+                ("zero-ctx".into(), -1, 32000),
+                ("bare-model".into(), -1, -1),
             ]
         );
     }

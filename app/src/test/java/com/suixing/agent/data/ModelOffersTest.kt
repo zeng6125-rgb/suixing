@@ -19,7 +19,7 @@ class ModelOffersTest {
     fun `every endpoint with ticked models is offered in the user's order`() {
         val a = provider("a", "a/1", "a/2")
         val b = provider("b", "b/1")
-        val offers = modelOffers(listOf(a, b), "a/1", a)
+        val offers = modelOffers(listOf(a, b))
         assertEquals(listOf("a", "b"), offers.map { it.first.id })
         assertEquals(listOf("a/1", "a/2"), offers[0].second)
         assertEquals(listOf("b/1"), offers[1].second)
@@ -29,7 +29,7 @@ class ModelOffersTest {
     fun `a model already ticked somewhere is not listed a second time`() {
         val a = provider("a", "a/1", "a/2")
         val b = provider("b", "b/1")
-        val offers = modelOffers(listOf(a, b), "b/1", b)
+        val offers = modelOffers(listOf(a, b))
         assertEquals(listOf("a", "b"), offers.map { it.first.id })
         assertEquals(listOf("b/1"), offers.first { it.first.id == "b" }.second)
         assertEquals(listOf("a/1", "a/2"), offers.first { it.first.id == "a" }.second)
@@ -40,7 +40,7 @@ class ModelOffersTest {
     fun `a model that is not enabled is never offered`() {
         val a = provider("a", "a/1")
         val b = provider("b", "b/1", "b/2")
-        val offers = modelOffers(listOf(a, b), "b/9", b)
+        val offers = modelOffers(listOf(a, b))
         assertEquals(listOf("a", "b"), offers.map { it.first.id })
         // b/9 is the current model but nobody ticked it: it must not appear at all.
         assertEquals(listOf("b/1", "b/2"), offers.first { it.first.id == "b" }.second)
@@ -50,7 +50,7 @@ class ModelOffersTest {
     @Test
     fun `a disabled model is not resurrected by being the current one`() {
         val a = provider("a", "m1")
-        val offers = modelOffers(listOf(a), "m2", a)
+        val offers = modelOffers(listOf(a))
         assertEquals(listOf("m1"), offers.single().second)
     }
 
@@ -58,13 +58,13 @@ class ModelOffersTest {
     fun `an endpoint with nothing ticked offers no group at all`() {
         val a = provider("a", "a/1")
         val b = provider("b")
-        val offers = modelOffers(listOf(a, b), "b/7", b)
+        val offers = modelOffers(listOf(a, b))
         assertEquals(listOf("a"), offers.map { it.first.id })
         assertEquals(listOf("a/1"), offers.single().second)
     }
 
     @Test
     fun `no endpoints means nothing to offer`() {
-        assertEquals(emptyList<Pair<ProviderConfig, List<String>>>(), modelOffers(emptyList(), "m1", null))
+        assertEquals(emptyList<Pair<ProviderConfig, List<String>>>(), modelOffers(emptyList()))
     }
 }

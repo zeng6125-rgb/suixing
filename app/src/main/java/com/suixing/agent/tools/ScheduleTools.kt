@@ -235,7 +235,7 @@ class ScheduleTools(
 
             else -> {
                 val raw = args.str("daily").orEmpty()
-                if (parseTime(raw, DAILY_TIME_FORMATS) == null) return null
+                if (parseTime(raw) == null) return null
                 Timing(SCHEDULE_DAILY, timeOfDay = raw.trim())
             }
         }
@@ -264,11 +264,6 @@ class ScheduleTools(
 
     private companion object {
         val TIMING_KEYS = listOf("at", "every_seconds", "daily")
-
-        val DAILY_TIME_FORMATS = listOf(
-            DateTimeFormatter.ofPattern("HH:mm:ss"),
-            DateTimeFormatter.ofPattern("HH:mm"),
-        )
     }
 }
 

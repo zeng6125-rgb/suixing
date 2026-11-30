@@ -20,8 +20,7 @@ internal class ChatEarlierPaging(val loading: State<Boolean>, val onLoad: () -> 
 
 private class EarlierPageSettleRequest(
     val token: Int,
-    val conversationId: String,
-    val anchor: EarlierPageAnchor,
+    val target: EarlierPageTarget,
     val rowsToPrepare: List<ChatRow>,
 )
 
@@ -35,9 +34,10 @@ internal fun rememberChatEarlierPaging(
     scroll: ChatScroll,
     gesture: ChatReadingGesture,
     live: Boolean,
-    transcriptPosition: TranscriptPosition? = null,
-    prepareRows: (suspend (List<ChatRow>) -> Unit)? = null,
-    contentReadiness: ViewportContentReadiness? = null,
+    transcriptPosition: TranscriptPosition,
+    prepareRows: suspend (List<ChatRow>) -> Unit,
+    contentReadiness: ViewportContentReadiness,
+    overscrollActiveNow: () -> Boolean,
 ): ChatEarlierPaging = with(gesture) {
     val shownTurns = transcript.shownTurns
     val displayedChat = transcript.displayedChat
@@ -48,13 +48,13 @@ internal fun rememberChatEarlierPaging(
     val rowOffset = transcript.rowOffset
     val listState = transcript.listState
     var shownTurnsByConversation by transcript.windowState
+    var heldEarlierHead by transcript.heldEarlierHead
     // A successful page publishes a larger turn window, even if grouping/filtering keeps the
     // same row count. Never release restoration merely because the read was accepted.
     val loadingState = remember(state.conversationId) { mutableStateOf(false) }
     var loadingEarlier by loadingState
     val earlierRequestToken = remember(state.conversationId) { intArrayOf(0) }
     var earlierReveal by remember(state.conversationId) { mutableStateOf<EarlierPageReveal?>(null) }
-    var pendingAnchor by remember(state.conversationId) { mutableStateOf<EarlierPageAnchor?>(null) }
     var pendingSettle by remember(state.conversationId) { mutableStateOf<EarlierPageSettleRequest?>(null) }
     val latestRowKeyIndices = rememberUpdatedState(rowKeyIndices)
     val latestRowOffset = rememberUpdatedState(rowOffset)
@@ -62,51 +62,32 @@ internal fun rememberChatEarlierPaging(
     val latestLive = rememberUpdatedState(live)
     val latestState = rememberUpdatedState(state)
 
-    fun resolveIncomingIndices(): Map<Any, Int> = buildMap {
-        latestRowKeyIndices.value.forEach { (key, index) -> put(key, latestRowOffset.value + index) }
+    fun incomingIndex(key: Any): Int? {
+        latestRowKeyIndices.value[key]?.let { return latestRowOffset.value + it }
         val cur = latestState.value
-        if (latestLive.value || cur.runningHere) {
-            put(liveRowKey(cur.conversationId, cur.liveRunId), latestItemCount.value - 1)
-        }
+        return if ((latestLive.value || cur.runningHere) && key == liveRowKey(cur.conversationId, cur.liveRunId)) {
+            latestItemCount.value - 1
+        } else null
     }
+
+    fun viewportIdle(): Boolean = !pressed && !pressGuardOn && !listState.isScrollInProgress &&
+        !overscrollActiveNow() && !transcriptPosition.nestedScrolling && !scroll.restoring
 
     SideEffect {
         val reveal = earlierReveal
         if (reveal != null && reveal.isReady(shownTurns, state.messages.firstOrNull())) {
-            val incomingIndices = resolveIncomingIndices()
-            val captured = pendingAnchor
-            val resolvedAnchor: EarlierPageAnchor?
-            val target: EarlierPageTarget?
-            if (captured != null) {
-                val mappedIndex = incomingIndices[captured.key]
-                if (mappedIndex != null) {
-                    resolvedAnchor = captured
-                    target = EarlierPageTarget(mappedIndex, -captured.offset)
-                } else {
-                    resolvedAnchor = captureEarlierPageAnchor(listState.layoutInfo.visibleItemsInfo)
-                    target = earlierPageTarget(listState.layoutInfo.visibleItemsInfo, incomingIndices)
-                }
-            } else {
-                resolvedAnchor = captureEarlierPageAnchor(listState.layoutInfo.visibleItemsInfo)
-                target = earlierPageTarget(listState.layoutInfo.visibleItemsInfo, incomingIndices)
-            }
             earlierReveal = null
-            pendingAnchor = null
-            if (!scroll.stickToBottom && target != null && resolvedAnchor != null) {
-                transcriptPosition?.rebaseAfterNavigation()
-                listState.requestScrollToItem(target.index, target.scrollOffset)
-                val prefixCount = (target.index - rowOffset).coerceIn(0, visible.size)
+            val target = if (viewportIdle() && !scroll.stickToBottom) {
+                earlierPageTarget(listState.layoutInfo.visibleItemsInfo, ::incomingIndex)
+            } else null
+            if (target != null) {
+                transcriptPosition.placeEarlierPage(target, ::incomingIndex)
                 pendingSettle = EarlierPageSettleRequest(
                     token = earlierRequestToken[0],
-                    conversationId = state.conversationId,
-                    anchor = resolvedAnchor,
-                    rowsToPrepare = visible.take(prefixCount),
+                    target = target,
+                    rowsToPrepare = openingViewportRows(visible, target.index - rowOffset),
                 )
             } else {
-                if (!scroll.stickToBottom && target != null) {
-                    transcriptPosition?.rebaseAfterNavigation()
-                    listState.requestScrollToItem(target.index, target.scrollOffset)
-                }
                 loadingEarlier = false
             }
         }
@@ -116,39 +97,12 @@ internal fun rememberChatEarlierPaging(
         val req = pendingSettle ?: return@LaunchedEffect
         try {
             withTimeoutOrNull(1_200L) {
-                if (req.rowsToPrepare.isNotEmpty()) {
-                    prepareRows?.invoke(req.rowsToPrepare)
-                }
-                if (displayedChat.value != req.conversationId || earlierRequestToken[0] != req.token) {
-                    return@withTimeoutOrNull
-                }
+                if (req.rowsToPrepare.isNotEmpty()) prepareRows(req.rowsToPrepare)
                 withFrameNanos { }
-                contentReadiness?.awaitReady()
-                repeat(2) {
-                    if (displayedChat.value != req.conversationId ||
-                        earlierRequestToken[0] != req.token ||
-                        scroll.stickToBottom
-                    ) return@withTimeoutOrNull
-                    val drift = earlierAnchorDriftPx(listState.layoutInfo.visibleItemsInfo, req.anchor)
-                    if (drift != null && drift == 0) return@withTimeoutOrNull
-                    val anchorIndex = resolveIncomingIndices()[req.anchor.key] ?: return@withTimeoutOrNull
-                    val beforeLayout = listState.layoutInfo
-                    transcriptPosition?.rebaseAfterNavigation()
-                    listState.requestScrollToItem(anchorIndex, -req.anchor.offset)
-                    withTimeoutOrNull(300L) {
-                        snapshotFlow {
-                            displayedChat.value != req.conversationId ||
-                                (listState.layoutInfo !== beforeLayout &&
-                                    listState.layoutInfo.visibleItemsInfo.isNotEmpty())
-                        }.first { it }
-                    }
-                    contentReadiness?.awaitReady()
-                }
-            }
-            if (displayedChat.value == req.conversationId && earlierRequestToken[0] == req.token) {
-                transcriptPosition?.rebaseAfterNavigation()
+                contentReadiness.awaitReady()
             }
         } finally {
+            transcriptPosition.finishEarlierPage(req.target)
             if (earlierRequestToken[0] == req.token) {
                 pendingSettle = null
                 loadingEarlier = false
@@ -162,11 +116,12 @@ internal fun rememberChatEarlierPaging(
         // re-arm latest-follow while its disk page is pending.
         scroll.allowBottomResume = false
         scroll.stickToBottom = false
-        transcriptPosition?.pauseForUserChange()
         val chatId = state.conversationId
         val token = ++earlierRequestToken[0]
         val needsDiskPage = page.from == 0
         val previousHead = state.messages.firstOrNull().takeIf { needsDiskPage }
+        val reveal = EarlierPageReveal(shownTurns + PAGE_TURNS, previousHead)
+        heldEarlierHead = previousHead
         loadingEarlier = true
         fun finish(added: Boolean) {
             if (actions.state.value.conversationId != chatId || earlierRequestToken[0] != token) return
@@ -177,18 +132,17 @@ internal fun rememberChatEarlierPaging(
                     // drag/fling ends, then insert the page in one pass.
                     snapshotFlow {
                         displayedChat.value != chatId ||
-                            (!pressed && !listState.isScrollInProgress)
+                            (viewportIdle() && reveal.hasLoadedPrefix(latestState.value.messages.firstOrNull()))
                     }.first { it }
                     if (displayedChat.value != chatId ||
                         actions.state.value.conversationId != chatId ||
                         earlierRequestToken[0] != token) return@launch
-                    val nextShownTurns = shownTurns + PAGE_TURNS
-                    pendingAnchor = captureEarlierPageAnchor(listState.layoutInfo.visibleItemsInfo)
-                    earlierReveal = EarlierPageReveal(nextShownTurns, previousHead)
-                    shownTurnsByConversation = shownTurnsByConversation + (chatId to nextShownTurns)
+                    earlierReveal = reveal
+                    shownTurnsByConversation = shownTurnsByConversation + (chatId to reveal.shownTurns)
+                    heldEarlierHead = null
                 }
             } else {
-                transcriptPosition?.rebaseAfterNavigation()
+                heldEarlierHead = null
                 loadingEarlier = false
             }
         }

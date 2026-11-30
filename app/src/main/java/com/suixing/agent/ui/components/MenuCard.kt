@@ -18,24 +18,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -115,8 +114,31 @@ internal fun MenuCard(
     contentPadding: androidx.compose.foundation.layout.PaddingValues = PopupCardPadding,
     /** Small action menus settle promptly; informational cards retain their existing motion. */
     compactMotion: Boolean = false,
+    glassMinWidth: Dp = 200.dp,
+    glassMaxWidth: Dp = Dp.Unspecified,
+    glassMaxHeight: Dp = Dp.Unspecified,
+    glassPreferAbove: Boolean = false,
+    glassAnchorMode: GlassPopupAnchorMode = GlassPopupAnchorMode.AutoSide,
+    glassAnchorProvider: (() -> androidx.compose.ui.layout.LayoutCoordinates?)? = null,
+    glassRemeasureKey: Any? = Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (com.suixing.agent.ui.theme.LocalMiuixGlass.current) {
+        MiuixGlassStatusPopup(
+            visible = visible,
+            onDismissRequest = onDismiss,
+            minWidth = glassMinWidth,
+            maxWidth = glassMaxWidth,
+            maxHeight = glassMaxHeight,
+            contentPadding = contentPadding,
+            preferAbove = glassPreferAbove,
+            anchorMode = glassAnchorMode,
+            anchorProvider = glassAnchorProvider,
+            remeasureKey = glassRemeasureKey,
+            content = content,
+        )
+        return
+    }
     val motion = rememberMountedPopupMotion(visible, compactMotion) ?: return
     // **原点用 FloatArray，不用 State**（issue #56 R29）：它是在
     // `ShadowPopupPositionProvider.calculatePosition`（布局/定位阶段）里算出来的，
@@ -169,9 +191,29 @@ internal fun MenuCard(
                 )
                 .padding(shadowMarginDp),
         ) {
+        val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
+        val useGlass = com.suixing.agent.ui.theme.LocalMiuixGlass.current
+        val cornerScale = com.suixing.agent.ui.theme.LocalMiuixCornerScale.current
+        val cardShape = remember(useMiuix, useGlass, cornerScale) {
+            if (useMiuix) {
+                RoundedCornerShape(
+                    com.suixing.agent.ui.theme.miuixScaledCorner(
+                        resolvedPopupCardCornerDp(useMiuix = true, useGlass = useGlass),
+                        cornerScale,
+                    ),
+                )
+            } else {
+                PopupCardShape
+            }
+        }
+        val resolvedBorder = if (useMiuix && useGlass && borderColor == Color.Transparent) {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        } else {
+            borderColor
+        }
         Box(
             modifier = modifier
-                .popupCardSurface(containerColor, borderColor)
+                .popupCardSurface(containerColor, resolvedBorder, cardShape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -224,12 +266,21 @@ internal fun MenuItemRow(
     selected: Boolean = false,
     iconModifier: Modifier = Modifier,
 ) {
+    if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        MiuixMenuItemRow(
+            icon = icon,
+            label = label,
+            onClick = onClick,
+            selected = selected,
+            iconModifier = iconModifier,
+        )
+        return
+    }
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = ActionMenuStyle.RowHeight)
-            .clip(MaterialTheme.shapes.small)
             .semantics { this.selected = selected }
             .menuRippleClickable(onClick = onClick)
             .padding(vertical = 9.dp, horizontal = 4.dp),
@@ -263,21 +314,33 @@ internal fun MenuItemRow(
 }
 
 /**
- * The thinking-strength slider: a gradient-filled track with a round handle, drawn here
+ * The thinking-strength slider: a solid track with a round handle, drawn here
  * rather than taken from Material.
  *
  * The stock slider's hairline rail and its flanking icons were the look the user called
  * old-fashioned; this one carries the app's own colours and nothing else. The value is a
  * level index, so a drag snaps to the nearest step as it goes.
  */
+internal fun levelSliderStepCount(levels: Int): Int = (levels - 2).coerceAtLeast(0)
+
+internal fun levelSliderIndexFromValue(value: Float, levels: Int): Int {
+    val last = (levels - 1).coerceAtLeast(1)
+    return value.roundToInt().coerceIn(0, last)
+}
+
 @Composable
 internal fun LevelSlider(levelIndex: Int, levels: Int, onChange: (Int) -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val fillBrush = remember(scheme.primary) {
-        Brush.horizontalGradient(listOf(scheme.primary.copy(alpha = 0.55f), scheme.primary))
+    if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        MiuixLevelSlider(
+            levelIndex = levelIndex,
+            levels = levels,
+            onChange = onChange,
+        )
+        return
     }
+    val scheme = MaterialTheme.colorScheme
     val last = (levels - 1).coerceAtLeast(1)
-    var width by remember { mutableStateOf(0) }
+    var width by remember { mutableIntStateOf(0) }
     val fraction = (levelIndex.toFloat() / last).coerceIn(0f, 1f)
     // **手势闭包里的等级必须是"最新值"**（用户实测：从 max 滑到别的档之后滑不回 max，
     // 得重开弹窗）。原因：`pointerInput(levels)` 只在 `levels` 变时重启，它捕获的 `pick`
@@ -288,10 +351,12 @@ internal fun LevelSlider(levelIndex: Int, levels: Int, onChange: (Int) -> Unit) 
     // 会被取消**，滑一下就断。所以用 `rememberUpdatedState` 取最新值，键仍然是 `levels`。
     val currentLevel by rememberUpdatedState(levelIndex)
     val currentOnChange by rememberUpdatedState(onChange)
-    val pick: (Float) -> Unit = { x ->
-        if (width > 0) {
-            val index = (x / width * last).roundToInt().coerceIn(0, last)
-            if (index != currentLevel) currentOnChange(index)
+    val pick = remember(last) {
+        { x: Float ->
+            if (width > 0) {
+                val index = (x / width * last).roundToInt().coerceIn(0, last)
+                if (index != currentLevel) currentOnChange(index)
+            }
         }
     }
     Box(
@@ -315,11 +380,9 @@ internal fun LevelSlider(levelIndex: Int, levels: Int, onChange: (Int) -> Unit) 
                 size = Size(size.width, trackHeight),
                 cornerRadius = radius,
             )
-            // Filled up to the handle, in a brand gradient: a flat colour read as a
-            // progress bar rather than as a control that can be moved.
             val filled = (size.width * fraction).coerceAtLeast(trackHeight)
             drawRoundRect(
-                brush = fillBrush,
+                color = scheme.primary,
                 topLeft = Offset(0f, top),
                 size = Size(filled, trackHeight),
                 cornerRadius = radius,

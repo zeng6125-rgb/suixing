@@ -1,11 +1,17 @@
 package com.suixing.agent.ui.components
 
+import androidx.compose.foundation.LocalOverscrollFactory
+import androidx.compose.foundation.OverscrollEffect
+import androidx.compose.foundation.OverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -14,19 +20,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.unit.Velocity
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.utils.MiuixOverscrollFactory
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import kotlin.math.abs
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,7 +68,7 @@ internal fun PageTopBarAction(
     contentDescription: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    glyphSize: Dp = 20.dp,
+    glyphSize: Dp = pageTopBarActionGlyphDp(com.suixing.agent.ui.theme.LocalUseMiuix.current).dp,
 ) {
     if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         MiuixPageTopBarAction(
@@ -56,17 +80,47 @@ internal fun PageTopBarAction(
         )
         return
     }
-    IconButton(
+    CircleIconAction(
+        icon = rememberVectorPainter(icon),
+        label = contentDescription,
         onClick = onClick,
+        size = 40.dp,
+        glyphSize = glyphSize,
         enabled = enabled,
-        colors = actionIconButtonColors(),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(glyphSize),
-            tint = LocalContentColor.current,
+    )
+}
+
+/** Text actions inside a top bar share the height, shape, and glass treatment of icon actions. */
+@Composable
+internal fun PageTopBarTextAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+) {
+    if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        MiuixPageTopBarTextAction(
+            label = label,
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            primary = primary,
         )
+        return
+    }
+    val scheme = MaterialTheme.colorScheme
+    TextButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 40.dp),
+        enabled = enabled,
+        shape = CircleShape,
+        colors = ButtonDefaults.textButtonColors(
+            contentColor = if (primary) scheme.primary else scheme.onSurface,
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -91,16 +145,29 @@ fun SuixingTopBar(
      * 「左边距大一点点」）。
      */
     startPadding: Dp = 8.dp,
+    onBack: (() -> Unit)? = null,
+    backdrop: Backdrop? = null,
+    isContentScrolled: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
-    val miuixBarColor = if (useMiuix) top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.surface else Color.Unspecified
+    if (useMiuix && onBack != null) {
+        PageTopBar(
+            title = title,
+            onBack = onBack,
+            subtitle = subtitle,
+            backdrop = backdrop,
+            isContentScrolled = isContentScrolled,
+            actions = actions,
+        )
+        return
+    }
     Box(
         Modifier
             .fillMaxWidth()
             .then(
                 if (useMiuix) {
-                    Modifier.background(miuixBarColor)
+                    Modifier.background(scheme.background)
                 } else {
                     Modifier.background(
                         // 三档渐隐，不是两档：两档（10% → 透明）在 68dp 的高度里到一半就淡没了，
@@ -222,10 +289,199 @@ fun SuixingTopBar(
  * they actually want — is not on screen at all.
  */
 @Composable
+internal fun rememberGlassTopBarBackdrop(pageColor: Color): LayerBackdrop? =
+    if (pageBackdropOverlayActive(com.suixing.agent.ui.theme.LocalMiuixGlass.current)) {
+        rememberLayerBackdrop(backgroundColor = pageColor)
+    } else {
+        null
+    }
+
+private class HorizontalOnlyOverscrollFactory(
+    private val delegateFactory: OverscrollFactory,
+) : OverscrollFactory {
+    override fun createOverscrollEffect(): OverscrollEffect =
+        HorizontalOnlyOverscrollEffect(delegateFactory.createOverscrollEffect())
+
+    override fun equals(other: Any?): Boolean =
+        other is HorizontalOnlyOverscrollFactory && delegateFactory == other.delegateFactory
+
+    override fun hashCode(): Int = delegateFactory.hashCode()
+}
+
+private class HorizontalOnlyOverscrollEffect(
+    private val delegate: OverscrollEffect,
+) : OverscrollEffect {
+    override val isInProgress: Boolean
+        get() = delegate.isInProgress
+
+    override val node: DelegatableNode
+        get() = delegate.node
+
+    override fun applyToScroll(
+        delta: Offset,
+        source: NestedScrollSource,
+        performScroll: (Offset) -> Offset,
+    ): Offset {
+        var consumedY = 0f
+        val consumedX = delegate.applyToScroll(Offset(delta.x, 0f), source) { remainingHorizontal ->
+            val inner = performScroll(Offset(remainingHorizontal.x, delta.y))
+            consumedY = inner.y
+            Offset(inner.x, 0f)
+        }.x
+        return Offset(consumedX, consumedY)
+    }
+
+    override suspend fun applyToFling(
+        velocity: Velocity,
+        performFling: suspend (Velocity) -> Velocity,
+    ) {
+        if (abs(velocity.x) < 0.01f && !delegate.isInProgress) {
+            performFling(velocity)
+            return
+        }
+        delegate.applyToFling(Velocity(velocity.x, 0f)) { remainingHorizontal ->
+            val inner = performFling(Velocity(remainingHorizontal.x, velocity.y))
+            Velocity(inner.x, 0f)
+        }
+    }
+}
+
+/**
+ * Mounts [backdrop] outside `overScrollVertical` so short pages that do not fill the viewport can
+ * still bounce upward beneath [GlassTopAppBar] and report vertical overscroll offsets for the
+ * floating circular top-bar buttons, while horizontal scrollers keep native MIUIX overscroll.
+ */
+@Composable
+internal fun GlassBackdropOverscrollHost(
+    backdrop: LayerBackdrop?,
+    onVerticalOverscrollOffsetChange: (Float) -> Unit,
+    content: @Composable (Modifier) -> Unit,
+) {
+    if (backdrop == null) {
+        content(Modifier)
+        return
+    }
+    val horizontalOnlyFactory = remember { HorizontalOnlyOverscrollFactory(MiuixOverscrollFactory) }
+    CompositionLocalProvider(LocalOverscrollFactory provides horizontalOnlyFactory) {
+        content(
+            Modifier
+                .layerBackdrop(backdrop)
+                .overScrollVertical(onOffsetChanged = onVerticalOverscrollOffsetChange),
+        )
+    }
+}
+
+@Composable
+internal fun PageBackdropScaffold(
+    title: String,
+    onBack: () -> Unit,
+    isContentScrolled: Boolean,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    topBarBottomContent: (@Composable () -> Unit)? = null,
+    snackbarHost: @Composable () -> Unit = {},
+    bottomBar: @Composable () -> Unit = {},
+    content: @Composable (contentModifier: Modifier, topPadding: Dp) -> Unit,
+) {
+    val pageColor = MaterialTheme.colorScheme.background
+    val backdrop = rememberGlassTopBarBackdrop(pageColor)
+    val useGlass = backdrop != null
+    var verticalOverscrolled by remember(useGlass) { mutableStateOf(false) }
+    val onOverscrollChange = remember(useGlass) {
+        { offset: Float ->
+            val floated = isVerticalOverscrollFloated(offset)
+            if (verticalOverscrolled != floated) {
+                verticalOverscrolled = floated
+            }
+        }
+    }
+    Scaffold(
+        modifier = modifier,
+        containerColor = pageColor,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            PageTopBar(
+                title = title,
+                onBack = onBack,
+                subtitle = subtitle,
+                backdrop = backdrop,
+                isContentScrolled = pageBackdropScrolled(useGlass, isContentScrolled, verticalOverscrolled),
+                bottomContent = topBarBottomContent,
+                actions = actions,
+            )
+        },
+        snackbarHost = snackbarHost,
+        bottomBar = bottomBar,
+    ) { scaffoldPadding ->
+        val body = Modifier.fillMaxSize()
+        if (backdrop == null) {
+            content(body.padding(scaffoldPadding), 0.dp)
+        } else {
+            val top = scaffoldPadding.calculateTopPadding()
+            val bottom = scaffoldPadding.calculateBottomPadding()
+            GlassBackdropOverscrollHost(
+                backdrop = backdrop,
+                onVerticalOverscrollOffsetChange = onOverscrollChange,
+            ) { overscrollBackdropModifier ->
+                content(body.padding(bottom = bottom).then(overscrollBackdropModifier), top)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PageListBackdropScaffold(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    topBarBottomContent: (@Composable () -> Unit)? = null,
+    snackbarHost: @Composable () -> Unit = {},
+    bottomBar: @Composable () -> Unit = {},
+    content: @Composable (Modifier, PaddingValues, androidx.compose.foundation.lazy.LazyListState) -> Unit,
+) {
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    PageBackdropScaffold(
+        title = title,
+        onBack = onBack,
+        isContentScrolled = state.canScrollBackward,
+        modifier = modifier,
+        subtitle = subtitle,
+        actions = actions,
+        topBarBottomContent = topBarBottomContent,
+        snackbarHost = snackbarHost,
+        bottomBar = bottomBar,
+    ) { contentModifier, topPadding ->
+        content(contentModifier, settingsPagePadding(topPadding), state)
+    }
+}
+
+@Composable
 fun PageTopBar(
     title: String,
     onBack: () -> Unit,
     subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) = PageTopBar(
+    title = title,
+    onBack = onBack,
+    subtitle = subtitle,
+    backdrop = null,
+    isContentScrolled = false,
+    bottomContent = null,
+    actions = actions,
+)
+
+@Composable
+internal fun PageTopBar(
+    title: String,
+    onBack: () -> Unit,
+    subtitle: String? = null,
+    backdrop: Backdrop? = null,
+    isContentScrolled: Boolean = false,
+    bottomContent: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
@@ -233,6 +489,9 @@ fun PageTopBar(
             title = title,
             onBack = onBack,
             subtitle = subtitle,
+            backdrop = backdrop,
+            isContentScrolled = isContentScrolled,
+            bottomContent = bottomContent,
             actions = actions,
         )
         return
@@ -250,7 +509,7 @@ fun PageTopBar(
                     // 56 → 64dp：标题 25sp + 副标题 18sp 的行盒只占 43dp，56 的高度把
                     // 两行挤成了紧贴的一坨。min 而非固定高度，字号调到「特大」时这栏
                     // 跟着长，而不是把标题裁掉一半。
-                    .heightIn(min = 64.dp)
+                    .heightIn(min = 72.dp)
                     // 12dp 是这一栏自己的「栏内 inset」，不是页面 gutter——页面横向留白全站
                     // 统一 16dp，两者不是同一层，所以这里故意不跟 16dp 走。别当违规改掉。
                     .padding(horizontal = 12.dp)
@@ -355,6 +614,7 @@ fun PageTopBar(
             // page background, so carrying the gap inside is invisible, and now every host gets
             // the same 12dp. 12dp reads as deliberate without wasting a row of content.
             Spacer(Modifier.height(12.dp))
+            bottomContent?.invoke()
         }
     }
 }

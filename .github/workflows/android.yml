@@ -32,12 +32,12 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Prepare pinned Android native tools
+      - name: Prepare pinned Android SDK and native tools
         shell: bash
         run: |
           set -euo pipefail
           command -v sdkmanager >/dev/null 2>&1 || { echo "sdkmanager is required on the Android runner." >&2; exit 1; }
-          sdkmanager --install "ndk;28.2.13676358" "cmake;3.22.1"
+          sdkmanager --install "platforms;android-37.2" "ndk;28.2.13676358" "cmake;3.22.1"
 
       # Toolchain downloads are explicit preparation; CMake only uses installed tools and
       # cargo --locked --offline, so Gradle never installs Rust or Android Rust targets.

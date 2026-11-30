@@ -26,7 +26,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -169,16 +171,22 @@ internal fun ChatFileActivity(activities: List<FileActivity>, modifier: Modifier
         ) {
             val listState = rememberLazyListState()
             val position = LocalTranscriptPosition.current
-            DisposableEffect(position, listState) {
-                position?.registerNestedScroll(listState)
-                onDispose { position?.unregisterNestedScroll(listState) }
+            val canScroll by remember(listState) {
+                derivedStateOf { listState.canScrollBackward || listState.canScrollForward }
             }
-            LaunchedEffect(position, listState) {
-                if (position == null) return@LaunchedEffect
-                snapshotFlow { listState.isScrollInProgress }.collect { position.interactionChanged() }
+            if (canScroll && position != null) {
+                DisposableEffect(position, listState) {
+                    position.registerNestedScroll(listState)
+                    onDispose { position.unregisterNestedScroll(listState) }
+                }
+                LaunchedEffect(position, listState) {
+                    snapshotFlow { listState.isScrollInProgress }.collect { position.interactionChanged() }
+                }
             }
             LazyColumn(
                 state = listState,
+                userScrollEnabled = canScroll,
+                overscrollEffect = null,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -253,7 +261,7 @@ private fun ChatFileActivityEntry(
             }
             MenuRippleTextButton(onClick = onCopy) { Text("复制路径", style = MaterialTheme.typography.labelMedium) }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SuixingHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -280,11 +288,11 @@ private fun ChatFilePreviewDialog(preview: LocalFilePreview, onDismiss: () -> Un
                     .verticalScroll(rememberScrollState()), style = MonoStyle)
             }
         },
-        confirmButton = { dialog -> MenuRippleTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("关闭") } },
+        confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("关闭") } },
         dismissButton = { dialog ->
             Row {
-                MenuRippleTextButton(onClick = onCopy) { Text("复制路径") }
-                MenuRippleTextButton(onClick = { dialog.closeThen(onOpen) }) { Text("打开") }
+                SuixingTextButton(onClick = onCopy) { Text("复制路径") }
+                SuixingTextButton(onClick = { dialog.closeThen(onOpen) }) { Text("打开") }
             }
         },
     )

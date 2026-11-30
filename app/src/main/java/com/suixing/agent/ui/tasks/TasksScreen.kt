@@ -3,7 +3,7 @@
 package com.suixing.agent.ui.tasks
 
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,23 +12,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,8 +44,11 @@ import com.suixing.agent.data.TODO_COMPLETED
 import com.suixing.agent.data.TODO_IN_PROGRESS
 import com.suixing.agent.data.TODO_PENDING
 import com.suixing.agent.data.TodoItem
-import com.suixing.agent.ui.components.PageTopBar
+import com.suixing.agent.ui.components.PageBackdropScaffold
+import com.suixing.agent.ui.components.SuixingCard
+import com.suixing.agent.ui.components.navBarContentPadding
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import kotlinx.coroutines.CancellationException
 
 import kotlinx.coroutines.Dispatchers
@@ -121,17 +122,17 @@ fun TasksScreen(onBack: () -> Unit) {
     }
     val onAskDelete: (TodoItem) -> Unit = { pendingDelete = it }
     val scheme = MaterialTheme.colorScheme
-    Scaffold(
-        containerColor = scheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = "任务", onBack = onBack) },
-    ) { padding ->
+    val listState = rememberLazyListState()
+    val bottomPadding = navBarContentPadding(12.dp).calculateBottomPadding()
+    PageBackdropScaffold(
+        title = "任务",
+        onBack = onBack,
+        isContentScrolled = listState.canScrollBackward,
+    ) { contentModifier, topPadding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 12.dp),
+            state = listState,
+            modifier = contentModifier,
+            contentPadding = PaddingValues(start = 16.dp, top = topPadding, end = 16.dp, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (loaded && items.isEmpty()) {
@@ -158,14 +159,14 @@ fun TasksScreen(onBack: () -> Unit) {
             title = { Text("删除任务") },
             text = { Text("确定要删除「${target.subject}」吗？") },
             confirmButton = { scope ->
-                TextButton(onClick = {
+                SuixingTextButton(onClick = {
                     scope.closeThen {
                         pendingDelete = null
                         apply { list -> list.filterNot { it.id == target.id } }
                     }
                 }) { Text("删除") }
             },
-            dismissButton = { scope -> TextButton(onClick = { scope.closeThen { pendingDelete = null } }) { Text("取消") } },
+            dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen { pendingDelete = null } }) { Text("取消") } },
         )
     }
 }
@@ -207,16 +208,14 @@ private fun LazyListScope.todoGroup(
         key = { index, row -> "$status#$index#${row.id}" },
         contentType = { _, _ -> "todo-row" },
     ) { _, row ->
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
+        val useMiuix = LocalUseMiuix.current
+        SuixingCard(contentPadding = PaddingValues(0.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .combinedClickable(
+                        interactionSource = null,
+                        indication = if (useMiuix) LocalIndication.current else ripple(),
                         onClick = { onToggle(row) },
                         // 长按只发请求，真正写回要等确认弹窗点「删除」。
                         onLongClick = { onDelete(row) },

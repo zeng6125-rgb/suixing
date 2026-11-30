@@ -1,6 +1,8 @@
 package com.suixing.agent.ui.settings
 
 import com.suixing.agent.data.AppSettings
+import com.suixing.agent.data.DEFAULT_NEW_MODEL_CONTEXT_WINDOW
+import com.suixing.agent.data.DEFAULT_NEW_MODEL_MAX_TOKENS
 import com.suixing.agent.data.ProviderConfig
 import com.suixing.agent.data.withoutEmptyProviders
 
@@ -136,7 +138,57 @@ internal fun Map<String, Int>.withMaxTokens(model: String, tokens: Int): Map<Str
  */
 internal fun Map<String, Int>.withUpstreamDefaults(upstream: Map<String, Int>): Map<String, Int> {
     val missing = upstream.filter { (model, tokens) -> model.isNotBlank() && tokens > 0 && model !in this }
+    if (missing.isEmpty()) return this
     return this + missing
+}
+
+/**
+ * 为添加/启用的 [model] 补齐上下文窗口与最大输出 token：
+ *  1. 显式传入的 [contextWindow]/[maxTokens] 优先（正数写入，<=0 删除即「不限/默认」）；
+ *  2. 已在配置表中存在的正数条目绝不被覆盖（自定义优先于上游与默认）；
+ *  3. 上游 `/models` 声明的上限次之；
+ *  4. 仍未指定且 [isNewModel] 为真时，写入默认 `1M` / `128K`。
+ */
+internal fun AppSettings.withAddedModelLimits(
+    model: String,
+    contextWindow: Int? = null,
+    maxTokens: Int? = null,
+    isNewModel: Boolean = true,
+    upstreamContextWindow: Int? = null,
+    upstreamMaxTokens: Int? = null,
+): AppSettings {
+    val cleanId = model.trim()
+    if (cleanId.isBlank()) return this
+    val nextContexts = resolveAddedLimit(
+        existing = modelContexts,
+        model = cleanId,
+        explicit = contextWindow,
+        upstream = upstreamContextWindow,
+        defaultValue = if (isNewModel) DEFAULT_NEW_MODEL_CONTEXT_WINDOW else 0,
+    )
+    val nextMaxTokens = resolveAddedLimit(
+        existing = modelMaxTokens,
+        model = cleanId,
+        explicit = maxTokens,
+        upstream = upstreamMaxTokens,
+        defaultValue = if (isNewModel) DEFAULT_NEW_MODEL_MAX_TOKENS else 0,
+    )
+    if (nextContexts === modelContexts && nextMaxTokens === modelMaxTokens) return this
+    return copy(modelContexts = nextContexts, modelMaxTokens = nextMaxTokens)
+}
+
+private fun resolveAddedLimit(
+    existing: Map<String, Int>,
+    model: String,
+    explicit: Int?,
+    upstream: Int?,
+    defaultValue: Int,
+): Map<String, Int> = when {
+    explicit != null -> existing.withContextWindow(model, explicit)
+    (existing[model] ?: 0) > 0 -> existing
+    upstream != null && upstream > 0 -> existing + (model to upstream)
+    defaultValue > 0 -> existing + (model to defaultValue)
+    else -> existing
 }
 
 /**

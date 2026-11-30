@@ -151,6 +151,83 @@ class ComposerFieldLayoutTest {
         assertEquals(listOf(0, 0, 38), positions)
     }
 
+    @Test fun transcriptImeTranslationMatchesSettledEndWithoutMidAnimationShiftJumps() {
+        val navBarPx = 80
+        val viewportHeightPx = 2200
+
+        // 1. Tall chat at bottom: tracks live IME pixel-for-pixel via translationY while layoutIme stays 0.
+        for (imePx in listOf(0, 80, 240, 560, 900)) {
+            val maxShift = transcriptImeExtraPadPx(navBarPx, liveImePx = imePx, layoutImePx = 0)
+            val expectedShift = -((imePx - navBarPx).coerceAtLeast(0))
+            assertEquals(
+                if (expectedShift == 0) 0f else expectedShift.toFloat(),
+                transcriptImeTranslationPx(
+                    viewportHeightPx = viewportHeightPx,
+                    contentBottomPx = viewportHeightPx,
+                    maxShiftPx = maxShift,
+                    stickToBottom = true,
+                    canScrollForward = false,
+                    hasVisibleItems = true,
+                ),
+            )
+        }
+
+        // 2. Settled state (layoutIme == liveIme) resets GPU translation to 0 and disables clip.
+        assertEquals(0, transcriptImeExtraPadPx(navBarPx, liveImePx = 900, layoutImePx = 900))
+        assertEquals(
+            0f,
+            transcriptImeTranslationPx(
+                viewportHeightPx = 1380,
+                contentBottomPx = 1380,
+                maxShiftPx = 0,
+                stickToBottom = true,
+                canScrollForward = false,
+                hasVisibleItems = true,
+            ),
+        )
+        assertEquals(null, transcriptImeClipBottomPx(1380f, navBarPx, liveImePx = 900, layoutImePx = 900))
+        assertEquals(1300f, transcriptImeClipBottomPx(2200f, navBarPx, liveImePx = 900, layoutImePx = 0))
+
+        // 3. Short chat completely above lifted keyboard does not slide upward.
+        assertEquals(
+            0f,
+            transcriptImeTranslationPx(
+                viewportHeightPx = viewportHeightPx,
+                contentBottomPx = 600,
+                maxShiftPx = transcriptImeExtraPadPx(navBarPx, liveImePx = 900, layoutImePx = 0),
+                stickToBottom = true,
+                canScrollForward = false,
+                hasVisibleItems = true,
+            ),
+        )
+
+        // 4. Medium chat only lifts by the overlap above the lifted keyboard.
+        assertEquals(
+            -220f,
+            transcriptImeTranslationPx(
+                viewportHeightPx = viewportHeightPx,
+                contentBottomPx = 1600,
+                maxShiftPx = transcriptImeExtraPadPx(navBarPx, liveImePx = 900, layoutImePx = 0),
+                stickToBottom = true,
+                canScrollForward = false,
+                hasVisibleItems = true,
+            ),
+        )
+
+        // 5. Paused history reader stays put while keyboard animates at bottom.
+        assertEquals(
+            0f,
+            transcriptImeTranslationPx(
+                viewportHeightPx = viewportHeightPx,
+                contentBottomPx = viewportHeightPx,
+                maxShiftPx = transcriptImeExtraPadPx(navBarPx, liveImePx = 900, layoutImePx = 0),
+                stickToBottom = false,
+                canScrollForward = true,
+                hasVisibleItems = true,
+            ),
+        )
+    }
+
     private fun placedChild(height: Int, baseline: Int, place: (Int) -> Unit): Measurable = object : Measurable {
         override val parentData: Any? = null
         override fun measure(constraints: Constraints): Placeable = object : Placeable() {

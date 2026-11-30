@@ -2,8 +2,8 @@
 
 package com.suixing.agent.ui.settings
 
+import com.suixing.agent.core.formatFixed1
 import com.suixing.agent.data.SecretBox
-import com.suixing.agent.ui.components.settingsPagePadding
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.CompletionDot
 
@@ -14,14 +14,13 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -36,24 +35,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import com.suixing.agent.ui.components.actionIconButtonColors
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -83,6 +72,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
+import com.suixing.agent.ui.components.MiuixCardContainer
+import com.suixing.agent.ui.components.MiuixSurfaceContainer
+import com.suixing.agent.ui.theme.LocalUseMiuix
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.SubagentModelSelection
@@ -107,13 +100,14 @@ import com.suixing.agent.ui.drawer.DrawerOrder
 import com.suixing.agent.ui.drawer.DrawerOrderStore
 import com.suixing.agent.ui.drawer.drawerSections
 import com.suixing.agent.ui.components.EmptyState
-import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.REASONING_LEVELS
 import com.suixing.agent.ui.components.RowChevron
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
+import com.suixing.agent.ui.components.SuixingIconButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.suixingClickable
 import com.suixing.agent.ui.components.SuixingDialog
@@ -293,20 +287,14 @@ internal fun SettingsRoot(
         )
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        // The screen owns its insets: the header pads the status bar itself, and the list
-        // below pads the navigation bar itself. Letting the scaffold reserve them too
-        // would leave a second empty strip under the last row.
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = "设置", onBack = onBack) },
-    ) { padding ->
+    SettingsListScaffold(
+        title = "设置",
+        onBack = onBack,
+    ) { listModifier, listPadding, listState ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
-            contentPadding = settingsPagePadding(),
+            state = listState,
+            modifier = listModifier,
+            contentPadding = listPadding,
         ) {
             item { SettingsStatusCard() }
             item {
@@ -408,6 +396,10 @@ internal class SettingsGroupRow(
     val onClick: () -> Unit,
 )
 
+private val ZeroMiuixCardPadding = PaddingValues(0.dp)
+private val SettingsGroupRowPadding = PaddingValues(horizontal = SettingsStyle.PageMargin)
+private val SettingsGroupDividerModifier = Modifier.padding(horizontal = SettingsStyle.PageMargin)
+
 /** A group name over one rounded card that holds all of that group's rows. */
 @Composable
 internal fun SettingsGroup(title: String, rows: List<SettingsGroupRow>) {
@@ -415,13 +407,13 @@ internal fun SettingsGroup(title: String, rows: List<SettingsGroupRow>) {
         com.suixing.agent.ui.components.SettingSectionTitle(title)
         if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
             com.suixing.agent.ui.components.MiuixCardContainer(
-                contentPadding = PaddingValues(0.dp),
+                contentPadding = ZeroMiuixCardPadding,
             ) {
                 val dividerColor = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.dividerLine
                 rows.forEachIndexed { index, row ->
                     if (index > 0) {
                         top.yukonga.miuix.kmp.basic.HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = SettingsStyle.PageMargin),
+                            modifier = SettingsGroupDividerModifier,
                             thickness = 0.5.dp,
                             color = dividerColor,
                         )
@@ -430,13 +422,14 @@ internal fun SettingsGroup(title: String, rows: List<SettingsGroupRow>) {
                         title = row.title,
                         subtitle = row.summary,
                         onClick = row.onClick,
-                        contentPadding = PaddingValues(horizontal = SettingsStyle.PageMargin),
+                        contentPadding = SettingsGroupRowPadding,
                     )
                 }
             }
             return
         }
         val outline = MaterialTheme.colorScheme.outlineVariant
+        val border = remember(outline) { BorderStroke(1.dp, outline) }
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.large,
@@ -445,7 +438,7 @@ internal fun SettingsGroup(title: String, rows: List<SettingsGroupRow>) {
             // 改成 surfaceContainer（与全站 SuixingCard 同档）再加一圈 outlineVariant 描边，
             // 卡片边界和层级才看得出来。
             color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, outline),
+            border = border,
         ) {
             // 行铺满卡片（横向留白交给 SettingRow 的 contentPadding）：涟漪因此能碰到卡片的左右
             // 边缘与圆角，而不是被容器的 16dp 缩在中间 —— 用户报的「涟漪没填满/没变化」就是它。
@@ -457,7 +450,7 @@ internal fun SettingsGroup(title: String, rows: List<SettingsGroupRow>) {
                         subtitle = row.summary,
                         onClick = row.onClick,
                         shape = MaterialTheme.shapes.large,
-                        contentPadding = PaddingValues(horizontal = SettingsStyle.PageMargin),
+                        contentPadding = SettingsGroupRowPadding,
                     )
                 }
             }
@@ -536,16 +529,13 @@ internal fun ConversationRow(
     /** 只有已归档的行给这个动作：取消归档（归档的入口在抽屉的行菜单里）。 */
     onUnarchive: (() -> Unit)? = null,
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val useMiuix = LocalUseMiuix.current
+    val rowContent: @Composable () -> Unit = {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            // 整行可点、涟漪按卡片自己的圆角铺满：原来 clickable 挂在内容 Row 上、
-            // 外层 Surface 才是可见形状 ⇒ 涟漪只在内容块里画一小块。
-            modifier = Modifier.suixingClickable(MaterialTheme.shapes.medium) { onOpen() },
+            modifier = if (useMiuix) Modifier else {
+                Modifier.suixingClickable(MaterialTheme.shapes.medium, onClick = onOpen)
+            },
         ) {
             Column(
                 modifier = Modifier
@@ -584,7 +574,11 @@ internal fun ConversationRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onInfo, colors = actionIconButtonColors()) {
+            SuixingIconButton(
+                onClick = onInfo,
+                colors = actionIconButtonColors(),
+                interactionSource = remember { MutableInteractionSource() },
+            ) {
                 Icon(
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_info),
                     contentDescription = "详情",
@@ -593,7 +587,11 @@ internal fun ConversationRow(
             }
             // 取消归档排在导出之前：它是这一行唯一的「把会话放回抽屉」的动作，最常用。
             onUnarchive?.let { unarchive ->
-                IconButton(onClick = unarchive, colors = actionIconButtonColors()) {
+                SuixingIconButton(
+                    onClick = unarchive,
+                    colors = actionIconButtonColors(),
+                    interactionSource = remember { MutableInteractionSource() },
+                ) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open),
                         contentDescription = "取消归档",
@@ -601,14 +599,22 @@ internal fun ConversationRow(
                     )
                 }
             }
-            IconButton(onClick = onExport, colors = actionIconButtonColors()) {
+            SuixingIconButton(
+                onClick = onExport,
+                colors = actionIconButtonColors(),
+                interactionSource = remember { MutableInteractionSource() },
+            ) {
                 Icon(
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_download),
                     contentDescription = "导出",
                     modifier = Modifier.size(18.dp),
                 )
             }
-            IconButton(onClick = onDelete, colors = actionIconButtonColors()) {
+            SuixingIconButton(
+                onClick = onDelete,
+                colors = actionIconButtonColors(),
+                interactionSource = remember { MutableInteractionSource() },
+            ) {
                 Icon(
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash),
                     contentDescription = "删除",
@@ -616,6 +622,20 @@ internal fun ConversationRow(
                 )
             }
         }
+    }
+    if (useMiuix) {
+        MiuixSurfaceContainer(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onOpen,
+            content = rowContent,
+        )
+    } else {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+            content = rowContent,
+        )
     }
 }
 
@@ -626,15 +646,39 @@ internal fun lastUpdated(millis: Long): String = DateUtils.getRelativeTimeSpanSt
     DateUtils.MINUTE_IN_MILLIS,
 ).toString()
 
-private val EXPORT_UNSAFE_CHARS = Regex("""[\\/:*?"<>|\s]+""")
+private fun isExportUnsafeChar(ch: Char): Boolean = when (ch) {
+    '\\', '/', ':', '*', '?', '"', '<', '>', '|', ' ', '\t', '\n', '\r', '\u000B', '\u000C' -> true
+    else -> false
+}
 
 /** 导出文件名：标题里的路径分隔符与空白换成下划线，空标题兜底。 */
 internal fun exportFileName(title: String): String {
-    val base = title.trim()
-        .replace(EXPORT_UNSAFE_CHARS, "_")
-        .trim('_')
-        .take(40)
-    return "${base.ifBlank { "会话" }}.json"
+    val len = title.length
+    var start = 0
+    var end = len
+    while (start < end && (title[start].isWhitespace() || isExportUnsafeChar(title[start]) || title[start] == '_')) {
+        start++
+    }
+    while (end > start && (title[end - 1].isWhitespace() || isExportUnsafeChar(title[end - 1]) || title[end - 1] == '_')) {
+        end--
+    }
+    val out = StringBuilder(minOf(end - start, 40) + 5)
+    var inRun = false
+    for (i in start until end) {
+        if (out.length >= 40) break
+        val ch = title[i]
+        if (isExportUnsafeChar(ch)) {
+            if (!inRun) {
+                out.append('_')
+                inRun = true
+            }
+        } else {
+            out.append(ch)
+            inRun = false
+        }
+    }
+    if (out.isEmpty()) return "会话.json"
+    return out.append(".json").toString()
 }
 
 /**
@@ -644,8 +688,8 @@ internal fun exportFileName(title: String): String {
 /** 字节数用人话：1.2 KB / 3.4 MB。 */
 internal fun humanBytes(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
-    else -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes < 1024 * 1024 -> formatFixed1(bytes / 1024.0, java.util.Locale.getDefault(), " KB")
+    else -> formatFixed1(bytes / (1024.0 * 1024.0), java.util.Locale.getDefault(), " MB")
 }
 
 /** 会话详情弹窗：文件三要素 + 原始 JSON 尾部（可滚动、等宽）。 */
@@ -673,7 +717,7 @@ internal fun ChatInfoDialog(info: ChatRepository.ChatFile?, onDismiss: () -> Uni
                 }
             }
         },
-        confirmButton = { scope -> TextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") } },
+        confirmButton = { scope -> SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") } },
     )
 }
 
@@ -686,6 +730,34 @@ internal fun ChatInfoDialog(info: ChatRepository.ChatFile?, onDismiss: () -> Uni
 @Composable
 internal fun AdvancedSection(content: @Composable ColumnScope.() -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    if (LocalUseMiuix.current) {
+        MiuixCardContainer(contentPadding = ZeroMiuixCardPadding) {
+            SettingRow(
+                title = "高级参数",
+                leading = {
+                    Icon(
+                        imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_sliders_horizontal),
+                        contentDescription = null,
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                control = {
+                    Icon(
+                        imageVector = com.suixing.agent.ui.components.suixingIcon(
+                            if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down,
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = { expanded = !expanded },
+                contentPadding = SettingsGroupRowPadding,
+            )
+            if (expanded) Column(Modifier.padding(SettingsStyle.RowPadding), content = content)
+        }
+        return
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -777,7 +849,7 @@ internal fun OutcomeCard(outcome: TestOutcome, onDismiss: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(SettingsStyle.FieldGap))
-            IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
+            SuixingIconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
                 Icon(
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
                     contentDescription = "关闭",
@@ -813,7 +885,7 @@ internal fun GroupHeader(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        TextButton(
+        SuixingTextButton(
             onClick = { onToggle(!all) },
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
         ) {
@@ -826,31 +898,78 @@ internal fun GroupHeader(
 }
 
 
-/** Type a model id the endpoint never listed; it joins the list at once. */
+/** Type a model id the endpoint never listed; optional limits default to 1M / 128K when left blank. */
 @Composable
-internal fun AddModelDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+internal fun AddModelDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (id: String, contextWindow: Int?, maxTokens: Int?) -> Unit,
+) {
     var value by remember { mutableStateOf("") }
+    var contextText by remember { mutableStateOf("") }
+    var outputText by remember { mutableStateOf("") }
+    val parsedContext = if (contextText.isBlank()) null else parseWindowTokens(contextText)
+    val parsedOutput = if (outputText.isBlank()) null else parseWindowTokens(outputText)
+    val contextInvalid = contextText.isNotBlank() && parsedContext == null
+    val outputInvalid = outputText.isNotBlank() && parsedOutput == null
+    val contextSupporting: (@Composable () -> Unit)? = if (contextInvalid) {
+        { Text("支持数字或 k / m 单位，最多 9999k；0 表示不限") }
+    } else null
+    val outputSupporting: (@Composable () -> Unit)? = if (outputInvalid) {
+        { Text("支持数字或 k / m 单位，最多 9999k；0 表示默认") }
+    } else null
     SuixingDialog(
         onDismissRequest = onDismiss,
         title = { Text("自定义模型") },
         text = {
-            OutlinedTextField(
-                textStyle = settingsFieldText,
-                value = value,
-                onValueChange = { value = it },
-                label = { Text("模型 id") },
-                singleLine = true,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    textStyle = settingsFieldText,
+                    value = value,
+                    onValueChange = { value = it },
+                    label = { Text("模型 id") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                )
+                OutlinedTextField(
+                    textStyle = settingsFieldText,
+                    value = contextText,
+                    onValueChange = { contextText = it },
+                    label = { Text("上下文窗口（可选）") },
+                    placeholder = { Text("留空默认 1M，可填如 256k / 1m") },
+                    singleLine = true,
+                    isError = contextInvalid,
+                    supportingText = contextSupporting,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                )
+                OutlinedTextField(
+                    textStyle = settingsFieldText,
+                    value = outputText,
+                    onValueChange = { outputText = it },
+                    label = { Text("最大输出 token（可选）") },
+                    placeholder = { Text("留空默认 128K，可填如 64k / 128k") },
+                    singleLine = true,
+                    isError = outputInvalid,
+                    supportingText = outputSupporting,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                )
+            }
         },
         confirmButton = { scope ->
-            TextButton(
-                enabled = value.isNotBlank(),
-                onClick = { scope.closeThen { onConfirm(value.trim()) } },
+            SuixingTextButton(
+                enabled = value.isNotBlank() && !contextInvalid && !outputInvalid,
+                onClick = { scope.closeThen { onConfirm(value.trim(), parsedContext, parsedOutput) } },
             ) { Text("添加") }
         },
-        dismissButton = { scope -> TextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") } },
+        dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") } },
     )
 }
 
@@ -919,12 +1038,14 @@ internal fun LabeledSlider(
         // 外部值变化（重置/切换配置）时同步进来；拖动期间外部不会变。
         LaunchedEffect(value) { local = value }
         if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+            Spacer(Modifier.height(8.dp))
             com.suixing.agent.ui.components.MiuixSettingsSlider(
                 value = local,
                 range = range,
                 steps = steps,
                 onValueChange = { local = it },
                 onValueChangeFinished = { onValueChange(local) },
+                modifier = Modifier.padding(bottom = 4.dp),
             )
         } else {
             Slider(

@@ -38,25 +38,27 @@ import kotlin.coroutines.resume
 internal fun liveRowKey(chatId: String, runId: String) = "run:$chatId:$runId"
 
 internal fun presentationKeys(chatId: String, rows: List<ChatRow>): List<String> {
-    val lastByRun = HashMap<String, Int>()
-    rows.forEachIndexed { index, row ->
-        if (row.message.role == Roles.ASSISTANT && !row.message.runId.isNullOrEmpty()) {
-            lastByRun[row.message.runId] = index
-        }
-    }
-    val keys = rows.mapIndexed { index, row ->
-        val run = row.message.runId.orEmpty()
-        if (run.isNotEmpty() && lastByRun[run] == index) liveRowKey(chatId, run)
-        else "message:$chatId:${row.rounds.firstOrNull()?.id ?: row.message.id}"
-    }.toMutableList()
     // Legacy transcripts may contain repeated message IDs. Count from the newest end so
     // prepending an older page cannot rename an already-mounted occurrence.
-    val occurrences = HashMap<String, Int>()
-    for (index in keys.indices.reversed()) {
-        val base = keys[index]
-        val occurrence = occurrences[base] ?: 0
-        occurrences[base] = occurrence + 1
-        if (occurrence > 0) keys[index] = "duplicate:$occurrence:$base"
+    val keys = MutableList(rows.size) { "" }
+    val assistantRuns = HashSet<String>()
+    val occurrences = HashMap<String, Int>(rows.size)
+    val messagePrefix = "message:$chatId:"
+    val newestFirst = rows.listIterator(rows.size)
+    while (newestFirst.hasPrevious()) {
+        val index = newestFirst.previousIndex()
+        val row = newestFirst.previous()
+        val run = row.message.runId
+        val base = if (row.message.role == Roles.ASSISTANT && !run.isNullOrEmpty() && assistantRuns.add(run)) {
+            liveRowKey(chatId, run)
+        } else {
+            messagePrefix + (row.rounds.firstOrNull()?.id ?: row.message.id)
+        }
+        val occurrence = occurrences.putIfAbsent(base, 1)
+        keys[index] = if (occurrence == null) base else {
+            occurrences[base] = occurrence + 1
+            "duplicate:$occurrence:$base"
+        }
     }
     return keys
 }

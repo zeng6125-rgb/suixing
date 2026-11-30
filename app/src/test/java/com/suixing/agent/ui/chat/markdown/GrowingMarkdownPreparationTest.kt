@@ -9,6 +9,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
@@ -22,6 +23,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GrowingMarkdownPreparationTest {
+    @Test fun mountedPreparedMarkdownEntersTheCacheWithoutWalkingBlocksInComposition() = runBlocking {
+        withTimeout(5_000) {
+            val text = "prepared cache work\n\n".repeat(80) + "final paragraph"
+            val renderThread = Thread.currentThread()
+            val renderReads = AtomicInteger()
+            val blocks = object : AbstractList<MdBlock>() {
+                override val size = 80
+                override fun get(index: Int): MdBlock {
+                    if (Thread.currentThread() === renderThread) renderReads.incrementAndGet()
+                    return MdBlock.Paragraph("prepared paragraph $index")
+                }
+            }
+            val harness = Harness(this, text, prepared = mapOf(text to blocks)).apply {
+                settled.value = true
+                retainParser.value = false
+            }
+            try {
+                harness.start()
+                assertSame(blocks, harness.output)
+                while (SettledBlocks.get(text) !== blocks) harness.frames()
+                assertEquals("the UI thread must not size the settled cache entry", 0, renderReads.get())
+            } finally {
+                harness.close()
+            }
+        }
+    }
+
     @Test fun settlingWithANewTailKeepsTheDisplayedPrefixDuringRemount() = runBlocking {
         withTimeout(5_000) {
             val prefix = "intro\n\n**ongoing** response"
@@ -137,7 +165,11 @@ class GrowingMarkdownPreparationTest {
         }
     }
 
-    private class Harness(scope: CoroutineScope, initial: String) {
+    private class Harness(
+        scope: CoroutineScope,
+        initial: String,
+        private val prepared: Map<String, List<MdBlock>> = emptyMap(),
+    ) {
         val text = mutableStateOf(initial)
         val version = mutableStateOf(1)
         val sourceId = mutableStateOf(1)
@@ -158,7 +190,10 @@ class GrowingMarkdownPreparationTest {
 
         fun start() {
             composition.setContent {
-                CompositionLocalProvider(LocalRetainedLiveMarkdown provides if (retainParser.value) parser else null) {
+                CompositionLocalProvider(
+                    LocalRetainedLiveMarkdown provides if (retainParser.value) parser else null,
+                    LocalPreparedMarkdown provides prepared,
+                ) {
                     key(owner.value) {
                         val parsed = rememberGrowingMarkdown(text.value, settled.value, version.value, sourceId.value)
                         SideEffect {

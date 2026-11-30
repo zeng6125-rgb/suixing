@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -37,16 +36,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ColorScheme
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.ripple
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,6 +67,8 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,10 +80,13 @@ import com.suixing.agent.data.Conversation
 import com.suixing.agent.ui.drawer.DrawerOrder
 import com.suixing.agent.ui.drawer.DrawerOrderStore
 import com.suixing.agent.ui.assistant.AssistantAvatar
+import com.suixing.agent.ui.components.MIUIX_TOP_BAR_ACTION_GLYPH_DP
+import com.suixing.agent.ui.components.PopupListIconOffset
 import com.suixing.agent.ui.components.SettingsSwitch
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.components.SuixingMark
 import com.suixing.agent.ui.theme.LocalDrawerSurfaceColor
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.ui.components.menuRippleClickable
 import com.suixing.agent.ui.drawer.drawerSections
 import kotlinx.coroutines.CancellationException
@@ -156,6 +160,12 @@ private fun DrawerMark(running: Boolean, animationActive: () -> Boolean) {
     val animate = animationActive()
     SuixingMark(size = 30.dp, running = running, animateIdle = true, animationEnabled = animate)
 }
+
+/** Resolve drawer background and foreground explicitly so custom palettes (e.g. #0D0D0F) never fall back to Unspecified/Black. */
+internal fun resolvedDrawerContainerColor(customDrawerSurface: Color?, scheme: ColorScheme): Color =
+    customDrawerSurface ?: scheme.surfaceContainerHigh
+
+internal fun resolvedDrawerContentColor(scheme: ColorScheme): Color = scheme.onSurface
 
 /**
  * The left drawer: conversations on top, everything else at the bottom.
@@ -354,13 +364,17 @@ internal fun Drawer(
     // （库默认四角 16dp）、底色 surfaceContainerHigh（库默认 surfaceContainerLow）、
     // elevation 0（库默认 16dp 的 tonal elevation，那会把底色再调亮一档）。
     // windowInsets 归零：状态栏/导航栏/键盘的内边距一直由下面这层 Column 自己管。
+    val drawerColor = resolvedDrawerContainerColor(LocalDrawerSurfaceColor.current, scheme)
+    val headerGlyphSize = MIUIX_TOP_BAR_ACTION_GLYPH_DP.dp
+    val useMiuix = LocalUseMiuix.current
     ModalDrawerSheet(
         modifier = Modifier
             .fillMaxHeight()
             // **宽度只有一处定义**（[DRAWER_SHEET_WIDTH]），别再写魔数。
             .width(DRAWER_SHEET_WIDTH.dp),
         drawerShape = DrawerSheetShape,
-        drawerContainerColor = LocalDrawerSurfaceColor.current ?: scheme.surfaceContainerHigh,
+        drawerContainerColor = drawerColor,
+        drawerContentColor = resolvedDrawerContentColor(scheme),
         drawerTonalElevation = 0.dp,
         windowInsets = WindowInsets(0, 0, 0, 0),
     ) {
@@ -397,22 +411,23 @@ internal fun Drawer(
                 Text(
                     text = drawerAssistant?.name?.takeIf { it.isNotBlank() } ?: "JAgent",
                     style = MaterialTheme.typography.titleMedium,
+                    color = resolvedDrawerContentColor(scheme),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 // 排序开关：把手图标 = 「拖」这件事本身。开着时行尾的垃圾桶换把手，
                 // 于是「拖」与「长按菜单」各占一处，不用在同一个手势里二选一。
-                IconButton(
+                SuixingIconButton(
                     onClick = { sortMode = !sortMode },
                     modifier = Modifier.size(38.dp),
                 ) {
                     DrawerGripIcon(
                         tint = if (sortMode) scheme.primary else scheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(if (useMiuix) headerGlyphSize else 20.dp),
                     )
                 }
-                IconButton(onClick = onNew, modifier = Modifier.size(38.dp)) {
+                SuixingIconButton(onClick = onNew, modifier = Modifier.size(38.dp)) {
                     // Match the chat header's new conversation action.
                     Icon(
                         painter = com.suixing.agent.ui.components.suixingPainter(
@@ -424,14 +439,14 @@ internal fun Drawer(
                         // 排序键常态就是 `onSurfaceVariant`，两个并列的图标按钮不该一深一亮。
                         tint = scheme.onSurfaceVariant,
                         modifier = Modifier.size(
-                            if (com.suixing.agent.ui.theme.LocalUseMiuix.current) 20.dp else 18.dp,
+                            if (useMiuix) headerGlyphSize else 18.dp,
                         ),
                     )
                 }
             }
 
             Spacer(Modifier.height(14.dp))
-            HorizontalDivider(
+            SuixingHorizontalDivider(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 color = scheme.outlineVariant,
             )
@@ -538,6 +553,71 @@ internal fun Drawer(
                         }
                     }
                     val rowRunning = conversation.id in runningIdNow.value
+                    val onRowClick = remember(conversation) {
+                        {
+                            exitSortMode()
+                            latestOpenConversation.value(conversation)
+                        }
+                    }
+                    val onRowLongClick = remember(conversation.id) {
+                        {
+                            exitSortMode()
+                            menuFor = conversation.id
+                        }
+                    }
+                    val onRowMenuDismiss = remember {
+                        {
+                            exitSortMode()
+                            menuFor = null
+                        }
+                    }
+                    val onRowRename = remember(conversation) {
+                        {
+                            exitSortMode()
+                            menuFor = null
+                            pendingRename = conversation
+                        }
+                    }
+                    val onRowDelete = remember(conversation) {
+                        {
+                            exitSortMode()
+                            menuFor = null
+                            pendingDelete = conversation
+                        }
+                    }
+                    val onRowTogglePin = remember(conversation) {
+                        {
+                            exitSortMode()
+                            menuFor = null
+                            // 置顶就追加到置顶表末尾（置顶区有自己的顺序）；取消置顶只从置顶表
+                            // 摘掉，于是它按 updatedAt 回到普通区该在的位置。
+                            orderState.value = pinToggled(orderState.value, conversation)
+                            persistOrder()
+                            latestTogglePin.value(conversation)
+                        }
+                    }
+                    val onRowToggleArchive = remember(conversation) {
+                        {
+                            exitSortMode()
+                            menuFor = null
+                            latestToggleArchive.value(conversation)
+                        }
+                    }
+                    val onRowCopyTitle = remember(conversation.title) {
+                        {
+                            exitSortMode()
+                            menuFor = null
+                            copyTitle(context, conversation.title)
+                        }
+                    }
+                    val onRowExport = remember(conversation) {
+                        {
+                            exitSortMode()
+                            menuFor = null
+                            pendingExport = conversation
+                            exporter.launch(exportName(conversation.title))
+                        }
+                    }
                     ConversationRow(
                         conversation = conversation,
                         selected = conversation.id == activeIdNow.value,
@@ -551,60 +631,22 @@ internal fun Drawer(
                         modifier = anim,
                         // 点行、长按、以及菜单里的每一个动作都先退出排序模式：用户要的是
                         // 「做了别的事就别再停在拖动态」。
-                        onClick = {
-                            exitSortMode()
-                            latestOpenConversation.value(conversation)
-                        },
-                        onLongClick = {
-                            exitSortMode()
-                            menuFor = conversation.id
-                        },
-                        onMenuDismiss = {
-                            exitSortMode()
-                            menuFor = null
-                        },
-                        onRename = {
-                            exitSortMode()
-                            menuFor = null
-                            pendingRename = conversation
-                        },
-                        onDelete = {
-                            exitSortMode()
-                            menuFor = null
-                            pendingDelete = conversation
-                        },
-                        onTogglePin = {
-                            exitSortMode()
-                            menuFor = null
-                            // 置顶就追加到置顶表末尾（置顶区有自己的顺序）；取消置顶只从置顶表
-                            // 摘掉，于是它按 updatedAt 回到普通区该在的位置。
-                            orderState.value = pinToggled(orderState.value, conversation)
-                            persistOrder()
-                            latestTogglePin.value(conversation)
-                        },
-                        onToggleArchive = {
-                            exitSortMode()
-                            menuFor = null
-                            latestToggleArchive.value(conversation)
-                        },
-                        onCopyTitle = {
-                            exitSortMode()
-                            menuFor = null
-                            copyTitle(context, conversation.title)
-                        },
-                        onExport = {
-                            exitSortMode()
-                            menuFor = null
-                            pendingExport = conversation
-                            exporter.launch(exportName(conversation.title))
-                        },
+                        onClick = onRowClick,
+                        onLongClick = onRowLongClick,
+                        onMenuDismiss = onRowMenuDismiss,
+                        onRename = onRowRename,
+                        onDelete = onRowDelete,
+                        onTogglePin = onRowTogglePin,
+                        onToggleArchive = onRowToggleArchive,
+                        onCopyTitle = onRowCopyTitle,
+                        onExport = onRowExport,
                     )
             } }
             // 置顶区空着时连标签都不出现：空标签只会让人以为还有东西没加载出来。
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                contentPadding = DrawerListPadding,
             ) {
                 if (sections.pinned.isNotEmpty()) {
                     item(key = "drawer-pinned-label", contentType = "section-label") {
@@ -627,7 +669,7 @@ internal fun Drawer(
                     }
                     if (sections.normal.isNotEmpty()) {
                         item(key = "drawer-section-divider", contentType = "section-divider") {
-                            HorizontalDivider(
+                            SuixingHorizontalDivider(
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                                 color = scheme.outlineVariant,
                             )
@@ -647,7 +689,7 @@ internal fun Drawer(
             }
 
             Spacer(Modifier.height(6.dp))
-            HorizontalDivider(
+            SuixingHorizontalDivider(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 color = scheme.outlineVariant,
             )
@@ -722,7 +764,7 @@ internal fun Drawer(
                 )
             },
             confirmButton = { scope ->
-                TextButton(
+                SuixingTextButton(
                     onClick = {
                         scope.closeThen {
                             pendingRename = null
@@ -732,7 +774,7 @@ internal fun Drawer(
                     enabled = draft.isNotBlank(),
                 ) { Text("保存") }
             },
-            dismissButton = { scope -> TextButton(onClick = { scope.closeThen { pendingRename = null } }) { Text("取消") } },
+            dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen { pendingRename = null } }) { Text("取消") } },
         )
     }
     pendingDelete?.let { target ->
@@ -750,7 +792,7 @@ internal fun Drawer(
                 )
             },
             confirmButton = { scope ->
-                TextButton(onClick = {
+                SuixingTextButton(onClick = {
                     scope.closeThen {
                         onDeleteConversation(target)
                         pendingDelete = null
@@ -760,7 +802,7 @@ internal fun Drawer(
                 }
             },
             dismissButton = { scope ->
-                TextButton(onClick = { scope.closeThen { pendingDelete = null } }) {
+                SuixingTextButton(onClick = { scope.closeThen { pendingDelete = null } }) {
                     Text("取消")
                 }
             },
@@ -816,7 +858,6 @@ internal fun DrawerMenuAction(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
             .menuRippleClickable(onClick = onClick)
             .height(40.dp)
             .padding(horizontal = 4.dp),
@@ -831,7 +872,7 @@ internal fun DrawerMenuAction(
             Icon(
                 painter = iconPainter,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp).offset(x = (-2).dp),
+                modifier = Modifier.size(18.dp).then(PopupListIconOffset),
                 tint = if (destructive) scheme.error else scheme.onSurfaceVariant,
             )
             Spacer(Modifier.width(10.dp))
@@ -898,28 +939,31 @@ private fun DrawerAction(
     // 尺寸一组（用户：「会话列表下方的五个按钮，整体小一点」）：行高 46dp、图标 20dp、
     // 字号 14sp、行内左右 14dp、行间 1dp —— 四处同比缩 18% 左右，46dp 是可点高度的底线。
     val scheme = MaterialTheme.colorScheme
+    val selectedBg = remember(scheme.primary) { scheme.primary.copy(alpha = 0.16f) }
+    val shape = MaterialTheme.shapes.medium
     Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 1.dp),
-        shape = MaterialTheme.shapes.medium,
-        color = if (selected) scheme.primary.copy(alpha = 0.16f) else Color.Transparent,
+        modifier = DrawerActionOuterModifier,
+        shape = shape,
+        color = if (selected) selectedBg else Color.Transparent,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(46.dp)
-                .padding(horizontal = 14.dp),
+            modifier = DrawerActionInnerModifier
+                .clip(shape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .let { row ->
+                    if (trailing == null) row.clearAndSetSemantics { contentDescription = label }
+                    else row.semantics(mergeDescendants = true) { contentDescription = label }
+                }
+                .then(DrawerActionPaddingModifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 painter = icon,
                 contentDescription = null,
                 tint = if (selected) scheme.primary else scheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                modifier = DrawerActionIconModifier,
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(DrawerActionGapModifier)
             Text(
                 text = label,
                 // 与会话列表标题**同一个样式**（用户：「五个按钮的标题字号改和会话列表一样大」）。
@@ -936,6 +980,17 @@ private fun DrawerAction(
         }
     }
 }
+
+private val DrawerActionOuterModifier = Modifier
+    .fillMaxWidth()
+    .padding(horizontal = 12.dp, vertical = 1.dp)
+private val DrawerActionInnerModifier = Modifier
+    .fillMaxWidth()
+    .height(46.dp)
+private val DrawerActionPaddingModifier = Modifier
+    .padding(horizontal = 14.dp)
+private val DrawerActionIconModifier = Modifier.size(20.dp)
+private val DrawerActionGapModifier = Modifier.width(12.dp)
 
 /** 拖动时指针落在列表坐标系里的哪个 y（不参与重组，省掉每帧一次的重绘）。 */
 private class DrawerDragTracker {
@@ -991,3 +1046,4 @@ internal fun DrawerGripIcon(tint: Color, modifier: Modifier = Modifier.size(16.d
 }
 
 private val DrawerGripFractions = floatArrayOf(0.23f, 0.5f, 0.77f)
+private val DrawerListPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)

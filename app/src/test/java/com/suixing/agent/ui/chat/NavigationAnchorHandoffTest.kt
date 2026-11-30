@@ -22,6 +22,7 @@ import io.mockk.Runs
 import io.mockk.unmockkStatic
 import io.mockk.verify
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 
@@ -33,6 +34,8 @@ class NavigationAnchorHandoffTest {
     private var textY = 100f
     private var reading = true
     private var following = false
+    private var rowIndex = 8
+    private var rowOffset = 90
     private var homeY = 0f
     private var homeScale = 1f
     private lateinit var viewport: LayoutCoordinates
@@ -45,6 +48,8 @@ class NavigationAnchorHandoffTest {
         layout = mockk<LazyListLayoutInfo>()
         val item = mockk<LazyListItemInfo>()
         every { item.key } returns "row"
+        every { item.index } answers { rowIndex }
+        every { item.offset } answers { rowOffset }
         every { layout.visibleItemsInfo } returns listOf(item)
         every { layout.beforeContentPadding } returns 0
         every { layout.afterContentPadding } returns 0
@@ -95,6 +100,137 @@ class NavigationAnchorHandoffTest {
     @After fun tearDown() {
         unmockkStatic(SystemClock::class)
         unmockkStatic("androidx.compose.ui.layout.LayoutCoordinatesKt")
+    }
+
+    @Test fun `paging repairs a taller prepended row during placement and releases at the settled position`() {
+        owner.remove("text") // A non-text row still preserves its item offset.
+        var remeasures = 0
+        owner.attach { remeasures++ }
+        val target = EarlierPageTarget(8, -90, "row")
+        owner.placeEarlierPage(target) { 8 }
+        verify(exactly = 1) { list.requestScrollToItem(8, -90) }
+        clearMocks(list, answers = false)
+        remeasures = 0
+
+        rowOffset = 240
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -90) }
+        assertEquals(1, remeasures)
+        owner.contentPlaced() // A clamp must not enqueue the same measure indefinitely.
+        verify(exactly = 1) { list.requestScrollToItem(8, -90) }
+
+        rowOffset = 90
+        owner.finishEarlierPage(target)
+        owner.contentPlaced()
+        rowOffset = 200
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -90) }
+    }
+
+    @Test fun `a gesture during page preparation prevents later pullback to the old offset`() {
+        val target = EarlierPageTarget(8, -90, "row")
+        owner.placeEarlierPage(target) { 8 }
+        clearMocks(list, answers = false)
+
+        reading = false
+        owner.interactionChanged()
+        rowOffset = -140
+        owner.contentPlaced()
+        reading = true
+        owner.interactionChanged()
+        owner.finishEarlierPage(target)
+        owner.contentPlaced()
+        verify(exactly = 0) { list.requestScrollToItem(any(), any()) }
+    }
+
+    @Test fun `paging keeps the visible line when text reflows inside a stationary row`() {
+        val target = EarlierPageTarget(8, -90, "row")
+        owner.placeEarlierPage(target) { 8 }
+        clearMocks(list, answers = false)
+
+        textY += 7
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -83) }
+    }
+
+    @Test fun `a replaced text block falls back to the last corrected offset`() {
+        val target = EarlierPageTarget(8, -90, "row")
+        owner.placeEarlierPage(target) { 8 }
+        textY += 7
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -83) }
+        clearMocks(list, answers = false)
+
+        owner.remove("text")
+        rowOffset = 83
+        owner.contentPlaced()
+        verify(exactly = 0) { list.requestScrollToItem(any(), any()) }
+    }
+
+    @Test fun `paging resolves the current index if growth pushes the anchor out of view`() {
+        var incomingIndex = 8
+        val target = EarlierPageTarget(8, -90, "row")
+        owner.placeEarlierPage(target) { incomingIndex }
+        clearMocks(list, answers = false)
+
+        incomingIndex = 12
+        every { layout.visibleItemsInfo } returns emptyList()
+        owner.finishEarlierPage(target)
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(12, -90) }
+        verify(exactly = 0) { list.requestScrollToItem(8, -90) }
+    }
+
+    @Test fun `paging keeps non-text row content aligned when header above it is removed`() {
+        owner.remove("text")
+        var contentY = 120f
+        val body = mockk<LayoutCoordinates>()
+        every { body.isAttached } returns true
+        every { viewport.localPositionOf(body, Offset.Zero) } answers { Offset(0f, contentY) }
+        owner.rowContentPlaced("row", body)
+
+        val target = EarlierPageTarget(8, -90, "row")
+        owner.placeEarlierPage(target) { 8 }
+        clearMocks(list, answers = false)
+
+        contentY = 90f
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -120) }
+
+        rowOffset = 120
+        contentY = 120f
+        owner.finishEarlierPage(target)
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -120) }
+    }
+
+    @Test fun `clamped last page stops repairing and re-captures after release`() {
+        var remeasures = 0
+        owner.attach { remeasures++ }
+        val target = EarlierPageTarget(8, -90, "row")
+        owner.placeEarlierPage(target) { 8 }
+        clearMocks(list, answers = false)
+        remeasures = 0
+
+        textY = 46f
+        every { list.firstVisibleItemIndex } returns 0
+        every { list.firstVisibleItemScrollOffset } returns 0
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -144) }
+        assertEquals(1, remeasures)
+
+        // List stays clamped at the top; repeat placement does not keep invalidating.
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -144) }
+        assertEquals(1, remeasures)
+
+        owner.finishEarlierPage(target)
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -144) }
+
+        // Next idle frame establishes a fresh anchor at the clamped position without pullback.
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(8, -144) }
     }
 
     @Test fun `navigation and delayed interaction notification cannot capture before placement`() {

@@ -33,6 +33,9 @@ import com.suixing.agent.ui.theme.LocalDarkTheme
 import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.ui.theme.Tone
 import com.suixing.agent.ui.theme.color
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+private val DefaultCardPadding = PaddingValues(SettingsStyle.CardPadding)
+
 /**
  * The one panel shape used everywhere. A hairline border instead of a drop
  * shadow keeps stacked surfaces legible in both schemes.
@@ -41,8 +44,9 @@ import com.suixing.agent.ui.theme.color
 fun SuixingCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
-    contentPadding: PaddingValues = PaddingValues(SettingsStyle.CardPadding),
+    containerColor: Color = if (LocalUseMiuix.current) MiuixTheme.colorScheme.surfaceContainer
+    else MaterialTheme.colorScheme.surfaceContainer,
+    contentPadding: PaddingValues = DefaultCardPadding,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (LocalUseMiuix.current) {
@@ -90,7 +94,7 @@ fun SectionCard(
     subtitle: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(SettingsStyle.CardPadding),
+    contentPadding: PaddingValues = DefaultCardPadding,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     SuixingCard(modifier = modifier, contentPadding = contentPadding) {
@@ -144,10 +148,11 @@ fun StatusPill(
 ) {
     val dark = LocalDarkTheme.current
     val color = tone.color(dark)
+    val pillBg = remember(color) { color.copy(alpha = 0.15f) }
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .background(color.copy(alpha = 0.15f))
+            .background(pillBg)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

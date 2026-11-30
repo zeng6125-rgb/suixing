@@ -19,11 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -69,30 +64,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableFloatStateOf
 
-internal val MD_FENCE = Regex("`{3,}\\s*([^`\\s]*)")
-
-/**
- * A closing fence is a line of nothing but backticks. The opening test is just as
- * strict, so a fence the model wrote on the same line as its content (```echo x)
- * cannot pair with a stray closing fence somewhere below and swallow the reply
- * into an empty code box.
- */
-internal val MD_FENCE_CLOSE = Regex("^`{3,}\\s*$")
-internal val MD_HEADING = Regex("(#{1,6})\\s+(.*)")
-internal val MD_RULE = Regex("\\s*([-*_])(\\s*\\1){2,}\\s*")
-internal val MD_BULLET = Regex("(\\s*)[-*+]\\s+(.*)")
-internal val MD_ORDERED = Regex("(\\s*)(\\d+)[.)]\\s+(.*)")
-internal val MD_TABLE_CELL = Regex(":?-+:?")
-
 /** U+2009. Inline code has no padding of its own, so this is what gives it any. */
 internal const val THIN = "\u2009"
 private const val FENCE = "```"
-
-/** Nesting depth from a list marker's leading whitespace: two spaces or one tab per level. */
-internal fun indentDepth(whitespace: String): Int {
-    var spaces = 0
-    whitespace.forEach { spaces += if (it == '\t') 2 else 1 }
-    // Capped: a line indented by a screen's width is a formatting accident, and past four
-    // levels the text is too narrow to read anyway.
-    return (spaces / 2).coerceIn(0, MAX_LIST_DEPTH)
-}

@@ -3,6 +3,7 @@ package com.suixing.agent.ui.chat
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -17,7 +18,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -195,3 +199,70 @@ internal fun BoxScope.ChatTurnNavigation(
  * 作废，用户再点一下即可。
  */
 private const val NAVIGATION_PRESENT_TIMEOUT_MS = 10_000L
+
+internal enum class LatestNavigationMode {
+    ImmediatePin,
+    SmoothGlide,
+}
+
+internal fun chooseLatestNavigationMode(
+    presented: Boolean,
+    entranceProgress: Float,
+    canScrollForward: Boolean,
+    totalItemsCount: Int,
+): LatestNavigationMode = if (
+    presented &&
+    entranceProgress >= 1f &&
+    canScrollForward &&
+    totalItemsCount > 0
+) {
+    LatestNavigationMode.SmoothGlide
+} else {
+    LatestNavigationMode.ImmediatePin
+}
+
+/**
+ * Smoothly glides to the transcript's newest item while concurrently warming tail markdown blocks.
+ * Re-targets automatically if streaming or a newly accepted send appends items mid-travel.
+ */
+internal suspend fun navigateTranscriptToLatest(
+    listState: LazyListState,
+    navigation: NavigationMotion,
+    tailRows: List<ChatRow>,
+    prepareRows: suspend (List<ChatRow>) -> Unit,
+    shouldContinue: () -> Boolean,
+): Unit = coroutineScope {
+    val prepJob = if (tailRows.isNotEmpty()) {
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                prepareRows(tailRows)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+            }
+        }
+    } else null
+    try {
+        var lastMissingCount = -1
+        while (shouldContinue()) {
+            val count = listState.layoutInfo.totalItemsCount
+            if (count <= 0 || !listState.canScrollForward) break
+            val targetIndex = count - 1
+            when (navigation.navigate(listState, targetIndex, TRANSCRIPT_END_OFFSET)) {
+                NavigationMotionResult.Arrived -> {
+                    val updatedCount = listState.layoutInfo.totalItemsCount
+                    if (!listState.canScrollForward || updatedCount <= count) break
+                }
+                NavigationMotionResult.TargetUnavailable -> {
+                    val refreshedCount = listState.layoutInfo.totalItemsCount
+                    if (refreshedCount <= 0 || refreshedCount == count && count == lastMissingCount) break
+                    lastMissingCount = count
+                }
+                NavigationMotionResult.ScrollClamped,
+                NavigationMotionResult.TimedOut -> break
+            }
+        }
+    } finally {
+        prepJob?.cancel()
+    }
+}

@@ -1,6 +1,8 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,8 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Scaffold
+import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -25,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.Dp
@@ -35,6 +37,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.R
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.ui.components.LocalComposerImeReservePx
+import com.suixing.agent.ui.components.MiuixGlassCircleButton
+import com.suixing.agent.ui.components.SuixingMotion
+import com.suixing.agent.ui.components.suixingIcon
+import com.suixing.agent.ui.components.suixingPressScale
+import com.suixing.agent.ui.theme.LocalMiuixGlass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
@@ -70,6 +77,7 @@ internal fun BoxScope.ChatComposerPanel(
     val draft = state.draft
     val attachments = inputBindings.controller.attachments
     val imeReserve = LocalComposerImeReservePx.current
+    val setSelectionActive = com.suixing.agent.ui.components.LocalSetSelectionActive.current
     var todoSheetOpen by dialogs.todoSheetOpenState
     fun currentInput(): String = inputBindings.controller.currentInput()
     fun setDraft(
@@ -135,7 +143,6 @@ internal fun BoxScope.ChatComposerPanel(
             },
             running = state.runningHere,
             settings = settings,
-            assistantId = state.assistantId,
             assistantName = assistant?.label ?: "JAgent",
             contextWindow = contextWindow,
             contextUsed = reading?.tokens,
@@ -196,6 +203,7 @@ internal fun BoxScope.ChatComposerPanel(
             },
             onCompressNow = rememberStableCallback0 { actions.compressNow() },
             onFocused = rememberStableCallback0 {
+                setSelectionActive?.invoke(false)
                 // 底锚：只有本来就在底的转录才跟着键盘走；停在会话中段的不动（首可见项
                 // 被 LazyColumn 钉住，键盘挤压视口不会挪阅读位）。回到底＝贴底。
                 if (scroll.stickToBottom && itemCount > 0) {
@@ -227,6 +235,10 @@ internal fun BoxScope.ChatComposerPanel(
  * 到/离底那一下会重组**整页**（约 1959 行、含 60 参数的 Composer），而这个浮钮只是页角
  * 一枚按钮。抽成独立组合后，`atBottom` 翻转的失效范围只剩它自己。
  */
+private val JumpButtonShadowColor = Color.Black.copy(alpha = 0.18f)
+// The visibility transition composites within its measured bounds during the fade.
+private val JumpButtonShadowInset = 18.dp
+
 @Composable
 internal fun BoxScope.JumpToLatestButton(
     scroll: ChatScroll,
@@ -236,11 +248,9 @@ internal fun BoxScope.JumpToLatestButton(
     navBarPx: Int,
     onClick: () -> Unit,
 ) {
-    if (scroll.atBottom || loading) return
-    // A direct child of the chat viewport, above the composer and rail. This is a
-    // real 48dp button; its painted disc is a separate, non-interactive sibling.
-    Box(
-        Modifier
+    AnimatedVisibility(
+        visible = !scroll.atBottom && !loading,
+        modifier = Modifier
             .align(Alignment.BottomEnd)
             .zIndex(1f)
             .offset {
@@ -252,27 +262,58 @@ internal fun BoxScope.JumpToLatestButton(
                     6.dp.roundToPx() + COMPOSER_BOTTOM_PAD.roundToPx()
                 // Former top = composerTop - 56dp; a 48dp target ends 8dp above it.
                 IntOffset(0, -ime - navigationPad - composerOuterHeight +
-                    48.dp.roundToPx() - 56.dp.roundToPx())
+                    48.dp.roundToPx() - 56.dp.roundToPx() + JumpButtonShadowInset.roundToPx())
             }
-            .padding(end = 24.dp)
-            .size(48.dp),
-        contentAlignment = Alignment.Center,
+            .padding(end = 24.dp - JumpButtonShadowInset),
+        enter = SuixingMotion.FloatingEnter,
+        exit = SuixingMotion.FloatingExit,
+        label = "jumpToLatest",
     ) {
+        if (LocalMiuixGlass.current) {
+            Box(
+                Modifier.padding(JumpButtonShadowInset).size(48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                MiuixGlassCircleButton(
+                    painter = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_arrow_down),
+                    contentDescription = "回到最新",
+                    onClick = onClick,
+                    size = 44.dp,
+                    glyphSize = 22.dp,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            return@AnimatedVisibility
+        }
+        val interaction = remember { MutableInteractionSource() }
+        // A direct child of the chat viewport, above the composer and rail. This is a
+        // real 48dp button; its painted disc is a separate, non-interactive sibling.
         Box(
-            Modifier
-                .size(44.dp)
-                .shadow(10.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.18f),
-                    spotColor = Color.Black.copy(alpha = 0.18f))
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface),
-        )
-        IconButton(onClick = onClick, modifier = Modifier.fillMaxSize()) {
-            Icon(
-                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_arrow_down),
-                contentDescription = "回到最新",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+            Modifier.padding(JumpButtonShadowInset).size(48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val onSurfaceShadow = JumpButtonShadowColor
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .suixingPressScale(interaction, pressedScale = 0.90f)
+                    .shadow(10.dp, CircleShape, ambientColor = onSurfaceShadow,
+                        spotColor = onSurfaceShadow)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface),
             )
+            SuixingIconButton(
+                onClick = onClick,
+                modifier = Modifier.fillMaxSize(),
+                interactionSource = interaction,
+            ) {
+                Icon(
+                    com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_arrow_down),
+                    contentDescription = "回到最新",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }

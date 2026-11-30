@@ -35,6 +35,7 @@ internal sealed interface ProfileApply {
 
 /** 解析模型输出的变更行；看不懂的行直接忽略（模型偶尔会加解释）。 */
 internal fun parseProfileOps(raw: String): List<ProfileOp> {
+    NativeProfileOps.parse(raw)?.let { return it }
     val ops = mutableListOf<ProfileOp>()
     for (line in raw.lines()) {
         val t = line.trim()
@@ -76,6 +77,7 @@ internal fun parseProfileOps(raw: String): List<ProfileOp> {
  * 任何一条 `-` / `~` 找不到唯一对应的现有条目，就整批拒绝并说清是哪一条。
  */
 internal fun applyProfileOps(old: String, ops: List<ProfileOp>, maxLength: Int): ProfileApply {
+    NativeProfileOps.apply(old, ops, maxLength)?.let { return it }
     val sections = parseSections(old)
     val rejected = mutableListOf<String>()
     for (op in ops) {

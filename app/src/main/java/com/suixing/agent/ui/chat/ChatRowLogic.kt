@@ -29,11 +29,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -54,7 +50,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.material3.ripple
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -385,30 +380,20 @@ internal data class TurnPage(
  * single turn is read as one: a page with nothing in it is not a page.
  */
 internal fun turnPage(messages: List<StoredMessage>, want: Int): TurnPage {
-    NativeTranscript.page(messages, want)?.let { return it }
-    // **一趟扫描 + 环形缓冲**（原先是 `messages.indices.filter{}`：为取最后几个起点，
-    // 给整份 transcript 建了一个 Int 列表）。ring 只留最后 cap 个起点下标；
-    // 下面取的 `first` 必然 ≥ 总数-cap，所以一定落在 ring 里，取模即得，逐值等价。
-    val cap = if (want < 1) 1 else want
-    val ring = IntArray(cap)
+    val cap = want.coerceAtLeast(1)
+    val newestFirst = messages.listIterator(messages.size)
     var total = 0
-    for (i in messages.indices) {
-        val m = messages[i]
+    var from = 0
+    while (newestFirst.hasPrevious()) {
+        val m = newestFirst.previous()
         if (m.role == Roles.USER && !m.steer) {
-            ring[total % cap] = i
             total++
+            if (total == cap) from = newestFirst.nextIndex()
         }
     }
-    if (total == 0) return TurnPage(from = 0, turns = 0, drawn = 0)
-    val drawn = want.coerceIn(1, total)
-    val first = total - drawn
     // A conversation that opens with something other than a question keeps it, as long as its
     // first turn is drawn; from the second turn on, the page starts at the question itself.
-    return TurnPage(
-        from = if (first == 0) 0 else ring[first % cap],
-        turns = total,
-        drawn = drawn,
-    )
+    return TurnPage(from = if (total > cap) from else 0, turns = total, drawn = minOf(cap, total))
 }
 
 /** At most twelve real turns; short conversations do not reserve empty slots. */

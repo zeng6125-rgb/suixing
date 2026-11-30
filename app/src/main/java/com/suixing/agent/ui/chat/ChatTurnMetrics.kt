@@ -1,6 +1,8 @@
 package com.suixing.agent.ui.chat
 
 import androidx.activity.compose.BackHandler
+import com.suixing.agent.core.formatFixed1
+import com.suixing.agent.core.formatFixed2
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
@@ -29,11 +31,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -51,10 +49,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.material3.ripple
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -116,28 +115,44 @@ internal fun TurnMetrics(
     // empty card sliding away is worse than the one the user just closed.
     var shown by remember { mutableStateOf(MetricCard.TIME) }
     val elapsed = remember(elapsedMs) {
-        String.format(Locale.getDefault(), "%.1f秒", elapsedMs / 1000.0)
+        formatFixed1(elapsedMs / 1000.0, Locale.getDefault(), "秒")
+    }
+    val rowCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val timeCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val usageCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val activeAnchorProvider = remember {
+        {
+            when (shown) {
+                MetricCard.TIME -> timeCoords[0]
+                MetricCard.USAGE -> usageCoords[0]
+            } ?: rowCoords[0]
+        }
     }
     Box {
         Row(
+            modifier = Modifier.onPlaced { rowCoords[0] = it },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (elapsedMs > 0) {
-                MetricButton(
-                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_clock),
-                    text = elapsed,
-                    label = "用时详情",
-                    onClick = { shown = MetricCard.TIME; open = MetricCard.TIME },
-                )
+                Box(Modifier.onPlaced { timeCoords[0] = it }) {
+                    MetricButton(
+                        icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_clock),
+                        text = elapsed,
+                        label = "用时详情",
+                        onClick = { shown = MetricCard.TIME; open = MetricCard.TIME },
+                    )
+                }
             }
             if (total > 0) {
-                MetricButton(
-                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_database),
-                    text = remember(total) { "用量 ${shortTokens(total)} tok" },
-                    label = "用量详情",
-                    onClick = { shown = MetricCard.USAGE; open = MetricCard.USAGE },
-                )
+                Box(Modifier.onPlaced { usageCoords[0] = it }) {
+                    MetricButton(
+                        icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_database),
+                        text = remember(total) { "用量 ${shortTokens(total)} tok" },
+                        label = "用量详情",
+                        onClick = { shown = MetricCard.USAGE; open = MetricCard.USAGE },
+                    )
+                }
             }
         }
         Box(Modifier.align(Alignment.TopStart)) {
@@ -164,6 +179,7 @@ internal fun TurnMetrics(
                 }
             }
 
+            val windowWidth = LocalConfiguration.current.screenWidthDp.dp
             MenuCard(
                 visible = open != null,
                 onDismiss = { open = null },
@@ -176,6 +192,12 @@ internal fun TurnMetrics(
                 offset = IntOffset.Zero,
                 // The card's own Column already swallows the taps that land on it (see MenuCard).
                 focusable = false,
+                glassMinWidth = 244.dp,
+                glassMaxWidth = popupCap(300.dp, windowWidth),
+                glassPreferAbove = true,
+                glassAnchorMode = com.suixing.agent.ui.components.GlassPopupAnchorMode.TriggerLeft(),
+                glassAnchorProvider = activeAnchorProvider,
+                glassRemeasureKey = shown,
             ) {
                 // Intrinsic width: every row is as wide as the widest one, which is what puts the
                 // numbers on one column while the popup still hugs its content. The cap is what
@@ -195,11 +217,7 @@ internal fun TurnMetrics(
                             RingDetail(
                                 "首 token 平均（TTFT）",
                                 remember(firstTokenMs) {
-                                    String.format(
-                                        Locale.getDefault(),
-                                        "%.1f秒",
-                                        firstTokenMs / 1000.0,
-                                    )
+                                    formatFixed1(firstTokenMs / 1000.0, Locale.getDefault(), "秒")
                                 },
                             )
                         }
@@ -217,29 +235,31 @@ internal fun TurnMetrics(
                         // figure below is read against, and the only line here that is not a
                         // number. Left out when the id matches no endpoint on this device.
                         if (engineLabel.isNotBlank()) RingDetail("提供方 / 模型", engineLabel)
-                        if (total > 0) RingDetail("本轮用量", "${shortTokens(total)} tok")
+                        if (total > 0) RingDetail("本轮用量", remember(total) { "${shortTokens(total)} tok" })
                         if (promptTokens > 0) {
-                            RingDetail("输入", "${shortTokens(promptTokens)} tok")
-                            RingDetail("缓存读取", "${shortTokens(cachedTokens)} tok")
+                            RingDetail("输入", remember(promptTokens) { "${shortTokens(promptTokens)} tok" })
+                            RingDetail("缓存读取", remember(cachedTokens) { "${shortTokens(cachedTokens)} tok" })
                             RingDetail(
                                 "未缓存输入",
-                                "${shortTokens((promptTokens - cachedTokens).coerceAtLeast(0))} tok",
+                                remember(promptTokens, cachedTokens) {
+                                    "${shortTokens((promptTokens - cachedTokens).coerceAtLeast(0))} tok"
+                                },
                             )
                             if (cachedTokens > 0) {
                                 RingDetail(
                                     "缓存命中",
                                     remember(promptTokens, cachedTokens) {
-                                        String.format(
-                                            Locale.getDefault(),
-                                            "%.2f%%",
+                                        formatFixed2(
                                             cachedTokens * 100.0 / promptTokens,
+                                            Locale.getDefault(),
+                                            "%",
                                         )
                                     },
                                 )
                             }
                         }
                         if (completionTokens > 0) {
-                            RingDetail("输出", "${shortTokens(completionTokens)} tok")
+                            RingDetail("输出", remember(completionTokens) { "${shortTokens(completionTokens)} tok" })
                         }
                     }
                 }

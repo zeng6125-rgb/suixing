@@ -1,8 +1,11 @@
 package com.suixing.agent.ui.theme
 
+import androidx.compose.material3.contentColorFor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
+import com.suixing.agent.ui.drawer.resolvedDrawerContainerColor
+import com.suixing.agent.ui.drawer.resolvedDrawerContentColor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -82,6 +85,22 @@ class AppearancePaletteTest {
                 assertContrast("$label chip", scheme.onPrimaryContainer, scheme.primaryContainer)
             }
         }
+    }
+
+    @Test
+    fun `drawer content colour remains legible over custom MIUIX dark drawer surface`() {
+        for (palette in AppearancePalette.entries) {
+            for (dark in listOf(false, true)) {
+                val scheme = resolvedScheme(UI_THEME_MIUIX, paletteMode = palette.id, dark = dark)
+                val drawerBg = resolvedDrawerContainerColor(palette.drawerSurfaceColor(dark), scheme)
+                val drawerFg = resolvedDrawerContentColor(scheme)
+                assertContrast("$palette dark=$dark drawer", drawerFg, drawerBg)
+            }
+        }
+        val miuixDarkScheme = AppearancePalette.MIUIX.scheme(dark = true)
+        val miuixDarkDrawer = miuixDrawerSurface(dark = true)
+        assertEquals(Color.Unspecified, miuixDarkScheme.contentColorFor(miuixDarkDrawer))
+        assertEquals(miuixDarkScheme.onSurface, resolvedDrawerContentColor(miuixDarkScheme))
     }
 
     private fun assertContrast(label: String, foreground: Color, background: Color, minRatio: Float = 4.5f) {

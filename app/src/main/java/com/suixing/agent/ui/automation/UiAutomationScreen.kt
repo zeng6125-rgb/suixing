@@ -23,7 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -45,7 +45,7 @@ import com.suixing.agent.data.AppSettings
 import com.suixing.agent.service.VirtualScreenOverlay
 import com.suixing.agent.service.TouchFx
 import com.suixing.agent.ui.components.CompactOutlinedTextField
-import com.suixing.agent.ui.components.PageTopBar
+import com.suixing.agent.ui.components.PageListBackdropScaffold
 import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SettingsSwitch
@@ -70,14 +70,14 @@ private data class LaunchChoice(val packageName: String, val label: String)
 /** Automation controls live here; the display preview remains an independent overlay. */
 @Composable
 fun UiAutomationScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = "UI自动化", onBack = onBack) },
-    ) { padding ->
+    PageListBackdropScaffold(
+        title = "UI自动化",
+        onBack = onBack,
+    ) { listModifier, listPadding, listState ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = settingsPagePadding(),
+            state = listState,
+            modifier = listModifier,
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "virtual-screen") { VirtualScreenCard() }
@@ -90,6 +90,8 @@ fun UiAutomationScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
 
 private fun VirtualScreenManager.State.forStatusCard() =
     copy(lastFrameAt = if (lastFrameAt > 0L) 1L else 0L)
+
+private val VirtualScreenCardPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -157,7 +159,7 @@ private fun VirtualScreenCard() {
             }
         }
     }
-    SuixingCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+    SuixingCard(contentPadding = VirtualScreenCardPadding) {
         AutomationCardHeader(
             title = "虚拟屏",
             icon = R.drawable.ic_picture_in_picture_2,
@@ -198,7 +200,7 @@ private fun VirtualScreenCard() {
                         if (apps == null) loadApps()
                     }
                 }) { Text("打开应用") }
-                TextButton(enabled = !busy, onClick = { act("正在关闭虚拟屏…") {
+                SuixingTextButton(enabled = !busy, onClick = { act("正在关闭虚拟屏…") {
                     VirtualScreenControl.close(displayedId)
                 } }) { Text("关闭虚拟屏") }
             }
@@ -250,13 +252,13 @@ private fun VirtualScreenCard() {
                         loadingApps -> Text("正在读取应用列表…")
                         appListError.isNotBlank() -> {
                             Text(appListError, style = SettingsStyle.description, color = MaterialTheme.colorScheme.error)
-                            TextButton(enabled = !closing, onClick = { loadApps() }) { Text("重试") }
+                            SuixingTextButton(enabled = !closing, onClick = { loadApps() }) { Text("重试") }
                         }
                         apps.isNullOrEmpty() -> Text("未读取到可启动应用。")
                         choices.isEmpty() -> Text("没有匹配的应用。")
                         else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                             items(choices, key = { it.packageName }, contentType = { "launch-choice" }) { app ->
-                                TextButton(enabled = !closing, onClick = { if (!closing) pendingChoice = app },
+                                SuixingTextButton(enabled = !closing, onClick = { if (!closing) pendingChoice = app },
                                     modifier = Modifier.fillMaxWidth()) {
                                     Text((if (app.packageName == pendingChoice?.packageName) "✓ " else "") + app.label)
                                 }
@@ -266,7 +268,7 @@ private fun VirtualScreenCard() {
                 }
             },
             confirmButton = { dialog ->
-                TextButton(enabled = !busy && !closing && !loadingApps &&
+                SuixingTextButton(enabled = !busy && !closing && !loadingApps &&
                     (apps?.any { it.packageName == pendingChoice?.packageName } == true), onClick = confirm@{
                     if (closing) return@confirm
                     val chosen = pendingChoice ?: return@confirm
@@ -284,7 +286,7 @@ private fun VirtualScreenCard() {
                 }) { Text("打开") }
             },
             dismissButton = { dialog ->
-                TextButton(enabled = !closing, onClick = {
+                SuixingTextButton(enabled = !closing, onClick = {
                     if (!closing) {
                         closing = true
                         dialog.closeThen { choosingApp = false }
@@ -385,7 +387,7 @@ private fun AutomationPermissionsCard(onManage: () -> Unit) {
         })
         Text("坐标点击和滑动也可使用 Shizuku 或 root。", style = SettingsStyle.description,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick = onManage, modifier = Modifier.align(Alignment.End)) { Text("管理权限") }
+        SuixingTextButton(onClick = onManage, modifier = Modifier.align(Alignment.End)) { Text("管理权限") }
     }
 }
 

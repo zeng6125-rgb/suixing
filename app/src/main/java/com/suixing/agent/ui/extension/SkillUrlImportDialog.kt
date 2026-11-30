@@ -10,7 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,10 +69,10 @@ internal fun SkillUrlImportDialog(
             }
         },
         confirmButton = { scope ->
-            TextButton(onClick = { scope.closeThen { onImport(url.trim()) } }, enabled = usable) { Text("导入") }
+            SuixingTextButton(onClick = { scope.closeThen { onImport(url.trim()) } }, enabled = usable) { Text("导入") }
         },
         dismissButton = { scope ->
-            TextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") }
+            SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") }
         },
     )
 }

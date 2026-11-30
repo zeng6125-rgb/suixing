@@ -28,7 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -344,7 +344,7 @@ internal fun VoiceOverlay(
             if (listening) {
                 // 唯一的主按钮：说完了。端点检测也会自动收尾，这个按钮是给「我现在就说完了」用的。
                 Spacer(Modifier.height(6.dp))
-                TextButton(onClick = { finish() }) { Text("说完了") }
+                SuixingTextButton(onClick = { finish() }) { Text("说完了") }
             }
             if (failure != null) {
                 // 失败态两条路：补配置，或者重来。系统识别只在用户主动点的时候才出现 —— 那个面板
@@ -357,9 +357,9 @@ internal fun VoiceOverlay(
                     if (!asrReady) {
                         SuixingButton(onClick = { onOpenSettings(); onDismiss() }) { Text("去设置") }
                     } else {
-                        TextButton(onClick = { begin() }) { Text("重试") }
+                        SuixingTextButton(onClick = { begin() }) { Text("重试") }
                     }
-                    TextButton(onClick = useSystemInput) { Text("改用系统识别") }
+                    SuixingTextButton(onClick = useSystemInput) { Text("改用系统识别") }
                 }
             }
         }

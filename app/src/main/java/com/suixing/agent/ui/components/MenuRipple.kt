@@ -1,8 +1,10 @@
 package com.suixing.agent.ui.components
 
 import androidx.compose.foundation.Indication
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -74,8 +76,10 @@ internal fun MenuRippleHost(
     val registry = remember { MenuRippleRegistry() }
     val density = LocalDensity.current
     val overflowPx = with(density) { horizontalOverflow.roundToPx().coerceAtLeast(0) }
+    val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
     val rippleColor = neutralRippleColor()
-    val indication = remember(rippleColor) { ripple(color = rippleColor) }
+    val localIndication = LocalIndication.current
+    val indication = if (useMiuix) localIndication else remember(rippleColor) { ripple(color = rippleColor) }
     SideEffect { registry.horizontalOverflowPx = overflowPx }
     DisposableEffect(registry) {
         onDispose { registry.clear() }
@@ -157,13 +161,31 @@ internal fun Modifier.menuRippleClickable(
     role: Role? = null,
     onClick: () -> Unit,
 ): Modifier {
-    val item = rememberMenuRippleItem()
+    val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
+    val cornerScale = com.suixing.agent.ui.theme.LocalMiuixCornerScale.current
+    val fallbackShape = MaterialTheme.shapes.small
+    val shape = remember(useMiuix, cornerScale, fallbackShape) {
+        if (useMiuix) {
+            RoundedCornerShape(com.suixing.agent.ui.theme.miuixScaledCorner(10.dp, cornerScale))
+        } else {
+            fallbackShape
+        }
+    }
+    val item = rememberMenuRippleItem(shape)
     val source = item?.interactionSource ?: remember { MutableInteractionSource() }
     val indication = if (item == null) {
-        val color = neutralRippleColor()
-        remember(color) { ripple(color = color) }
-    } else null
-    return menuRipplePosition(item).clickable(
+        if (useMiuix) {
+            LocalIndication.current
+        } else {
+            val color = neutralRippleColor()
+            remember(color) { ripple(color = color) }
+        }
+    } else {
+        null
+    }
+    // The host clips feedback on its own layer, leaving room for icons shifted into card padding.
+    val feedbackModifier = if (item == null) clip(shape) else menuRipplePosition(item)
+    return feedbackModifier.clickable(
         enabled = enabled,
         role = role,
         interactionSource = source,

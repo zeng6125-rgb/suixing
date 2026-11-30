@@ -53,4 +53,16 @@ class ModelDetailsTest {
         assertThrows(LlmException::class.java) { parseModelDetails("   ") }
         assertThrows(LlmException::class.java) { parseModelDetails("<html>502 Bad Gateway</html>") }
     }
+
+    @Test
+    fun `reads max output tokens when upstream advertises them and leaves missing null`() {
+        val payload = """{"data":[
+            {"id":"a","context_window":200000,"max_output_tokens":64000},
+            {"id":"b","top_provider":{"context_length":256000,"max_completion_tokens":32000}},
+            {"id":"c","output_token_limit":65536},
+            {"id":"d","max_completion_tokens":0}
+        ]}"""
+        val models = parseModelDetails(payload)
+        assertEquals(listOf(64_000, 32_000, 65_536, null), models.map { it.maxOutputTokens })
+    }
 }

@@ -1,5 +1,6 @@
 package com.suixing.agent.tools
 
+import com.suixing.agent.core.formatHexLower
 import com.suixing.agent.data.FileActivity
 import com.suixing.agent.data.FileActivityKind
 import java.io.File
@@ -189,7 +190,7 @@ internal class FileMutationObservation private constructor(
                         remainingHash -= readTotal
                         val end = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
                         if (readTotal == attrs.size() && end.size() == attrs.size() && end.lastModifiedTime() == attrs.lastModifiedTime() && end.fileKey() == attrs.fileKey()) {
-                            digest = hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                            digest = formatHexLower(hash.digest())
                             if (bytes != null) {
                                 remainingText -= bytes.size()
                                 text = runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -249,15 +250,53 @@ internal class FileMutationObservation private constructor(
     }
 }
 
-private val COMMAND_LITERAL_RE = Regex("(?:\"([^\"]+)\"|'([^']+)'|([^\\s;|&<>]+))")
+private fun isShellDelimiterOrSpace(c: Char): Boolean =
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c' ||
+        c == ';' || c == '|' || c == '&' || c == '<' || c == '>'
+
+private fun isUsableObservedPath(word: String): Boolean =
+    word.startsWith('/') &&
+        '$' !in word &&
+        '`' !in word &&
+        '*' !in word &&
+        '?' !in word &&
+        !word.startsWith("/proc/") &&
+        !word.startsWith("/sys/") &&
+        !word.startsWith("/dev/")
 
 /** Literals select observation scope only; they never count as evidence that a file changed. */
 internal fun fileObservationRoots(workspace: File?, command: String, explicit: List<File> = emptyList(), cwd: File? = null): List<File> {
-    val literals = COMMAND_LITERAL_RE.findAll(command.take(64_000)).mapNotNull { match ->
-        val word = match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }.orEmpty()
-        word.takeIf { it.startsWith('/') && '$' !in it && '`' !in it && '*' !in it && '?' !in it && !it.startsWith("/proc/") && !it.startsWith("/sys/") && !it.startsWith("/dev/") }
-            ?.let(::File)
-    }.take(8).toList()
+    val limit = minOf(command.length, 64_000)
+    val literals = ArrayList<File>(8)
+    var i = 0
+    while (i < limit && literals.size < 8) {
+        val ch = command[i]
+        if (isShellDelimiterOrSpace(ch)) {
+            i++
+            continue
+        }
+        if (ch == '"' || ch == '\'') {
+            var close = i + 1
+            while (close < limit && command[close] != ch) close++
+            if (close < limit && close > i + 1) {
+                if (command[i + 1] == '/') {
+                    val word = command.substring(i + 1, close)
+                    if (isUsableObservedPath(word)) literals += File(word)
+                }
+                i = close + 1
+                continue
+            }
+            i++
+            while (i < limit && !isShellDelimiterOrSpace(command[i])) i++
+            continue
+        }
+        val start = i
+        while (i < limit && !isShellDelimiterOrSpace(command[i])) i++
+        if (command[start] == '/') {
+            val word = command.substring(start, i)
+            if (isUsableObservedPath(word)) literals += File(word)
+        }
+    }
     val actualCwd = cwd ?: runCatching { File(".").canonicalFile }.getOrNull()
     val targets = (explicit.take(8) + literals).sortedByDescending { it.path.length }
     return targets + listOfNotNull(workspace, actualCwd?.takeUnless { it.absolutePath == "/" })

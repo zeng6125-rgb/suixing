@@ -18,12 +18,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +66,9 @@ fun SkillsSection(
     onView: (Skill) -> Unit,
     onDelete: (Skill) -> Unit,
     onToggle: (Skill, Boolean) -> Unit,
+    listModifier: Modifier = Modifier.fillMaxSize(),
+    contentPadding: androidx.compose.foundation.layout.PaddingValues = settingsPagePadding(),
+    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     var skills by remember { mutableStateOf<List<Skill>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -90,8 +93,9 @@ fun SkillsSection(
     // （原来在列表内容 lambda 里每次重组都跑 2 次 filter + 建 2 个 List）。
     val groups = remember(loaded) { loaded?.let { groupSkills(it) }.orEmpty() }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = settingsPagePadding(),
+        state = listState,
+        modifier = listModifier,
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
     ) {
         item { SkillIntroCard(rootPath) }
@@ -276,7 +280,7 @@ private fun SkillCard(
             // Off means the skill stays on disk but leaves the prompt catalogue and
             // becomes unreadable to the model — the cheap way to park a skill.
             SettingsSwitch(checked = skill.enabled, onCheckedChange = onToggle)
-            IconButton(onClick = onDelete) {
+            SuixingIconButton(onClick = onDelete) {
                 Icon(
                     com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash),
                     contentDescription = "删除",
@@ -317,7 +321,7 @@ private fun SkillCard(
 
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onView) { Text("查看全文") }
+            SuixingTextButton(onClick = onView) { Text("查看全文") }
             Spacer(Modifier.weight(1f))
             if (skill.body.isNotEmpty()) {
                 Text(
@@ -378,7 +382,7 @@ fun SkillViewDialog(skill: Skill, onDismiss: () -> Unit) {
             }
         },
         confirmButton = { scope ->
-            TextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") }
+            SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") }
         },
     )
 }

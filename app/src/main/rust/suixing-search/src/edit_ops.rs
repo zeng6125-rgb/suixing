@@ -400,6 +400,65 @@ fn edit(
     response(CHANGED, count, &lines, &changed, counts, cancelled)
 }
 
+/// Pure UTF-16 activity line counts, reusing `activity_counts` without handle or buffer churn.
+///
+/// # Safety
+/// Nonempty UTF-16 slices remain readable throughout the call, and `out_added`/`out_removed` are
+/// writable `i32` pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_edit_activity_counts(
+    before: *const u16,
+    before_len: usize,
+    after: *const u16,
+    after_len: usize,
+    out_added: *mut i32,
+    out_removed: *mut i32,
+) -> i32 {
+    if out_added.is_null()
+        || out_removed.is_null()
+        || (before_len != 0 && before.is_null())
+        || (after_len != 0 && after.is_null())
+    {
+        return STATUS_REQUEST_ERROR;
+    }
+    // SAFETY: Caller passes writable output pointers for the result pair.
+    unsafe {
+        out_added.write(-1);
+        out_removed.write(-1);
+    }
+    if before_len > ACTIVITY_TEXT_LIMIT || after_len > ACTIVITY_TEXT_LIMIT {
+        return STATUS_OK;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let before_slice = if before_len == 0 {
+            &[]
+        } else {
+            // SAFETY: Nonempty length verified above and caller owns valid UTF-16 units for call.
+            unsafe { slice::from_raw_parts(before, before_len) }
+        };
+        let after_slice = if after_len == 0 {
+            &[]
+        } else {
+            // SAFETY: Nonempty length verified above and caller owns valid UTF-16 units for call.
+            unsafe { slice::from_raw_parts(after, after_len) }
+        };
+        let never_cancel = AtomicBool::new(false);
+        if let Some((added, removed)) = activity_counts(before_slice, after_slice, &never_cancel)? {
+            // SAFETY: Output pointers remain valid throughout the synchronous call.
+            unsafe {
+                out_added.write(added as i32);
+                out_removed.write(removed as i32);
+            }
+        }
+        Ok::<(), i32>(())
+    }));
+    match result {
+        Ok(Ok(())) => STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,5 +529,72 @@ mod tests {
             activity_counts(&[97, 10], &[98, 10], &AtomicBool::new(true)),
             Err(crate::STATUS_CANCELLED)
         );
+    }
+
+    #[test]
+    fn ffi_activity_counts_reuses_exact_rules() {
+        let mut added = 99;
+        let mut removed = 99;
+        let before: Vec<u16> = "a\nb\nc\n".encode_utf16().collect();
+        let after: Vec<u16> = "a\nx\ny\nc\n".encode_utf16().collect();
+        assert_eq!(
+            unsafe {
+                sx_edit_activity_counts(
+                    before.as_ptr(),
+                    before.len(),
+                    after.as_ptr(),
+                    after.len(),
+                    &mut added,
+                    &mut removed,
+                )
+            },
+            STATUS_OK
+        );
+        assert_eq!((added, removed), (2, 1));
+
+        assert_eq!(
+            unsafe {
+                sx_edit_activity_counts(
+                    std::ptr::null(),
+                    0,
+                    after.as_ptr(),
+                    after.len(),
+                    &mut added,
+                    &mut removed,
+                )
+            },
+            STATUS_OK
+        );
+        assert_eq!((added, removed), (4, 0));
+
+        assert_eq!(
+            unsafe {
+                sx_edit_activity_counts(
+                    std::ptr::null(),
+                    ACTIVITY_TEXT_LIMIT + 1,
+                    after.as_ptr(),
+                    after.len(),
+                    &mut added,
+                    &mut removed,
+                )
+            },
+            STATUS_REQUEST_ERROR
+        );
+
+        let too_long = vec![b'a' as u16; ACTIVITY_TEXT_LIMIT + 1];
+        assert_eq!(
+            unsafe {
+                sx_edit_activity_counts(
+                    too_long.as_ptr(),
+                    too_long.len(),
+                    after.as_ptr(),
+                    after.len(),
+                    &mut added,
+                    &mut removed,
+                )
+            },
+            STATUS_OK
+        );
+        assert_eq!((added, removed), (-1, -1));
     }
 }

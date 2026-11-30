@@ -11,10 +11,8 @@ internal object NativeRunLedgerJni {
         toolId: Long,
         polling: Boolean,
         argsHash: ByteArray,
+        resultHash: ByteArray,
         ok: Boolean,
-        output: String,
-        imageBase64: String?,
-        isJobList: Boolean,
         atMs: Long,
     ): Int
     external fun nativePopWarning(handle: Long): LongArray?
@@ -49,10 +47,8 @@ internal object NativeRunLedger {
         toolId: Int,
         polling: Boolean,
         argsHash: ByteArray,
+        resultHash: ByteArray,
         ok: Boolean,
-        output: String,
-        imageBase64: String?,
-        isJobList: Boolean,
         atMs: Long,
     ): Int {
         if (handle <= 0L || !NativeCore.available) return 2
@@ -63,10 +59,8 @@ internal object NativeRunLedger {
                 toolId = toolId.toLong(),
                 polling = polling,
                 argsHash = argsHash,
+                resultHash = resultHash,
                 ok = ok,
-                output = output,
-                imageBase64 = imageBase64,
-                isJobList = isJobList,
                 atMs = atMs,
             )
         } catch (_: UnsatisfiedLinkError) {

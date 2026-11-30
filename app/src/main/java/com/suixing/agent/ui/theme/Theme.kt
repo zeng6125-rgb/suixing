@@ -7,11 +7,13 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import com.suixing.agent.ui.components.MiuixOverlayHost
 
 /**
  * Whether the *effective* scheme is dark. Screens need this for the few colours
@@ -30,6 +32,7 @@ val LocalUserBubbleColor = staticCompositionLocalOf<Color?> { null }
 
 /** Optional sidebar surface when a palette distinguishes the sidebar from input controls. */
 val LocalDrawerSurfaceColor = staticCompositionLocalOf<Color?> { null }
+internal val LocalMiuixGlass = staticCompositionLocalOf { false }
 
 @Composable
 fun SuixingTheme(
@@ -39,6 +42,7 @@ fun SuixingTheme(
     fontPreset: Int = com.suixing.agent.data.FONT_PRESET_JAGENT,
     fontScale: Int = 1,
     cornerScale: Int = 1,
+    miuixGlass: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -48,6 +52,7 @@ fun SuixingTheme(
     // 键里带 `LocalConfiguration`：动态取色跟着壁纸与深浅色走，换壁纸必须重新取一次。
     val configuration = LocalConfiguration.current
     val useMiuix = uiTheme == UI_THEME_MIUIX
+    val useGlass = useMiuix && miuixGlass && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val palette = AppearancePalette.fromId(paletteMode)
     val scheme = remember(context, darkTheme, uiTheme, palette, configuration) {
         if (palette == AppearancePalette.WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -73,6 +78,7 @@ fun SuixingTheme(
     CompositionLocalProvider(
         LocalDarkTheme provides darkTheme,
         LocalUseMiuix provides useMiuix,
+        LocalMiuixGlass provides useGlass,
         LocalMiuixCornerScale provides cornerScale,
         LocalUserBubbleColor provides palette.userBubbleColor(darkTheme),
         LocalDrawerSurfaceColor provides palette.drawerSurfaceColor(darkTheme),
@@ -83,18 +89,42 @@ fun SuixingTheme(
             typography = typography,
             shapes = shapes,
         ) {
-            if (useMiuix) {
-                MiuixPaletteContainer(
-                    scheme = scheme,
-                    darkTheme = darkTheme,
-                    fontScale = fontScale,
-                    serif = useSerif,
-                    nativeMiuixPalette = palette == AppearancePalette.MIUIX,
-                    content = content,
-                )
-            } else {
-                content()
-            }
+            ThemeModeHost(
+                useMiuix = useMiuix,
+                miuixWrapper = { inner ->
+                    MiuixPaletteContainer(
+                        scheme = scheme,
+                        darkTheme = darkTheme,
+                        fontScale = fontScale,
+                        serif = useSerif,
+                        nativeMiuixPalette = palette == AppearancePalette.MIUIX,
+                        content = {
+                            MiuixOverlayHost(useGlass = useGlass, content = inner)
+                        },
+                    )
+                },
+                content = content,
+            )
         }
+    }
+}
+
+/**
+ * Keep the wrapped app/navigation subtree mounted when switching between Default and MIUIX themes;
+ * moving directly across an if/else branch disposes `SuixingApp()` and resets `NavHost` back to chat.
+ */
+@Composable
+internal fun ThemeModeHost(
+    useMiuix: Boolean,
+    miuixWrapper: @Composable (@Composable () -> Unit) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val sharedContent = remember {
+        movableContentOf<@Composable () -> Unit> { body -> body() }
+    }
+    if (useMiuix) {
+        miuixWrapper { sharedContent(content) }
+    } else {
+        sharedContent(content)
     }
 }

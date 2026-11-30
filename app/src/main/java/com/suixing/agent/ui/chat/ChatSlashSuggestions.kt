@@ -9,6 +9,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -47,13 +49,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -63,7 +63,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.suixing.agent.ui.components.ActionMenuItem
+import com.suixing.agent.ui.components.LocalGlassMenu
+import com.suixing.agent.ui.components.MIUIX_MENU_CONTAINER_VERTICAL_PADDING_DP
+import com.suixing.agent.ui.components.MenuRippleHost
+import com.suixing.agent.ui.components.MiuixGlassFloatingCard
+import com.suixing.agent.ui.components.MiuixSurfaceContainer
 import com.suixing.agent.ui.components.bottomInsetPadding
+import com.suixing.agent.ui.components.resolvedPopupCardCornerDp
+import com.suixing.agent.ui.theme.LocalMiuixCornerScale
+import com.suixing.agent.ui.theme.LocalMiuixGlass
+import com.suixing.agent.ui.theme.LocalUseMiuix
+import com.suixing.agent.ui.theme.miuixScaledCorner
+import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -76,6 +89,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onVisibilityChanged
@@ -95,7 +109,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.material3.ripple
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.PlatformTextStyle
@@ -152,6 +165,19 @@ internal val SLASH_POPUP_EXIT = fadeOut(tween(90, easing = FastOutLinearInEasing
         targetHeight = { it * 9 / 10 })
 internal val SLASH_POPUP_RESIZE = tween<IntSize>(180, easing = FastOutSlowInEasing)
 
+private val SlashGlassEnter = fadeIn(tween(150, easing = FastOutSlowInEasing)) +
+    scaleIn(
+        tween(180, easing = FastOutSlowInEasing),
+        initialScale = 0.92f,
+        transformOrigin = TransformOrigin(0.5f, 1f),
+    )
+private val SlashGlassExit = fadeOut(tween(100, easing = FastOutLinearInEasing)) +
+    scaleOut(
+        tween(120, easing = FastOutSlowInEasing),
+        targetScale = 0.94f,
+        transformOrigin = TransformOrigin(0.5f, 1f),
+    )
+
 
 /**
  * The candidate card opens slightly upward from its bottom edge in its own window. Filtering
@@ -175,18 +201,13 @@ internal fun SlashSuggestionPopup(
     SideEffect {
         if (items.isNotEmpty()) lastItems = items
     }
-    // During an interrupted entrance, currentState can still be false while the transition is
-    // running toward (or back toward) its target. Keep the popup attached until it settles hidden.
-    if (visibility.isIdle && !visibility.currentState && !visibility.targetState) return
-
-    Popup(
-        popupPositionProvider = popupPositionProvider,
-        properties = PopupProperties(focusable = false),
-    ) {
+    val useGlass = LocalMiuixGlass.current
+    val active = !(visibility.isIdle && !visibility.currentState && !visibility.targetState)
+    val body: @Composable () -> Unit = {
         AnimatedVisibility(
             visibleState = visibility,
-            enter = SLASH_POPUP_ENTER,
-            exit = SLASH_POPUP_EXIT,
+            enter = if (useGlass) SlashGlassEnter else SLASH_POPUP_ENTER,
+            exit = if (useGlass) SlashGlassExit else SLASH_POPUP_EXIT,
         ) {
             SlashSuggestionList(
                 items = if (visible) items else lastItems,
@@ -197,6 +218,20 @@ internal fun SlashSuggestionPopup(
             )
         }
     }
+    if (useGlass) {
+        com.suixing.agent.ui.components.MiuixGlassFloatingPopup(
+            active = active,
+            popupPositionProvider = popupPositionProvider,
+            content = body,
+        )
+        return
+    }
+    if (!active) return
+    Popup(
+        popupPositionProvider = popupPositionProvider,
+        properties = PopupProperties(focusable = false),
+        content = body,
+    )
 }
 
 /** One content/size transition inside the Surface, so its border follows the animated height. */
@@ -220,6 +255,8 @@ internal fun AnimatedSlashSuggestions(
     }
 }
 
+private val SlashListShape = RoundedCornerShape(14.dp)
+
 /**
  * The commands matching what has been typed; tapping one fills in `/<name> `.
  *
@@ -235,49 +272,88 @@ private fun SlashSuggestionList(
     labelForItem: (String) -> String = { "/" + it },
 ) {
     val scheme = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier
-            .then(if (interactive) Modifier else Modifier.clearAndSetSemantics { }),
-        shape = RoundedCornerShape(14.dp),
-        color = scheme.surfaceContainer,
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-    ) {
+    val useMiuix = LocalUseMiuix.current
+    val useGlass = LocalMiuixGlass.current
+    val labelStyle = if (useMiuix) MiuixTheme.textStyles.body2 else MaterialTheme.typography.labelLarge
+    val descriptionStyle = if (useMiuix) MiuixTheme.textStyles.footnote1 else MaterialTheme.typography.bodySmall
+    val labelColor = if (useMiuix) MiuixTheme.colorScheme.primary else scheme.primary
+    val descriptionColor = if (useMiuix) MiuixTheme.colorScheme.onSurfaceVariantSummary else scheme.onSurfaceVariant
+    val verticalPadding = when {
+        useGlass -> GlassPopupDefaults.ContentPaddingVertical
+        useMiuix -> MIUIX_MENU_CONTAINER_VERTICAL_PADDING_DP.dp
+        else -> 4.dp
+    }
+    val listContent: @Composable () -> Unit = {
         val transition = updateTransition(items, label = "slash-suggestions")
-        com.suixing.agent.ui.components.MenuRippleHost {
         AnimatedSlashSuggestions(transition, interactive) { shown, enabled ->
-            Column(Modifier
-                .then(if (enabled) Modifier else Modifier.clearAndSetSemantics { })
-                .heightIn(max = 280.dp)
-                .verticalScroll(rememberScrollState(), enabled = enabled)
-                .padding(vertical = 4.dp)) {
+            Column(
+                Modifier
+                    .then(if (enabled) Modifier else Modifier.clearAndSetSemantics { })
+                    .heightIn(max = 280.dp)
+                    .verticalScroll(rememberScrollState(), enabled = enabled)
+                    .padding(vertical = verticalPadding),
+            ) {
                 shown.forEach { (name, description) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuRippleClickable(enabled = enabled) { onPick(name) }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = labelForItem(name),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = scheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 140.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    val onPickItem = remember(name, onPick) { { onPick(name) } }
+                    val text: @Composable () -> Unit = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = labelForItem(name),
+                                style = labelStyle,
+                                color = labelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 140.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = description,
+                                style = descriptionStyle,
+                                color = descriptionColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (useMiuix) {
+                        ActionMenuItem(text = text, enabled = enabled, onClick = onPickItem)
+                    } else {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .menuRippleClickable(enabled = enabled, onClick = onPickItem)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) { text() }
                     }
                 }
             }
         }
+    }
+    val panelModifier = modifier.then(if (interactive) Modifier else Modifier.clearAndSetSemantics { })
+    when {
+        useGlass -> {
+            val corner = miuixScaledCorner(resolvedPopupCardCornerDp(useMiuix, useGlass), LocalMiuixCornerScale.current)
+            MiuixGlassFloatingCard(cornerRadius = corner, modifier = panelModifier) {
+                CompositionLocalProvider(LocalGlassMenu provides true, content = listContent)
+            }
+        }
+        useMiuix -> {
+            val corner = miuixScaledCorner(resolvedPopupCardCornerDp(useMiuix, useGlass), LocalMiuixCornerScale.current)
+            MiuixSurfaceContainer(
+                modifier = panelModifier,
+                shape = remember(corner) { RoundedCornerShape(corner) },
+                content = listContent,
+            )
+        }
+        else -> Surface(
+            modifier = panelModifier,
+            shape = SlashListShape,
+            color = scheme.surfaceContainer,
+            border = remember(scheme.outlineVariant) { BorderStroke(1.dp, scheme.outlineVariant) },
+        ) {
+            MenuRippleHost(content = listContent)
         }
     }
 }

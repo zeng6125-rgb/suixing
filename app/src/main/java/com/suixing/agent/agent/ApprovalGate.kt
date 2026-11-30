@@ -29,8 +29,9 @@ class ApprovalGate(
     private val settings: SettingsRepository? = null,
     private val scope: CoroutineScope? = null,
 ) {
+    data class Question(val text: String, val options: List<String> = emptyList())
     data class Request(val id: String, val toolName: String, val args: String, val sequence: Long = 0,
-        val sourceTitle: String? = null, val rememberDecisions: Boolean = true)
+        val sourceTitle: String? = null, val rememberDecisions: Boolean = true, val question: Question? = null)
 
     private val requestSequence = AtomicLong()
 
@@ -38,8 +39,8 @@ class ApprovalGate(
     fun oldestPending(requests: Map<String, Request>): Map.Entry<String, Request>? =
         requests.entries.minByOrNull { it.value.sequence }
 
-    private data class Decision(val approved: Boolean, val always: Boolean)
-    private data class Waiter(val requestId: String, val deferred: CompletableDeferred<Decision>)
+    private data class Decision(val approved: Boolean, val always: Boolean, val answer: String? = null)
+    private data class Waiter(val requestId: String, val question: Boolean, val deferred: CompletableDeferred<Decision>)
 
     private val _pending = MutableStateFlow<Map<String, Request>>(emptyMap())
     val pending: StateFlow<Map<String, Request>> = _pending.asStateFlow()
@@ -84,29 +85,46 @@ class ApprovalGate(
         }
         if (alwaysDenied.contains(toolName)) return false
         if (rememberDecisions && alwaysAllowed.contains(toolName)) return true
-        val id = UUID.randomUUID().toString()
-        val deferred = CompletableDeferred<Decision>()
-        val waiter = Waiter(id, deferred)
-        waiters[chatId] = waiter
-        val request = Request(id, toolName, args, requestSequence.incrementAndGet(), sourceTitle, rememberDecisions)
-        _pending.update { it + (chatId to request) }
-        // 取消/异常时也要摘掉门，否则这个会话的审批门永久残留（issue #54 A-7）。
-        val decision = try {
-            deferred.await()
-        } finally {
-            waiters.remove(chatId, waiter)
-            _pending.update { if (it[chatId]?.id == id) it - chatId else it }
-        }
+        val decision = awaitDecision(chatId, toolName, args, sourceTitle, rememberDecisions)
         if (rememberDecisions && decision.always) {
             if (decision.approved) rememberAlways(toolName) else rememberDenied(toolName)
         }
         return decision.approved
     }
 
+    internal suspend fun ask(chatId: String, question: Question, sourceTitle: String?): String? =
+        awaitDecision(chatId, ASK_USER_TOOL, "", sourceTitle, false, question).answer
+
+    private suspend fun awaitDecision(
+        chatId: String, toolName: String, args: String, sourceTitle: String?, rememberDecisions: Boolean,
+        question: Question? = null,
+    ): Decision {
+        val id = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Decision>()
+        val waiter = Waiter(id, question != null, deferred)
+        if (waiters.putIfAbsent(chatId, waiter) != null) return Decision(false, false)
+        val request = Request(id, toolName, args, requestSequence.incrementAndGet(), sourceTitle, rememberDecisions, question)
+        _pending.update { it + (chatId to request) }
+        // 取消/异常时也要摘掉门，否则这个会话的审批门永久残留（issue #54 A-7）。
+        return try {
+            deferred.await()
+        } finally {
+            waiters.remove(chatId, waiter)
+            _pending.update { if (it[chatId]?.id == id) it - chatId else it }
+        }
+    }
+
     fun resolve(chatId: String, approved: Boolean, always: Boolean = false, expectedRequestId: String? = null) {
         val waiter = waiters[chatId] ?: return
-        if (expectedRequestId == null || waiter.requestId == expectedRequestId) {
+        if (!waiter.question && (expectedRequestId == null || waiter.requestId == expectedRequestId)) {
             waiter.deferred.complete(Decision(approved, always))
+        }
+    }
+
+    internal fun answerQuestion(chatId: String, requestId: String, answer: String?) {
+        val waiter = waiters[chatId] ?: return
+        if (waiter.question && waiter.requestId == requestId) {
+            waiter.deferred.complete(Decision(false, false, answer?.trim()?.takeIf { it.isNotEmpty() }))
         }
     }
 
@@ -117,8 +135,9 @@ class ApprovalGate(
      * prompts stay up: stopping A must not answer B's question for the user.
      */
     fun cancelPending(chatId: String) {
-        waiters.remove(chatId)?.deferred?.complete(Decision(false, false))
-        _pending.update { it - chatId }
+        val waiter = waiters.remove(chatId) ?: return
+        _pending.update { if (it[chatId]?.id == waiter.requestId) it - chatId else it }
+        waiter.deferred.complete(Decision(false, false))
     }
 
     /** Forgets every remembered tool. */

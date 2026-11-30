@@ -189,6 +189,21 @@ class DrawerGestureInteractionTest {
     }
 
     @Test
+    fun `an already closed drawer resumes content without requesting a frame`() = withHarness {
+        var updatesAllowed = false
+        val observer = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            state.observeContentUpdates { updatesAllowed = it }
+        }
+        try {
+            repeat(6) { yield() }
+            assertTrue(updatesAllowed)
+            assertFalse(state.freezesChat(switchingConversation = false))
+        } finally {
+            observer.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun `closed drawer presents the cached chat before revealing live chat and resuming rows`() = withHarness {
         state.snapTo(DrawerValue.Open)
         var updatesAllowed = false

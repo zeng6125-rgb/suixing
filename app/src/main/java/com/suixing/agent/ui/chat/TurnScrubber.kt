@@ -247,6 +247,65 @@ internal fun scrubberTickStyle(
     }
 }
 
+internal const val SCRUBBER_TICK_HEIGHT = 2f
+
+internal fun scrubberPullSlots(
+    totalTurns: Int,
+    currentTurn: Int,
+    drawnTurns: Int,
+    pull: Int,
+): List<Int> = scrubberSlots(
+    scrubberWindow(
+        totalTurns = totalTurns,
+        currentTurn = currentTurn,
+        drawnTurns = drawnTurns,
+        unlocked = pull,
+    ),
+)
+
+@Composable
+private fun TurnScrubberTick(
+    conversationId: String,
+    turn: Int,
+    targetWidth: Float,
+    targetColor: Color,
+    rowScales: ScrubberScales,
+    settling: Boolean,
+    modifier: Modifier,
+) = key(conversationId) {
+    val widthState: State<Float>
+    val colorState: State<Color>
+    if (settling) {
+        widthState = rememberUpdatedState(targetWidth)
+        colorState = rememberUpdatedState(targetColor)
+    } else {
+        widthState = animateFloatAsState(
+            targetWidth,
+            spring(dampingRatio = 0.86f, stiffness = 800f),
+            label = "turn_width",
+        )
+        colorState = animateColorAsState(
+            targetColor,
+            tween(120, easing = SCRUBBER_EASING),
+            label = "turn_color",
+        )
+    }
+    Box(
+        modifier.drawBehind {
+            val scale = rowScales.value(turn)
+            val width = (widthState.value * scale * this.density).coerceIn(0f, size.width)
+            val height = (SCRUBBER_TICK_HEIGHT * scale * this.density).coerceAtLeast(0f)
+            // Keep the centred slot and the proportions of the previous scaled corners.
+            drawRoundRect(
+                color = colorState.value,
+                topLeft = Offset((size.width - width) / 2f, (size.height - height) / 2f),
+                size = Size(width, height),
+                cornerRadius = CornerRadius(width / 20f, height / 3f),
+            )
+        },
+    )
+}
+
 /** 滚动条标签卡圆角。 */
 private val ScrubLabelShape = RoundedCornerShape(8.dp)
 
@@ -407,19 +466,7 @@ internal fun TurnScrubber(
     val latestRows by rememberUpdatedState(rows)
     val latestJump by rememberUpdatedState(onJumpTo)
     val latestCurrentTurn by rememberUpdatedState(currentTurn)
-    val rowsForPull = remember(totalTurns, windowCurrentTurn, drawnTurns) {
-        { pull: Int ->
-            scrubberSlots(
-                scrubberWindow(
-                    totalTurns = totalTurns,
-                    currentTurn = windowCurrentTurn,
-                    drawnTurns = drawnTurns,
-                    unlocked = pull,
-                )
-            )
-        }
-    }
-    val latestRowsForPull by rememberUpdatedState(rowsForPull)
+    val latestWindowCurrentTurn by rememberUpdatedState(windowCurrentTurn)
     // Which row the finger is on, which row the label names, and whether the label is out.
     // All three are cleared when the finger lifts, so no frame can leave the rail stuck open.
     var pressRow by remember(conversationId, rowCount) { mutableIntStateOf(-1) }
@@ -531,6 +578,19 @@ internal fun TurnScrubber(
     // transcript's right edge into a scrubber press: a long press meant to select text landed
     // on a turn, the jump on the lift moved the list, and the selection went with it.
     Box(modifier = modifier.fillMaxWidth()) {
+        val oldestLoaded = (totalTurns - drawnTurns + 1).coerceAtLeast(1)
+        val accessibilityActions = remember(conversationId, oldestLoaded, totalTurns) {
+            listOf(
+                CustomAccessibilityAction("上一轮") {
+                    val cur = latestCurrentTurn
+                    if (cur <= oldestLoaded) false else { latestJump(cur - 1); true }
+                },
+                CustomAccessibilityAction("下一轮") {
+                    val cur = latestCurrentTurn
+                    if (cur >= totalTurns) false else { latestJump(cur + 1); true }
+                },
+            )
+        }
         Column(
             modifier = Modifier
                 // 窗口切换的入位动画只在绘制期读，布局和命中盒都不参与。
@@ -554,7 +614,6 @@ internal fun TurnScrubber(
                 }
                 .align(Alignment.CenterEnd)
                 .semantics {
-                    val oldestLoaded = (totalTurns - drawnTurns + 1).coerceAtLeast(1)
                     contentDescription = "对话轮次导航"
                     stateDescription = "第 $currentTurn 轮，共 $totalTurns 轮"
                     progressBarRangeInfo = ProgressBarRangeInfo(
@@ -567,14 +626,7 @@ internal fun TurnScrubber(
                             true
                         }
                     }
-                    customActions = listOf(
-                        CustomAccessibilityAction("上一轮") {
-                            if (currentTurn <= oldestLoaded) false else { latestJump(currentTurn - 1); true }
-                        },
-                        CustomAccessibilityAction("下一轮") {
-                            if (currentTurn >= totalTurns) false else { latestJump(currentTurn + 1); true }
-                        },
-                    )
+                    customActions = accessibilityActions
                 }
                 // One handler for the whole rail instead of a clickable per row: the finger
                 // is matched to the nearest line, so a press between two lines still lands
@@ -700,7 +752,12 @@ internal fun TurnScrubber(
                             if (!cancelled) {
                                 // Resolve the actual turn before releasing the pin; comparing a
                                 // turn number also avoids a duplicate jump after a held preview.
-                                val target = latestRowsForPull(unlocked)
+                                val target = scrubberPullSlots(
+                                    totalTurns = totalTurns,
+                                    currentTurn = latestWindowCurrentTurn,
+                                    drawnTurns = drawnTurns,
+                                    pull = unlocked,
+                                )
                                     .getOrNull(destinationRow)
                                     ?.takeIf { it > 0 }
                                 if (target != null && target != holdJumped) latestJump(target)
@@ -719,22 +776,16 @@ internal fun TurnScrubber(
             verticalArrangement = Arrangement.spacedBy(SCRUBBER_GAP),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            rows.forEachIndexed { row, turn ->
+            rows.forEachIndexed { _, turn ->
                 val exists = turn > 0
                 val active = exists && turn == activeTurn
                 val distance = abs(turn.toLong() - activeTurn)
-                // Animate visual properties inside a fixed slot; hit boxes and
-                // conversation positioning never participate in these springs.
-                // Active highlight moves smoothly via the gliding primary capsule in Column.drawWithContent;
-                // slots underneath draw the graduated resting/neighbor scale so the transition reads as
-                // continuous travel along the rail even within fixed or edge-clamped windows.
                 val targetWidth = when {
                     active -> 14f
                     exists && distance == 1L -> 15f
                     exists && distance <= 3L -> 11f
                     else -> 8f
                 }
-                val targetHeight = 2f
                 val targetColor = when {
                     !exists -> missingTickColor
                     active -> activeTickColor
@@ -742,21 +793,14 @@ internal fun TurnScrubber(
                     distance <= 3L -> midTickColor
                     else -> farTickColor
                 }
-                val targetStyle = ScrubberTickStyle(targetWidth, targetHeight, targetColor)
-                val tickStyle = scrubberTickStyle(conversationId, targetStyle, settling)
-                Box(
-                    tickBoxSizeModifier.drawBehind {
-                        val scale = rowScales.value(turn)
-                        val width = (tickStyle.width.value * scale * this.density).coerceIn(0f, size.width)
-                        val height = (tickStyle.height.value * scale * this.density).coerceAtLeast(0f)
-                        // Keep the centred slot and the proportions of the previous scaled corners.
-                        drawRoundRect(
-                            color = tickStyle.color.value,
-                            topLeft = Offset((size.width - width) / 2f, (size.height - height) / 2f),
-                            size = Size(width, height),
-                            cornerRadius = CornerRadius(width / 20f, height / 3f),
-                        )
-                    },
+                TurnScrubberTick(
+                    conversationId = conversationId,
+                    turn = turn,
+                    targetWidth = targetWidth,
+                    targetColor = targetColor,
+                    rowScales = rowScales,
+                    settling = settling,
+                    modifier = tickBoxSizeModifier,
                 )
             }
         }

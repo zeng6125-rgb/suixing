@@ -69,17 +69,27 @@ class AppearanceSettingsPersistenceTest {
         assertTrue(reopened.assistantCard)
         assertEquals(2, reopened.bubbleWidth)
         assertEquals(3, reopened.fontScale)
+        assertFalse(reopened.miuixGlass)
     }
 
-    @Test fun `miuix ui theme and font preset persist independently of paletteMode`() = runBlocking<Unit> {
+    @Test fun `miuix theme glass and font preset persist independently of palette mode`() = runBlocking<Unit> {
         val firstOwner = owner()
         val repository = SettingsRepository(preferences(firstOwner))
         assertEquals(FONT_PRESET_JAGENT, repository.current().fontPreset)
-        assertTrue(repository.update { it.copy(uiTheme = 1, paletteMode = 4, themeMode = 2, fontPreset = FONT_PRESET_SYSTEM) })
+        assertTrue(repository.update {
+            it.copy(
+                uiTheme = 1,
+                miuixGlass = true,
+                paletteMode = 4,
+                themeMode = 2,
+                fontPreset = FONT_PRESET_SYSTEM,
+            )
+        })
         firstOwner.coroutineContext[Job]!!.cancelAndJoin()
 
         val reopened = SettingsRepository(preferences(owner())).current()
         assertEquals(1, reopened.uiTheme)
+        assertTrue(reopened.miuixGlass)
         assertEquals(4, reopened.paletteMode)
         assertEquals(2, reopened.themeMode)
         assertEquals(FONT_PRESET_SYSTEM, reopened.fontPreset)

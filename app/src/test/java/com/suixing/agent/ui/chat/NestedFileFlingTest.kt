@@ -89,6 +89,22 @@ class NestedFileFlingTest {
         } finally { moving.cancelAndJoin() }
     }
 
+    @Test fun endingAnInnerFlingWaitsForTheParentsFinalTextPlacement() = withFixture { fixture ->
+        fixture.placedScrollOffset = 0
+        val fling = fixture.startFling()
+        try {
+            fixture.frames()
+            val stopped = fixture.parent.firstVisibleItemScrollOffset
+            assertTrue(stopped > 0)
+            fling.cancelAndJoin()
+            fixture.frames()
+
+            fixture.placedScrollOffset = null
+            fixture.owner.contentPlaced()
+            assertEquals(stopped, fixture.parent.firstVisibleItemScrollOffset)
+        } finally { fling.cancelAndJoin() }
+    }
+
     @Test fun cancellingAChildScrollReleasesTheHoldAndRepairsDeferredTextGrowth() = withFixture { fixture ->
         val moving = fixture.holdChildScroll()
         try {
@@ -196,6 +212,7 @@ class NestedFileFlingTest {
         val owner = TranscriptPosition(parent)
         val root = mockk<LayoutCoordinates>()
         var textBaseY = 120f
+        var placedScrollOffset: Int? = null
         private val clock = BroadcastFrameClock()
         private var frameNanos = 0L
         private val observer: Job
@@ -230,7 +247,9 @@ class NestedFileFlingTest {
                     Offset(0f, parent.dispatchRawDelta(available.y))
             }
             // Only the absent Android modifier attachment is supplied here. Dispatch is real.
-            val parentGetter = NestedScrollDispatcher::class.java.getMethod("getParent\$ui")
+            val parentGetter = NestedScrollDispatcher::class.java.methods.single {
+                it.name.startsWith("getParent\$") && it.returnType == NestedScrollConnection::class.java
+            }
             every { parentGetter.invoke(dispatcher) } returns parentConnection
             val coordinates = mockk<LayoutCoordinates>()
             every { root.isAttached } returns true
@@ -264,7 +283,7 @@ class NestedFileFlingTest {
             }
         }
 
-        private fun textY() = textBaseY - parent.firstVisibleItemScrollOffset
+        private fun textY() = textBaseY - (placedScrollOffset ?: parent.firstVisibleItemScrollOffset)
 
         suspend fun holdChildScroll(): Job {
             val started = CompletableDeferred<Unit>()

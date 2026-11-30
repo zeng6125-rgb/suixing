@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -45,29 +46,34 @@ internal fun ChatScreenHeader(
     val statusBarInset = with(LocalDensity.current) {
         WindowInsets.statusBars.getTop(this).toDp()
     }
+    val scrimBrush = remember(canvasColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to canvasColor,
+                0.55f to canvasColor.copy(alpha = 0.55f),
+                1f to canvasColor.copy(alpha = 0f),
+            ),
+        )
+    }
+    val onNewConversation = remember(actions) { { actions.newConversation() } }
+    val onViewSubagents = remember(subagentUi, state.runningHere) {
+        if (state.runningHere) null else { { subagentUi.show() } }
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(statusBarInset + 96.dp)
-            .background(
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0f to canvasColor,
-                        0.55f to canvasColor.copy(alpha = 0.55f),
-                        1f to canvasColor.copy(alpha = 0f),
-                    ),
-                ),
-            ),
+            .background(scrimBrush),
     )
     // 顶部浮层提示条已移除（用户：「有红色回执卡的提示」就够）：失败原因一律落在转录里
     // 那张红色回执卡上（RunReasonLine / FailureReceiptRow），不再浮一条会自己消失的横幅。
     // The floating header: two discs and the title capsule, no bar of its own.
     ChatTopBar(
         title = state.title,
-        onNew = { actions.newConversation() },
+        onNew = onNewConversation,
         onOpenBrowser = onOpenBrowser,
         onOpenTerminal = onOpenTerminal,
-        onViewSubagents = if (state.runningHere) null else { { subagentUi.show() } },
+        onViewSubagents = onViewSubagents,
         contextEntry = {
             TopBarContextEntry(
                 used = contextUsed,

@@ -135,7 +135,7 @@ internal fun ChatRuntime.chooseApproval(mode: ApprovalMode) {
  */
 internal fun ChatRuntime.prefetchWindows() {
     viewModelScope.launch {
-        val settings = environment.settings.current()
+        val settings = settingsSnapshot.value ?: environment.settings.current()
         // Every endpoint, not just the one this conversation happens to use: the ring and
         // the settings page both read windows by model id, and a provider the user has not
         // switched to yet would otherwise stay 「unlimited」 forever — which is exactly the
@@ -163,7 +163,8 @@ internal fun ChatRuntime.prefetchWindows() {
                 // it was, and the settings page can be asked to fetch again.
                 .onFailure { windowsAsked.remove(key) }
         }
-        if (gathered.isEmpty()) return@launch
+        val knownWindows = (settingsSnapshot.value ?: settings).modelContexts
+        if (gathered.keys.all { it in knownWindows }) return@launch
         environment.settings.update { stored ->
             stored.copy(modelContexts = stored.modelContexts.withUpstreamDefaults(gathered))
         }

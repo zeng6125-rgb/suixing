@@ -15,17 +15,6 @@ const val SCHEDULE_AT = "at"
 const val SCHEDULE_EVERY = "every_seconds"
 const val SCHEDULE_DAILY = "daily"
 
-/** How the user wrote the time in `at` / `daily`: local wall clock, seconds optional. */
-private val TIME_FORMATS = listOf(
-    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
-    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"),
-)
-
-private val DAILY_FORMATS = listOf(
-    DateTimeFormatter.ofPattern("HH:mm:ss"),
-    DateTimeFormatter.ofPattern("HH:mm"),
-)
-
 /**
  * One reminder.
  *
@@ -73,7 +62,7 @@ fun Schedule.nextTriggerAfter(now: Long, zone: ZoneId = ZoneId.systemDefault()):
     SCHEDULE_EVERY -> if (everySeconds > 0L) now + everySeconds * 1000L else null
 
     SCHEDULE_DAILY -> runCatching {
-        val time = parseTime(timeOfDay, DAILY_FORMATS) ?: return@runCatching null
+        val time = parseTime(timeOfDay) ?: return@runCatching null
         val moment = LocalDateTime.ofInstant(Instant.ofEpochMilli(now), zone)
         val today = moment.toLocalDate().atTime(time)
         val next = if (today.isAfter(moment)) today else today.plusDays(1)
@@ -83,10 +72,36 @@ fun Schedule.nextTriggerAfter(now: Long, zone: ZoneId = ZoneId.systemDefault()):
     else -> null
 }
 
-/** Parses a local time the user wrote, in either of [formats]; null when it is neither. */
-internal fun parseTime(text: String, formats: List<DateTimeFormatter>): LocalTime? {
+private fun parseDigits2(s: String, start: Int): Int {
+    val d0 = s[start] - '0'
+    val d1 = s[start + 1] - '0'
+    return if (d0 in 0..9 && d1 in 0..9) d0 * 10 + d1 else -1
+}
+
+private fun parseDigits4(s: String, start: Int): Int {
+    val hi = parseDigits2(s, start)
+    val lo = parseDigits2(s, start + 2)
+    return if (hi >= 0 && lo >= 0) hi * 100 + lo else -1
+}
+
+private fun parseHmsStrict(trimmed: String): LocalTime? {
+    val len = trimmed.length
+    if ((len != 5 && len != 8) || trimmed[2] != ':') return null
+    val hour = parseDigits2(trimmed, 0)
+    val minute = parseDigits2(trimmed, 3)
+    val second = if (len == 8) {
+        if (trimmed[5] != ':') return null
+        parseDigits2(trimmed, 6)
+    } else 0
+    if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+    return LocalTime.of(hour, minute, second)
+}
+
+/** Parses a local time the user wrote, in `"HH:mm"` or `"HH:mm:ss"`, or against [formats]. */
+internal fun parseTime(text: String, formats: List<DateTimeFormatter>? = null): LocalTime? {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return null
+    if (formats == null) return parseHmsStrict(trimmed)
     for (format in formats) {
         val parsed = runCatching { LocalTime.parse(trimmed, format) }.getOrNull()
         if (parsed != null) return parsed
@@ -94,15 +109,33 @@ internal fun parseTime(text: String, formats: List<DateTimeFormatter>): LocalTim
     return null
 }
 
-/** Parses "yyyy-MM-dd HH:mm[:ss]" as a local moment; null when it is not that. */
+/** Parses "yyyy-MM-dd HH:mm[:ss]" as a local moment without exception-driven formatter misses. */
 internal fun parseLocalMoment(text: String, zone: ZoneId): Long? {
     val trimmed = text.trim()
-    if (trimmed.isEmpty()) return null
-    for (format in TIME_FORMATS) {
-        val parsed = runCatching { LocalDateTime.parse(trimmed, format) }.getOrNull()
-        if (parsed != null) return parsed.atZone(zone).toInstant().toEpochMilli()
+    val len = trimmed.length
+    if ((len != 16 && len != 19) || trimmed[4] != '-' || trimmed[7] != '-' ||
+        trimmed[10] != ' ' || trimmed[13] != ':'
+    ) return null
+    val year = parseDigits4(trimmed, 0)
+    val month = parseDigits2(trimmed, 5)
+    val day = parseDigits2(trimmed, 8)
+    val hour = parseDigits2(trimmed, 11)
+    val minute = parseDigits2(trimmed, 14)
+    val second = if (len == 19) {
+        if (trimmed[16] != ':') return null
+        parseDigits2(trimmed, 17)
+    } else 0
+    if (year < 0 || month !in 1..12 || day !in 1..31 ||
+        hour !in 0..23 || minute !in 0..59 || second !in 0..59
+    ) return null
+    val maxDay = when (month) {
+        2 -> if ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) 29 else 28
+        4, 6, 9, 11 -> 30
+        else -> 31
     }
-    return null
+    if (day > maxDay) return null
+    return LocalDateTime.of(year, month, day, hour, minute, second)
+        .atZone(zone).toInstant().toEpochMilli()
 }
 
 /** `filesDir/schedules.json`: every reminder the user has set up. */

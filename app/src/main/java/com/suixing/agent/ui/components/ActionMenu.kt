@@ -43,6 +43,19 @@ internal object ActionMenuStyle {
     val VerticalPadding = 4.dp
 }
 
+private val DefaultActionMenuItemPadding = PaddingValues(
+    horizontal = ActionMenuStyle.HorizontalPadding,
+    vertical = ActionMenuStyle.VerticalPadding,
+)
+private val MiuixActionMenuItemPadding = PaddingValues(
+    horizontal = ActionMenuStyle.HorizontalPadding,
+    vertical = 8.dp,
+)
+private val ActionMenuCheckModifier = Modifier.size(16.dp)
+private val SelectedActionMenuCheck: @Composable () -> Unit = {
+    Icon(suixingIcon(R.drawable.ic_check), "已选中", ActionMenuCheckModifier)
+}
+
 /** The platform still owns positioning, dismissal, scrolling and keyboard focus. */
 @Composable
 internal fun ActionMenu(
@@ -51,6 +64,7 @@ internal fun ActionMenu(
     modifier: Modifier = Modifier,
     anchorWidth: Dp? = null,
     overlayPaneTitle: String? = null,
+    alignOverlayToAnchorEnd: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val configuration = LocalConfiguration.current
@@ -68,13 +82,16 @@ internal fun ActionMenu(
         } else {
             ActionMenuStyle.MinWidth.coerceAtMost(maxWidth)
         }
+        val resolvedAnchorWidth = anchorWidth?.takeIf { it > 0.dp }?.let { minOf(it, availableWidth) }
         MiuixActionMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
             modifier = widthModifier.then(modifier),
             minWidth = minWidth,
             maxHeight = maxHeight,
+            anchorWidth = resolvedAnchorWidth,
             overlayPaneTitle = overlayPaneTitle,
+            alignOverlayToAnchorEnd = alignOverlayToAnchorEnd,
             content = content,
         )
         return
@@ -106,9 +123,8 @@ internal fun ActionMenuItem(
     trailingIcon: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
     selected: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(
-        horizontal = ActionMenuStyle.HorizontalPadding, vertical = ActionMenuStyle.VerticalPadding,
-    ),
+    destructive: Boolean = false,
+    contentPadding: PaddingValues? = null,
 ) {
     if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         MiuixActionMenuItem(
@@ -119,18 +135,19 @@ internal fun ActionMenuItem(
             trailingIcon = trailingIcon,
             enabled = enabled,
             selected = selected,
+            destructive = destructive,
+            contentPadding = contentPadding ?: MiuixActionMenuItemPadding,
         )
         return
     }
     val feedback = rememberMenuRippleItem(RectangleShape)
     val configuration = if (feedback == null) rememberMenuRippleConfiguration() else null
     val colors = MaterialTheme.colorScheme
+    val selectedBg = remember(colors.onSurface) { colors.onSurface.copy(alpha = 0.06f) }
     val rowModifier = modifier.fillMaxWidth().heightIn(min = ActionMenuStyle.RowHeight)
-        .background(if (selected) colors.onSurface.copy(alpha = 0.06f) else Color.Transparent)
+        .background(if (selected) selectedBg else Color.Transparent)
     val selectionModifier = if (selected) rowModifier.semantics { this.selected = true } else rowModifier
-    val check: (@Composable () -> Unit)? = trailingIcon ?: if (selected) {
-        { Icon(suixingIcon(R.drawable.ic_check), "已选中", Modifier.size(16.dp)) }
-    } else null
+    val check: (@Composable () -> Unit)? = trailingIcon ?: if (selected) SelectedActionMenuCheck else null
     CompositionLocalProvider(LocalRippleConfiguration provides configuration) {
         DropdownMenuItem(
             text = { ProvideTextStyle(SettingsStyle.body, content = text) },
@@ -140,11 +157,11 @@ internal fun ActionMenuItem(
             trailingIcon = check,
             enabled = enabled,
             colors = MenuDefaults.itemColors(
-                textColor = colors.onSurface,
-                leadingIconColor = colors.onSurfaceVariant,
+                textColor = if (destructive) colors.error else colors.onSurface,
+                leadingIconColor = if (destructive) colors.error else colors.onSurfaceVariant,
                 trailingIconColor = if (selected) colors.primary else colors.onSurfaceVariant,
             ),
-            contentPadding = contentPadding,
+            contentPadding = contentPadding ?: DefaultActionMenuItemPadding,
             interactionSource = feedback?.interactionSource,
         )
     }

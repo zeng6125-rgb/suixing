@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,6 +29,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
+import com.suixing.agent.ui.components.ActionMenu
+import com.suixing.agent.ui.components.ActionMenuItem
+import com.suixing.agent.ui.components.PopupListIconOffset
 import com.suixing.agent.ui.components.PopupListPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,8 +52,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.IconButton
+import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +65,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.suixing.agent.ui.drawer.drawerScrollPriority
@@ -95,7 +100,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.material3.ripple
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.PlatformTextStyle
@@ -133,6 +137,9 @@ import com.suixing.agent.data.TODO_IN_PROGRESS
 import com.suixing.agent.data.TodoItem
 import com.suixing.agent.data.label
 import com.suixing.agent.ui.components.CircleActionButton
+import com.suixing.agent.ui.components.CircleActionContentButton
+import com.suixing.agent.ui.components.SuixingMotion
+import com.suixing.agent.ui.components.suixingPressScale
 import com.suixing.agent.ui.theme.LocalDarkTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -401,7 +408,6 @@ internal fun Composer(
     running: Boolean,
     settings: AppSettings,
     /** The persona this conversation runs with, not the app-wide active one. */
-    assistantId: String,
     /** That persona's display name; the empty-field placeholder follows it. */
     assistantName: String,
     /** The window the context ring divides by; 0 hides the ring (no denominator). */
@@ -490,6 +496,7 @@ internal fun Composer(
 ) {
     // 每 120ms 重组的只有这一个环（含时间读数），不拖别人。
     val scheme = MaterialTheme.colorScheme
+    val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
     // 输入正文与占位字共用这一份：字体、行高、字重全部一致，只有颜色不同。
     val baseFieldTextStyle = MaterialTheme.typography.bodyLarge
     // 16/17 reduces the default 17sp body to 16sp and 28sp leading to about 26sp.
@@ -592,6 +599,12 @@ internal fun Composer(
     }
     var menuOpen by remember { mutableStateOf(false) }
     var sheetOpen by remember { mutableStateOf(false) }
+    if (sheetOpen) {
+        LaunchedEffect(onPrefetchWindows) {
+            withFrameNanos { }
+            onPrefetchWindows()
+        }
+    }
     // The approval mode's own card, anchored to its button like the other two.
     var approvalOpen by remember { mutableStateOf(false) }
     // The two cards this row opens are focus-less (see [MenuCard]'s focusable): a focusable
@@ -605,15 +618,23 @@ internal fun Composer(
     // 纯遮罩：三张卡片都是 [MenuCard]，进出场在卡片自己身上，这层什么都不画、也不加动画修饰符。
     // `keeping` 只做一件事：卡片退场那段让遮罩留在组合里，否则「点卡片外面」会在卡片还看得见的
     // 时候漏到下面的对话流上。
+    val useGlass = com.suixing.agent.ui.theme.LocalMiuixGlass.current
     val anyCardOpen = menuOpen || sheetOpen || approvalOpen
+    val menuCardScrimOpen = com.suixing.agent.ui.components.resolveGlassCardScrimOpen(
+        useMiuix = useMiuix,
+        useGlass = useGlass,
+        sheetOpen = sheetOpen,
+        menuOpen = menuOpen,
+        approvalOpen = approvalOpen,
+    )
     var keepCardScrim by remember { mutableStateOf(false) }
-    LaunchedEffect(anyCardOpen) {
-        if (anyCardOpen) keepCardScrim = true else {
+    LaunchedEffect(menuCardScrimOpen) {
+        if (menuCardScrimOpen) keepCardScrim = true else {
             delay(MENU_EXIT_MS)
             keepCardScrim = false
         }
     }
-    if (anyCardOpen || keepCardScrim) {
+    if (menuCardScrimOpen || keepCardScrim) {
         Popup(properties = PopupProperties(focusable = false)) {
             Box(
                 Modifier
@@ -716,8 +737,7 @@ internal fun Composer(
                     }
                 }
             }
-            // Opaque surface with one real soft shadow: the drawn concentric rings read
-            // as a halo, and 86% alpha let the transcript bleed through the pill.
+            // Keep the capsule shadow on the outer box, outside the surface clip.
             val pillOuterModifier = remember {
                 Modifier
                     .fillMaxWidth()
@@ -773,12 +793,12 @@ internal fun Composer(
                 width = slashWidth,
                 labelForItem = FileReferenceLabelProvider,
             )
+            // Dark mode steps one surface above the canvas.
+            val pillColor = if (LocalDarkTheme.current) scheme.surfaceContainer else scheme.surface
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = ComposerPillShape,
-                // Light uses the canvas colour; dark steps one surface up, because there
-                // `surface` IS the canvas and the pill would vanish into it.
-                color = if (LocalDarkTheme.current) scheme.surfaceContainer else scheme.surface,
+                color = pillColor,
                 shadowElevation = 0.dp,
             ) {
                 val openAddMenu: () -> Unit = remember {
@@ -789,12 +809,11 @@ internal fun Composer(
                     { menuOpen = false; sheetOpen = false; approvalOpen = true }
                 }
                 val closeApprovalMenu: () -> Unit = remember { { approvalOpen = false } }
-                val openSheetMenu: () -> Unit = remember(onPrefetchWindows) {
+                val openSheetMenu: () -> Unit = remember {
                     {
                         menuOpen = false
                         approvalOpen = false
                         sheetOpen = true
-                        onPrefetchWindows()
                     }
                 }
                 val closeSheetMenu: () -> Unit = remember { { sheetOpen = false } }
@@ -922,7 +941,6 @@ internal fun Composer(
                         hasText = hasText,
                         latestInput = latestInput,
                         settings = settings,
-                        assistantId = assistantId,
                         contextWindow = contextWindow,
                         contextUsed = contextUsed,
                         contextEstimated = contextEstimated,
@@ -990,36 +1008,59 @@ private fun ComposerPendingPanels(
     onRestoreSteer: (PendingSteer, Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    if (goal != null) {
-        GoalChip(
-            goal = goal,
-            running = running,
-            onEdit = { onEditGoal(goal.text) },
-            onResume = onResumeGoal.takeIf {
-                !running && (goal.status == GoalStatus.PAUSED || goal.status == GoalStatus.BLOCKED)
-            },
-            onClear = onClearGoal,
-            modifier = Modifier.padding(horizontal = STEER_QUEUE_INSET),
-        )
-        Spacer(Modifier.height(3.dp))
-    }
-    if (attachments.isNotEmpty()) {
-        val attachmentScroll = rememberScrollState()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = STEER_QUEUE_INSET)
-                .drawerScrollPriority { delta ->
-                    if (delta < 0f) attachmentScroll.canScrollForward else attachmentScroll.canScrollBackward
-                }
-                .horizontalScroll(attachmentScroll),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            attachments.forEachIndexed { index, item ->
-                AttachmentChip(attachment = item, onRemove = { onRemoveAttachment(index) })
+    var lastGoal by remember { mutableStateOf<Goal?>(null) }
+    if (goal != null) lastGoal = goal
+    AnimatedVisibility(
+        visible = goal != null,
+        enter = SuixingMotion.PanelEnter,
+        exit = SuixingMotion.PanelExit,
+        label = "goalChipPanel",
+    ) {
+        lastGoal?.let { activeGoal ->
+            Column(Modifier.fillMaxWidth()) {
+                GoalChip(
+                    goal = activeGoal,
+                    running = running,
+                    onEdit = { onEditGoal(activeGoal.text) },
+                    onResume = onResumeGoal.takeIf {
+                        !running && (activeGoal.status == GoalStatus.PAUSED || activeGoal.status == GoalStatus.BLOCKED)
+                    },
+                    onClear = onClearGoal,
+                    modifier = Modifier.padding(horizontal = STEER_QUEUE_INSET),
+                )
+                Spacer(Modifier.height(3.dp))
             }
         }
-        Spacer(Modifier.height(8.dp))
+    }
+    var lastAttachments by remember { mutableStateOf<List<Attachment>>(emptyList()) }
+    if (attachments.isNotEmpty()) lastAttachments = attachments
+    AnimatedVisibility(
+        visible = attachments.isNotEmpty(),
+        enter = SuixingMotion.PanelEnter,
+        exit = SuixingMotion.PanelExit,
+        label = "attachmentsPanel",
+    ) {
+        val attachmentScroll = rememberScrollState()
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = STEER_QUEUE_INSET)
+                    .drawerScrollPriority { delta ->
+                        if (delta < 0f) attachmentScroll.canScrollForward else attachmentScroll.canScrollBackward
+                    }
+                    .horizontalScroll(attachmentScroll),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                lastAttachments.forEachIndexed { index, item ->
+                    AttachmentChip(
+                        attachment = item,
+                        onRemove = { if (index < attachments.size) onRemoveAttachment(index) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
     }
     if (todos.isNotEmpty()) {
         val board = remember(todos) { todoBoard(todos) }
@@ -1107,7 +1148,6 @@ private fun ComposerControlsArea(
     hasText: Boolean,
     latestInput: androidx.compose.runtime.State<String>,
     settings: AppSettings,
-    assistantId: String,
     contextWindow: Int,
     contextUsed: Int?,
     contextEstimated: Boolean,
@@ -1149,132 +1189,32 @@ private fun ComposerControlsArea(
 ) {
     val scheme = MaterialTheme.colorScheme
     val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
-    val leadingControls: @Composable () -> Unit = {
-        Box {
-            IconButton(
-                onClick = onOpenMenu,
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(
-                    imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
-                    contentDescription = "添加图片或文件",
-                    tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.size(if (useMiuix) 18.dp else 22.dp),
-                )
-            }
-            MenuCard(
-                visible = menuOpen,
-                scrim = false,
-                onDismiss = onDismissMenu,
-                alignment = Alignment.BottomStart,
-                offset = IntOffset.Zero,
-                popupPositionProvider = menuPopup,
-                focusable = false,
-                modifier = Modifier.widthIn(max = popupCap(200.dp, windowWidth)),
-                contentPadding = PopupListPadding,
-                compactMotion = true,
-            ) {
-                MenuItemRow(
-                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_image),
-                    label = "图片",
-                    onClick = {
-                        onDismissMenu()
-                        onPickImage()
-                    },
-                )
-                MenuItemRow(
-                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_camera),
-                    label = "拍照",
-                    onClick = {
-                        onDismissMenu()
-                        onTakePhoto()
-                    },
-                )
-                MenuItemRow(
-                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file),
-                    label = "文件",
-                    onClick = {
-                        onDismissMenu()
-                        onPickFile()
-                    },
-                )
-                MenuItemRow(
-                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_compass),
-                    label = "目标指令",
-                    onClick = {
-                        onDismissMenu()
-                        startGoal()
-                    },
-                )
-                MenuItemRow(
-                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_minimize_2),
-                    label = "压缩上下文",
-                    onClick = {
-                        onDismissMenu()
-                        val asked = onRequestCompress()
-                        if (asked) {
-                            Toast.makeText(ctx, "已请求压缩，本轮结束后生效", Toast.LENGTH_SHORT).show()
-                        } else {
-                            onCompressNow()
-                            Toast.makeText(ctx, "正在压缩上下文…", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                )
-            }
-        }
-        Box {
-            IconButton(
-                onClick = onOpenApproval,
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(
-                    imageVector = com.suixing.agent.ui.components.suixingIcon(approvalIcon(approvalMode)),
-                    contentDescription = "当前会话工具审批：${approvalMode.label}",
-                    tint = when (approvalMode) {
-                        ApprovalMode.DENY -> scheme.error
-                        ApprovalMode.AUTO -> scheme.primary
-                        else -> scheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            MenuCard(
-                visible = approvalOpen,
-                scrim = false,
-                onDismiss = onDismissApproval,
-                alignment = Alignment.BottomStart,
-                offset = IntOffset.Zero,
-                popupPositionProvider = menuPopup,
-                focusable = false,
-                modifier = Modifier.widthIn(max = popupCap(220.dp, windowWidth)),
-                contentPadding = PopupListPadding,
-                compactMotion = true,
-            ) {
-                ApprovalMode.entries.forEach { mode ->
-                    MenuItemRow(
-                        icon = com.suixing.agent.ui.components.suixingIcon(approvalIcon(mode)),
-                        label = mode.label,
-                        selected = mode == approvalMode,
-                        onClick = {
-                            onDismissApproval()
-                            onPickApproval(mode)
-                        },
-                    )
-                }
-                Text(
-                    text = "仅当前会话 · 下一次任务生效",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
-                )
-            }
-        }
-    }
     if (compactControls) {
         Row(
             Modifier.fillMaxWidth().padding(start = 10.dp, end = 12.dp).height(48.dp),
             verticalAlignment = Alignment.CenterVertically,
-        ) { leadingControls() }
+        ) {
+            ComposerLeadingControls(
+                ctx = ctx,
+                useMiuix = useMiuix,
+                menuOpen = menuOpen,
+                onOpenMenu = onOpenMenu,
+                onDismissMenu = onDismissMenu,
+                menuPopup = menuPopup,
+                windowWidth = windowWidth,
+                onPickImage = onPickImage,
+                onTakePhoto = onTakePhoto,
+                onPickFile = onPickFile,
+                startGoal = startGoal,
+                onRequestCompress = onRequestCompress,
+                onCompressNow = onCompressNow,
+                approvalMode = approvalMode,
+                approvalOpen = approvalOpen,
+                onOpenApproval = onOpenApproval,
+                onDismissApproval = onDismissApproval,
+                onPickApproval = onPickApproval,
+            )
+        }
     }
     Row(
         modifier = Modifier
@@ -1283,13 +1223,33 @@ private fun ComposerControlsArea(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        if (!compactControls) leadingControls()
+        if (!compactControls) {
+            ComposerLeadingControls(
+                ctx = ctx,
+                useMiuix = useMiuix,
+                menuOpen = menuOpen,
+                onOpenMenu = onOpenMenu,
+                onDismissMenu = onDismissMenu,
+                menuPopup = menuPopup,
+                windowWidth = windowWidth,
+                onPickImage = onPickImage,
+                onTakePhoto = onTakePhoto,
+                onPickFile = onPickFile,
+                startGoal = startGoal,
+                onRequestCompress = onRequestCompress,
+                onCompressNow = onCompressNow,
+                approvalMode = approvalMode,
+                approvalOpen = approvalOpen,
+                onOpenApproval = onOpenApproval,
+                onDismissApproval = onDismissApproval,
+                onPickApproval = onPickApproval,
+            )
+        }
         Box(Modifier.weight(1f)) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 Box {
                     GenerationSheet(
                         settings = settings,
-                        assistantId = assistantId,
                         conversationProviderId = conversationProviderId,
                         conversationModel = conversationModel,
                         conversationReasoningEffort = conversationReasoningEffort,
@@ -1302,7 +1262,6 @@ private fun ComposerControlsArea(
                     )
                     UnifiedSelector(
                         settings = settings,
-                        assistantId = assistantId,
                         conversationProviderId = conversationProviderId,
                         conversationModel = conversationModel,
                         conversationReasoningEffort = conversationReasoningEffort,
@@ -1320,10 +1279,14 @@ private fun ComposerControlsArea(
         )
         Spacer(Modifier.width(4.dp))
         if (voiceInput) {
-            IconButton(
+            val micInteraction = remember { MutableInteractionSource() }
+            SuixingIconButton(
                 onClick = onMic,
                 enabled = !running,
-                modifier = Modifier.size(30.dp),
+                modifier = Modifier
+                    .size(30.dp)
+                    .suixingPressScale(micInteraction, enabled = !running, pressedScale = 0.90f),
+                interactionSource = micInteraction,
             ) {
                 Icon(
                     com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_mic),
@@ -1363,15 +1326,7 @@ private fun ComposerControlsArea(
                 }
             }
         }
-        CircleActionButton(
-            icon = if (stopping) {
-                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_stop_filled)
-            } else {
-                com.suixing.agent.ui.components.suixingVector(
-                    R.drawable.ic_arrow_up,
-                    com.suixing.agent.ui.components.MiuixExtraIcons.Send,
-                )
-            },
+        CircleActionContentButton(
             contentDescription = when {
                 steers -> "插话发送"
                 running -> "停止"
@@ -1391,14 +1346,294 @@ private fun ComposerControlsArea(
                 scheme.onSurfaceVariant
             },
             shadowElevation = 0.dp,
-            iconSize = if (stopping) {
-                if (useMiuix) 20.dp else 18.dp
-            } else {
-                22.dp
-            },
-        )
+        ) { resolvedContentColor ->
+            AnimatedContent(
+                targetState = stopping,
+                transitionSpec = { SuixingMotion.IconSwapTransition },
+                contentAlignment = Alignment.Center,
+                label = "primaryChatActionIcon",
+            ) { isStopping ->
+                Icon(
+                    imageVector = if (isStopping) {
+                        com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_stop_filled)
+                    } else {
+                        com.suixing.agent.ui.components.suixingVector(
+                            R.drawable.ic_arrow_up,
+                            com.suixing.agent.ui.components.MiuixExtraIcons.Send,
+                        )
+                    },
+                    contentDescription = null,
+                    tint = resolvedContentColor,
+                    modifier = Modifier.size(
+                        if (isStopping) {
+                            if (useMiuix) 20.dp else 18.dp
+                        } else {
+                            22.dp
+                        },
+                    ),
+                )
+            }
+        }
     }
 }
+
+@Composable
+private fun ComposerLeadingControls(
+    ctx: android.content.Context,
+    useMiuix: Boolean,
+    menuOpen: Boolean,
+    onOpenMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
+    menuPopup: ComposerMenuPositionProvider,
+    windowWidth: Dp,
+    onPickImage: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onPickFile: () -> Unit,
+    startGoal: () -> Unit,
+    onRequestCompress: () -> Boolean,
+    onCompressNow: () -> Unit,
+    approvalMode: ApprovalMode,
+    approvalOpen: Boolean,
+    onOpenApproval: () -> Unit,
+    onDismissApproval: () -> Unit,
+    onPickApproval: (ApprovalMode) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Box {
+        val menuInteraction = remember { MutableInteractionSource() }
+        val plusRotation = animateFloatAsState(
+            targetValue = if (menuOpen) 45f else 0f,
+            animationSpec = SuixingMotion.ToggleSpring,
+            label = "composerPlusRotate",
+        )
+        SuixingIconButton(
+            onClick = onOpenMenu,
+            modifier = Modifier
+                .size(36.dp)
+                .suixingPressScale(menuInteraction, pressedScale = 0.90f),
+            interactionSource = menuInteraction,
+        ) {
+            Icon(
+                imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
+                contentDescription = "添加图片或文件",
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(if (useMiuix) 20.dp else 22.dp)
+                    .graphicsLayer { rotationZ = plusRotation.value },
+            )
+        }
+        val compressAction = {
+            onDismissMenu()
+            val asked = onRequestCompress()
+            if (asked) {
+                Toast.makeText(ctx, "已请求压缩，本轮结束后生效", Toast.LENGTH_SHORT).show()
+            } else {
+                onCompressNow()
+                Toast.makeText(ctx, "正在压缩上下文…", Toast.LENGTH_SHORT).show()
+            }
+        }
+        if (useMiuix) {
+            ActionMenu(
+                expanded = menuOpen,
+                onDismissRequest = onDismissMenu,
+                anchorWidth = popupCap(204.dp, windowWidth),
+                overlayPaneTitle = "添加与操作",
+            ) {
+                ActionMenuItem(
+                    leadingIcon = {
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_image), null, Modifier.size(18.dp))
+                    },
+                    text = { Text("图片") },
+                    onClick = {
+                        onDismissMenu()
+                        onPickImage()
+                    },
+                )
+                ActionMenuItem(
+                    leadingIcon = {
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_camera), null, Modifier.size(18.dp))
+                    },
+                    text = { Text("拍照") },
+                    onClick = {
+                        onDismissMenu()
+                        onTakePhoto()
+                    },
+                )
+                ActionMenuItem(
+                    leadingIcon = {
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file), null, Modifier.size(18.dp))
+                    },
+                    text = { Text("文件") },
+                    onClick = {
+                        onDismissMenu()
+                        onPickFile()
+                    },
+                )
+                ActionMenuItem(
+                    leadingIcon = {
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_compass), null, Modifier.size(18.dp))
+                    },
+                    text = { Text("目标指令") },
+                    onClick = {
+                        onDismissMenu()
+                        startGoal()
+                    },
+                )
+                ActionMenuItem(
+                    leadingIcon = {
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_minimize_2), null, Modifier.size(18.dp))
+                    },
+                    text = { Text("压缩上下文") },
+                    onClick = compressAction,
+                )
+            }
+        } else {
+            MenuCard(
+                visible = menuOpen,
+                scrim = false,
+                onDismiss = onDismissMenu,
+                alignment = Alignment.BottomStart,
+                offset = IntOffset.Zero,
+                popupPositionProvider = menuPopup,
+                focusable = false,
+                modifier = Modifier.widthIn(max = popupCap(200.dp, windowWidth)),
+                contentPadding = PopupListPadding,
+                compactMotion = true,
+            ) {
+                MenuItemRow(
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_image),
+                    label = "图片",
+                    iconModifier = PopupListIconOffset,
+                    onClick = {
+                        onDismissMenu()
+                        onPickImage()
+                    },
+                )
+                MenuItemRow(
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_camera),
+                    label = "拍照",
+                    iconModifier = PopupListIconOffset,
+                    onClick = {
+                        onDismissMenu()
+                        onTakePhoto()
+                    },
+                )
+                MenuItemRow(
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file),
+                    label = "文件",
+                    iconModifier = PopupListIconOffset,
+                    onClick = {
+                        onDismissMenu()
+                        onPickFile()
+                    },
+                )
+                MenuItemRow(
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_compass),
+                    label = "目标指令",
+                    iconModifier = PopupListIconOffset,
+                    onClick = {
+                        onDismissMenu()
+                        startGoal()
+                    },
+                )
+                MenuItemRow(
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_minimize_2),
+                    label = "压缩上下文",
+                    iconModifier = PopupListIconOffset,
+                    onClick = compressAction,
+                )
+            }
+        }
+    }
+    Box {
+        val approvalInteraction = remember { MutableInteractionSource() }
+        val approvalTint by animateColorAsState(
+            targetValue = when (approvalMode) {
+                ApprovalMode.DENY -> scheme.error
+                ApprovalMode.AUTO -> scheme.primary
+                else -> scheme.onSurfaceVariant
+            },
+            animationSpec = SuixingMotion.ColorTween,
+            label = "approvalIconTint",
+        )
+        SuixingIconButton(
+            onClick = onOpenApproval,
+            modifier = Modifier
+                .size(36.dp)
+                .suixingPressScale(approvalInteraction, pressedScale = 0.90f),
+            interactionSource = approvalInteraction,
+        ) {
+            Icon(
+                imageVector = com.suixing.agent.ui.components.suixingIcon(approvalIcon(approvalMode)),
+                contentDescription = "当前会话工具审批：${approvalMode.label}",
+                tint = approvalTint,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        if (useMiuix) {
+            ActionMenu(
+                expanded = approvalOpen,
+                onDismissRequest = onDismissApproval,
+                anchorWidth = popupCap(228.dp, windowWidth),
+                overlayPaneTitle = "工具审批模式",
+            ) {
+                ApprovalMode.entries.forEach { mode ->
+                    ActionMenuItem(
+                        leadingIcon = {
+                            Icon(com.suixing.agent.ui.components.suixingIcon(approvalIcon(mode)), null, Modifier.size(18.dp))
+                        },
+                        text = { Text(mode.label) },
+                        selected = mode == approvalMode,
+                        onClick = {
+                            onDismissApproval()
+                            onPickApproval(mode)
+                        },
+                    )
+                }
+                Text(
+                    text = "仅当前会话 · 下一次任务生效",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 4.dp),
+                )
+            }
+        } else {
+            MenuCard(
+                visible = approvalOpen,
+                scrim = false,
+                onDismiss = onDismissApproval,
+                alignment = Alignment.BottomStart,
+                offset = IntOffset.Zero,
+                popupPositionProvider = menuPopup,
+                focusable = false,
+                modifier = Modifier.widthIn(max = popupCap(220.dp, windowWidth)),
+                contentPadding = PopupListPadding,
+                compactMotion = true,
+            ) {
+                ApprovalMode.entries.forEach { mode ->
+                    MenuItemRow(
+                        icon = com.suixing.agent.ui.components.suixingIcon(approvalIcon(mode)),
+                        label = mode.label,
+                        selected = mode == approvalMode,
+                        iconModifier = PopupListIconOffset,
+                        onClick = {
+                            onDismissApproval()
+                            onPickApproval(mode)
+                        },
+                    )
+                }
+                Text(
+                    text = "仅当前会话 · 下一次任务生效",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+private val GoalChipShape = RoundedCornerShape(14.dp)
 
 /** A compact control strip; the assistant reply carries the goal's outcome. */
 @Composable
@@ -1418,8 +1653,10 @@ private fun GoalChip(
         GoalStatus.COMPLETED -> if (running) "正在总结" else "已完成"
     }
     Surface(
-        modifier = modifier.fillMaxWidth().height(36.dp),
-        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(36.dp),
+        shape = GoalChipShape,
         color = scheme.surfaceContainerHigh,
         contentColor = scheme.onSurfaceVariant,
     ) {

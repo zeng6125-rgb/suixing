@@ -5,6 +5,7 @@ import com.suixing.agent.data.GoalStatus
 import com.suixing.agent.data.ContextCheckpoint
 import com.suixing.agent.data.choiceFor
 import com.suixing.agent.data.forAssistant
+import com.suixing.agent.data.withResolvedChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -65,12 +66,9 @@ internal fun ChatRuntime.compressNow() {
             // 与 start() 走同一条端点链：会话自己的选择 → 人设的固定 → 全局默认。
             val persona = base.forAssistant(assistant)
             val choice = base.choiceFor(shown.providerId, shown.model)
-            val settings = persona.copy(
-                baseUrl = choice.baseUrl,
-                apiKey = choice.apiKey,
-                model = choice.model,
-                // 协议跟着这条链走：会话/人设选了哪个端点，就按那个端点说的话发。
-                protocol = choice.protocol,
+            val settings = persona.withResolvedChoice(
+                choice = choice,
+                fallbackMaxTokens = base.maxTokens,
                 reasoningEffort = shown.reasoningEffort ?: persona.reasoningEffort,
             )
             val history = sessions[chatId]?.messages ?: shown.messages

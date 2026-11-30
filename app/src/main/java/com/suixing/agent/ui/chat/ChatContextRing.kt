@@ -1,6 +1,8 @@
 package com.suixing.agent.ui.chat
 
 import android.widget.Toast
+import com.suixing.agent.core.formatCompactTenthsUs
+import com.suixing.agent.core.formatFixed2
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
@@ -19,6 +21,7 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,11 +50,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
 import com.suixing.agent.ui.components.SuixingLinearProgressIndicator
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -83,9 +83,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -189,13 +190,16 @@ internal fun ContextRing(
     // The number in the middle, as a whole percent: the arc is a shape and the number is the
     // figure behind it. A known window still shows zero; an unfinished estimate shows an ellipsis.
     val percent = (fraction * 100).roundToInt()
+    val ringCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val ringAnchorProvider = remember { { ringCoords[0] } }
     Box(
         modifier = Modifier
             .size(26.dp)
+            .onPlaced { ringCoords[0] = it }
             .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(),
+                indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
                 onClick = {
                     open = true
                     // 打开即按当前上下文算一次三行（不依赖 run）：空闲时也有得显示。
@@ -268,6 +272,7 @@ internal fun ContextRing(
             val belowGlyphPx = with(density) { 8.dp.roundToPx() }
             // 卡片离屏幕边至少 12dp（用户：单轮统计卡不要碰屏幕边缘）。
             val edgePxForPopup = ringPopupMarginPx.toInt().coerceAtLeast(with(density) { 12.dp.roundToPx() })
+            val windowWidth = LocalConfiguration.current.screenWidthDp.dp
             MenuCard(
                 visible = open,
                 onDismiss = { open = false },
@@ -293,6 +298,11 @@ internal fun ContextRing(
                         }
                     }
                 },
+                glassMinWidth = 244.dp,
+                glassMaxWidth = popupCap(300.dp, windowWidth),
+                glassPreferAbove = true,
+                glassAnchorMode = com.suixing.agent.ui.components.GlassPopupAnchorMode.ScreenRight,
+                glassAnchorProvider = ringAnchorProvider,
             ) {
                 ContextPanelCard(
                     used = used,
@@ -408,7 +418,7 @@ internal fun ContextRingCard(
             RingDetail(
                 "缓存命中",
                 remember(sessionCachePercent) {
-                    String.format(Locale.getDefault(), "%.2f%%", sessionCachePercent)
+                    formatFixed2(sessionCachePercent, Locale.getDefault(), "%")
                 },
             )
             // The rows below are in three groups, in this order: 上下文 (the two above) →
@@ -584,7 +594,5 @@ internal fun ContextPanelCard(used: Int?, estimated: Boolean, window: Int, split
 /** 「6.9K / 23.9K / 150K / 1M」: one decimal under 100 of a unit, whole above, unit letter capped. */
 internal fun panelTokens(v: Int): String {
     val k = v / 1000.0
-    val (n, unit) = if (k >= 1000.0) k / 1000.0 to "M" else k to "K"
-    val s = String.format(java.util.Locale.US, "%.1f", n)
-    return (if (s.endsWith(".0")) s.dropLast(2) else s) + unit
+    return if (k >= 1000.0) formatCompactTenthsUs(k / 1000.0, "M") else formatCompactTenthsUs(k, "K")
 }

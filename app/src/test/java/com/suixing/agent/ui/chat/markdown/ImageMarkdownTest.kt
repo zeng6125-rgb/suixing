@@ -127,4 +127,10 @@ class ImageMarkdownTest {
         assertNull(base64PayloadOf("https://e.com/a.png"))
         assertNull(base64PayloadOf("data:image/png,notbase64"))
     }
+
+    @Test
+    fun `malformed or non-renderable image brackets stay plain text`() {
+        val raw = "![empty]() ![space](https://e.com/a b.png) ![local](file:///sdcard/a.png)"
+        assertEquals(listOf(MessageSegment.Text(raw)), splitImageSegments(raw))
+    }
 }

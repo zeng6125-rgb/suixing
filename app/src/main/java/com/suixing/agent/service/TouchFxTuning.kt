@@ -28,6 +28,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.suixing.agent.MainActivity
 import com.suixing.agent.core.Core
+import com.suixing.agent.tools.NativeShellInspect
 import com.suixing.agent.ui.theme.AppearancePalette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -188,6 +189,11 @@ private val FX_MONKEY_PACKAGE_RE = Regex("""(?:^|\s)-p\s+\S+""")
 
 internal fun shellToolDrivesUi(tool: String, detail: String?): Boolean {
     if ((tool != "run_shell" && tool != "bash") || detail == null) return false
+    NativeShellInspect.drivesUi(detail)?.let { return it }
+    return shellToolDrivesUiKotlin(detail)
+}
+
+internal fun shellToolDrivesUiKotlin(detail: String): Boolean {
     return FX_SHELL_UI_RE.findAll(detail).any { command ->
         val appArgs = command.groups[2]?.value
         val monkeyArgs = command.groups[3]?.value

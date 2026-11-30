@@ -57,7 +57,44 @@ internal object NativeMarkdown {
     }
     fun parseInline(source: String): List<NativeInlineRun>? {
         val reader = runtime(2, source) ?: return null
-        return List(reader.count()) { NativeInlineRun(reader.string(), reader.integer(), reader.string().takeIf { it.isNotEmpty() }) }
+        val runs = List(reader.count()) { NativeInlineRun(reader.string(), reader.integer(), reader.string().takeIf { it.isNotEmpty() }) }
+        rememberInline(source, runs)
+        return runs
+    }
+
+    /** Pre-warms cold long inline runs off the main thread before row mounting. */
+    fun warmInline(blocks: List<MdBlock>) {
+        if (!available) return
+        for (block in blocks) {
+            warmInlineBlock(block)
+        }
+    }
+
+    private fun warmInlineBlock(block: MdBlock) {
+        when (block) {
+            is MdBlock.Heading -> if (block.text.length >= SettledBlocks.MIN_CHARS && inlineRuns(block.text) == null) {
+                parseInline(block.text)
+            }
+            is MdBlock.Paragraph -> if (block.text.length >= SettledBlocks.MIN_CHARS && inlineRuns(block.text) == null) {
+                parseInline(block.text)
+            }
+            is MdBlock.Quote -> if (block.text.length >= SettledBlocks.MIN_CHARS && inlineRuns(block.text) == null) {
+                parseInline(block.text)
+            }
+            is MdBlock.Bullet -> warmBulletInline(block)
+            is MdBlock.Code, is MdBlock.Rule, is MdBlock.Table -> Unit
+        }
+    }
+
+    private fun warmBulletInline(bullet: MdBlock.Bullet) {
+        for (item in bullet.items) {
+            if (item.length >= SettledBlocks.MIN_CHARS && inlineRuns(item) == null) {
+                parseInline(item)
+            }
+        }
+        for (nested in bullet.children.values) {
+            for (child in nested) warmBulletInline(child)
+        }
     }
     fun imageSegments(source: String, streaming: Boolean): List<MessageSegment>? {
         val reader = runtime(3, source, flag = streaming) ?: return null

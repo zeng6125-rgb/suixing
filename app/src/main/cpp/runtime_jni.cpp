@@ -7,7 +7,6 @@ extern "C" {
 struct SearchBuffer { std::uint8_t* data; std::size_t len; };
 void sx_search_free(std::uint8_t*, std::size_t);
 int sx_transcript_plan(const std::uint8_t*, std::size_t, SearchBuffer*);
-void sx_transcript_page(const std::uint8_t*, std::size_t, int, int*);
 using LogConsume = int (*)(void*, const std::uint8_t*, std::size_t);
 using LogCheckpoint = int (*)(void*);
 int sx_chat_log_read(int, std::uint64_t, std::uint64_t, LogConsume, void*, LogCheckpoint, void*);
@@ -90,19 +89,6 @@ Java_com_suixing_agent_ui_chat_NativeTranscriptJni_nativePlan(JNIEnv* env, jobje
     if (sx_transcript_plan(reinterpret_cast<const std::uint8_t*>(values.data()), values.size() * sizeof(jint), &output) != 0) { failure(env, "Native transcript grouping failed."); return nullptr; }
     return resultBytes(env, output);
 }
-extern "C" JNIEXPORT jintArray JNICALL
-Java_com_suixing_agent_ui_chat_NativeTranscriptJni_nativePage(JNIEnv* env, jobject, jbyteArray request, jint want) {
-    const auto length = env->GetArrayLength(request);
-    SmallBuffer<std::uint8_t, 1024> flags;
-    auto* ptr = flags.prepare(static_cast<std::size_t>(length));
-    if (length > 0) env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
-    if (env->ExceptionCheck()) return nullptr;
-    int output[3]; sx_transcript_page(flags.data(), flags.size(), want, output);
-    jintArray result = env->NewIntArray(3);
-    if (result) env->SetIntArrayRegion(result, 0, 3, output);
-    return result;
-}
-
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_suixing_agent_data_NativeChatLogJni_nativeRead(JNIEnv* env, jobject, jobject file, jlong start, jlong end, jobject target, jobject check) {
     const auto fd = descriptor(env, file); if (env->ExceptionCheck()) return false;

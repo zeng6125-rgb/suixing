@@ -9,6 +9,7 @@ import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -27,7 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -80,18 +81,25 @@ data class Attachment(
 /** What the next question carries along: an image for the model, or a file on disk. */
 internal enum class AttachKind { IMAGE, FILE }
 
+private val AttachmentChipShape = RoundedCornerShape(16.dp)
+private val AttachmentPreviewClipShape = RoundedCornerShape(12.dp)
+private val AttachmentThumbShape = RoundedCornerShape(8.dp)
+
 /** The chip above the pill: a thumbnail, the name, and a way out of it. */
 @Composable
 internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val border = remember(scheme.outlineVariant) {
+        BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f))
+    }
     // The same inset the queue rows and the board above use: the strip and the rows under it are
     // one column of things belonging to the field. 多附件后内缩交给外面那一排 Row（每张 chip 自带
     // 会在一排里叠出参差的间距）。
     Row {
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = AttachmentChipShape,
             color = scheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
+            border = border,
         ) {
             Row(
                 modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
@@ -99,6 +107,7 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
             ) {
                 val preview = attachment.preview
                 var full by remember { mutableStateOf(false) }
+                val previewLabel = if (preview != null) "预览图片：" + attachment.label else ""
                 // The picture and its name are one tap target; 移除 stays its own button beside
                 // them. Making the whole chip clickable would put "preview" and "delete" on the
                 // same 26dp of glass, which is how a user deletes what they meant to look at.
@@ -106,13 +115,13 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = if (preview != null) {
                         Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .semantics { contentDescription = "预览图片：" + attachment.label }
+                            .clip(AttachmentPreviewClipShape)
+                            .semantics { contentDescription = previewLabel }
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(),
+                                interactionSource = null,
+                                indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
                                 role = Role.Button,
-                                onClickLabel = "预览图片：" + attachment.label,
+                                onClickLabel = previewLabel,
                                 onClick = { full = true },
                             )
                     } else {
@@ -126,7 +135,7 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(26.dp)
-                            .clip(RoundedCornerShape(8.dp)),
+                            .clip(AttachmentThumbShape),
                     )
                 } else {
                     Icon(
@@ -161,7 +170,11 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
                         keepKeyboard = false,
                     ) { full = false }
                 }
-                IconButton(onClick = onRemove, modifier = Modifier.size(26.dp)) {
+                SuixingIconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.size(26.dp),
+                    interactionSource = remember { MutableInteractionSource() },
+                ) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
                         contentDescription = "移除附件：" + attachment.label,
@@ -484,7 +497,7 @@ internal fun ImageBlock(base64: String) {
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(),
+                indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
                 onClick = { full = true },
             ),
     )

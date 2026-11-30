@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import com.suixing.agent.core.parseIpv4FirstTwoOctets
 import java.net.URI
 
 /**
@@ -50,16 +51,15 @@ internal object LocalNetworkAccess {
         if (host == "localhost") return true
         if (host.endsWith(".local") || host.endsWith(".localhost")) return true
         if (host.contains(':')) return isLocalIpv6(host)
-        if (IPV4.matches(host)) return isLocalIpv4(host)
+        val packed = parseIpv4FirstTwoOctets(host, maxDigitsPerOctet = 3)
+        if (packed >= 0) return isLocalIpv4Octets(packed)
         // 单段主机名（`myserver`、`nas`）只能靠局域网内的 mDNS/NetBIOS 或 hosts 解析到内网。
         return !host.contains('.')
     }
 
-    private fun isLocalIpv4(host: String): Boolean {
-        val parts = host.split('.').map { it.toIntOrNull() ?: return false }
-        if (parts.size != 4 || parts.any { it !in 0..255 }) return false
-        val a = parts[0]
-        val b = parts[1]
+    private fun isLocalIpv4Octets(packed: Int): Boolean {
+        val a = packed ushr 8
+        val b = packed and 0xff
         return a == 0 ||
             a == 10 ||
             a == 127 ||
@@ -71,7 +71,10 @@ internal object LocalNetworkAccess {
     private fun isLocalIpv6(host: String): Boolean {
         if (host == "::1" || host == "::") return true
         val mapped = if (host.startsWith("::ffff:")) host.removePrefix("::ffff:") else host
-        if (mapped.contains('.')) return isLocalIpv4(mapped.substringAfterLast(':'))
+        if (mapped.contains('.')) {
+            val packed = parseIpv4FirstTwoOctets(mapped.substringAfterLast(':'), maxDigitsPerOctet = 3)
+            return packed >= 0 && isLocalIpv4Octets(packed)
+        }
         // fe80::/10 链路本地、fc00::/7 唯一本地地址（ULA）。
         return mapped.startsWith("fe80") || mapped.startsWith("fc") || mapped.startsWith("fd")
     }
@@ -86,6 +89,4 @@ internal object LocalNetworkAccess {
         return if (authority.startsWith("[")) authority.substringAfter('[').substringBefore(']')
         else authority.substringBefore(':')
     }
-
-    private val IPV4 = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 }

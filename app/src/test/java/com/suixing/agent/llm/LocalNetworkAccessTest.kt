@@ -51,4 +51,12 @@ class LocalNetworkAccessTest {
         assertTrue(LocalNetworkAccess.hostOf("https://user:pw@example.com/x") == "example.com")
         assertTrue(LocalNetworkAccess.hostOf("") == "")
     }
+
+    @Test
+    fun `malformed ipv4 octets and bounds are never misclassified`() {
+        listOf("http://999.168.1.1", "http://127.0.0.1.5", "http://127.0.0", "http://127..0.1", "http://01270.0.0.1")
+            .forEach { assertFalse(it, LocalNetworkAccess.isLocalTarget(it)) }
+        assertTrue(LocalNetworkAccess.isLocalTarget("http://172.31.255.254"))
+        assertTrue(LocalNetworkAccess.isLocalTarget("http://0.0.0.0"))
+    }
 }

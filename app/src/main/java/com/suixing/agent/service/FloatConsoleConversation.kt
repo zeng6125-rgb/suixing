@@ -10,6 +10,7 @@ import com.suixing.agent.agent.AgentEngine
 import com.suixing.agent.agent.AgentEvent
 import com.suixing.agent.agent.RunState
 import com.suixing.agent.core.Core
+import com.suixing.agent.core.collapseAsciiWhitespace
 import com.suixing.agent.data.Conversation
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
@@ -117,13 +118,18 @@ internal fun FloatConsoleService.consoleStatus(state: RunState, handle: AgentEng
         live.takeUnless { it.isNotBlank() && body?.endsWith(it) == true }.orEmpty()
     } else if (state is RunState.Idle) conversationProgress
     else state.detail().ifBlank { conversationProgress }
-    return listOf(state.title(), detail.replace(consoleWhitespace, " ").trim())
-        .filter { it.isNotBlank() }.joinToString(" · ")
+    val title = state.title()
+    val cleanDetail = collapseAsciiWhitespace(detail).trim()
+    return when {
+        title.isNotBlank() && cleanDetail.isNotBlank() -> "$title · $cleanDetail"
+        title.isNotBlank() -> title
+        else -> cleanDetail
+    }
 }
 
 /** Transient feedback shares the single progress line above the body. */
 internal fun FloatConsoleService.showStats(text: String) {
-    if (text.isNotBlank()) stateText.setTextIfChanged(text.replace(consoleWhitespace, " ").trim())
+    if (text.isNotBlank()) stateText.setTextIfChanged(collapseAsciiWhitespace(text).trim())
 }
 
 /**
@@ -261,8 +267,6 @@ internal suspend fun FloatConsoleService.renderConversation() {
     }
 }
 
-private val consoleWhitespace = Regex("\\s+")
-
 internal fun consoleConversationText(messages: List<StoredMessage>): String {
     return messages.mapNotNull { message ->
         if ((message.role != Roles.USER && message.role != Roles.ASSISTANT) || message.text.isBlank()) null
@@ -274,7 +278,7 @@ internal fun consoleConversationProgress(messages: List<StoredMessage>): String 
     val blocks = messages.mapNotNull { message ->
         buildList {
             message.reasoning?.takeIf { it.isNotBlank() }?.let {
-                add("思考 · " + it.replace(consoleWhitespace, " ").trim().take(120))
+                add("思考 · " + collapseAsciiWhitespace(it).trim().take(120))
             }
             if (message.toolCalls.isNotEmpty()) {
                 add("调用工具 · " + message.toolCalls.joinToString("、") { it.name })
@@ -287,7 +291,7 @@ internal fun consoleConversationProgress(messages: List<StoredMessage>): String 
                 }
                 add("工具 ${message.toolName.orEmpty()} · $status")
             } else if (message.role == Roles.SYSTEM && message.text.isNotBlank()) {
-                add("系统 · " + message.text.replace(consoleWhitespace, " ").trim().take(120))
+                add("系统 · " + collapseAsciiWhitespace(message.text).trim().take(120))
             }
             if (message.imageCount > 0) {
                 add("你 · ${message.imageCount} 张图片")

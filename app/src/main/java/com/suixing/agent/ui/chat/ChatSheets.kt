@@ -19,7 +19,7 @@ import androidx.compose.material3.ModalBottomSheet
 import com.suixing.agent.ui.components.CircleIconAction
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -256,22 +256,22 @@ internal fun EditDialog(
         },
         confirmButton = { scope ->
             if (onResend != null) {
-                TextButton(
+                SuixingTextButton(
                     onClick = { scope.closeThen { onResend(draft) } },
                     enabled = draft.isNotBlank(),
                 ) { Text("重新发送") }
             } else {
-                TextButton(onClick = { scope.closeThen { onSave(draft) } }, enabled = draft.isNotBlank()) { Text("保存") }
+                SuixingTextButton(onClick = { scope.closeThen { onSave(draft) } }, enabled = draft.isNotBlank()) { Text("保存") }
             }
         },
         dismissButton = { scope ->
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (onResend != null) {
-                    TextButton(onClick = { scope.closeThen { onSave(draft) } }, enabled = draft.isNotBlank()) {
+                    SuixingTextButton(onClick = { scope.closeThen { onSave(draft) } }, enabled = draft.isNotBlank()) {
                         Text("只保存")
                     }
                 }
-                TextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") }
+                SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") }
             }
         },
     )

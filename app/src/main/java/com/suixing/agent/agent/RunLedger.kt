@@ -1,8 +1,12 @@
 package com.suixing.agent.agent
 
-import com.suixing.agent.core.NativeCore
+import com.suixing.agent.core.formatHexLower
 import com.suixing.agent.tools.ToolResult
-import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.io.OutputStreamWriter
+import java.io.Writer
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -28,57 +32,38 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
 
     @Synchronized
     fun record(step: Int, tool: String, args: JsonObject, result: ToolResult) {
-        val argsBytes = argsDigest(args)
+        val argsDigest = if (args.isEmpty()) EMPTY_OBJECT_SHA256 else digest { writeJson(this, args, root = true) }
+        val resultDigest = digest {
+            write(if (result.ok) "ok:" else "failed:")
+            writeString(if (tool == "job_list") stripJobListElapsed(result.output) else result.output)
+            result.imageBase64?.let { writeString(it) }
+        }
+        val polling = expectedPolling(tool, args)
+        val atMs = System.currentTimeMillis()
         val handle = nativeHandle
         if (handle > 0L) {
             val id = toolIds.getOrPut(tool) { toolNames.size.also { toolNames.add(tool) } }
-            val polling = expectedPolling(tool, args)
-            val isJobList = tool == "job_list"
-            val atMs = System.currentTimeMillis()
-            var status = NativeRunLedger.record(
+            val status = NativeRunLedger.record(
                 handle = handle,
                 step = step,
                 toolId = id,
                 polling = polling,
-                argsHash = argsBytes,
+                argsHash = argsDigest,
+                resultHash = resultDigest,
                 ok = result.ok,
-                output = result.output,
-                imageBase64 = result.imageBase64,
-                isJobList = isJobList,
                 atMs = atMs,
             )
-            if (status == 4 && isJobList) {
-                status = NativeRunLedger.record(
-                    handle = handle,
-                    step = step,
-                    toolId = id,
-                    polling = polling,
-                    argsHash = argsBytes,
-                    ok = result.ok,
-                    output = JOB_LIST_ELAPSED.replace(result.output, "$1"),
-                    imageBase64 = result.imageBase64,
-                    isJobList = false,
-                    atMs = atMs,
-                )
-            }
             if (status == 0) return
-            // Native handle failure degrades safely for any future writes without breaking the run.
             NativeRunLedger.release(handle)
             nativeHandle = 0L
         }
-        val argsHash = toHex(argsBytes)
-        val resultHash = fingerprint {
-            write(if (result.ok) "ok:" else "failed:")
-            writeString(if (tool == "job_list") {
-                JOB_LIST_ELAPSED.replace(result.output, "$1")
-            } else result.output)
-            result.imageBase64?.let { writeString(it) }
-        }
-        entries.addLast(Entry(step, tool, argsHash, result.ok, resultHash, System.currentTimeMillis()))
+        val argsHash = formatHexLower(argsDigest)
+        val resultHash = formatHexLower(resultDigest)
+        entries.addLast(Entry(step, tool, argsHash, result.ok, resultHash, atMs))
         while (entries.size > limit) entries.removeFirst()
         total++
         if (!result.ok) failed++
-        if (expectedPolling(tool, args)) {
+        if (polling) {
             val previous = pollResults.put(tool, resultHash)
             if (previous != null && previous != resultHash) progress()
             while (pollResults.size > limit) pollResults.remove(pollResults.keys.first())
@@ -166,29 +151,8 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
         tool in POLLING_TOOLS || tool.startsWith("list_") || tool.endsWith("_status") ||
             (tool == "ui_virtual_screen" && (args["action"] as? JsonPrimitive)?.contentOrNull in setOf("status", "screenshot"))
 
-    private fun argsDigest(args: JsonObject): ByteArray {
-        if (args.isEmpty()) return EMPTY_OBJECT_SHA256
-        val buffer = ByteArrayOutputStream(256)
-        writeJson(buffer, args, root = true)
-        return NativeCore.sha256Digest(buffer.toByteArray())
-    }
-
-    private fun fingerprint(write: ByteArrayOutputStream.() -> Unit): String {
-        val buffer = ByteArrayOutputStream(256)
-        write.invoke(buffer)
-        return toHex(NativeCore.sha256Digest(buffer.toByteArray()))
-    }
-
-    private fun toHex(bytes: ByteArray): String = buildString(bytes.size * 2) {
-        for (byte in bytes) {
-            val value = byte.toInt() and 0xff
-            append(HEX[value ushr 4])
-            append(HEX[value and 0xf])
-        }
-    }
-
     /** Type/length prefixes avoid JSON escaping copies of large strings while keeping the hash canonical. */
-    private fun writeJson(out: ByteArrayOutputStream, value: JsonElement, root: Boolean = false) {
+    private fun writeJson(out: Writer, value: JsonElement, root: Boolean = false) {
         when (value) {
             is JsonObject -> {
                 out.write('{'.code)
@@ -214,26 +178,21 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
         }
     }
 
-    private fun ByteArrayOutputStream.write(ascii: String) {
-        for (i in 0 until ascii.length) write(ascii[i].code)
-    }
-
-    private fun ByteArrayOutputStream.writeString(value: String) {
+    private fun Writer.writeString(value: String) {
         write('s'.code)
         write(value.length.toString())
         write(':'.code)
-        var asciiOnly = true
-        for (i in 0 until value.length) {
-            if (value[i].code >= 0x80) {
-                asciiOnly = false
-                break
-            }
+        if (value.length <= DIGEST_CHUNK_CHARS) {
+            write(value)
+            return
         }
-        if (asciiOnly) {
-            for (i in 0 until value.length) write(value[i].code)
-        } else {
-            val bytes = value.toByteArray(Charsets.UTF_8)
-            write(bytes, 0, bytes.size)
+        val chunk = CharArray(DIGEST_CHUNK_CHARS)
+        var offset = 0
+        while (offset < value.length) {
+            val length = minOf(chunk.size, value.length - offset)
+            value.toCharArray(chunk, endIndex = offset + length, startIndex = offset)
+            write(chunk, 0, length)
+            offset += length
         }
     }
 
@@ -244,11 +203,70 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
     }
 
     private companion object {
+        const val DIGEST_CHUNK_CHARS = 4096
         val NON_SEMANTIC_ARGS = setOf("timeout", "timeout_ms", "timeout_seconds", "deadline_ms", "wait_ms")
-        const val HEX = "0123456789abcdef"
         val POLLING_TOOLS = setOf("wait_agents", "list_agents", "ui_dump", "ui_current_app", "ui_screenshot",
             "terminal_read", "todo_read", "goal_read", "goal_status", "job_list")
-        val JOB_LIST_ELAPSED = Regex("""(?m)^(- \S+ \[(?:running|done|failed)\]) \d+\.\ds\b""")
-        val EMPTY_OBJECT_SHA256 = NativeCore.sha256Digest(byteArrayOf('{'.code.toByte(), '}'.code.toByte()))
+        val DISCARD = object : OutputStream() {
+            override fun write(value: Int) = Unit
+            override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
+        }
+        val EMPTY_OBJECT_SHA256 = digest { write("{}") }
+
+        fun digest(write: Writer.() -> Unit): ByteArray {
+            val digest = MessageDigest.getInstance("SHA-256")
+            OutputStreamWriter(DigestOutputStream(DISCARD, digest), Charsets.UTF_8)
+                .use { writer -> write.invoke(writer) }
+            return digest.digest()
+        }
     }
+}
+
+private fun isJobListSpace(c: Char): Boolean =
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
+
+private fun isWordChar(c: Char): Boolean =
+    c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '_'
+
+/** Strip volatile ` 1.2s` elapsed duration suffixes on `job_list` status lines. */
+internal fun stripJobListElapsed(output: String): String {
+    val n = output.length
+    var sb: StringBuilder? = null
+    var copyFrom = 0
+    var lineStart = 0
+    while (lineStart < n) {
+        if (lineStart + 2 < n && output[lineStart] == '-' && output[lineStart + 1] == ' ') {
+            var p = lineStart + 2
+            while (p < n && !isJobListSpace(output[p])) p++
+            if (p > lineStart + 2 && p < n && output[p] == ' ') {
+                val tagEnd = when {
+                    output.startsWith("[running]", p + 1) -> p + 10
+                    output.startsWith("[done]", p + 1) -> p + 7
+                    output.startsWith("[failed]", p + 1) -> p + 9
+                    else -> -1
+                }
+                if (tagEnd in (p + 1) until n && output[tagEnd] == ' ') {
+                    var d = tagEnd + 1
+                    while (d < n && output[d] in '0'..'9') d++
+                    if (d > tagEnd + 1 && d + 2 < n && output[d] == '.' &&
+                        output[d + 1] in '0'..'9' && output[d + 2] == 's'
+                    ) {
+                        val end = d + 3
+                        if (end == n || !isWordChar(output[end])) {
+                            val out = sb ?: StringBuilder(n).also { sb = it }
+                            out.append(output, copyFrom, tagEnd)
+                            copyFrom = end
+                        }
+                    }
+                }
+            }
+        }
+        var i = lineStart
+        while (i < n && output[i] != '\n' && output[i] != '\r') i++
+        if (i >= n) break
+        lineStart = if (output[i] == '\r' && i + 1 < n && output[i + 1] == '\n') i + 2 else i + 1
+    }
+    val built = sb ?: return output
+    built.append(output, copyFrom, n)
+    return built.toString()
 }

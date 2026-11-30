@@ -63,7 +63,6 @@ internal class DrawerGestureSession internal constructor(internal val generation
 internal class DrawerMotion(val target: DrawerValue, val spec: AnimationSpec<Float>)
 
 private const val DRAG_INTERPOLATION_NANOS = 8_333_333L
-private data class DrawerDragSample(val timeNanos: Long, val progress: Float)
 
 /**
  * Discrete input-shield lifecycle for the home page. Only [Closed] may drop the shield; every
@@ -137,7 +136,7 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
     }
     private var dragProgress by mutableFloatStateOf(progress.value)
     private var directManipulation by mutableStateOf(false)
-    private val dragSamples = ArrayDeque<DrawerDragSample>()
+    private val dragSamples = DrawerDragSamples()
     private var dragFrameJob: Job? = null
     private var hasDragFrame = false
 
@@ -184,14 +183,12 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
             snapshotFlow { isMoving to homeShieldActive }.collectLatest { (moving, exposed) ->
                 if (exposed) {
                     retainClosingFrame = true
-                } else {
+                } else if (retainClosingFrame) {
                     // Present the closed geometry with the cached chat before recording live text.
                     withFrameNanos { }
-                    if (retainClosingFrame) {
-                        retainClosingFrame = false
-                        // Give the live chat its own frame before refreshing hidden drawer rows.
-                        withFrameNanos { }
-                    }
+                    retainClosingFrame = false
+                    // Give the live chat its own frame before refreshing hidden drawer rows.
+                    withFrameNanos { }
                 }
                 onAllowed(!moving)
             }
@@ -353,31 +350,17 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
     /** Keep the first response immediate. Once drawing, sample between real pointer positions. */
     fun presentDragSample(session: DrawerGestureSession, progress: Float, uptimeMillis: Long, scope: CoroutineScope) {
         if (!isGestureActive(session)) return
-        val previous = dragSamples.lastOrNull()
-        val time = maxOf(uptimeMillis * 1_000_000L, previous?.timeNanos ?: 0L)
         val position = progress.coerceIn(0f, 1f)
-        if (!hasDragFrame) {
-            dragSamples.clear()
-            dragProgress = position
-        } else if (previous?.timeNanos == time) {
-            dragSamples.removeLast()
-        }
-        dragSamples.addLast(DrawerDragSample(time, position))
+        if (!hasDragFrame) dragProgress = position
+        dragSamples.add(uptimeMillis * 1_000_000L, position, discardEarlier = !hasDragFrame)
         if (dragFrameJob?.isActive == true) return
         dragFrameJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             do {
                 withFrameNanos { frameTime ->
                     hasDragFrame = true
-                    val drawTime = frameTime - DRAG_INTERPOLATION_NANOS
-                    while (dragSamples.size > 1 && dragSamples[1].timeNanos <= drawTime) dragSamples.removeFirst()
-                    val first = dragSamples.first()
-                    val next = dragSamples.getOrNull(1)
-                    dragProgress = if (next == null || drawTime <= first.timeNanos) first.progress else {
-                        val fraction = (drawTime - first.timeNanos).toFloat() / (next.timeNanos - first.timeNanos)
-                        first.progress + (next.progress - first.progress) * fraction
-                    }
+                    dragProgress = dragSamples.positionAt(frameTime - DRAG_INTERPOLATION_NANOS)
                 }
-            } while (dragSamples.size > 1)
+            } while (dragSamples.hasPendingFrames)
         }
     }
 
@@ -780,8 +763,8 @@ internal fun SuixingDrawer(
                 }
             },
     ) {
-        // Move the whole panel as a layer. The progress read stays in the draw phase, so
-        // opening/closing does not re-place the drawer's LazyColumn on every animation frame.
+        // Reuse the panel's display list for translation without allocating a full panel
+        // texture at motion start. Keep the layer's bounds clip during the slide.
         // The panel's vote is enough for the window. Restrict propagation to this small
         // subtree instead of walking every Markdown/text layer in the home page.
         DrawerPanelFrameRateHost(
@@ -791,13 +774,7 @@ internal fun SuixingDrawer(
                 .fillMaxHeight()
                 .graphicsLayer {
                     translationX = -panelPx * (1f - state.visualProgress.value)
-                    // Rasterize the static drawer surface + rounded sheet once while sliding so
-                    // high-refresh motion translates a single GPU layer instead of re-clipping every row.
-                    compositingStrategy = if (state.isMoving) {
-                        androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                    } else {
-                        androidx.compose.ui.graphics.CompositingStrategy.Auto
-                    }
+                    clip = state.isMoving
                 },
         ) {
             drawerContent()

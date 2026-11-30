@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- The blur module is entered only by the Android 13+ MIUIX glass host. -->
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
+
     <uses-permission android:name="android.permission.INTERNET" />
     <!--
       Android 17（API 37）起，targetSdk ≥ 37 的应用默认不能访问局域网：只有 INTERNET 不够，

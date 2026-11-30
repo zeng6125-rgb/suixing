@@ -2,6 +2,7 @@ package com.suixing.agent.ui.files
 
 import android.app.UiAutomation
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -30,6 +31,16 @@ class FileListDeviceWorkloadTest {
 
     @Test
     fun miuixRootMenuOpensInTheFilesWindowAndBackClosesItFirst() {
+        verifyRootMenu(useGlass = false)
+    }
+
+    @Test
+    fun miuixGlassRootMenuOpensInTheFilesWindowAndBackClosesItFirst() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        verifyRootMenu(useGlass = true)
+    }
+
+    private fun verifyRootMenu(useGlass: Boolean) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("jagentFileRootMenu") == "1")
         val context = instrumentation.targetContext
         check(context.packageName == "com.suixing.agent.perf") { "Use the isolated Release performance app." }
@@ -39,7 +50,9 @@ class FileListDeviceWorkloadTest {
         val previousSettings = runBlocking { Core.settings.flow.first() }
         try {
             File(directory, marker).writeText("jagent-workload")
-            check(runBlocking { Core.settings.update { it.copy(onboardingSeen = true, uiTheme = UI_THEME_MIUIX) } })
+            check(runBlocking {
+                Core.settings.update { it.copy(onboardingSeen = true, uiTheme = UI_THEME_MIUIX, miuixGlass = useGlass) }
+            })
             ActivityScenario.launch(MainActivity::class.java).use {
                 await("打开侧边栏", click = true)
                 await("文件", click = true)
@@ -47,10 +60,16 @@ class FileListDeviceWorkloadTest {
                 await(marker)
                 val filesWindow = activeWindowId()
 
-                val clicked = await("切换目录根（当前：工作目录）", click = true)
+                val triggerBounds = Rect()
+                val clicked = await("切换目录根（当前：工作目录）", click = true, bounds = triggerBounds)
                 val visible = await("插件目录")
                 check(activeWindowId() == filesWindow) { "The directory menu opened a separate window." }
                 await(marker, present = false)
+                val firstRowBounds = Rect()
+                await("工作目录", bounds = firstRowBounds)
+                check(firstRowBounds.top >= triggerBounds.bottom) {
+                    "The directory menu overlaps its trigger: $firstRowBounds vs $triggerBounds."
+                }
 
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 await("插件目录", present = false)
@@ -59,12 +78,16 @@ class FileListDeviceWorkloadTest {
                 await(directory.name)
                 await(marker, present = false)
                 instrumentation.addResults(Bundle().apply {
-                    putDouble("jagent.files.root_menu.click_to_visible_node_ms", (visible - clicked) / 1_000_000.0)
+                    val menu = if (useGlass) "glass_root_menu" else "root_menu"
+                    putDouble("jagent.files.$menu.click_to_visible_node_ms", (visible - clicked) / 1_000_000.0)
                 })
             }
         } finally {
             runBlocking {
-                Core.settings.update { it.copy(onboardingSeen = previousSettings.onboardingSeen, uiTheme = previousSettings.uiTheme) }
+                Core.settings.update {
+                    it.copy(onboardingSeen = previousSettings.onboardingSeen, uiTheme = previousSettings.uiTheme,
+                        miuixGlass = previousSettings.miuixGlass)
+                }
             }
             check(directory.deleteRecursively()) { "Could not remove workload directory ${directory.name}." }
         }
@@ -134,12 +157,12 @@ class FileListDeviceWorkloadTest {
         return firstFile - started
     }
 
-    private fun await(label: String, click: Boolean = false, present: Boolean = true): Long {
+    private fun await(label: String, click: Boolean = false, present: Boolean = true, bounds: Rect? = null): Long {
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (SystemClock.uptimeMillis() < deadline) {
             val timestamp = automation.rootInActiveWindow?.let { root ->
                 try {
-                    val found = find(root, label, click)
+                    val found = find(root, label, click, bounds)
                     if (present) found else if (found == null) SystemClock.elapsedRealtimeNanos() else null
                 } finally {
                     @Suppress("DEPRECATION")
@@ -153,20 +176,23 @@ class FileListDeviceWorkloadTest {
     }
 
     @Suppress("DEPRECATION")
-    private fun find(node: AccessibilityNodeInfo, label: String, click: Boolean): Long? {
+    private fun find(node: AccessibilityNodeInfo, label: String, click: Boolean, matchedBounds: Rect?): Long? {
         val matches = node.text?.toString() == label || node.contentDescription?.toString() == label
         if (matches && node.isVisibleToUser && (!click || node.isClickable)) {
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
             if (!bounds.isEmpty) {
                 val now = SystemClock.elapsedRealtimeNanos()
-                if (!click || node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return now
+                if (!click || node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    matchedBounds?.set(bounds)
+                    return now
+                }
             }
         }
         for (index in 0 until node.childCount) {
             val child = node.getChild(index) ?: continue
             try {
-                find(child, label, click)?.let { return it }
+                find(child, label, click, matchedBounds)?.let { return it }
             } finally {
                 child.recycle()
             }

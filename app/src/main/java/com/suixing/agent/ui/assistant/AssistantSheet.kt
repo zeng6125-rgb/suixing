@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.assistant
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,7 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.suixing.agent.ui.components.SuixingFilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -29,12 +30,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.suixing.agent.R
+import com.suixing.agent.ui.components.MiuixSurfaceContainer
+import com.suixing.agent.ui.theme.LocalUseMiuix
+import top.yukonga.miuix.kmp.theme.LocalDismissState
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.Assistant
 import java.util.UUID
@@ -77,7 +85,7 @@ fun AssistantSheet(
                 onSetDefault = onSetDefault,
                 onOpenEditor = onOpenEditor,
                 // 选一张卡就是选完了：表要收起来，否则用户看着还开着的半屏列表不知道有没有生效。
-                onPicked = onDismiss,
+                onPicked = LocalDismissState.current ?: onDismiss,
                 modifier = listModifier,
             )
         }
@@ -133,11 +141,13 @@ fun AssistantListContent(
      * 半屏表没有这个需求，传 0。
      */
     bottomPadding: Dp = 0.dp,
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    topPadding: Dp = 0.dp,
+    scrollHeader: Boolean = false,
 ) {
     // 两两一行是布局用的中间结果，不是状态：不 remember 就每次重组都重建一层嵌套 List。
     val rows = remember(assistants) { assistants.chunked(2) }
-
-    Column(modifier) {
+    val headerBlock: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 if (title != null) Text(title, style = MaterialTheme.typography.titleLarge)
@@ -155,39 +165,60 @@ fun AssistantListContent(
                 Text("新建")
             }
         }
-        Spacer(Modifier.height(16.dp))
-        // weight(fill = false)：宿主给的高度有界时列表占满剩余空间并自己滚动；列表短时
-        // 仍按内容收拢，半屏的表不会因此被撑成整屏。这里的 460dp 上限换成了宿主的封顶
-        // （表 540dp / 整页整屏），两种宿主都拿得到有界高度。
+    }
+
+    val cardsBlock: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
+        rows.forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                pair.forEach { assistant ->
+                    AssistantCard(
+                        assistant = assistant,
+                        active = assistant.id == activeId,
+                        isDefault = assistant.id == settings.activeAssistantId,
+                        modelLabel = modelLabel(settings, assistant),
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            onUse(assistant)
+                            onPicked()
+                        },
+                        onEdit = { onOpenEditor(assistant.id) },
+                        onSetDefault = { onSetDefault(assistant) },
+                    )
+                }
+                // An odd count leaves the last row half empty; a spacer keeps
+                // the single card at half width instead of stretching it.
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+
+    if (scrollHeader) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = bottomPadding),
+            modifier = modifier
+                .verticalScroll(scrollState)
+                .padding(top = topPadding, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            rows.forEach { pair ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    pair.forEach { assistant ->
-                        AssistantCard(
-                            assistant = assistant,
-                            active = assistant.id == activeId,
-                            isDefault = assistant.id == settings.activeAssistantId,
-                            modelLabel = modelLabel(settings, assistant),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                onUse(assistant)
-                                onPicked()
-                            },
-                            onEdit = { onOpenEditor(assistant.id) },
-                            onSetDefault = { onSetDefault(assistant) },
-                        )
-                    }
-                    // An odd count leaves the last row half empty; a spacer keeps
-                    // the single card at half width instead of stretching it.
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
+            headerBlock()
+            Spacer(Modifier.height(4.dp))
+            cardsBlock()
+        }
+    } else {
+        Column(modifier) {
+            headerBlock()
+            Spacer(Modifier.height(16.dp))
+            // weight(fill = false)：宿主给的高度有界时列表占满剩余空间并自己滚动；列表短时
+            // 仍按内容收拢，半屏的表不会因此被撑成整屏。这里的 460dp 上限换成了宿主的封顶
+            // （表 540dp / 整页整屏），两种宿主都拿得到有界高度。
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(scrollState)
+                    .padding(top = topPadding, bottom = bottomPadding),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                cardsBlock()
             }
         }
     }
@@ -205,20 +236,18 @@ private fun AssistantCard(
     onSetDefault: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = MaterialTheme.shapes.large,
-        color = if (active) {
-            scheme.primaryContainer.copy(alpha = 0.45f)
-        } else {
-            scheme.surfaceContainer
-        },
-        border = BorderStroke(
-            1.dp,
-            if (active) scheme.primary.copy(alpha = 0.45f) else scheme.outlineVariant,
-        ),
-    ) {
+    val typography = MaterialTheme.typography
+    val density = LocalDensity.current
+    val nameHeight = with(density) { typography.titleSmall.lineHeight.toDp() }.coerceAtLeast(14.dp)
+    val modelHeight = with(density) { typography.labelSmall.lineHeight.toDp() }
+    val descriptionHeight = with(density) { typography.bodySmall.lineHeight.toDp() } * 2
+    val containerColor = remember(active, scheme.primaryContainer, scheme.surfaceContainer) {
+        if (active) scheme.primaryContainer.copy(alpha = 0.45f) else scheme.surfaceContainer
+    }
+    val border = remember(active, scheme.primary, scheme.outlineVariant) {
+        BorderStroke(1.dp, if (active) scheme.primary.copy(alpha = 0.45f) else scheme.outlineVariant)
+    }
+    val cardContent: @Composable () -> Unit = {
         Column(Modifier.padding(start = 13.dp, end = 6.dp, top = 12.dp, bottom = 13.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // The persona's picture, its emoji, or the brand feather — one composable for
@@ -240,10 +269,11 @@ private fun AssistantCard(
                 // 7.5dp。**不给 48dp 触摸下限**——那个下限把 15dp 图标居中在 48dp 盒里，两侧各
                 // 多 16.5dp 空气，正是截图里的「远」。行高由编辑按钮的 48dp 下限与 38dp 头像
                 // 撑着，收窄这里不动卡片几何。
-                IconButton(
+                SuixingIconButton(
                     onClick = onSetDefault,
                     enabled = !isDefault,
                     modifier = Modifier.size(30.dp),
+                    interactionSource = remember { MutableInteractionSource() },
                 ) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_star),
@@ -261,9 +291,10 @@ private fun AssistantCard(
                 Spacer(Modifier.weight(1f))
                 // The 30dp disc stays the visual; the 48dp minimum sits outside it so the
                 // card's spacing does not change and the ripple stays on the disc.
-                IconButton(
+                SuixingIconButton(
                     onClick = onEdit,
                     modifier = Modifier.minimumInteractiveComponentSize().size(30.dp),
+                    interactionSource = remember { MutableInteractionSource() },
                 ) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_square_pen),
@@ -274,10 +305,10 @@ private fun AssistantCard(
                 }
             }
             Spacer(Modifier.height(9.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.height(nameHeight), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = assistant.label,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -293,10 +324,10 @@ private fun AssistantCard(
                 }
             }
             Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.height(modelHeight), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = modelLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -308,22 +339,40 @@ private fun AssistantCard(
                     Spacer(Modifier.width(5.dp))
                     Text(
                         text = "默认",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                     )
                 }
             }
-            if (assistant.description.isNotBlank()) {
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = assistant.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = assistant.description,
+                modifier = Modifier.height(descriptionHeight),
+                style = typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+    }
+    if (LocalUseMiuix.current) {
+        val colors = MiuixTheme.colorScheme
+        MiuixSurfaceContainer(
+            onClick = onClick,
+            modifier = modifier.semantics { selected = active },
+            color = if (active) colors.surfaceContainerHigh else colors.surfaceContainer,
+            border = border.takeIf { active },
+            content = cardContent,
+        )
+    } else {
+        Surface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = MaterialTheme.shapes.large,
+            color = containerColor,
+            border = border,
+            content = cardContent,
+        )
     }
 }
 

@@ -58,7 +58,15 @@ private val FX_KEYEVENT = Regex(FX_INPUT + """keyevent\s+\S""")
  * The one argument that goes into a command which may run as root. A package name has a fixed
  * shape, so anything else — spaces, `;`, `$` — is refused instead of escaped.
  */
-private val PACKAGE_NAME = Regex("""^[A-Za-z0-9._]+$""")
+internal fun isValidPackageName(pkg: String): Boolean {
+    if (pkg.isEmpty()) return false
+    for (i in 0 until pkg.length) {
+        val c = pkg[i]
+        val ok = c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '.' || c == '_'
+        if (!ok) return false
+    }
+    return true
+}
 
 /**
  * Shell access. The same command can run as the app, as the shell user through
@@ -251,42 +259,31 @@ class ShellTools(
      * answered from the file: no match at all, or a match that drew nothing.
      */
     private fun drawInputFx(command: String, tool: String) {
-        val matched = mutableListOf<String>()
-        val mayHaveInput = command.contains("input")
-        if (mayHaveInput) {
-            FX_TAP.find(command)?.let {
-                matched += "tap"
-                TouchFx.tap(context, it.groupValues[1].toFloat(), it.groupValues[2].toFloat())
-            }
-            FX_LONG_PRESS.find(command)?.let {
-                matched += "longpress"
-                TouchFx.longPress(context, it.groupValues[1].toFloat(), it.groupValues[2].toFloat())
-            }
-            val hold = FX_SWIPE_HOLD.find(command)
-            if (hold != null) {
-                matched += "swipe-hold"
-                TouchFx.longPress(context, hold.groupValues[1].toFloat(), hold.groupValues[2].toFloat())
-            } else {
-                FX_SWIPE.find(command)?.let {
-                    matched += "swipe"
-                    TouchFx.swipe(
-                        context,
-                        it.groupValues[1].toFloat(), it.groupValues[2].toFloat(),
-                        it.groupValues[3].toFloat(), it.groupValues[4].toFloat(),
-                    )
-                }
-            }
+        val fx = inspectInputFx(command)
+        val matched = ArrayList<String>(4)
+        if (fx.hasTap) {
+            matched += "tap"
+            TouchFx.tap(context, fx.tapX, fx.tapY)
+        }
+        if (fx.hasLongPress) {
+            matched += "longpress"
+            TouchFx.longPress(context, fx.longPressX, fx.longPressY)
+        }
+        if (fx.hasSwipeHold) {
+            matched += "swipe-hold"
+            TouchFx.longPress(context, fx.swipeHoldX, fx.swipeHoldY)
+        } else if (fx.hasSwipe) {
+            matched += "swipe"
+            TouchFx.swipe(context, fx.swipeX1, fx.swipeY1, fx.swipeX2, fx.swipeY2)
         }
         // No ring for a handoff: the agent is not touching the screen, it is handing it over.
-        val mayHaveHandoff = (command.contains("am") || command.contains("monkey")) && FX_HANDOFF.containsMatchIn(command)
-        val handoff = mayHaveHandoff || (mayHaveInput && FX_HANDOFF_KEY.containsMatchIn(command))
-        if (handoff) {
+        if (fx.hasHandoff) {
             matched += "handoff"
             TouchFx.handoff(context)
         }
         // Typing and key presses are driving too, but there is nothing to draw at: the light is
         // the whole signal. The handoff branch above has already lit it for the keys that flash.
-        if (mayHaveInput && !handoff && (FX_TEXT.containsMatchIn(command) || FX_KEYEVENT.containsMatchIn(command))) {
+        if (fx.hasTextOrKey) {
             matched += "text-or-key"
             TouchFx.noteDriving(context)
         }
@@ -296,7 +293,7 @@ class ShellTools(
     private suspend fun appAction(args: JsonObject): ToolResult = withContext(Dispatchers.IO) {        val pkg = args.str("package")?.trim().orEmpty()
         val action = args.str("action")?.trim()?.lowercase().orEmpty()
         if (pkg.isEmpty()) return@withContext ToolResult.failure("缺少参数 package")
-        if (!PACKAGE_NAME.matches(pkg)) {
+        if (!isValidPackageName(pkg)) {
             return@withContext ToolResult.failure("包名不合法：$pkg（只允许字母、数字、点和下划线）")
         }
         val command = when (action) {
@@ -480,7 +477,138 @@ private val SETTING_KEY = Regex("""^[A-Za-z0-9_.\-]+$""")
  */
 private val SETTING_PUT = Regex("""^\s*settings\s+put\s+(system|secure|global)\s+(\S+)\s+(.+)$""")
 
+internal data class InputFxInspection(
+    val tapX: Float = 0f,
+    val tapY: Float = 0f,
+    val hasTap: Boolean = false,
+    val longPressX: Float = 0f,
+    val longPressY: Float = 0f,
+    val hasLongPress: Boolean = false,
+    val swipeHoldX: Float = 0f,
+    val swipeHoldY: Float = 0f,
+    val hasSwipeHold: Boolean = false,
+    val swipeX1: Float = 0f,
+    val swipeY1: Float = 0f,
+    val swipeX2: Float = 0f,
+    val swipeY2: Float = 0f,
+    val hasSwipe: Boolean = false,
+    val hasHandoff: Boolean = false,
+    val hasTextOrKey: Boolean = false,
+)
+
+internal fun inspectInputFx(command: String): InputFxInspection {
+    val words = NativeShellInspect.inspectInputFx(command)
+    if (words != null) {
+        val flags = words[0]
+        if (flags == 0) return InputFxInspection()
+        return InputFxInspection(
+            tapX = java.lang.Float.intBitsToFloat(words[1]),
+            tapY = java.lang.Float.intBitsToFloat(words[2]),
+            hasTap = (flags and NativeShellInspect.FX_TAP) != 0,
+            longPressX = java.lang.Float.intBitsToFloat(words[3]),
+            longPressY = java.lang.Float.intBitsToFloat(words[4]),
+            hasLongPress = (flags and NativeShellInspect.FX_LONG_PRESS) != 0,
+            swipeHoldX = java.lang.Float.intBitsToFloat(words[5]),
+            swipeHoldY = java.lang.Float.intBitsToFloat(words[6]),
+            hasSwipeHold = (flags and NativeShellInspect.FX_SWIPE_HOLD) != 0,
+            swipeX1 = java.lang.Float.intBitsToFloat(words[5]),
+            swipeY1 = java.lang.Float.intBitsToFloat(words[6]),
+            swipeX2 = java.lang.Float.intBitsToFloat(words[7]),
+            swipeY2 = java.lang.Float.intBitsToFloat(words[8]),
+            hasSwipe = (flags and NativeShellInspect.FX_SWIPE) != 0,
+            hasHandoff = (flags and NativeShellInspect.FX_HANDOFF) != 0,
+            hasTextOrKey = (flags and NativeShellInspect.FX_TEXT_OR_KEY) != 0,
+        )
+    }
+    return inspectInputFxKotlin(command)
+}
+
+internal fun inspectInputFxKotlin(command: String): InputFxInspection {
+    val mayHaveInput = command.contains("input")
+    var tapX = 0f
+    var tapY = 0f
+    var hasTap = false
+    var longPressX = 0f
+    var longPressY = 0f
+    var hasLongPress = false
+    var swipeHoldX = 0f
+    var swipeHoldY = 0f
+    var hasSwipeHold = false
+    var swipeX1 = 0f
+    var swipeY1 = 0f
+    var swipeX2 = 0f
+    var swipeY2 = 0f
+    var hasSwipe = false
+    if (mayHaveInput) {
+        FX_TAP.find(command)?.let {
+            hasTap = true
+            tapX = it.groupValues[1].toFloat()
+            tapY = it.groupValues[2].toFloat()
+        }
+        FX_LONG_PRESS.find(command)?.let {
+            hasLongPress = true
+            longPressX = it.groupValues[1].toFloat()
+            longPressY = it.groupValues[2].toFloat()
+        }
+        val hold = FX_SWIPE_HOLD.find(command)
+        if (hold != null) {
+            hasSwipeHold = true
+            swipeHoldX = hold.groupValues[1].toFloat()
+            swipeHoldY = hold.groupValues[2].toFloat()
+        } else {
+            FX_SWIPE.find(command)?.let {
+                hasSwipe = true
+                swipeX1 = it.groupValues[1].toFloat()
+                swipeY1 = it.groupValues[2].toFloat()
+                swipeX2 = it.groupValues[3].toFloat()
+                swipeY2 = it.groupValues[4].toFloat()
+            }
+        }
+    }
+    val mayHaveHandoff = (command.contains("am") || command.contains("monkey")) && FX_HANDOFF.containsMatchIn(command)
+    val handoff = mayHaveHandoff || (mayHaveInput && FX_HANDOFF_KEY.containsMatchIn(command))
+    val textOrKey = mayHaveInput && !handoff && (FX_TEXT.containsMatchIn(command) || FX_KEYEVENT.containsMatchIn(command))
+    return InputFxInspection(
+        tapX = tapX,
+        tapY = tapY,
+        hasTap = hasTap,
+        longPressX = longPressX,
+        longPressY = longPressY,
+        hasLongPress = hasLongPress,
+        swipeHoldX = swipeHoldX,
+        swipeHoldY = swipeHoldY,
+        hasSwipeHold = hasSwipeHold,
+        swipeX1 = swipeX1,
+        swipeY1 = swipeY1,
+        swipeX2 = swipeX2,
+        swipeY2 = swipeY2,
+        hasSwipe = hasSwipe,
+        hasHandoff = handoff,
+        hasTextOrKey = textOrKey,
+    )
+}
+
 internal fun parseSettingWrite(command: String): SettingWrite? {
+    val fields = NativeShellInspect.parseSettingWrite(command)
+    if (fields != null) {
+        if (fields.size == 1) return null
+        val ns = when (fields[0]) {
+            0 -> "system"
+            1 -> "secure"
+            2 -> "global"
+            else -> return null
+        }
+        val raw = command.substring(fields[3], fields[4]).trim()
+        return SettingWrite(
+            ns = ns,
+            key = command.substring(fields[1], fields[2]),
+            value = raw.trim('"').trim('\'').trim(),
+        )
+    }
+    return parseSettingWriteKotlin(command)
+}
+
+internal fun parseSettingWriteKotlin(command: String): SettingWrite? {
     val m = SETTING_PUT.find(command) ?: return null
     val raw = m.groupValues[3].trim()
     return SettingWrite(

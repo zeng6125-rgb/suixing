@@ -32,7 +32,7 @@ import com.suixing.agent.ui.components.SuixingButton
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.SuixingOutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.State
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -59,6 +59,8 @@ import com.suixing.agent.ui.chat.REVEAL_EASING
 import com.suixing.agent.ui.components.LocalHeldImePx
 import com.suixing.agent.ui.components.imePaddingBottom
 import com.suixing.agent.ui.components.SuixingOrb
+import com.suixing.agent.ui.settings.withAddedModelLimits
+import com.suixing.agent.ui.settings.withUpstreamDefaults
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -93,8 +95,9 @@ data class OnboardingDraft(
     val protocol: String = PROTOCOL_OPENAI,
     /** 思考强度（全局档位；空＝交给模型自己决定）。 */
     val reasoningEffort: String = "",
-    /** 上游 /models 报出来的上下文窗口（按模型名）。没报就不写。 */
+    /** 上游 /models 报出来的上下文窗口与最大输出（按模型名）。没报就不写。 */
     val modelContexts: Map<String, Int> = emptyMap(),
+    val modelMaxTokens: Map<String, Int> = emptyMap(),
     /** 用户动过没有。没动过＝这一页看到的东西就是存着的那些，退出时一个字也不写。 */
     val touched: Boolean = false,
 )
@@ -442,7 +445,7 @@ private fun OnboardingHeader(step: OnboardingStep, onSkip: (() -> Unit)?) {
             )
             Spacer(Modifier.weight(1f))
             if (onSkip != null) {
-                TextButton(onClick = onSkip) { Text("跳过") }
+                SuixingTextButton(onClick = onSkip) { Text("跳过") }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -604,19 +607,23 @@ private fun ReadyRow(label: String, value: String) {
  *    重复的 provider，模型切换器会越列越长。
  */
 internal fun AppSettings.mergeOnboarding(draft: OnboardingDraft): AppSettings {
+    val mergedDraftLimits = copy(
+        modelContexts = modelContexts.withUpstreamDefaults(draft.modelContexts),
+        modelMaxTokens = modelMaxTokens.withUpstreamDefaults(draft.modelMaxTokens),
+    )
     // 地址空了 ⇒ 线上那一套三元组一个字也不动（照设置页 forSaving 的规矩），
     // 否则会把正在用的接口清成「没地址」，下一次发消息直接失败。
     if (draft.baseUrl.isBlank()) {
-        return copy(
-            reasoningEffort = draft.reasoningEffort,
-            modelContexts = modelContexts + draft.modelContexts,
-        )
+        return mergedDraftLimits.copy(reasoningEffort = draft.reasoningEffort)
     }
+    val modelId = draft.model.trim()
     // **按地址找那一条**，不按 id：换了厂商就是换了端点，老的那一条要原样留在列表里
     // （它的 Key 也留着），不能让新配置把旧 provider 覆盖掉。
     val existing = providers.firstOrNull { sameEndpoint(it.baseUrl, draft.baseUrl) }
     val id = existing?.id ?: freshProviderId(draft, providers.map { it.id }.toSet())
-    val picked = listOfNotNull(draft.model.takeIf { it.isNotBlank() })
+    val isNewToProvider = modelId.isNotBlank() &&
+        (existing?.let { modelId !in it.enabled } ?: !(providers.isEmpty() && model.trim() == modelId))
+    val picked = listOfNotNull(modelId.takeIf { it.isNotBlank() })
     // 清单只增不减：这一条端点原来勾着的模型不能因为引导页走过一遍就被砍到只剩一个。
     val models = (existing?.models.orEmpty() + picked).distinct()
     val enabled = (existing?.enabled.orEmpty() + picked).distinct()
@@ -631,15 +638,16 @@ internal fun AppSettings.mergeOnboarding(draft: OnboardingDraft): AppSettings {
         enabled = enabled,
         protocol = draft.protocol,
     )
-    return copy(
+    return mergedDraftLimits.copy(
         baseUrl = draft.baseUrl,
         apiKey = draft.apiKey,
-        model = draft.model,
+        model = modelId,
         protocol = draft.protocol,
         reasoningEffort = draft.reasoningEffort,
-        // 上游报过的窗口写进去；设过的不被覆盖（自定义赢过上游，与设置页同一套规则）。
-        modelContexts = modelContexts + draft.modelContexts,
         providers = providers.filterNot { it.id == id } + provider,
+    ).withAddedModelLimits(
+        model = modelId,
+        isNewModel = isNewToProvider,
     )
 }
 

@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.coroutines.cancellation.CancellationException
 import com.suixing.agent.agent.AgentRun.Companion.SHARED_TOOL_EXECUTION
 
@@ -140,6 +142,21 @@ internal suspend fun AgentRun.executeOneTool(
     }
     if (registry.isHidden(call.name)) return ToolOutcome(call,
         ToolResult.failure("当前人设已禁用此工具"), 0, argsPreview, args)
+    if (call.name == ASK_USER_TOOL) {
+        if (settings.approvalMode == ApprovalMode.DENY) return ToolOutcome(
+            call, ToolResult.failure("当前会话已禁用工具"), 0, argsPreview, args,
+        )
+        val question = parseUserQuestion(args) ?: return ToolOutcome(
+            call, ToolResult.failure("question 需要一条有效的问题，options 最多六个简短选项"), 0, argsPreview, args,
+        )
+        liveLine = "等待你回答…"
+        onEvent(AgentEvent.ToolStarted(call.name, argsPreview, call.id, call.streamIndex))
+        val started = System.currentTimeMillis()
+        val answer = gate.ask(chatId, question, approvalSourceTitle ?: title)
+        val result = if (answer == null) ToolResult.failure("用户跳过了这个问题")
+            else ToolResult.success(buildJsonObject { put("answer", answer) }.toString())
+        return ToolOutcome(call, result, System.currentTimeMillis() - started, argsPreview, args)
+    }
     val startsGoal = call.name == "goal_resume" ||
         (call.name == "goal" && (args["text"] as? JsonPrimitive)?.content?.isNotBlank() == true)
     if (userInvoked && startsGoal && registry.find("goal_update") == null) {

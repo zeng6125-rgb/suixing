@@ -47,4 +47,11 @@ class ModelSettingsSecretsTest {
         val incoming = stored.copy(providers = stored.providers.map { it.copy(apiKey = "enc1:provider-new") })
         assertTrue("provider credential changes must be decoded again", incoming.reuseDecodedSecrets(stored, decoded) == null)
     }
+
+    @Test fun `exportFileName sanitizes unsafe chars collapses runs and preserves inner underscores`() {
+        org.junit.Assert.assertEquals("会话.json", exportFileName("   /// __ \t "))
+        org.junit.Assert.assertEquals("项目_文档_2026.json", exportFileName("  /项目: * 文档? 2026| "))
+        org.junit.Assert.assertEquals("a__b___c.json", exportFileName("__a__b _ c__"))
+        org.junit.Assert.assertEquals("${"x".repeat(39)}_.json", exportFileName("${"x".repeat(39)}   tail"))
+    }
 }

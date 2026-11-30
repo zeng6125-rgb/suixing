@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
@@ -17,7 +18,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.indication
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DelegatingNode
@@ -61,6 +64,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -76,12 +80,17 @@ import androidx.compose.ui.util.lerp as fLerp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,6 +110,8 @@ import kotlin.math.roundToInt
  *    卡片里的可点行要**铺满卡片**（涟漪才碰得到卡片边缘）：由容器（如 [SettingsGroup]、关于页
  *    的链接卡）把 16dp 从自己的内边距挪进 [contentPadding]，并把 [shape] 换成与卡片同形。
  */
+private val ZeroRowPadding = PaddingValues(0.dp)
+
 @Composable
 fun SettingRow(
     title: String,
@@ -113,8 +124,9 @@ fun SettingRow(
     /** 行自己的可见形状：涟漪的圆角跟着它走。卡内的行由调用方传卡片形状。 */
     shape: Shape = MaterialTheme.shapes.small,
     /** 内容内边距，落在**点击区之内** ⇒ 涟漪照样铺满整行（横向），内容仍缩进。 */
-    contentPadding: PaddingValues = PaddingValues(0.dp),
+    contentPadding: PaddingValues = ZeroRowPadding,
     verticalPadding: Dp = SettingsStyle.RowPadding,
+    interactiveControl: Boolean = false,
 ) {
     if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         MiuixSettingRow(
@@ -141,7 +153,17 @@ fun SettingRow(
                     // 走共享修饰符：clip → clickable → 上面的 padding，涟漪就等于整行（含 12dp 行高
                     // 内边距），不再只盖住文字那一块。[contentPadding] 在它**之后**，所以横向留白
                     // 也算在点击区里 —— 这正是「涟漪铺满卡片」的关键。
-                    Modifier.suixingClickable(shape, onClick = onClick)
+                    Modifier.suixingClickable(shape, role = Role.Button, onClick = onClick)
+                        .then(
+                            if (interactiveControl) {
+                                Modifier.semantics { text = AnnotatedString(title) }
+                            } else {
+                                Modifier.clearAndSetSemantics {
+                                    contentDescription = title
+                                    if (!subtitle.isNullOrBlank()) stateDescription = subtitle
+                                }
+                            },
+                        )
                 },
             )
             .padding(contentPadding)
@@ -255,21 +277,25 @@ fun SegmentedPill(
 ) {
     val colors = MaterialTheme.colorScheme
     val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
+    val useGlass = com.suixing.agent.ui.theme.LocalMiuixGlass.current
     val isDark = com.suixing.agent.ui.theme.LocalDarkTheme.current
     val cornerScale = com.suixing.agent.ui.theme.LocalMiuixCornerScale.current
     val fallbackShape = MaterialTheme.shapes.small
-    val shape = remember(useMiuix, cornerScale, fallbackShape) {
-        if (useMiuix) {
-            androidx.compose.foundation.shape.RoundedCornerShape(
-                com.suixing.agent.ui.theme.miuixScaledCorner(10.dp, cornerScale),
-            )
-        } else {
-            fallbackShape
-        }
+    val outerCornerDp = when {
+        useGlass -> 21.dp
+        useMiuix -> com.suixing.agent.ui.theme.miuixScaledCorner(12.dp, cornerScale)
+        else -> 0.dp
+    }
+    val innerCornerDp = if (useMiuix) (outerCornerDp - 3.dp).coerceAtLeast(4.dp) else 0.dp
+    val shape = remember(useMiuix, useGlass, outerCornerDp, fallbackShape) {
+        if (useMiuix) androidx.compose.foundation.shape.RoundedCornerShape(outerCornerDp) else fallbackShape
+    }
+    val thumbShape = remember(useMiuix, useGlass, innerCornerDp, fallbackShape) {
+        if (useMiuix) androidx.compose.foundation.shape.RoundedCornerShape(innerCornerDp) else fallbackShape
     }
     val trackColor = if (useMiuix) {
         if (isDark) {
-            lerp(colors.surfaceContainer, androidx.compose.ui.graphics.Color.White, (trackTint * 0.6f).coerceAtLeast(0.05f))
+            lerp(colors.surfaceContainer, androidx.compose.ui.graphics.Color.White, (trackTint * 0.75f).coerceAtLeast(0.07f))
         } else {
             lerp(colors.surfaceContainerHigh, androidx.compose.ui.graphics.Color.Black, trackTint.coerceAtLeast(0.06f))
         }
@@ -277,14 +303,17 @@ fun SegmentedPill(
         lerp(colors.surface, colors.onSurface, trackTint)
     }
     val pillColor = if (useMiuix) {
-        if (isDark) lerp(colors.surfaceContainerHighest, androidx.compose.ui.graphics.Color.White, 0.08f)
-        else lerp(colors.surfaceContainerLowest, androidx.compose.ui.graphics.Color.White, 0.7f)
+        if (isDark) lerp(colors.surfaceContainerHighest, androidx.compose.ui.graphics.Color.White, 0.12f)
+        else lerp(colors.surfaceContainerLowest, androidx.compose.ui.graphics.Color.White, 0.85f)
     } else {
         colors.surface
     }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val selectNow by rememberUpdatedState(onSelect)
-    val rippleIndication = remember(colors.onSurface) { TapRipple(ripple(color = colors.onSurface)) }
+    val miuixFactory = LocalIndication.current as? IndicationNodeFactory
+    val rippleIndication = remember(useMiuix, miuixFactory, colors.onSurface) {
+        TapRipple(if (useMiuix && miuixFactory != null) miuixFactory else ripple(color = colors.onSurface))
+    }
     var dragPosition by remember(options, selectedIndex, rtl) { mutableStateOf<Float?>(null) }
     // 每一格自己的交互源与「当前按下」事件：拖动开始时要把按下取消掉，
     // 否则只有横向拖动、手指没离开的这一格，照样会画一圈点击涟漪（用户报的现象）。
@@ -377,15 +406,19 @@ fun SegmentedPill(
                 }
             },
     ) {
-        // A 40dp visible track and 48dp touch targets; labels can grow with font size.
+        // M3 uses a 40dp visible track inside a 48dp touch target; MIUIX aligns to 42dp TabRowDefaults inside 50dp touch.
+        val minSegmentHeight = if (useMiuix) 50.dp else 48.dp
         Box(
             Modifier.matchParentSize().padding(vertical = 4.dp)
                 // 0.06 → 0.08（用户先要更明显，再看整体觉得 0.12 偏深，定为 0.08）：
                 // 只把槽提亮一档，不改变选中块的对比；边线另外收到 0.5dp。
                 .clip(shape).background(trackColor)
                 .then(
-                    if (useMiuix) Modifier
-                    else Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = 0.5f), shape),
+                    when {
+                        useGlass -> Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = 0.45f), shape)
+                        useMiuix -> Modifier
+                        else -> Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = 0.5f), shape)
+                    },
                 ),
         ) {
             if (options.isNotEmpty() && showHighlight) Box(
@@ -394,11 +427,11 @@ fun SegmentedPill(
                         translationX = (dragPosition ?: highlight.value) * size.width * if (rtl) -1f else 1f
                     }
                     .padding(3.dp)
-                    .shadow(1.dp, shape)
-                    .background(pillColor, shape)
+                    .shadow(if (useMiuix) 0.5.dp else 1.dp, thumbShape)
+                    .background(pillColor, thumbShape)
                     .then(
-                        if (useMiuix) Modifier
-                        else Modifier.border(1.dp, colors.outlineVariant.copy(alpha = 0.5f), shape),
+                        if (useMiuix) Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = if (isDark) 0.30f else 0.22f), thumbShape)
+                        else Modifier.border(1.dp, colors.outlineVariant.copy(alpha = 0.5f), thumbShape),
                     ),
             )
         }
@@ -418,7 +451,7 @@ fun SegmentedPill(
                     }
                 }
                 Box(
-                    modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+                    modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = minSegmentHeight)
                         // Foundation expands this 40dp visual node's touch target to
                         // 48dp. Press coordinates and the ripple now share one origin.
                         .padding(vertical = 4.dp).clip(shape)
@@ -431,20 +464,35 @@ fun SegmentedPill(
                             onClick = {
                                 if (index != selectedIndex) onSelect(index) else onReselect?.invoke()
                             },
-                        ),
+                        )
+                        .clearAndSetSemantics { contentDescription = label },
                 ) {
                     Box(
-                        Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 7.dp),
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp, vertical = if (useMiuix) 6.dp else 7.dp),
                         contentAlignment = Alignment.Center,
                     ) {
+                        val targetLabelColor = when {
+                            index == visibleIndex -> colors.onSurface
+                            !optionEnabled(index) -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                            else -> colors.onSurfaceVariant
+                        }
+                        val labelColor by animateColorAsState(
+                            targetValue = targetLabelColor,
+                            animationSpec = androidx.compose.animation.core.tween(140),
+                            label = "segmentLabelColor",
+                        )
+                        val labelStyle = SettingsStyle.controlLabel
+                        val resolvedStyle = if (useMiuix && index == visibleIndex) {
+                            remember(labelStyle) { labelStyle.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) }
+                        } else {
+                            labelStyle
+                        }
                         Text(
                             text = label,
-                            style = SettingsStyle.controlLabel,
-                            color = when {
-                                index == visibleIndex -> colors.onSurface
-                                !optionEnabled(index) -> colors.onSurfaceVariant.copy(alpha = 0.45f)
-                                else -> colors.onSurfaceVariant
-                            },
+                            style = resolvedStyle,
+                            color = labelColor,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -595,6 +643,12 @@ fun SettingsSwitch(
     ) {
         val trackOff = lerp(colors.surface, colors.onSurface, offTrackTint)
         val alpha = if (enabled && onCheckedChange != null) 1f else 0.38f
+        val thumbPressed by source.collectIsPressedAsState()
+        val thumbExpand = animateFloatAsState(
+            targetValue = if (interactive && thumbPressed && !dragging) 1f else 0f,
+            animationSpec = SuixingMotion.PressSpring,
+            label = "switchThumbExpand",
+        )
         Canvas(
             Modifier
                 .size(width = 46.dp, height = 28.dp)
@@ -607,9 +661,10 @@ fun SettingsSwitch(
             val radius = h / 2f
             drawRoundRect(color = trackColor, cornerRadius = CornerRadius(radius, radius))
             val inset = 4.dp.toPx()
-            val thumbR = radius - inset
-            val cx = if (rtl) fLerp(w - thumbR - inset, thumbR + inset, progress)
-            else fLerp(thumbR + inset, w - thumbR - inset, progress)
+            val baseThumbR = radius - inset
+            val thumbR = baseThumbR + 1.25.dp.toPx() * thumbExpand.value
+            val cx = if (rtl) fLerp(w - baseThumbR - inset, baseThumbR + inset, progress)
+            else fLerp(baseThumbR + inset, w - baseThumbR - inset, progress)
             // 圆点：页面色 + 细边（学分段控件的选中块：面 + 0.5dp 描边，而不是纯色圆片）。
             drawCircle(color = colors.surface, radius = thumbR, center = Offset(cx, h / 2f))
             drawCircle(
@@ -711,13 +766,15 @@ internal fun SuixingButton(
             contentColor = if (contentColor != Color.Unspecified) contentColor else MaterialTheme.colorScheme.onPrimary,
         )
     }
+    val buttonInteraction = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.suixingPressScale(buttonInteraction, enabled = enabled, pressedScale = 0.96f),
         enabled = enabled,
         shape = shape ?: ButtonDefaults.shape,
         colors = resolvedColors,
         contentPadding = contentPadding,
+        interactionSource = buttonInteraction,
         content = content,
     )
 }
@@ -744,12 +801,14 @@ internal fun SuixingOutlinedButton(
         )
         return
     }
+    val interaction = remember { MutableInteractionSource() }
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.suixingPressScale(interaction, enabled = enabled, pressedScale = 0.96f),
         enabled = enabled,
         shape = shape ?: ButtonDefaults.outlinedShape,
         contentPadding = contentPadding,
+        interactionSource = interaction,
         content = content,
     )
 }
@@ -776,12 +835,14 @@ internal fun SuixingFilledTonalButton(
         )
         return
     }
+    val interaction = remember { MutableInteractionSource() }
     FilledTonalButton(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.suixingPressScale(interaction, enabled = enabled, pressedScale = 0.96f),
         enabled = enabled,
         shape = shape ?: ButtonDefaults.filledTonalShape,
         contentPadding = contentPadding,
+        interactionSource = interaction,
         content = content,
     )
 }
@@ -888,4 +949,29 @@ internal fun SuixingCircularProgressIndicator(
             trackColor = tc,
         )
     }
+}
+
+@Composable
+internal fun SuixingHorizontalDivider(
+    modifier: Modifier = Modifier,
+    thickness: Dp = Dp.Unspecified,
+    color: Color = Color.Unspecified,
+) {
+    if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        MiuixHorizontalDivider(
+            modifier = modifier,
+            thickness = thickness,
+            color = color,
+        )
+        return
+    }
+    androidx.compose.material3.HorizontalDivider(
+        modifier = modifier,
+        thickness = if (thickness == Dp.Unspecified) {
+            androidx.compose.material3.DividerDefaults.Thickness
+        } else {
+            thickness
+        },
+        color = color.takeOrElse { androidx.compose.material3.DividerDefaults.color },
+    )
 }

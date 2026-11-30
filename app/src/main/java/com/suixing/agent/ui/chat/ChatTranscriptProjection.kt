@@ -14,6 +14,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.map
 internal class ChatTranscriptProjection(
     val displayedChat: State<String>,
     val windowState: MutableState<Map<String, Int>>,
+    val heldEarlierHead: MutableState<StoredMessage?>,
     val messagePositions: Map<String, Int>,
     val shownTurns: Int,
     val rowsKey: Triple<String, Int, String?>,
@@ -83,9 +85,13 @@ internal fun rememberChatTranscriptProjection(
         ),
     ) { mutableStateOf(emptyMap<String, Int>()) }
     var shownTurnsByConversation by windowState
-    // 同一组合里只建一张 id→index 表，三处共用（issue #54 B-7）。
-    val messagePositions = remember(state.conversationId, state.messagesRevision) {
-        state.messages.firstPositions()
+    val heldEarlierHead = remember(state.conversationId) {
+        mutableStateOf<StoredMessage?>(null, referentialEqualityPolicy())
+    }
+    val messagePositions = remember(
+        state.conversationId, state.messagesRevision, IdentityKey(state.checkpoints), openingBookmark,
+    ) {
+        state.messages.readingPositions(state.checkpoints, openingBookmark)
     }
     val bookmarkWindow = openingBookmark?.let { bookmark ->
         val added = if (bookmark.followLatest) 0L else (state.turnCount.toLong() - bookmark.totalTurns).coerceAtLeast(0)
@@ -96,16 +102,22 @@ internal fun rememberChatTranscriptProjection(
             // issue #53 B-2：用一次建表替换「每落一条消息扫一遍全表」的线性查找。
             // 语义保持 indexOfFirst：各自最早命中取最小 ⇒ 与「第一个满足任一条件的下标」等价。
             val positions = messagePositions
-            val candidates = buildList {
-                positions[openingBookmark.messageId]?.let(::add)
-                openingBookmark.nearbyMessageIds.forEach { positions[it]?.let(::add) }
-                openingBookmark.runId?.let { rid ->
-                    val i = state.messages.indexOfFirst { it.runId == rid }
-                    if (i >= 0) add(i)
+            var at = positions[openingBookmark.messageId] ?: state.messages.size
+            for (id in openingBookmark.nearbyMessageIds) {
+                positions[id]?.let { at = minOf(at, it) }
+            }
+            val run = openingBookmark.runId
+            if (run != null) {
+                val messages = state.messages.listIterator()
+                while (messages.nextIndex() < at) {
+                    val index = messages.nextIndex()
+                    if (messages.next().runId == run) {
+                        at = index
+                        break
+                    }
                 }
             }
-            val at = candidates.minOrNull() ?: -1
-            if (at < 0) PAGE_TURNS else state.messages.asSequence().drop(at)
+            if (at == state.messages.size) PAGE_TURNS else state.messages.asSequence().drop(at)
                 .count { it.role == Roles.USER && !it.steer } + 1
         }
     }
@@ -129,8 +141,17 @@ internal fun rememberChatTranscriptProjection(
     // 用它算出来的 `turns` 就等于窗口里的轮数 ⇒ `earlier` 恒为 0 ⇒ 「加载更早」不出现、
     // 而且「第 N 轮」永远显示成第 1 轮（用户能直接看见的错）。
     // 总数来自落盘 meta 的 `turnCount`（由 ChatStore 维护，**是轮数不是条数**）。
-    val page = remember(rowsKey, shownTurns, state.turnCount) {
-        val drawn = turnPage(state.messages, shownTurns)
+    val heldHead = heldEarlierHead.value
+    val page = remember(rowsKey, shownTurns, state.turnCount, heldHead) {
+        // A restored window can ask for more turns than are currently loaded. Keep
+        // the on-disk prepend outside the displayed suffix until paging commits it.
+        val messages = state.messages
+        val heldFrom = if (heldHead == null || messages.firstOrNull() === heldHead) 0
+            else messages.indexOfFirst { it === heldHead }.coerceAtLeast(0)
+        val drawn = if (heldFrom == 0) turnPage(messages, shownTurns) else {
+            val suffix = turnPage(messages.subList(heldFrom, messages.size), shownTurns)
+            suffix.copy(from = heldFrom + suffix.from)
+        }
         if (state.turnCount > drawn.turns) drawn.withTotal(state.turnCount) else drawn
     }
     // Tool-only assistant turns carry no text of their own, so their tool calls are
@@ -262,8 +283,7 @@ internal fun rememberChatTranscriptProjection(
         derivedStateOf(structuralEqualityPolicy()) {
             val layout = listState.layoutInfo
             val probe = TurnMarks.probeOffset(layout.viewportStartOffset, layout.viewportEndOffset)
-            val physicalIndex = layout.visibleItemsInfo.lastOrNull { it.offset <= probe }?.index
-                ?: layout.visibleItemsInfo.firstOrNull()?.index ?: 0
+            val physicalIndex = TurnMarks.rowAtProbe(layout.visibleItemsInfo, probe)
             if (live && physicalIndex >= rowOffset + visible.size) {
                 page.turns.coerceAtLeast(1)
             } else TurnMarks.currentAtRow(physicalIndex, turnIndices, page.drawn, page.turns)
@@ -286,6 +306,7 @@ internal fun rememberChatTranscriptProjection(
     return ChatTranscriptProjection(
         displayedChat = displayedChat,
         windowState = windowState,
+        heldEarlierHead = heldEarlierHead,
         messagePositions = messagePositions,
         shownTurns = shownTurns,
         rowsKey = rowsKey,

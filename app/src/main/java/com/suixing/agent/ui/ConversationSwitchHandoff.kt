@@ -1,5 +1,6 @@
 package com.suixing.agent.ui
 
+import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,7 +32,7 @@ internal class ConversationSwitchIntents {
 }
 
 @PublishedApi
-internal class ConversationDrawRequest(val capture: Boolean) {
+internal class ConversationDrawRequest(val capture: Boolean, val closeToken: Int?) {
     val completed = CompletableDeferred<Unit>()
     var queued = false
 }
@@ -41,8 +42,8 @@ internal class ConversationSwitchHandoff {
     @PublishedApi
     internal var pendingDraw by mutableStateOf<ConversationDrawRequest?>(null)
 
-    suspend fun awaitDraw(capture: Boolean = false) {
-        val request = ConversationDrawRequest(capture)
+    suspend fun awaitDraw(capture: Boolean = false, closeToken: Int? = null) {
+        val request = ConversationDrawRequest(capture, closeToken)
         pendingDraw = request
         try {
             request.completed.await()
@@ -51,9 +52,19 @@ internal class ConversationSwitchHandoff {
         }
     }
 
-    internal inline fun draw(content: () -> Unit, record: () -> Unit, post: (() -> Unit) -> Unit) {
+    internal inline fun draw(
+        content: () -> Unit,
+        record: () -> Unit,
+        post: (() -> Unit) -> Unit,
+        drawForClose: (Int) -> Boolean = { false },
+    ) {
         val request = pendingDraw
-        if (request?.capture == true && !request.queued) record() else content()
+        val closeToken = request?.closeToken
+        when {
+            request?.capture == true && !request.queued -> record()
+            closeToken != null && drawForClose(closeToken) -> Unit
+            else -> content()
+        }
         if (request != null && !request.queued) {
             request.queued = true
             post { request.completed.complete(Unit) }
@@ -62,5 +73,35 @@ internal class ConversationSwitchHandoff {
 
     suspend fun close(prepare: suspend () -> Boolean, block: suspend () -> Unit) {
         if (prepare()) block()
+    }
+}
+
+/** A target prepared early may enter the frozen drawer only for the switch that recorded it. */
+internal class DrawerFreezeCache {
+    private var recorded = false
+    private var size = Size.Zero
+    private var closeToken: Int? = null
+
+    fun record(size: Size, closeToken: Int? = null) {
+        recorded = true
+        this.size = size
+        this.closeToken = closeToken
+    }
+
+    fun isPreparedFor(size: Size, token: Int): Boolean =
+        recorded && this.size == size && closeToken == token
+
+    fun takeForFreeze(size: Size, intents: ConversationSwitchIntents): Boolean {
+        val token = closeToken
+        if (!recorded || this.size != size || (token != null && !intents.isCurrent(token))) return false
+        closeToken = null
+        return true
+    }
+
+    fun clear(): Boolean {
+        if (!recorded) return false
+        recorded = false
+        closeToken = null
+        return true
     }
 }

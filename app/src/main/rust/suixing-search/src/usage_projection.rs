@@ -5,6 +5,7 @@ use memchr::memchr_iter;
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
+use std::borrow::Cow;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -88,8 +89,7 @@ fn read_project(fd: i32, start: u64, end: u64, cancelled: &AtomicBool) -> Result
             return Err(STATUS_COMPATIBILITY);
         }
     }
-    let mut response = ProjectionResponse::new();
-    let mut line = Vec::new();
+    let mut projector = LineProjector::new();
     let mut buffer = [0u8; READ_BYTES];
     let mut at = start;
     while at < end {
@@ -101,22 +101,11 @@ fn read_project(fd: i32, start: u64, end: u64, cancelled: &AtomicBool) -> Result
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return Err(STATUS_REQUEST_ERROR),
         };
-        let mut part = 0;
-        for (index, &byte) in buffer[..count].iter().enumerate() {
-            if byte == b'\n' {
-                extend_line(&mut line, &buffer[part..index])?;
-                response.line(&line, cancelled)?;
-                line.clear();
-                part = index + 1;
-            }
-        }
-        extend_line(&mut line, &buffer[part..count])?;
+        projector.feed(&buffer[..count], cancelled)?;
         at += count as u64;
     }
     // Existing readEntries accepts a final nonempty committed line without a trailing LF.
-    response.line(&line, cancelled)?;
-    check_cancelled(cancelled)?;
-    Ok(response.finish(start, end))
+    projector.finish(start, end, cancelled)
 }
 
 #[cfg(not(unix))]
@@ -137,6 +126,44 @@ fn extend_line(line: &mut Vec<u8>, bytes: &[u8]) -> Result<(), i32> {
     Ok(())
 }
 
+struct LineProjector {
+    response: ProjectionResponse,
+    line: Vec<u8>,
+}
+
+impl LineProjector {
+    fn new() -> Self {
+        Self {
+            response: ProjectionResponse::new(),
+            line: Vec::new(),
+        }
+    }
+
+    fn feed(&mut self, chunk: &[u8], cancelled: &AtomicBool) -> Result<(), i32> {
+        let mut part = 0;
+        for index in memchr_iter(b'\n', chunk) {
+            if self.line.is_empty() {
+                self.response.line(&chunk[part..index], cancelled)?;
+            } else {
+                extend_line(&mut self.line, &chunk[part..index])?;
+                self.response.line(&self.line, cancelled)?;
+                self.line.clear();
+            }
+            part = index + 1;
+        }
+        if part < chunk.len() {
+            extend_line(&mut self.line, &chunk[part..])?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, start: u64, end: u64, cancelled: &AtomicBool) -> Result<Vec<u8>, i32> {
+        self.response.line(&self.line, cancelled)?;
+        check_cancelled(cancelled)?;
+        Ok(self.response.finish(start, end))
+    }
+}
+
 struct ProjectionResponse {
     bytes: Vec<u8>,
     messages: u32,
@@ -145,8 +172,10 @@ struct ProjectionResponse {
 
 impl ProjectionResponse {
     fn new() -> Self {
+        let mut bytes = Vec::with_capacity(256);
+        bytes.resize(20, 0);
         Self {
-            bytes: vec![0; 20],
+            bytes,
             messages: 0,
             assistants: 0,
         }
@@ -166,7 +195,7 @@ impl ProjectionResponse {
         if contains_surrogate_escape(bytes, cancelled)? {
             return Err(STATUS_COMPATIBILITY);
         }
-        let message: ProjectedMessage =
+        let message: ProjectedMessage<'_> =
             serde_json::from_str(text).map_err(|_| STATUS_COMPATIBILITY)?;
         check_cancelled(cancelled)?;
         if message.role == "assistant" {
@@ -182,20 +211,17 @@ impl ProjectionResponse {
             {
                 return Err(STATUS_COMPATIBILITY);
             }
-            self.bytes.extend_from_slice(&self.messages.to_le_bytes());
-            self.bytes
-                .extend_from_slice(&message.timestamp.to_le_bytes());
-            for value in [
-                message.prompt,
-                message.completion,
-                message.reasoning,
-                message.cached,
-            ] {
-                self.bytes.extend_from_slice(&value.to_le_bytes());
-            }
-            self.bytes
-                .extend_from_slice(&(model.len() as u32).to_le_bytes());
-            self.bytes.extend_from_slice(model);
+            let start = self.bytes.len();
+            self.bytes.resize(start + added, 0);
+            let out = &mut self.bytes[start..];
+            out[0..4].copy_from_slice(&self.messages.to_le_bytes());
+            out[4..12].copy_from_slice(&message.timestamp.to_le_bytes());
+            out[12..16].copy_from_slice(&message.prompt.to_le_bytes());
+            out[16..20].copy_from_slice(&message.completion.to_le_bytes());
+            out[20..24].copy_from_slice(&message.reasoning.to_le_bytes());
+            out[24..28].copy_from_slice(&message.cached.to_le_bytes());
+            out[28..32].copy_from_slice(&(model.len() as u32).to_le_bytes());
+            out[32..].copy_from_slice(model);
             self.assistants += 1;
         }
         self.messages += 1;
@@ -255,22 +281,47 @@ fn surrogate_scan_covers_chunk_boundaries_and_tail() {
     }
 }
 
-struct ProjectedMessage {
-    role: String,
+/// Borrow unescaped JSON string slices directly from the line buffer; allocate only on escapes.
+struct BorrowedStr<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for BorrowedStr<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StrVisitor;
+        impl<'de> Visitor<'de> for StrVisitor {
+            type Value = Cow<'de, str>;
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a string")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, value: &'de str) -> Result<Self::Value, E> {
+                Ok(Cow::Borrowed(value))
+            }
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(Cow::Owned(value.to_owned()))
+            }
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(Cow::Owned(value))
+            }
+        }
+        deserializer.deserialize_str(StrVisitor).map(Self)
+    }
+}
+
+struct ProjectedMessage<'de> {
+    role: Cow<'de, str>,
     steer: bool,
     timestamp: i64,
-    model: String,
+    model: Cow<'de, str>,
     prompt: i32,
     completion: i32,
     reasoning: i32,
     cached: i32,
 }
 
-impl<'de> Deserialize<'de> for ProjectedMessage {
+impl<'de> Deserialize<'de> for ProjectedMessage<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct MessageVisitor;
         impl<'de> Visitor<'de> for MessageVisitor {
-            type Value = ProjectedMessage;
+            type Value = ProjectedMessage<'de>;
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
                 formatter.write_str("a stored message")
             }
@@ -279,43 +330,65 @@ impl<'de> Deserialize<'de> for ProjectedMessage {
                 let mut role = None;
                 let mut timestamp = None;
                 let mut steer = false;
-                let mut model = String::new();
+                let mut model = Cow::Borrowed("");
                 let (mut prompt, mut completion, mut reasoning, mut cached) = (0, 0, 0, 0);
+                let parse_error = || <M::Error as de::Error>::custom("incompatible message field");
                 // RawValue borrows each serialized value. Large text/image/tool bodies are scanned
-                // for JSON syntax but never materialized as a Message or decoded String.
-                while let Some((key, raw)) = map.next_entry::<String, &'de RawValue>()? {
+                // for JSON syntax without materializing owned Strings on unescaped keys or values.
+                while let Some((key, raw)) = map.next_entry::<BorrowedStr<'de>, &'de RawValue>()? {
                     let value = raw.get();
-                    if !message_field_valid(&key, value) {
-                        return Err(de::Error::custom("incompatible message field"));
-                    }
-                    let parse_error =
-                        || <M::Error as de::Error>::custom("incompatible usage field");
-                    match key.as_str() {
-                        "id" => id = true,
-                        "role" => {
-                            role = Some(serde_json::from_str(value).map_err(|_| parse_error())?)
+                    match key.0.as_ref() {
+                        "id" => {
+                            if !string(value) {
+                                return Err(parse_error());
+                            }
+                            id = true;
                         }
-                        "steer" => steer = value == "true",
+                        "role" => {
+                            if !string(value) {
+                                return Err(parse_error());
+                            }
+                            role = Some(
+                                serde_json::from_str::<BorrowedStr<'de>>(value)
+                                    .map_err(|_| parse_error())?
+                                    .0,
+                            );
+                        }
+                        "steer" => {
+                            if !boolean(value) {
+                                return Err(parse_error());
+                            }
+                            steer = value == "true";
+                        }
                         "timestamp" => {
                             timestamp =
-                                Some(serde_json::from_str(value).map_err(|_| parse_error())?)
+                                Some(serde_json::from_str(value).map_err(|_| parse_error())?);
                         }
                         "model" => {
-                            model = serde_json::from_str(value).map_err(|_| parse_error())?
+                            if !string(value) {
+                                return Err(parse_error());
+                            }
+                            model = serde_json::from_str::<BorrowedStr<'de>>(value)
+                                .map_err(|_| parse_error())?
+                                .0;
                         }
                         "promptTokens" => {
-                            prompt = serde_json::from_str(value).map_err(|_| parse_error())?
+                            prompt = serde_json::from_str(value).map_err(|_| parse_error())?;
                         }
                         "completionTokens" => {
-                            completion = serde_json::from_str(value).map_err(|_| parse_error())?
+                            completion = serde_json::from_str(value).map_err(|_| parse_error())?;
                         }
                         "reasoningTokens" => {
-                            reasoning = serde_json::from_str(value).map_err(|_| parse_error())?
+                            reasoning = serde_json::from_str(value).map_err(|_| parse_error())?;
                         }
                         "cachedTokens" => {
-                            cached = serde_json::from_str(value).map_err(|_| parse_error())?
+                            cached = serde_json::from_str(value).map_err(|_| parse_error())?;
                         }
-                        _ => {}
+                        other => {
+                            if !extra_message_field_valid(other, value) {
+                                return Err(parse_error());
+                            }
+                        }
                     }
                 }
                 if !id {
@@ -343,7 +416,8 @@ pub(super) fn message_starts_turn(bytes: &[u8], cancelled: &AtomicBool) -> Resul
     if contains_surrogate_escape(bytes, cancelled)? {
         return Err(STATUS_COMPATIBILITY);
     }
-    let message: ProjectedMessage = serde_json::from_str(text).map_err(|_| STATUS_COMPATIBILITY)?;
+    let message: ProjectedMessage<'_> =
+        serde_json::from_str(text).map_err(|_| STATUS_COMPATIBILITY)?;
     Ok(message.role == "user" && !message.steer)
 }
 
@@ -363,15 +437,14 @@ fn boolean(value: &str) -> bool {
     matches!(value, "true" | "false")
 }
 
-fn message_field_valid(key: &str, value: &str) -> bool {
+fn extra_message_field_valid(key: &str, value: &str) -> bool {
     match key {
-        "id" | "role" | "text" | "model" => string(value),
+        "text" => string(value),
         "reasoning" | "toolName" | "toolArgs" | "toolOutput" | "toolCallId" | "imageBase64"
         | "runId" | "traceNote" => optional_string(value),
         "toolOk" => value == "null" || boolean(value),
-        "edited" | "steer" => boolean(value),
-        "promptTokens" | "completionTokens" | "reasoningTokens" | "cachedTokens" => integer(value),
-        "elapsedMs" | "firstTokenMs" | "timestamp" => long(value),
+        "edited" => boolean(value),
+        "elapsedMs" | "firstTokenMs" => long(value),
         "imagesBase64" => validate_sequence(value, SchemaKind::String),
         "toolCalls" => validate_sequence(value, SchemaKind::ToolCall),
         "fileActivities" => validate_sequence(value, SchemaKind::FileActivity),
@@ -399,10 +472,10 @@ impl<'de> DeserializeSeed<'de> for SchemaSeed {
             }
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
                 let mut required = 0u8;
-                while let Some((key, raw)) = map.next_entry::<String, &'de RawValue>()? {
+                while let Some((key, raw)) = map.next_entry::<BorrowedStr<'de>, &'de RawValue>()? {
                     let value = raw.get();
                     let valid = match self.0 {
-                        SchemaKind::ToolCall => match key.as_str() {
+                        SchemaKind::ToolCall => match key.0.as_ref() {
                             "id" => {
                                 required |= 1;
                                 string(value)
@@ -414,16 +487,16 @@ impl<'de> DeserializeSeed<'de> for SchemaSeed {
                             "arguments" => string(value),
                             _ => true,
                         },
-                        SchemaKind::FileActivity => match key.as_str() {
+                        SchemaKind::FileActivity => match key.0.as_ref() {
                             "path" => {
                                 required |= 1;
                                 string(value)
                             }
                             "kind" => {
                                 required |= 2;
-                                serde_json::from_str::<String>(value).is_ok_and(|kind| {
+                                serde_json::from_str::<BorrowedStr<'de>>(value).is_ok_and(|kind| {
                                     matches!(
-                                        kind.as_str(),
+                                        kind.0.as_ref(),
                                         "CREATED"
                                             | "MODIFIED"
                                             | "DOWNLOADED"
@@ -484,4 +557,117 @@ fn validate_sequence(value: &str, kind: SchemaKind) -> bool {
     }
     let mut deserializer = serde_json::Deserializer::from_str(value);
     deserializer.deserialize_seq(SequenceVisitor(kind)).is_ok() && deserializer.end().is_ok()
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    fn push_test_chunks(chunks: &[&[u8]], start: u64, end: u64) -> Result<Vec<u8>, i32> {
+        let cancelled = AtomicBool::new(false);
+        let mut projector = LineProjector::new();
+        for chunk in chunks {
+            projector.feed(chunk, &cancelled)?;
+        }
+        projector.finish(start, end, &cancelled)
+    }
+
+    #[test]
+    fn line_projector_splits_arbitrarily_chunked_jsonl_and_tracks_watermark() {
+        let payload = concat!(
+            "{\"id\":\"u1\",\"role\":\"user\",\"timestamp\":100}\n",
+            "\n",
+            "{\"id\":\"a1\",\"role\":\"assistant\",\"model\":\"gpt-5\",\"promptTokens\":12,\"completionTokens\":8,\"reasoningTokens\":2,\"cachedTokens\":3,\"timestamp\":200}"
+        )
+        .as_bytes();
+
+        for chunk_size in [1usize, 7, 64, READ_BYTES] {
+            let chunks: Vec<&[u8]> = payload.chunks(chunk_size).collect();
+            let resp = push_test_chunks(&chunks, 50, 50 + payload.len() as u64).unwrap();
+            assert_eq!(&resp[0..4], &MAGIC.to_le_bytes());
+            assert_eq!(u32::from_le_bytes(resp[4..8].try_into().unwrap()), 2);
+            assert_eq!(u32::from_le_bytes(resp[8..12].try_into().unwrap()), 1);
+            assert_eq!(
+                u64::from_le_bytes(resp[12..20].try_into().unwrap()),
+                50 + payload.len() as u64
+            );
+            assert_eq!(u32::from_le_bytes(resp[20..24].try_into().unwrap()), 1);
+            assert_eq!(i64::from_le_bytes(resp[24..32].try_into().unwrap()), 200);
+            assert_eq!(i32::from_le_bytes(resp[32..36].try_into().unwrap()), 12);
+            assert_eq!(i32::from_le_bytes(resp[36..40].try_into().unwrap()), 8);
+            assert_eq!(i32::from_le_bytes(resp[40..44].try_into().unwrap()), 2);
+            assert_eq!(i32::from_le_bytes(resp[44..48].try_into().unwrap()), 3);
+            assert_eq!(u32::from_le_bytes(resp[48..52].try_into().unwrap()), 5);
+            assert_eq!(&resp[52..], b"gpt-5");
+        }
+
+        // Empty lines keep watermark anchored at `start`.
+        let blank = push_test_chunks(&[b"\n\n"], 77, 79).unwrap();
+        assert_eq!(u32::from_le_bytes(blank[4..8].try_into().unwrap()), 0);
+        assert_eq!(u64::from_le_bytes(blank[12..20].try_into().unwrap()), 77);
+    }
+
+    #[test]
+    fn projection_supports_escaped_keys_and_validates_nested_schemas() {
+        let line = concat!(
+            "{\"id\":\"a1\",\"ro\\u006ce\":\"assistant\",\"\\u006dodel\":\"claude\\\\4\",",
+            "\"timestamp\":500,\"promptTokens\":10,\"completionTokens\":5,",
+            "\"toolCalls\":[{\"id\":\"tc1\",\"name\":\"read\",\"arguments\":\"{}\"}],",
+            "\"fileActivities\":[{\"path\":\"a.rs\",\"kind\":\"MOD\\u0049FIED\",\"description\":\"edit\"}]}"
+        )
+        .as_bytes();
+        let resp = push_test_chunks(&[line], 0, line.len() as u64).unwrap();
+        assert_eq!(u32::from_le_bytes(resp[8..12].try_into().unwrap()), 1);
+        let model_len = u32::from_le_bytes(resp[48..52].try_into().unwrap()) as usize;
+        assert_eq!(&resp[52..52 + model_len], br"claude\4");
+    }
+
+    #[test]
+    fn projection_rejects_invalid_fields_and_surrogates_with_compatibility_status() {
+        let cancelled = AtomicBool::new(false);
+        let bad_cases: &[&[u8]] = &[
+            br#"{"id":"1","role":"user","timestamp":1,"steer":"yes"}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"promptTokens":1.5}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"fileActivities":[{"path":"x","kind":"UNKNOWN","description":"d"}]}"#,
+            br#"{"id":"1","role":"user"}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"text":"hi\ud83d"}"#,
+        ];
+        for raw in bad_cases {
+            let mut resp = ProjectionResponse::new();
+            assert_eq!(resp.line(raw, &cancelled), Err(STATUS_COMPATIBILITY));
+        }
+    }
+
+    #[test]
+    fn message_starts_turn_respects_user_role_steer_and_escapes() {
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            message_starts_turn(
+                br#"{"id":"1","role":"user","steer":false,"timestamp":1}"#,
+                &cancelled
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            message_starts_turn(
+                br#"{"id":"2","role":"us\u0065r","steer":false,"timestamp":2}"#,
+                &cancelled
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            message_starts_turn(
+                br#"{"id":"3","role":"user","steer":true,"timestamp":3}"#,
+                &cancelled
+            ),
+            Ok(false)
+        );
+        assert_eq!(
+            message_starts_turn(
+                br#"{"id":"4","role":"assistant","timestamp":4}"#,
+                &cancelled
+            ),
+            Ok(false)
+        );
+    }
 }

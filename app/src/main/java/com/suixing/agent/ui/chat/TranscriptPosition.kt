@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Composable
@@ -13,7 +14,6 @@ import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
@@ -37,12 +37,14 @@ internal class TranscriptPosition(private val list: LazyListState) {
     private var invalidate: (() -> Unit)? = null
     private var viewportCoordinates: LayoutCoordinates? = null
     private val regions = LinkedHashMap<Any, TextRegion>()
+    private val contentRegions = LinkedHashMap<Any, LayoutCoordinates>()
     private val visibleRows = HashSet<Any>()
     private var anchor: ReadingPoint? = null
     private var lastRepair: Triple<Int, Int, Int>? = null
     private var userChangeUntil = 0L
     private var userTransitions = 0
     private var captureAfterPlacement = false
+    private var earlierPage: EarlierPagePlacement? = null
     /** List position at the moment reading became unavailable (press / fling). */
     private var unreadableAt: Pair<Int, Int>? = null
     private var nestedScrolls by mutableStateOf<Set<LazyListState>>(emptySet())
@@ -59,6 +61,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
     }
 
     fun pauseForUserChange() {
+        earlierPage = null
         userChangeUntil = android.os.SystemClock.uptimeMillis() + PROCESS_EXPAND_MS + 48L
         anchor = null
         lastRepair = null
@@ -83,6 +86,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
     fun attach(invalidate: () -> Unit) { this.invalidate = invalidate }
     /** Explicit clicks survive scroll cancellation and a tail that has not been measured yet. */
     fun requestLatest() {
+        earlierPage = null
         latestRequested = true
         anchor = null
         lastRepair = null
@@ -96,9 +100,11 @@ internal class TranscriptPosition(private val list: LazyListState) {
         invalidate = null
         viewportCoordinates = null
         regions.clear()
+        contentRegions.clear()
         visibleRows.clear()
         anchor = null
         captureAfterPlacement = false
+        earlierPage = null
         latestRequested = false
     }
 
@@ -142,6 +148,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
      * the reader back against their own gesture.
      */
     fun interactionChanged() {
+        if (earlierPage != null && (!reading() || nestedScrolling)) earlierPage = null
         if (!canRead()) {
             val at = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
             if (unreadableAt == null) unreadableAt = at
@@ -149,6 +156,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
                 // A real scroll during the unreadable window: the old anchor is stale.
                 anchor = null
                 lastRepair = null
+                captureAfterPlacement = true
                 unreadableAt = null
             }
             // While a press/fling owns scrolling there is no anchor repair to perform.
@@ -163,13 +171,16 @@ internal class TranscriptPosition(private val list: LazyListState) {
         if (stationary == false) {
             anchor = null
             lastRepair = null
+            // A child's remaining fling can update the parent offset before its text is placed.
+            captureAfterPlacement = true
         }
-        if (anchor == null && !captureAfterPlacement) capture()
+        if (anchor == null && !captureAfterPlacement) anchor = capture()
         invalidate?.invoke()
     }
 
     /** Navigation handoff; coordinates must belong to the final child placement. */
     fun rebaseAfterNavigation() {
+        earlierPage = null
         anchor = null
         lastRepair = null
         // LazyList's placement-only scroll fast path updates layoutInfo before text
@@ -179,8 +190,24 @@ internal class TranscriptPosition(private val list: LazyListState) {
         invalidate?.invoke()
     }
 
-    private fun capture() {
-        val viewport = viewportCoordinates?.takeIf { it.isAttached } ?: return
+    fun placeEarlierPage(target: EarlierPageTarget, incomingIndex: (Any) -> Int?) {
+        val captureReady = !captureAfterPlacement && canRead()
+        val point = if (captureReady) capture() else null
+        val contentY = if (captureReady) captureRowContentY(target.key) else null
+        rebaseAfterNavigation()
+        earlierPage = EarlierPagePlacement(target, incomingIndex, point, contentY)
+        list.requestScrollToItem(target.index, target.scrollOffset)
+    }
+
+    fun finishEarlierPage(target: EarlierPageTarget) {
+        val page = earlierPage ?: return
+        if (page.target !== target) return
+        page.releaseAfterPlacement = true
+        invalidate?.invoke()
+    }
+
+    private fun capture(): ReadingPoint? {
+        val viewport = viewportCoordinates?.takeIf { it.isAttached } ?: return null
         // Only an idle reading capture needs the transcript geometry. Reading it from
         // viewportPlaced would subscribe that placement to every lazy scroll offset.
         val layout = list.layoutInfo
@@ -202,15 +229,36 @@ internal class TranscriptPosition(private val list: LazyListState) {
                 if (distance == 0f) break
             }
         }
-        val region = nearest ?: return
-        val result = region.layout() ?: return
-        if (result.lineCount == 0) return
+        val region = nearest ?: return null
+        val result = region.layout() ?: return null
+        if (result.lineCount == 0) return null
         val textProbe = region.coordinates.localPositionOf(viewport, Offset(0f, probe))
         val line = result.getLineForVerticalPosition(textProbe.y.coerceAtLeast(0f))
         val offset = result.getLineStart(line)
         val text = result.layoutInput.text.text
-        anchor = ReadingPoint(region.key, offset, text.substring(offset, (offset + 32).coerceAtMost(text.length)),
+        return ReadingPoint(region.key, offset, text.substring(offset, (offset + 32).coerceAtMost(text.length)),
             viewport.localPositionOf(region.coordinates, Offset(0f, result.getLineTop(line))).y)
+    }
+
+    fun rowContentPlaced(rowKey: Any, coordinates: LayoutCoordinates) {
+        contentRegions[rowKey] = coordinates
+    }
+
+    fun removeRowContent(rowKey: Any) {
+        contentRegions.remove(rowKey)
+    }
+
+    private fun captureRowContentY(rowKey: Any): Float? {
+        val viewport = viewportCoordinates?.takeIf { it.isAttached } ?: return null
+        val coordinates = contentRegions[rowKey]?.takeIf { it.isAttached } ?: return null
+        return viewport.localPositionOf(coordinates, Offset.Zero).y
+    }
+
+    private fun rowContentDelta(rowKey: Any, expectedY: Float, items: List<LazyListItemInfo>): Int? {
+        val viewport = viewportCoordinates?.takeIf { it.isAttached } ?: return null
+        val coordinates = contentRegions[rowKey]?.takeIf { it.isAttached } ?: return null
+        if (items.none { it.key == rowKey }) return null
+        return (viewport.localPositionOf(coordinates, Offset.Zero).y - expectedY).roundToInt()
     }
 
     fun textPlaced(key: Any, rowKey: String, coordinates: LayoutCoordinates, layout: () -> TextLayoutResult?) {
@@ -228,27 +276,25 @@ internal class TranscriptPosition(private val list: LazyListState) {
 
     /** Resolve a single anchor only after every descendant has its final position. */
     fun contentPlaced() {
+        if (preserveEarlierPage()) return
         if (!canRead()) return
         val viewport = viewportCoordinates?.takeIf { it.isAttached } ?: return
         if (captureAfterPlacement) {
             // The owner calls here only after child.place() has placed all descendants.
             // Establish the new point without repairing against a pre-navigation Y.
             captureAfterPlacement = false
-            anchor = null
+            anchor = capture()
             lastRepair = null
-            capture()
             return
         }
-        if (anchor == null) capture()
-        val point = anchor ?: return
+        val point = anchor ?: capture()?.also { anchor = it } ?: return
         val region = regions[point.key] ?: return
         val coordinates = region.coordinates
         if (!coordinates.isAttached || list.layoutInfo.visibleItemsInfo.none { it.key == region.rowKey }) return
         val textLayout = region.layout() ?: return
         if (textLayout.lineCount == 0) return
-        val offset = readingCharacterOffset(textLayout.layoutInput.text.text, point.offset, point.sample)
-        if (point.sample.isNotEmpty() &&
-            !textLayout.layoutInput.text.text.regionMatches(offset, point.sample, 0, point.sample.length)) {
+        val offset = point.offsetIn(textLayout.layoutInput.text.text)
+        if (offset == null) {
             // Parsing may replace/repartition this block under the same ordinal.
             // Its old character offset no longer identifies the reader's text.
             // Drop that point instead of pulling unrelated content to the old Y.
@@ -256,9 +302,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
             lastRepair = null
             return
         }
-        val lineTop = textLayout.getLineTop(textLayout.getLineForOffset(offset))
-        val y = viewport.localPositionOf(coordinates, Offset(0f, lineTop)).y
-        val delta = (y - point.y).roundToInt()
+        val delta = point.delta(viewport, coordinates, textLayout, offset)
         if (delta == 0) { lastRepair = null; return }
         // The first lazy item may change after prepend. Use this pass's current
         // index/offset, rather than retaining an obsolete index with the text point.
@@ -272,6 +316,59 @@ internal class TranscriptPosition(private val list: LazyListState) {
         invalidate?.invoke()
     }
 
+    private fun preserveEarlierPage(): Boolean {
+        val page = earlierPage ?: return false
+        if (reading() && !nestedScrolling) {
+            val target = page.target
+            val items = list.layoutInfo.visibleItemsInfo
+            val item = items.firstOrNull { it.key == target.key }
+            val measuredOffset = item?.let { -it.offset }
+            val lineDelta = page.point?.let { readingLineDelta(it, items) }
+            if (lineDelta != null) page.lineResolved = true
+            val delta = lineDelta ?: if (!page.lineResolved && item != null) {
+                page.targetContentY?.let { rowContentDelta(target.key, it, items) }
+            } else null
+            if (delta == 0) {
+                if (measuredOffset != null) page.fallbackOffset = measuredOffset
+                page.lastRepair = null
+            } else if (delta == null && measuredOffset == page.fallbackOffset) {
+                page.lastRepair = null
+            } else {
+                val index = item?.index ?: if (delta != null) list.firstVisibleItemIndex else page.incomingIndex(target.key)
+                val offset = if (delta != null) {
+                    readingScrollOffset(measuredOffset ?: list.firstVisibleItemScrollOffset, delta)
+                } else page.fallbackOffset
+                val repair = index?.let {
+                    EarlierPageRepair(it, offset, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, item?.offset)
+                }
+                if (repair != null && repair != page.lastRepair) {
+                    page.lastRepair = repair
+                    if (delta != null && item != null) page.fallbackOffset = offset
+                    // Drain the correction before this layout is drawn.
+                    list.requestScrollToItem(repair.targetIndex, offset)
+                    invalidate?.invoke()
+                    return true
+                }
+            }
+            if (!page.releaseAfterPlacement) return true
+            if (lineDelta == 0) {
+                anchor = page.point
+                captureAfterPlacement = false
+            }
+        }
+        earlierPage = null
+        return false
+    }
+
+    private fun readingLineDelta(point: ReadingPoint, items: List<LazyListItemInfo>): Int? {
+        val viewport = viewportCoordinates?.takeIf { it.isAttached } ?: return null
+        val region = regions[point.key] ?: return null
+        if (!region.coordinates.isAttached || items.none { it.key == region.rowKey }) return null
+        val layout = region.layout()?.takeIf { it.lineCount > 0 } ?: return null
+        val offset = point.offsetIn(layout.layoutInput.text.text) ?: return null
+        return point.delta(viewport, region.coordinates, layout, offset)
+    }
+
     fun remove(key: Any) {
         regions.remove(key)
         // Keep the semantic point through a live/stored or process/tail remount.
@@ -279,7 +376,40 @@ internal class TranscriptPosition(private val list: LazyListState) {
     }
 
     private class TextRegion(val key: Any, var rowKey: String, var coordinates: LayoutCoordinates, var layout: () -> TextLayoutResult?)
-    private class ReadingPoint(val key: Any, val offset: Int, val sample: String, val y: Float)
+    private class ReadingPoint(val key: Any, val offset: Int, val sample: String, val y: Float) {
+        fun offsetIn(text: String): Int? {
+            val resolved = readingCharacterOffset(text, offset, sample)
+            return resolved.takeIf { sample.isEmpty() || text.regionMatches(it, sample, 0, sample.length) }
+        }
+
+        fun delta(
+            viewport: LayoutCoordinates,
+            coordinates: LayoutCoordinates,
+            layout: TextLayoutResult,
+            resolvedOffset: Int,
+        ): Int {
+            val lineTop = layout.getLineTop(layout.getLineForOffset(resolvedOffset))
+            return (viewport.localPositionOf(coordinates, Offset(0f, lineTop)).y - y).roundToInt()
+        }
+    }
+    private class EarlierPagePlacement(
+        val target: EarlierPageTarget,
+        val incomingIndex: (Any) -> Int?,
+        val point: ReadingPoint?,
+        val targetContentY: Float?,
+    ) {
+        var releaseAfterPlacement = false
+        var lastRepair: EarlierPageRepair? = null
+        var fallbackOffset = target.scrollOffset
+        var lineResolved = false
+    }
+    private data class EarlierPageRepair(
+        val targetIndex: Int,
+        val targetOffset: Int,
+        val firstIndex: Int,
+        val firstScrollOffset: Int,
+        val rowOffset: Int?,
+    )
 }
 
 /** Formatting can remove literal markup before a previously selected character. */
@@ -288,16 +418,21 @@ internal fun readingCharacterOffset(text: String, offset: Int, sample: String): 
         if (offset >= 0 && text.regionMatches(offset, sample, 0, sample.length)) return offset
         val from = (offset - 256).coerceAtLeast(0).coerceAtMost(text.length)
         val lastStart = minOf(offset + 256, text.length - sample.length)
-        var closest = -1
-        // The match's start is restricted to this window. An unbounded indexOf would
-        // still scan the entire remaining reply when a nearby sample no longer exists.
-        for (candidate in from..lastStart) {
-            if (text.regionMatches(candidate, sample, 0, sample.length) &&
-                (closest < 0 || abs(candidate - offset) < abs(closest - offset))) {
-                closest = candidate
+        if (from <= lastStart) {
+            val center = offset.coerceIn(from, lastStart)
+            val first = sample[0]
+            if (center != offset && text[center] == first &&
+                text.regionMatches(center, sample, 0, sample.length)) return center
+            // The closest match wins. Check the earlier occurrence first on ties.
+            for (distance in 1..maxOf(center - from, lastStart - center)) {
+                val left = center - distance
+                if (left >= from && text[left] == first &&
+                    text.regionMatches(left, sample, 0, sample.length)) return left
+                val right = center + distance
+                if (right <= lastStart && text[right] == first &&
+                    text.regionMatches(right, sample, 0, sample.length)) return right
             }
         }
-        if (closest >= 0) return closest
     }
     return offset.coerceIn(0, text.length)
 }
@@ -308,12 +443,144 @@ internal fun readingScrollOffset(offset: Int, delta: Int): Int =
 internal fun Modifier.transcriptPosition(owner: TranscriptPosition): Modifier = this then TranscriptElement(owner)
 
 @Composable
-internal fun Modifier.readingText(layout: () -> TextLayoutResult?): Modifier {
+internal fun Modifier.readingRowContent(): Modifier {
     val owner = LocalTranscriptPosition.current ?: return this
-    val key = LocalReadingTextKey.current ?: return this
     val rowKey = LocalReadingRowKey.current ?: return this
-    DisposableEffect(owner, key) { onDispose { owner.remove(key) } }
-    return onPlaced { owner.textPlaced(key, rowKey, it, layout) }
+    return this then ReadingRowContentElement(owner, rowKey)
+}
+
+@Composable
+internal fun Modifier.readingText(
+    layout: () -> TextLayoutResult?,
+    key: Any? = LocalReadingTextKey.current,
+): Modifier {
+    val owner = LocalTranscriptPosition.current ?: return this
+    if (key == null) return this
+    val rowKey = LocalReadingRowKey.current ?: return this
+    return this then ReadingTextElement(owner, rowKey, key, layout)
+}
+
+internal class ReadingRowContentElement(
+    private val owner: TranscriptPosition,
+    private val rowKey: Any,
+) : ModifierNodeElement<ReadingRowContentNode>() {
+    override fun create() = ReadingRowContentNode(owner, rowKey)
+    override fun update(node: ReadingRowContentNode) {
+        node.bind(owner, rowKey)
+    }
+    override fun InspectorInfo.inspectableProperties() { name = "readingRowContent" }
+    override fun equals(other: Any?): Boolean = other is ReadingRowContentElement &&
+        owner === other.owner && rowKey == other.rowKey
+    override fun hashCode(): Int = 31 * System.identityHashCode(owner) + rowKey.hashCode()
+}
+
+internal class ReadingRowContentNode(
+    private var owner: TranscriptPosition,
+    private var rowKey: Any,
+) : Modifier.Node(), LayoutAwareModifierNode {
+    private var lastCoordinates: LayoutCoordinates? = null
+    private var placedOwner: TranscriptPosition? = null
+    private var placedRowKey: Any? = null
+
+    fun bind(nextOwner: TranscriptPosition, nextRowKey: Any) {
+        val changed = owner !== nextOwner || rowKey != nextRowKey
+        if (changed) {
+            placedRowKey?.let { oldKey -> placedOwner?.removeRowContent(oldKey) }
+            placedOwner = null
+            placedRowKey = null
+        }
+        owner = nextOwner
+        rowKey = nextRowKey
+        if (changed && isAttached) {
+            lastCoordinates?.takeIf { it.isAttached }?.let { coords ->
+                owner.rowContentPlaced(rowKey, coords)
+                placedOwner = owner
+                placedRowKey = rowKey
+            }
+        }
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        lastCoordinates = coordinates
+        placedOwner = owner
+        placedRowKey = rowKey
+        owner.rowContentPlaced(rowKey, coordinates)
+    }
+
+    override fun onDetach() {
+        placedRowKey?.let { oldKey -> placedOwner?.removeRowContent(oldKey) }
+        placedOwner = null
+        placedRowKey = null
+        lastCoordinates = null
+    }
+}
+
+internal class ReadingTextElement(
+    private val owner: TranscriptPosition,
+    private val rowKey: String,
+    private val key: Any,
+    private val layout: () -> TextLayoutResult?,
+) : ModifierNodeElement<ReadingTextNode>() {
+    override fun create() = ReadingTextNode(owner, rowKey, key, layout)
+    override fun update(node: ReadingTextNode) {
+        node.bind(owner, rowKey, key, layout)
+    }
+    override fun InspectorInfo.inspectableProperties() { name = "readingText" }
+    override fun equals(other: Any?): Boolean = other is ReadingTextElement &&
+        owner === other.owner && rowKey == other.rowKey && key == other.key && layout == other.layout
+    override fun hashCode(): Int {
+        var result = System.identityHashCode(owner)
+        result = 31 * result + rowKey.hashCode()
+        result = 31 * result + key.hashCode()
+        result = 31 * result + layout.hashCode()
+        return result
+    }
+}
+
+internal class ReadingTextNode(
+    private var owner: TranscriptPosition,
+    private var rowKey: String,
+    private var key: Any,
+    private var layout: () -> TextLayoutResult?,
+) : Modifier.Node(), LayoutAwareModifierNode {
+    private var lastCoordinates: LayoutCoordinates? = null
+    private var placedOwner: TranscriptPosition? = null
+    private var placedKey: Any? = null
+
+    fun bind(nextOwner: TranscriptPosition, nextRowKey: String, nextKey: Any, nextLayout: () -> TextLayoutResult?) {
+        val identityChanged = owner !== nextOwner || key != nextKey
+        val metadataChanged = identityChanged || rowKey != nextRowKey || layout != nextLayout
+        if (identityChanged) {
+            placedKey?.let { oldKey -> placedOwner?.remove(oldKey) }
+            placedOwner = null
+            placedKey = null
+        }
+        owner = nextOwner
+        rowKey = nextRowKey
+        key = nextKey
+        layout = nextLayout
+        if (metadataChanged && isAttached) {
+            lastCoordinates?.takeIf { it.isAttached }?.let { coords ->
+                owner.textPlaced(key, rowKey, coords, layout)
+                placedOwner = owner
+                placedKey = key
+            }
+        }
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        lastCoordinates = coordinates
+        placedOwner = owner
+        placedKey = key
+        owner.textPlaced(key, rowKey, coordinates, layout)
+    }
+
+    override fun onDetach() {
+        placedKey?.let { oldKey -> placedOwner?.remove(oldKey) }
+        placedOwner = null
+        placedKey = null
+        lastCoordinates = null
+    }
 }
 
 private data class TranscriptElement(val owner: TranscriptPosition) : ModifierNodeElement<TranscriptNode>() {

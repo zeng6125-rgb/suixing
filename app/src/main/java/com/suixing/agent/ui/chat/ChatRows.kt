@@ -2,6 +2,7 @@ package com.suixing.agent.ui.chat
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,7 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -48,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.suixing.agent.ui.components.MiuixSurfaceContainer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,6 +63,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -378,28 +381,39 @@ internal fun EmptyHero(
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
+            val outlineColor = MaterialTheme.colorScheme.outlineVariant
+            val chipBorder = if (useMiuix) null else remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+            val chipTextStyle = MaterialTheme.typography.labelLarge
+            val chipTextColor = MaterialTheme.colorScheme.onSurfaceVariant
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SUGGESTIONS.forEach { suggestion ->
-                    val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
-                    Surface(
-                        onClick = { onPick(suggestion) },
-                        shape = CircleShape,
-                        color = if (useMiuix) {
-                            MaterialTheme.colorScheme.surfaceContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        border = if (useMiuix) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
+                    val onPickSuggestion = remember(onPick, suggestion) { { onPick(suggestion) } }
+                    val label: @Composable () -> Unit = {
                         Text(
                             text = suggestion,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = SuggestionChipPaddingModifier,
+                            style = chipTextStyle,
+                            color = chipTextColor,
+                        )
+                    }
+                    if (useMiuix) {
+                        MiuixSurfaceContainer(
+                            onClick = onPickSuggestion,
+                            shape = CircleShape,
+                            content = label,
+                        )
+                    } else {
+                        Surface(
+                            onClick = onPickSuggestion,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = chipBorder,
+                            content = label,
                         )
                     }
                 }
@@ -413,10 +427,12 @@ internal fun EmptyHero(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (!modelConfigured && onOpenSettings != null) {
-            TextButton(onClick = onOpenSettings) { Text("打开设置") }
+            SuixingTextButton(onClick = onOpenSettings) { Text("打开设置") }
         }
     }
 }
+
+private val SuggestionChipPaddingModifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
 
 @Composable
 internal fun MessageRow(
@@ -450,7 +466,7 @@ internal fun MessageRow(
 ) {
     when (row.message.role) {
         Roles.USER -> Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().readingRowContent(),
             horizontalAlignment = Alignment.End,
         ) {
             UserBubble(message = row.message, onEdit = onEdit)
@@ -549,10 +565,12 @@ internal fun UserBubble(message: StoredMessage, onEdit: (StoredMessage) -> Unit)
             // 插话 was typed mid-answer, not as a new question; the badge is how the
             // transcript stays honest about that after the run is over.
             if (message.steer) {
+                val primary = MaterialTheme.colorScheme.primary
+                val steerBg = remember(primary) { primary.copy(alpha = 0.18f) }
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                    contentColor = MaterialTheme.colorScheme.primary,
+                    color = steerBg,
+                    contentColor = primary,
                 ) {
                     Text(
                         text = "插话",
@@ -575,15 +593,31 @@ internal fun UserBubble(message: StoredMessage, onEdit: (StoredMessage) -> Unit)
                     annotatedUserMessage(message.text, highlightColor, pathClick)
                 }
                 SelectableWhenArmed {
-                    Text(annotated, style = markdownBody())
+                    val rowKey = LocalReadingRowKey.current
+                    if (rowKey == null || LocalTranscriptPosition.current == null) {
+                        Text(annotated, style = markdownBody())
+                    } else {
+                        val readingKey = remember(rowKey, message.id) { "$rowKey:user:${message.id}" }
+                        val layout = remember { arrayOfNulls<TextLayoutResult>(1) }
+                        val layoutReader = remember(layout) { { layout[0] } }
+                        val onLayout = remember(layout) { { result: TextLayoutResult -> layout[0] = result } }
+                        Text(
+                            annotated,
+                            modifier = Modifier.readingText(layout = layoutReader, key = readingKey),
+                            style = markdownBody(),
+                            onTextLayout = onLayout,
+                        )
+                    }
                 }
             }
             if (message.edited) {
                 Spacer(Modifier.height(4.dp))
+                val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
+                val editedColor = remember(onPrimaryContainer) { onPrimaryContainer.copy(alpha = 0.6f) }
                 Text(
                     text = "已修改",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f),
+                    color = editedColor,
                 )
             }
         }
@@ -643,7 +677,11 @@ private val ReplyFooterActionsModifier = Modifier.padding(top = 2.dp, start = 2.
 internal fun MetricButton(icon: ImageVector, text: String, label: String, onClick: () -> Unit) {
     val shape = MaterialTheme.shapes.small
     val interactionSource = remember { MutableInteractionSource() }
-    val rippleIndication = ripple()
+    val rippleIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        LocalIndication.current
+    } else {
+        ripple()
+    }
     val buttonModifier = remember(shape, interactionSource, rippleIndication, onClick) {
         Modifier
             .height(40.dp)
@@ -1036,7 +1074,7 @@ internal fun AssistantRow(
     //   卡片：圆角 + surfaceContainerLow 底色 + 1dp 描边（细线代替阴影，长对话保持平）
     //   扁平：什么都不画，正文直接落在页面上
     // 宽度上限（bubbleMaxWidth）两边都保留，所以「气泡宽度」这个设置在新样式下仍然有效。
-    Column(cardWidthModifier) {
+    Column(cardWidthModifier.readingRowContent()) {
         if (card) {
             val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
             val cardShape = if (useMiuix) {
@@ -1044,7 +1082,7 @@ internal fun AssistantRow(
                     16.dp,
                     com.suixing.agent.ui.theme.LocalMiuixCornerScale.current,
                 )
-                remember(miuixCorner) { RoundedCornerShape(miuixCorner) }
+                miuixAssistantCardShape(miuixCorner)
             } else {
                 BubbleShape
             }
@@ -1100,46 +1138,37 @@ internal fun AssistantProse(
         enabled = typewriter && (streaming || liveText),
         startAtZero = typewriter && liveText,
         retained = viewport?.prose,
+        finishing = !streaming,
     )
     val renderingLive = streaming || deferSettlement
+    val settled = !renderingLive && shown.length == part.text.length
     val imageSource = part.hasImageMarker ?: remember(part.text) { part.text.contains("![") }
     val segments = if (imageSource) com.suixing.agent.ui.chat.markdown.rememberImageSegments(
-        shown, streaming = renderingLive || shown.length < part.text.length,
+        shown, streaming = !settled,
         sourceVersion = part.sourceVersion, sourceId = part.sourceId,
     ) else emptyList()
     // The live and stored rows have different composition owners. Carry the parser along
     // with the typewriter while a gesture holds completion, then release its source/cache.
-    val retainParser = !imageSource && (renderingLive || shown.length < part.text.length)
+    val retainParser = !imageSource && !settled
     val parser = if (imageSource) null else if (retainParser) viewport?.growingMarkdown() else viewport?.retainedMarkdown()
     androidx.compose.runtime.SideEffect { if (!retainParser) viewport?.releaseMarkdown() }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalReadingTextKey provides readingKey,
         com.suixing.agent.ui.chat.markdown.LocalRetainedLiveMarkdown provides parser,
     ) {
-    if (renderingLive || !selectable || shown.length < part.text.length) {
-        if (imageSource) {
-            ProseWithImages(segments, streaming = true, part = part)
-        } else {
-            MarkdownText(
-                text = shown,
-                // Generation can stop before the typewriter drains. Keep these changing
-                // prefixes on the incremental parser and out of the settled document cache.
-                settled = !renderingLive && shown.length == part.text.length,
-                cursor = false,
-                // 来源缓冲的版本：只有它单调递增时，增量解析才敢跳过前缀比较（issue #59 A1）。
-                // 打字机把 `shown` 截成前缀，来源没变 ⇒ 版本仍是同一个值，游标按"未推进"处理，
-                // 于是这里始终走全量校验 —— 正确性优先，靠的是版本而不是"看起来像追加"。
-                appendFrom = part.sourceVersion,
-                sourceId = part.sourceId,
-            )
+        val selectionReady = settled && selectable
+        SelectableWhenArmed(enabled = selectionReady) {
+            if (imageSource) {
+                ProseWithImages(segments, streaming = !selectionReady, part = part)
+            } else {
+                MarkdownText(
+                    text = shown,
+                    settled = settled,
+                    appendFrom = part.sourceVersion,
+                    sourceId = part.sourceId,
+                )
+            }
         }
-    } else if (imageSource) {
-        SelectableWhenArmed {
-            ProseWithImages(segments, streaming = false, part = part)
-        }
-    } else {
-        SelectableWhenArmed { MarkdownText(text = part.text) }
-    }
     }
 }
 
@@ -1198,4 +1227,20 @@ internal fun RegenerateAction(onRegenerate: () -> Unit) {
         enabled = true,
         onClick = onRegenerate,
     )
+}
+
+private val miuixShapeLock = Any()
+private var cachedMiuixCornerDp = Float.NaN
+private var cachedMiuixCardShape: RoundedCornerShape? = null
+
+private fun miuixAssistantCardShape(corner: Dp): RoundedCornerShape {
+    val value = corner.value
+    synchronized(miuixShapeLock) {
+        val current = cachedMiuixCardShape
+        if (current != null && cachedMiuixCornerDp == value) return current
+        return RoundedCornerShape(corner).also {
+            cachedMiuixCornerDp = value
+            cachedMiuixCardShape = it
+        }
+    }
 }

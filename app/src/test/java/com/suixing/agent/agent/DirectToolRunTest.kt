@@ -60,6 +60,58 @@ class DirectToolRunTest {
         it.newInstance()
     }.also { it.add(GoalTools(goals)) }
 
+    @Test fun `assistant question waits for an answer and resumes the same model run`() = runBlocking {
+        val goals = GoalStore(folder.newFile("question-goal.json"))
+        val gate = ApprovalGate()
+        var requests = 0
+        val client = mockk<LlmClient> {
+            coEvery { complete(any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+                val wire = secondArg<List<ChatMessage>>()
+                val specs = thirdArg<List<ToolSpec>>()
+                assertTrue(specs.any { it.name == ASK_USER_TOOL })
+                if (requests++ == 0) {
+                    AssistantTurn("", listOf(ToolCallRequest("question-1", ASK_USER_TOOL,
+                        """{"question":"选哪个？","options":["第一项","第二项"]}""")), "tool_calls")
+                } else {
+                    val answer = wire.single { it.role == "tool" }
+                    assertEquals("question-1", answer.toolCallId)
+                    assertTrue(answer.text.contains("""{"answer":"自己的回答"}"""))
+                    AssistantTurn("收到", emptyList(), "stop")
+                }
+            }
+        }
+        val run = async {
+            AgentEngine(llm = client, goals = goals).startRun(
+                "chat", "会话标题", listOf(StoredMessage("user", Roles.USER, "请继续")),
+                AppSettings(approvalMode = ApprovalMode.ASK, subagentsEnabled = false, autoProfile = false, autoCompress = false),
+                registry(goals), capabilities, skills, memory, profile, gate, {},
+            )
+        }
+        val prompt = withTimeout(5000) { gate.pending.first { "chat" in it }.getValue("chat") }
+        assertEquals(ApprovalGate.Question("选哪个？", listOf("第一项", "第二项")), prompt.question)
+        assertEquals("会话标题", prompt.sourceTitle)
+        gate.resolve("chat", approved = true, expectedRequestId = prompt.id)
+        gate.answerQuestion("chat", "old-request", "不相关")
+        assertEquals(1, requests)
+        gate.answerQuestion("chat", prompt.id, "自己的回答")
+        assertEquals("收到", withTimeout(5000) { run.await() }.last().text)
+        assertTrue(gate.pending.value.isEmpty())
+    }
+
+    @Test fun `skipping and stopping questions only release their own runs`() = runBlocking {
+        val gate = ApprovalGate()
+        val question = ApprovalGate.Question("继续吗？")
+        val first = async { gate.ask("first", question, null) }
+        val second = async { gate.ask("second", question, null) }
+        val prompts = withTimeout(5000) { gate.pending.first { it.size == 2 } }
+        gate.cancelPending("first")
+        assertEquals(null, withTimeout(5000) { first.await() })
+        assertEquals(setOf("second"), gate.pending.value.keys)
+        gate.answerQuestion("second", prompts.getValue("second").id, null)
+        assertEquals(null, withTimeout(5000) { second.await() })
+        assertTrue(gate.pending.value.isEmpty())
+    }
+
     @Test fun `explicit goal is persisted and in the first model request with its tool card`() = runBlocking {
         val goals = GoalStore(folder.newFile("goal.json"))
         val registry = registry(goals)

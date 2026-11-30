@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.chat
 
+import com.suixing.agent.core.formatFixed1
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -26,7 +27,7 @@ internal fun formatTime(timestamp: Long): String {
 }
 
 internal fun formatDuration(millis: Long): String =
-    if (millis < 1000) "${millis}ms" else String.format(Locale.getDefault(), "%.1fs", millis / 1000.0)
+    if (millis < 1000) "${millis}ms" else formatFixed1(millis / 1000.0, Locale.getDefault(), "s")
 
 /** 12 秒 / 1 分 03 秒 — how the run caption counts, never more than two units. */
 internal fun formatRunElapsed(millis: Long): String {

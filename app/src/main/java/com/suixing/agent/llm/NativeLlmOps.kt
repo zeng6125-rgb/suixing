@@ -57,12 +57,17 @@ internal object NativeLlmOps {
         if (count <= 0) return null
         val out = ArrayList<ProviderModel>(count)
         repeat(count) {
-            if (buf.remaining() < 8) return null
+            if (buf.remaining() < 12) return null
             val ctx = buf.int
+            val maxOut = buf.int
             val unitLen = buf.int
             if (unitLen <= 0 || buf.remaining() < unitLen * 2) return null
             val chars = CharArray(unitLen) { buf.short.toInt().and(0xffff).toChar() }
-            out += ProviderModel(chars.concatToString(), ctx.takeIf { it > 0 })
+            out += ProviderModel(
+                id = chars.concatToString(),
+                contextLength = ctx.takeIf { it > 0 },
+                maxOutputTokens = maxOut.takeIf { it > 0 },
+            )
         }
         return if (buf.hasRemaining()) null else out
     }

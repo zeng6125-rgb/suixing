@@ -17,8 +17,8 @@ package com.suixing.agent.ui.chat
  */
 internal class DeltaBuffer {
     private val lock = Any()
-    private val texts = HashMap<String, StringBuilder>()
-    private val reasonings = HashMap<String, StringBuilder>()
+    private val pending = HashMap<String, PendingDelta>()
+    private val spareBuilders = ArrayDeque<StringBuilder>(2)
     private val lastPublishAt = HashMap<String, Long>()
 
     /** 在内部锁里执行一段操作（append / mayPublish / take 三步必须同处一个临界区）。 */
@@ -26,12 +26,10 @@ internal class DeltaBuffer {
 
     /** 追加一段 delta。**调用方必须已在 [locked] 内。** */
     fun append(chatId: String, text: String?, reasoning: String?) {
-        if (text != null && text.isNotEmpty()) {
-            texts.getOrPut(chatId) { StringBuilder() }.append(text)
-        }
-        if (reasoning != null && reasoning.isNotEmpty()) {
-            reasonings.getOrPut(chatId) { StringBuilder() }.append(reasoning)
-        }
+        if (text.isNullOrEmpty() && reasoning.isNullOrEmpty()) return
+        val batch = pending.getOrPut(chatId) { PendingDelta() }
+        if (!text.isNullOrEmpty()) batch.text = appendChunk(batch.text, text)
+        if (!reasoning.isNullOrEmpty()) batch.reasoning = appendChunk(batch.reasoning, reasoning)
     }
 
     /** 到点了吗？到点顺便记账。**调用方必须已在 [locked] 内。** */
@@ -51,22 +49,25 @@ internal class DeltaBuffer {
      *
      * **调用方必须已在 [locked] 内。**
      */
-    fun peek(chatId: String): Pair<String, String> =
-        (texts[chatId]?.toString().orEmpty()) to (reasonings[chatId]?.toString().orEmpty())
+    fun peek(chatId: String): Pair<String, String> {
+        val batch = pending[chatId]
+        return batch?.text?.toString().orEmpty() to batch?.reasoning?.toString().orEmpty()
+    }
 
     /** Change detection without copying a potentially long unpublished tail. Caller holds [locked]. */
-    fun sizes(chatId: String): Pair<Int, Int> =
-        (texts[chatId]?.length ?: 0) to (reasonings[chatId]?.length ?: 0)
+    fun sizes(chatId: String): Pair<Int, Int> {
+        val batch = pending[chatId]
+        return (batch?.text?.length ?: 0) to (batch?.reasoning?.length ?: 0)
+    }
 
     /** 取走并清空这一份。**调用方必须已在 [locked] 内。** */
     fun take(chatId: String): Pair<String, String> {
-        val text = texts.remove(chatId)?.toString().orEmpty()
-        val reasoning = reasonings.remove(chatId)?.toString().orEmpty()
+        val batch = pending.remove(chatId)
         // **不清 lastPublishAt**（issue #53 D-1 提议在这里清，实测会被 DeltaBufferTest 否掉）：
         // 节流窗口必须跨「取走→再写入」保持，否则每次 take 都重置计时，
         // `throttling holds the text until the interval is over` 立刻失败。
         // 代价只是一个 String→Long 条目随会话存续；会话销毁时 `drop()` 会连带清掉。
-        return text to reasoning
+        return takeChunk(batch?.text) to takeChunk(batch?.reasoning)
     }
 
     /**
@@ -75,9 +76,32 @@ internal class DeltaBuffer {
      * 只丢内容、也清节流记账：下一轮是全新的一轮，不该继承上一轮的发布时刻。
      */
     fun drop(chatId: String) = locked {
-        texts.remove(chatId)
-        reasonings.remove(chatId)
+        pending.remove(chatId)
         lastPublishAt.remove(chatId)
         Unit
+    }
+
+    private class PendingDelta(
+        var text: CharSequence? = null,
+        var reasoning: CharSequence? = null,
+    )
+
+    private fun appendChunk(previous: CharSequence?, chunk: String): CharSequence = when (previous) {
+        null -> chunk
+        is StringBuilder -> previous.append(chunk)
+        else -> (spareBuilders.removeLastOrNull() ?: StringBuilder(previous.length + chunk.length))
+            .append(previous as String)
+            .append(chunk)
+    }
+
+    private fun takeChunk(value: CharSequence?): String {
+        if (value !is StringBuilder) return value?.toString().orEmpty()
+        val text = value.toString()
+        // Reuse ordinary streaming batches without retaining a large background transcript.
+        if (spareBuilders.size < 2 && value.capacity() <= 4_096) {
+            value.setLength(0)
+            spareBuilders.addLast(value)
+        }
+        return text
     }
 }

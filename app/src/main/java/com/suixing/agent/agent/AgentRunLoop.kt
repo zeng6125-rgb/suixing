@@ -18,6 +18,7 @@ import com.suixing.agent.llm.FINISH_CUT
 import com.suixing.agent.llm.ToolCallRequest
 import com.suixing.agent.plugins.PluginRuntime
 import com.suixing.agent.core.Core
+import com.suixing.agent.core.formatFixed1
 import com.suixing.agent.skills.SkillStore
 import com.suixing.agent.tools.ToolRegistry
 import kotlinx.coroutines.Dispatchers
@@ -255,7 +256,7 @@ internal suspend fun AgentRun.runLoop(
             }
         }
         liveLine = if (result.ok) {
-            String.format(Locale.US, "✓ %s %.1fs", call.name, outcome.toolMs / 1000.0)
+            "✓ ${call.name} ${formatFixed1(outcome.toolMs / 1000.0, Locale.US, "s")}"
         } else {
             "✗ ${call.name}"
         }
@@ -302,8 +303,10 @@ internal suspend fun AgentRun.runLoop(
             !registry.isHidden("spawn_agent")
         val frozenTable = withContext(Dispatchers.Default) {
             val delegationSpecs = if (delegationAllowed) SUBAGENT_SPECS.filterNot { registry.isHidden(it.name) } else emptyList()
+            val virtualSpecs = if (settings.approvalMode == ApprovalMode.DENY) listOf(COMPRESS_CONTEXT_SPEC)
+                else listOf(COMPRESS_CONTEXT_SPEC, ASK_USER_SPEC)
             val builtinSpecs = registry.all().map { it.spec } +
-                listOf(COMPRESS_CONTEXT_SPEC).filterNot { registry.isHidden(it.name) } + delegationSpecs
+                virtualSpecs.filterNot { registry.isHidden(it.name) } + delegationSpecs
             val pluginSpecs = PluginRuntime.enabledPlugins()
             val toolSpecs = (builtinSpecs +
                 PluginRuntime.toolSpecs(pluginSpecs, builtinSpecs.map { it.name }.toSet()).filterNot { registry.isHidden(it.name) }

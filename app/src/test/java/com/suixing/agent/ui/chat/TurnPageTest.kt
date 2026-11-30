@@ -72,7 +72,7 @@ class TurnPageTest {
         // A conversation that opens with something other than a question — a greeting.
         val messages = listOf(answer("hello", "r0")) + conversation(3)
 
-        val page = turnPage(messages, 99)
+        val page = turnPage(messages, Int.MAX_VALUE)
 
         assertEquals(0, page.from)
         assertEquals(3, page.drawn)

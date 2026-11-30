@@ -9,6 +9,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import com.suixing.agent.core.formatFixed1
 import com.suixing.agent.data.MemoryStore
 import com.suixing.agent.data.UserProfileStore
 import com.suixing.agent.service.TouchFx
@@ -29,6 +30,9 @@ import java.util.Locale
  */
 /** 主线程 Handler：进程内复用，避免每次调用都 new（见 [SystemTools.onMainThread]）。 */
 private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+private val deviceInfoTimeFormat = ThreadLocal.withInitial {
+    SimpleDateFormat("yyyy-MM-dd HH:mm:ss EEEE", Locale.CHINA)
+}
 
 /** Pending tool operations belong to the caller, including their queued closures. */
 internal suspend fun <T> awaitToolCallback(
@@ -165,14 +169,14 @@ class SystemTools(
         val totalGb = stat.totalBytes / 1024.0 / 1024.0 / 1024.0
         val battery = context.getSystemService(android.os.BatteryManager::class.java)
             ?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss EEEE", Locale.CHINA).format(Date())
+        val time = deviceInfoTimeFormat.get()!!.format(Date())
         ToolResult.success(buildString {
             appendLine("厂商/型号: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("安卓版本: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("屏幕: ${metrics.widthPixels} x ${metrics.heightPixels}, 密度 ${metrics.densityDpi}dpi")
             appendLine("当前时间: $time")
             if (battery >= 0) appendLine("电量: $battery%")
-            appendLine("内部存储: 可用 ${"%.1f".format(Locale.US, freeGb)} GB / 共 ${"%.1f".format(Locale.US, totalGb)} GB")
+            appendLine("内部存储: 可用 ${formatFixed1(freeGb, Locale.US)} GB / 共 ${formatFixed1(totalGb, Locale.US)} GB")
             appendLine("本应用: ${context.packageName} v$versionName")
         }.trim())
     } catch (error: Exception) {

@@ -3,7 +3,7 @@
 
 use crate::{
     Input, LiteralNeedle, STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer,
-    check_cancelled, task,
+    all_ascii_or_caseless_non_ascii, check_cancelled, is_native_case_fold_query, task,
 };
 use std::borrow::Cow;
 use std::ffi::c_void;
@@ -168,6 +168,7 @@ struct Find<'a> {
     visited: u32,
     reason: u32,
     hits: Vec<String>,
+    glob_chars: Vec<char>,
     glob_curr: Vec<bool>,
     glob_next: Vec<bool>,
 }
@@ -202,7 +203,7 @@ impl<'a> Find<'a> {
             Glob::compile(request.pattern)
         };
         clock.check()?;
-        let name = if request.pattern.is_empty() && request.name.is_ascii() {
+        let name = if request.pattern.is_empty() && is_native_case_fold_query(request.name) {
             Some(LiteralNeedle::new(request.name, true, cancelled)?)
         } else {
             None
@@ -225,6 +226,7 @@ impl<'a> Find<'a> {
             visited: 0,
             reason: 0,
             hits: Vec::with_capacity(request.limit),
+            glob_chars: Vec::with_capacity(256),
             glob_curr: Vec::with_capacity(256),
             glob_next: Vec::with_capacity(256),
         })
@@ -310,7 +312,10 @@ impl<'a> Find<'a> {
                 .and_then(|name| name.to_str())
                 .ok_or(KOTLIN_COMPATIBILITY)?;
             return match &self.name {
-                Some(needle) if name.is_ascii() => {
+                Some(needle)
+                    if matches!(needle, LiteralNeedle::Sensitive { .. })
+                        || all_ascii_or_caseless_non_ascii(name) =>
+                {
                     self.clock.check()?;
                     let result = needle.matches(name, self.clock.cancelled)?;
                     self.clock.check()?;
@@ -331,12 +336,13 @@ impl<'a> Find<'a> {
                 .and_then(|name| name.to_str())
                 .ok_or(KOTLIN_COMPATIBILITY)?
         };
-        if value.is_ascii()
-            && let Some(glob) = &self.glob
+        if let Some(glob) = &self.glob
+            && (value.is_ascii() || all_ascii_or_caseless_non_ascii(value))
         {
             return glob.matches(
-                value.as_bytes(),
+                value,
                 &self.clock,
+                &mut self.glob_chars,
                 &mut self.glob_curr,
                 &mut self.glob_next,
             );
@@ -354,11 +360,22 @@ impl<'a> Find<'a> {
             .unwrap_or(normalized.as_ref());
         for (part, expected) in relative.split('/').zip(&self.prefix) {
             self.clock.check()?;
-            if !part.is_ascii() || !expected.is_ascii() {
+            if part.is_ascii() && expected.is_ascii() {
+                if !part.eq_ignore_ascii_case(expected) {
+                    return Ok(false);
+                }
+            } else if all_ascii_or_caseless_non_ascii(part)
+                && all_ascii_or_caseless_non_ascii(expected)
+            {
+                if !part
+                    .chars()
+                    .map(|ch| ch.to_ascii_lowercase())
+                    .eq(expected.chars().map(|ch| ch.to_ascii_lowercase()))
+                {
+                    return Ok(false);
+                }
+            } else {
                 return self.callback(path, 1);
-            }
-            if !part.eq_ignore_ascii_case(expected) {
-                return Ok(false);
             }
         }
         Ok(true)
@@ -390,63 +407,76 @@ fn encode_response(visited: u32, reason: u32, hits: Vec<String>) -> Result<Vec<u
 #[derive(Clone, Copy)]
 enum Token {
     Literal(u8),
+    LiteralChar(char),
     One(bool),
     Star(bool),
-} // bool means regex dot: excludes CR/LF in ASCII.
+} // bool means regex dot: excludes CR/LF in ASCII/BMP.
 
 struct Glob {
+    ascii_only: bool,
     tokens: Vec<Token>,
 }
 
 impl Glob {
     fn compile(pattern: &str) -> Option<Self> {
         // The legacy Regex builder leaves backslashes and braces unescaped. Keep its escapes
-        // and quantifier behavior in Kotlin instead of interpreting them as literal glob bytes.
-        if !pattern.is_ascii()
+        // and quantifier behavior in Kotlin instead of interpreting them as literal glob tokens.
+        if !is_native_case_fold_query(pattern)
             || pattern
                 .bytes()
-                .any(|byte| matches!(byte, b'\\' | b'{' | b'}'))
+                .any(|byte| matches!(byte, b'\\' | b'{' | b'}' | b'\r' | b'\n'))
             || pattern.len() > MAX_NATIVE_PATTERN
         {
             return None;
         }
+        let ascii_only = pattern.is_ascii();
         let path = pattern.contains('/');
-        let bytes = if path {
-            pattern.trim_start_matches('/').as_bytes()
+        let slice = if path {
+            pattern.trim_start_matches('/')
         } else {
-            pattern.as_bytes()
+            pattern
         };
-        let mut at = 0;
-        let mut tokens = Vec::with_capacity(bytes.len());
-        while at < bytes.len() {
-            match bytes[at] {
-                b'*' if path && bytes.get(at + 1) == Some(&b'*') => {
+        let mut iter = slice.chars().peekable();
+        let mut tokens = Vec::with_capacity(slice.len());
+        while let Some(ch) = iter.next() {
+            match ch {
+                '*' if path && iter.peek() == Some(&'*') => {
+                    iter.next();
                     if !matches!(tokens.last(), Some(Token::Star(true))) {
                         tokens.push(Token::Star(true));
                     }
-                    at += 2;
                 }
-                b'*' => {
+                '*' => {
                     let dot = !path;
                     if !matches!(tokens.last(), Some(Token::Star(prev)) if *prev == dot) {
                         tokens.push(Token::Star(dot));
                     }
-                    at += 1;
                 }
-                b'?' => {
-                    tokens.push(Token::One(!path));
-                    at += 1;
-                }
-                byte => {
-                    tokens.push(Token::Literal(byte.to_ascii_lowercase()));
-                    at += 1;
-                }
+                '?' => tokens.push(Token::One(!path)),
+                _ if ch.is_ascii() => tokens.push(Token::Literal((ch as u8).to_ascii_lowercase())),
+                _ => tokens.push(Token::LiteralChar(ch)),
             }
         }
-        Some(Self { tokens })
+        Some(Self { ascii_only, tokens })
     }
 
     fn matches(
+        &self,
+        value: &str,
+        clock: &Clock<'_>,
+        chars: &mut Vec<char>,
+        current: &mut Vec<bool>,
+        next: &mut Vec<bool>,
+    ) -> Result<bool, i32> {
+        if self.ascii_only && value.is_ascii() {
+            return self.matches_bytes(value.as_bytes(), clock, current, next);
+        }
+        chars.clear();
+        chars.extend(value.chars());
+        self.matches_chars(chars, clock, current, next)
+    }
+
+    fn matches_bytes(
         &self,
         bytes: &[u8],
         clock: &Clock<'_>,
@@ -475,6 +505,7 @@ impl Glob {
                         }
                     }
                 }
+                Token::LiteralChar(_) => {}
                 Token::One(dot) => {
                     for (at, &byte) in bytes.iter().enumerate() {
                         if current[at] && allowed(byte, dot) {
@@ -502,6 +533,71 @@ impl Glob {
         clock.check()?;
         Ok(current[bytes.len()])
     }
+
+    fn matches_chars(
+        &self,
+        chars: &[char],
+        clock: &Clock<'_>,
+        current: &mut Vec<bool>,
+        next: &mut Vec<bool>,
+    ) -> Result<bool, i32> {
+        let needed = chars.len() + 1;
+        current.clear();
+        current.resize(needed, false);
+        next.clear();
+        next.resize(needed, false);
+        current[0] = true;
+        let mut work = 0usize;
+        for token in &self.tokens {
+            work += needed;
+            if work >= 8192 {
+                work = 0;
+                clock.check()?;
+            }
+            next.fill(false);
+            match *token {
+                Token::Literal(lower) => {
+                    for (at, &ch) in chars.iter().enumerate() {
+                        if current[at] && ch.is_ascii() && (ch as u8).to_ascii_lowercase() == lower
+                        {
+                            next[at + 1] = true;
+                        }
+                    }
+                }
+                Token::LiteralChar(expected) => {
+                    for (at, &ch) in chars.iter().enumerate() {
+                        if current[at] && ch == expected {
+                            next[at + 1] = true;
+                        }
+                    }
+                }
+                Token::One(dot) => {
+                    for (at, &ch) in chars.iter().enumerate() {
+                        if current[at] && allowed_char(ch, dot) {
+                            next[at + 1] = true;
+                        }
+                    }
+                }
+                Token::Star(dot) => {
+                    let mut active = false;
+                    for at in 0..needed {
+                        if current[at] {
+                            active = true;
+                        }
+                        if active {
+                            next[at] = true;
+                            if at < chars.len() && !allowed_char(chars[at], dot) {
+                                active = false;
+                            }
+                        }
+                    }
+                }
+            }
+            std::mem::swap(current, next);
+        }
+        clock.check()?;
+        Ok(current[chars.len()])
+    }
 }
 
 fn normalize_slashes(path: &str) -> Cow<'_, str> {
@@ -517,5 +613,113 @@ fn allowed(byte: u8, dot: bool) -> bool {
         byte != b'\n' && byte != b'\r'
     } else {
         byte != b'/'
+    }
+}
+
+fn allowed_char(ch: char, dot: bool) -> bool {
+    if dot {
+        ch != '\n' && ch != '\r'
+    } else {
+        ch != '/'
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn encode_test_request(root: &Path, name: &str, pattern: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&MAGIC.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // kind = file
+        out.extend_from_slice(&10u32.to_le_bytes());
+        out.extend_from_slice(&50u32.to_le_bytes());
+        out.extend_from_slice(&500u32.to_le_bytes());
+        out.extend_from_slice(&5_000u32.to_le_bytes());
+        for s in [root.to_str().unwrap(), name, pattern, ""] {
+            let b = s.as_bytes();
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        out
+    }
+
+    unsafe extern "C" fn counting_reject_callback(
+        ctx: *mut c_void,
+        _mode: u32,
+        _path: *const u8,
+        _len: usize,
+    ) -> i32 {
+        let count = unsafe { &*(ctx as *const AtomicUsize) };
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        0
+    }
+
+    fn decode_hits(buf: &[u8]) -> Vec<String> {
+        assert_eq!(u32::from_le_bytes(buf[0..4].try_into().unwrap()), MAGIC);
+        let count = u32::from_le_bytes(buf[12..16].try_into().unwrap()) as usize;
+        let mut off = 16;
+        let mut hits = Vec::with_capacity(count);
+        for _ in 0..count {
+            let len = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+            off += 4;
+            hits.push(String::from_utf8(buf[off..off + len].to_vec()).unwrap());
+            off += len;
+        }
+        hits
+    }
+
+    #[test]
+    fn cjk_name_and_glob_stay_native_without_jni_callbacks() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sx-find-{nonce}"));
+        let docs = dir.join("文档");
+        let other = dir.join("其他");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let target_md = docs.join("笔记Key.md");
+        let target_txt = docs.join("日志.txt");
+        let skipped_md = other.join("笔记Key.md");
+        std::fs::write(&target_md, "a").unwrap();
+        std::fs::write(&target_txt, "b").unwrap();
+        std::fs::write(&skipped_md, "c").unwrap();
+
+        let cancelled = AtomicBool::new(false);
+        let callbacks = AtomicUsize::new(0);
+        let ctx = (&callbacks as *const AtomicUsize) as *mut c_void;
+
+        // 1. CJK + ASCII mixed name search stays native.
+        let req_bytes = encode_test_request(&dir, "笔记key", "");
+        let req = Request::parse(&req_bytes).unwrap();
+        let mut state = Find::new(&req, &cancelled, Some(counting_reject_callback), ctx).unwrap();
+        state.walk(&dir, 0).unwrap();
+        let hits = decode_hits(&state.response().unwrap());
+        assert_eq!(hits.len(), 2);
+        assert_eq!(callbacks.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // 2. CJK prefix + ASCII/CJK glob matches cleanly with zero callbacks.
+        let req_bytes = encode_test_request(&dir, "", "文档/笔记?ey.MD");
+        let req = Request::parse(&req_bytes).unwrap();
+        let mut state = Find::new(&req, &cancelled, Some(counting_reject_callback), ctx).unwrap();
+        state.walk(&dir, 0).unwrap();
+        let hits = decode_hits(&state.response().unwrap());
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].ends_with("笔记Key.md"));
+        assert_eq!(callbacks.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // 3. Cased non-ASCII filenames fall back via predicate callback for exact JVM folding.
+        let cased = docs.join("Übung.md");
+        std::fs::write(&cased, "d").unwrap();
+        let req_bytes = encode_test_request(&dir, "", "*.md");
+        let req = Request::parse(&req_bytes).unwrap();
+        let mut state = Find::new(&req, &cancelled, Some(counting_reject_callback), ctx).unwrap();
+        state.walk(&dir, 0).unwrap();
+        assert_eq!(callbacks.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

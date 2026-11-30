@@ -1,5 +1,6 @@
 package com.suixing.agent.ui
 
+import androidx.compose.ui.geometry.Size
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
@@ -66,6 +67,79 @@ class ConversationSwitchHandoffTest {
             withTimeout(5_000) { drawn.join() }
         } finally {
             drawn.cancelAndJoin()
+        }
+    }
+
+    @Test fun `the switch draws the target once for both acknowledgment and closing`() = runBlocking {
+        val intents = ConversationSwitchIntents()
+        val token = intents.begin()
+        val handoff = ConversationSwitchHandoff()
+        val cache = DrawerFreezeCache()
+        val size = Size(400f, 800f)
+        var targetDraws = 0
+        val posted = ArrayList<() -> Unit>()
+        val prepare = launch(start = CoroutineStart.UNDISPATCHED) { handoff.awaitDraw(closeToken = token) }
+        try {
+            repeat(2) {
+                handoff.draw(
+                    content = { targetDraws++ },
+                    record = { error("the source has already been captured") },
+                    post = { posted.add(it) },
+                    drawForClose = { closing ->
+                        if (!cache.isPreparedFor(size, closing)) {
+                            targetDraws++
+                            cache.record(size, closing)
+                        }
+                        true
+                    },
+                )
+            }
+            assertFalse(prepare.isCompleted)
+            posted.single().invoke()
+            withTimeout(5_000) { prepare.join() }
+            repeat(30) {
+                if (!cache.takeForFreeze(size, intents)) {
+                    targetDraws++
+                    cache.record(size)
+                }
+            }
+            assertEquals(1, targetDraws)
+        } finally {
+            prepare.cancelAndJoin()
+        }
+    }
+
+    @Test fun `the drawer cannot reuse a resized or superseded target frame`() {
+        val cache = DrawerFreezeCache()
+        val intents = ConversationSwitchIntents()
+        val size = Size(400f, 800f)
+        cache.record(size, intents.begin())
+        assertFalse(cache.takeForFreeze(Size(410f, 800f), intents))
+        val current = intents.begin()
+        assertFalse(cache.takeForFreeze(size, intents))
+        cache.record(size, current)
+        assertTrue(cache.takeForFreeze(size, intents))
+        assertTrue(cache.clear())
+        assertFalse(cache.takeForFreeze(size, intents))
+    }
+
+    @Test fun `a live target can acknowledge the draw when freezing is unavailable`() = runBlocking {
+        val handoff = ConversationSwitchHandoff()
+        val posted = ArrayList<() -> Unit>()
+        var draws = 0
+        val target = launch(start = CoroutineStart.UNDISPATCHED) { handoff.awaitDraw(closeToken = 1) }
+        try {
+            handoff.draw(
+                content = { draws++ },
+                record = { error("a target never takes a source screenshot") },
+                post = { posted.add(it) },
+                drawForClose = { false },
+            )
+            assertEquals(1, draws)
+            posted.single().invoke()
+            withTimeout(5_000) { target.join() }
+        } finally {
+            target.cancelAndJoin()
         }
     }
 

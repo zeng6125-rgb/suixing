@@ -1,7 +1,6 @@
 package com.suixing.agent.ui.settings
 
 import com.suixing.agent.ui.components.SettingSectionTitle
-import com.suixing.agent.ui.components.settingsPagePadding
 
 import com.suixing.agent.ui.components.SettingsStyle
 import android.view.Choreographer
@@ -9,17 +8,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.HorizontalDivider
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,12 +32,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.suixing.agent.core.Core
+import com.suixing.agent.core.appendFixed2
+import com.suixing.agent.core.formatFixed1
+import com.suixing.agent.core.formatFixed2
 import com.suixing.agent.data.LiveMetrics
 import com.suixing.agent.data.LiveSampler
 import com.suixing.agent.data.PerfHealth
 import com.suixing.agent.data.PerfRecord
 import com.suixing.agent.data.PerfSummary
-import com.suixing.agent.ui.components.PageTopBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -73,17 +71,14 @@ internal fun PerfScreen(onBack: () -> Unit) {
     val (records, summary, health) = snapshot
 
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = "性能", onBack = onBack) },
-    ) { padding ->
+    SettingsListScaffold(
+        title = "性能",
+        onBack = onBack,
+    ) { listModifier, listPadding, listState ->
         LazyColumn(
-            Modifier
-                .fillMaxSize()
-                .padding(padding),
-            // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
-            contentPadding = settingsPagePadding(),
+            state = listState,
+            modifier = listModifier,
+            contentPadding = listPadding,
         ) {
             item(key = "summary") {
                 Column(Modifier.padding(bottom = SettingsStyle.SectionGap)) {
@@ -93,7 +88,7 @@ internal fun PerfScreen(onBack: () -> Unit) {
                     MetricRow("缓存命中（均值）", cacheText(summary.avgCachePercent))
                     MetricRow(
                         "输出速度（均值）",
-                        if (summary.avgTokensPerSecond <= 0.0) "—" else "%.1f tok/s".format(summary.avgTokensPerSecond),
+                        if (summary.avgTokensPerSecond <= 0.0) "—" else formatFixed1(summary.avgTokensPerSecond, java.util.Locale.getDefault(), " tok/s"),
                     )
                 }
             }
@@ -103,11 +98,11 @@ internal fun PerfScreen(onBack: () -> Unit) {
                     SettingSectionTitle("会话健康（最近 ${health.runs} 轮）")
                     MetricRow("首字延迟 p50 / p90", pairText(health.ttftP50, health.ttftP90))
                     MetricRow("整轮耗时 p50 / p90", pairText(health.totalP50, health.totalP90))
-                    MetricRow("抖动（p90/p50）", if (health.jitter <= 0.0) "—" else "%.2f×".format(health.jitter))
+                    MetricRow("抖动（p90/p50）", if (health.jitter <= 0.0) "—" else formatFixed2(health.jitter, java.util.Locale.getDefault(), "×"))
                     MetricRow("缓存命中（均值）", cacheText(health.cachePercent))
                     MetricRow(
                         "输出速度（均值）",
-                        if (health.tokensPerSecond <= 0.0) "—" else "%.1f tok/s".format(health.tokensPerSecond),
+                        if (health.tokensPerSecond <= 0.0) "—" else formatFixed1(health.tokensPerSecond, java.util.Locale.getDefault(), " tok/s"),
                     )
                     MetricRow("无 usage 回报", "${health.noUsageRuns} 轮")
                     MetricRow("慢轮（>${PerfHealth.SLOW_MS / 1000}s）", "${health.slowRuns} 轮")
@@ -127,7 +122,7 @@ internal fun PerfScreen(onBack: () -> Unit) {
                 // 而 LazyColumn 遇到重复 key 会直接崩。没有唯一键时，不给 key 比给一个可能撞的 key 安全。
                 items(records, contentType = { "perf-record" }) { record ->
                     RecordRow(record)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SuixingHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
         }
@@ -143,7 +138,6 @@ private data class PerfScreenSnapshot(
 /** Sampling invalidates only this visible item; scrolling record rows does not sample the device. */
 @Composable
 private fun DeviceMetrics() {
-    val scheme = MaterialTheme.colorScheme
     val sampler = remember { LiveSampler() }
     val owner = LocalLifecycleOwner.current
     var visible by remember { mutableStateOf(false) }
@@ -187,7 +181,8 @@ private fun dashIfZero(value: Long): String = if (value <= 0) "—" else "$value
  * 缓存命中率：两位小数，与聊天页标题里的「缓存命中」同一口径。
  * 0 同样是「没采到」（端点没报 usage），画成「—」而不是 0.00%。
  */
-private fun cacheText(percent: Double): String = if (percent <= 0.0) "—" else "%.2f%%".format(percent)
+private fun cacheText(percent: Double): String =
+    if (percent <= 0.0) "—" else formatFixed2(percent, java.util.Locale.getDefault(), "%")
 
 private fun percentText(value: Int?): String = if (value == null) "—" else "$value%"
 
@@ -260,42 +255,51 @@ private fun rememberFrameStat(visible: Boolean): FrameStat? {
 
 @Composable
 private fun RecordRow(record: PerfRecord) {
+    val atText = remember(record.at) { clock(record.at) }
+    val durationText = remember(record.totalMs) { if (record.totalMs > 0) "${record.totalMs} ms" else "—" }
+    val tpsText = remember(record.tokensPerSecond) {
+        if (record.tokensPerSecond > 0.0) formatFixed1(record.tokensPerSecond, java.util.Locale.getDefault(), " tok/s") else ""
+    }
+    val summaryText = remember(record) { buildRecordSummary(record) }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = clock(record.at),
+                text = atText,
                 style = SettingsStyle.metadata,
                 fontFamily = FontFamily.Monospace,
             )
             Text(
-                text = if (record.totalMs > 0) "${record.totalMs} ms" else "—",
+                text = durationText,
                 style = SettingsStyle.metadata,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = muted,
             )
-            if (record.tokensPerSecond > 0.0) {
+            if (tpsText.isNotEmpty()) {
                 Text(
-                    "%.1f tok/s".format(record.tokensPerSecond),
+                    tpsText,
                     style = SettingsStyle.metadata,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = muted,
                 )
             }
         }
         Spacer(Modifier.height(2.dp))
         Text(
-            text = buildString {
-                append("prompt ")
-                append(if (record.promptTokens > 0) record.promptTokens.toString() else "—")
-                append(" · completion ")
-                append(if (record.completionTokens > 0) record.completionTokens.toString() else "—")
-                if (record.cachePercent > 0) {
-                    append(" · 缓存 ").append("%.2f%%".format(record.cachePercent))
-                }
-                if (record.toolRounds > 0) append(" · 工具 ${record.toolRounds} 轮")
-            },
+            text = summaryText,
             style = SettingsStyle.description,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = muted,
         )
     }
+}
+
+private fun buildRecordSummary(record: PerfRecord): String = buildString {
+    append("prompt ")
+    append(if (record.promptTokens > 0) record.promptTokens.toString() else "—")
+    append(" · completion ")
+    append(if (record.completionTokens > 0) record.completionTokens.toString() else "—")
+    if (record.cachePercent > 0) {
+        append(" · 缓存 ").appendFixed2(record.cachePercent, java.util.Locale.getDefault()).append('%')
+    }
+    if (record.toolRounds > 0) append(" · 工具 ${record.toolRounds} 轮")
 }
 
 // SimpleDateFormat 的构造很贵（解析 pattern），而这里是**列表每一行**都在调。

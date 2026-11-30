@@ -1,7 +1,6 @@
 package com.suixing.agent.ui.settings
 
 import com.suixing.agent.data.SecretBox
-import com.suixing.agent.ui.components.settingsPagePadding
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.CompletionDot
 import android.text.format.DateUtils
@@ -17,8 +16,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -33,23 +30,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -103,13 +89,13 @@ import com.suixing.agent.ui.drawer.DrawerOrder
 import com.suixing.agent.ui.drawer.DrawerOrderStore
 import com.suixing.agent.ui.drawer.drawerSections
 import com.suixing.agent.ui.components.EmptyState
-import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.REASONING_LEVELS
 import com.suixing.agent.ui.components.RowChevron
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.suixingClickable
 import com.suixing.agent.ui.components.SuixingDialog
@@ -178,12 +164,11 @@ internal fun ConversationManagerScreen(
             snackbar.showSnackbar(if (ok) "已导出「${chat.title}」" else "导出失败，换个位置再试")
         }
     }
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = SettingsPage.CHATS.title, onBack = onBack) },
+    SettingsListScaffold(
+        title = SettingsPage.CHATS.title,
+        onBack = onBack,
         snackbarHost = { SnackbarHost(snackbar) },
-    ) { padding ->
+    ) { listModifier, listPadding, listState ->
         // 排序/过滤只依赖这两个输入：算一次，别跟着每次重组重来。
         val sections = remember(conversations, drawerOrder) { drawerSections(conversations, drawerOrder) }
         val archivedList = remember(conversations) {
@@ -192,11 +177,9 @@ internal fun ConversationManagerScreen(
         // 活动会话的顺序与抽屉一致，置顶区在前。
         val active = remember(sections) { sections.pinned + sections.normal }
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
-            contentPadding = settingsPagePadding(),
+            state = listState,
+            modifier = listModifier,
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
         ) {
             // 与抽屉共用同一套排序（drawerSections）：置顶在前、置顶区按手动顺序、普通区按
@@ -229,18 +212,24 @@ internal fun ConversationManagerScreen(
                             "${conversation.messageCount} 条消息" +
                             (bytes?.let { " · ${humanBytes(it)}" }).orEmpty()
                     }
+                    val onOpen = remember(conversation.id, onOpenConversation) { { onOpenConversation(conversation.id) } }
+                    val onInfo = remember(conversation) { { pendingInfo = conversation } }
+                    val onExport = remember(conversation, exporter) {
+                        {
+                            pendingExport = conversation
+                            exporter.launch(exportFileName(conversation.title))
+                        }
+                    }
+                    val onDelete = remember(conversation) { { pendingDelete = conversation } }
                     ConversationRow(
                         title = conversation.title,
                         pinned = conversation.pinned,
                         completedUnread = conversation.id in unreadCompleted && conversation.id !in runningIds,
                         subtitle = subtitle,
-                        onOpen = { onOpenConversation(conversation.id) },
-                        onInfo = { pendingInfo = conversation },
-                        onExport = {
-                            pendingExport = conversation
-                            exporter.launch(exportFileName(conversation.title))
-                        },
-                        onDelete = { pendingDelete = conversation },
+                        onOpen = onOpen,
+                        onInfo = onInfo,
+                        onExport = onExport,
+                        onDelete = onDelete,
                     )
                 }
                 // 已归档：抽屉里看不到它们（归档就是把它从那份列表里收起来），这一页是唯一的
@@ -269,25 +258,34 @@ internal fun ConversationManagerScreen(
                             "已归档 · ${lastUpdated(conversation.updatedAt)} · " +
                                 "${conversation.messageCount} 条消息"
                         }
+                        val onOpen = remember(conversation.id, onOpenConversation) { { onOpenConversation(conversation.id) } }
+                        val onInfo = remember(conversation) { { pendingInfo = conversation } }
+                        val onExport = remember(conversation, exporter) {
+                            {
+                                pendingExport = conversation
+                                exporter.launch(exportFileName(conversation.title))
+                            }
+                        }
+                        val onDelete = remember(conversation) { { pendingDelete = conversation } }
+                        val onUnarchive = remember<() -> Unit>(conversation, scope, snackbar) {
+                            {
+                                scope.launch {
+                                    Core.chats.setArchived(conversation.id, false)
+                                    snackbar.showSnackbar("已取消归档「${conversation.title}」")
+                                }
+                            }
+                        }
                         ConversationRow(
                             title = conversation.title,
                             completedUnread = conversation.id in unreadCompleted && conversation.id !in runningIds,
                             // **用 meta 的 messageCount**：`messages` 是空列表
                             // （`load()` 只读 meta），拿它算会显示成「0 条消息」。
                             subtitle = subtitle,
-                            onOpen = { onOpenConversation(conversation.id) },
-                            onInfo = { pendingInfo = conversation },
-                            onExport = {
-                                pendingExport = conversation
-                                exporter.launch(exportFileName(conversation.title))
-                            },
-                            onDelete = { pendingDelete = conversation },
-                            onUnarchive = {
-                                scope.launch {
-                                    Core.chats.setArchived(conversation.id, false)
-                                    snackbar.showSnackbar("已取消归档「${conversation.title}」")
-                                }
-                            },
+                            onOpen = onOpen,
+                            onInfo = onInfo,
+                            onExport = onExport,
+                            onDelete = onDelete,
+                            onUnarchive = onUnarchive,
                         )
                     }
                 }
@@ -305,7 +303,7 @@ internal fun ConversationManagerScreen(
                 )
             },
             confirmButton = { dialog ->
-                TextButton(
+                SuixingTextButton(
                     onClick = {
                         dialog.closeThen {
                             pendingDelete = null
@@ -323,7 +321,7 @@ internal fun ConversationManagerScreen(
                     },
                 ) { Text("删除") }
             },
-            dismissButton = { dialog -> TextButton(onClick = { dialog.closeThen { pendingDelete = null } }) { Text("取消") } },
+            dismissButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { pendingDelete = null } }) { Text("取消") } },
         )
     }
     pendingInfo?.let { chat ->

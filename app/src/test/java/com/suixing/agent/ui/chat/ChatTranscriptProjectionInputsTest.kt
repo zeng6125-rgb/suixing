@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Density
 import com.suixing.agent.data.ContextCheckpoint
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
+import com.suixing.agent.data.ViewportBookmark
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
@@ -29,6 +30,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatTranscriptProjectionInputsTest {
@@ -75,6 +77,31 @@ class ChatTranscriptProjectionInputsTest {
         assertEquals(setOf("question"), projection.checkpointsByRow.keys)
     }
 
+    @Test fun restoringAnOlderRunAndChangingCheckpointBoundariesKeepTheRightPositions() = withProjection(
+        ChatUiState(
+            conversationId = "chat", loading = false, turnCount = 40,
+            messages = (1..40).flatMap { turn ->
+                listOf(
+                    StoredMessage("q$turn", Roles.USER, "question"),
+                    StoredMessage("a$turn", Roles.ASSISTANT, "answer", runId = "r$turn"),
+                )
+            },
+        ),
+        ViewportBookmark(
+            conversationId = "chat", messageId = "q35", runId = "r6",
+            nearbyMessageIds = listOf("q21"), followLatest = false, totalTurns = 40,
+        ),
+    ) {
+        assertEquals("q6", projection.visible.first().message.id)
+        assertEquals(mapOf("q21" to 40, "q35" to 68), projection.messagePositions)
+        state = state.copy(checkpoints = listOf(checkpoint("q21").copy(
+            fromMessageId = "q2", toMessageId = "q3",
+        )))
+        frames(3)
+        assertEquals("q6", projection.visible.first().message.id)
+        assertEquals(mapOf("q2" to 2, "q3" to 4, "q21" to 40, "q35" to 68), projection.messagePositions)
+    }
+
     @Test fun runElapsedOnlyIncludesTheDrawnFullTurnSuffix() = withProjection(elapsedState()) {
         val total = state.turnCount
         val first = total - PAGE_TURNS + 1
@@ -97,6 +124,34 @@ class ChatTranscriptProjectionInputsTest {
         assertEquals(state.turnCount * 2, projection.runElapsed.size)
         assertEquals(60L, projection.runElapsed.getValue("run-1"))
         assertEquals(40L, projection.runElapsed.getValue("branch-1"))
+    }
+
+    @Test fun diskPrefixStaysHiddenWhenTheRestoredWindowHasRoomBeforePagingCommit() = withProjection(
+        ChatUiState(
+            conversationId = "chat", loading = false, turnCount = 40,
+            messages = (29..40).map { StoredMessage("question-$it", Roles.USER, "Question $it", timestamp = it * 1_000L) },
+        ),
+    ) {
+        projection.windowState.value = mapOf("chat" to 24)
+        frames(3)
+        val oldKeys = projection.rowKeys
+        val oldEarlierCount = projection.page.earlier
+        assertTrue(projection.visible.first().showTimeLabel)
+        projection.heldEarlierHead.value = state.messages.first()
+        val older = (17..28).map { StoredMessage("question-$it", Roles.USER, "Question $it", timestamp = it * 1_000L) }
+        state = state.copy(messages = older + state.messages, messagesRevision = 1)
+        frames(3)
+
+        assertEquals("the disk merge must not move the already-visible rows", oldKeys, projection.rowKeys)
+        assertEquals(oldEarlierCount, projection.page.earlier)
+
+        projection.windowState.value = mapOf("chat" to 36)
+        projection.heldEarlierHead.value = null
+        frames(3)
+
+        assertEquals("question-17", projection.visible.first().message.id)
+        assertEquals(oldKeys, projection.rowKeys.takeLast(oldKeys.size))
+        assertFalse(projection.visible.first { it.message.id == "question-29" }.showTimeLabel)
     }
 
     @Test fun updatingAnInteriorToolMessageRefreshesRunElapsedWithoutChangingRowShape() = withProjection(elapsedState()) {
@@ -186,7 +241,7 @@ class ChatTranscriptProjectionInputsTest {
         }
     }
 
-    private class Harness(scope: CoroutineScope, initial: ChatUiState) {
+    private class Harness(scope: CoroutineScope, initial: ChatUiState, private val bookmark: ViewportBookmark?) {
         var state by mutableStateOf(initial, referentialEqualityPolicy())
         var storageReady by mutableStateOf(true)
         lateinit var projection: ChatTranscriptProjection
@@ -206,7 +261,7 @@ class ChatTranscriptProjectionInputsTest {
                     LocalConfiguration provides configuration,
                     LocalDensity provides Density(1f),
                 ) {
-                    val current = rememberChatTranscriptProjection(state, storageReady, null, false)
+                    val current = rememberChatTranscriptProjection(state, storageReady, bookmark, false)
                     SideEffect { projection = current }
                 }
             }
@@ -231,9 +286,13 @@ class ChatTranscriptProjectionInputsTest {
         }
     }
 
-    private fun withProjection(initial: ChatUiState, block: suspend Harness.() -> Unit) = runBlocking {
+    private fun withProjection(
+        initial: ChatUiState,
+        bookmark: ViewportBookmark? = null,
+        block: suspend Harness.() -> Unit,
+    ) = runBlocking {
         withTimeout(5000) {
-            val harness = Harness(this, initial)
+            val harness = Harness(this, initial, bookmark)
             try {
                 harness.start()
                 harness.block()

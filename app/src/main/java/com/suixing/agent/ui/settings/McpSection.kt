@@ -18,14 +18,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import com.suixing.agent.ui.components.actionIconButtonColors
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Surface
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -48,6 +46,8 @@ import com.suixing.agent.mcp.McpStatus
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
+import com.suixing.agent.ui.components.SuixingIconButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.theme.LocalDarkTheme
@@ -60,14 +60,17 @@ internal fun McpSection(
     onEdit: (McpServerConfig) -> Unit,
     onDelete: (McpServerConfig) -> Unit,
     onNotify: (String) -> Unit,
+    listModifier: Modifier = Modifier.fillMaxSize(),
+    contentPadding: androidx.compose.foundation.layout.PaddingValues = settingsPagePadding(),
+    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     val scope = rememberCoroutineScope()
     val servers by Core.mcp.servers.collectAsStateWithLifecycle()
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
-        contentPadding = settingsPagePadding(),
+        state = listState,
+        modifier = listModifier,
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
     ) {
         item { McpIntroCard() }
@@ -223,28 +226,28 @@ private fun ServerCard(
             Spacer(Modifier.weight(1f))
             when (state.status) {
                 McpStatus.READY -> {
-                    TextButton(onClick = onDisconnect) { Text("断开") }
-                    TextButton(onClick = onConnect) { Text("刷新工具") }
+                    SuixingTextButton(onClick = onDisconnect) { Text("断开") }
+                    SuixingTextButton(onClick = onConnect) { Text("刷新工具") }
                 }
 
                 // A dropped server keeps retrying on its own; 重连 lets the user
                 // reset the backoff and try again right now instead of waiting.
                 McpStatus.FAILED, McpStatus.RECONNECTING -> {
-                    TextButton(onClick = onReconnect) { Text("重连") }
+                    SuixingTextButton(onClick = onReconnect) { Text("重连") }
                 }
 
                 McpStatus.CONNECTING -> {
-                    TextButton(onClick = onConnect, enabled = false) { Text("连接中…") }
+                    SuixingTextButton(onClick = onConnect, enabled = false) { Text("连接中…") }
                 }
 
                 McpStatus.DISCONNECTED -> {
-                    TextButton(onClick = onConnect) { Text("连接") }
+                    SuixingTextButton(onClick = onConnect) { Text("连接") }
                 }
             }
-            IconButton(onClick = onEdit, colors = actionIconButtonColors()) {
+            SuixingIconButton(onClick = onEdit, colors = actionIconButtonColors()) {
                 Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_square_pen), contentDescription = "编辑", modifier = Modifier.size(20.dp))
             }
-            IconButton(onClick = onDelete, colors = actionIconButtonColors()) {
+            SuixingIconButton(onClick = onDelete, colors = actionIconButtonColors()) {
                 Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash), contentDescription = "删除", modifier = Modifier.size(20.dp))
             }
         }
@@ -388,14 +391,14 @@ internal fun McpEditorDialog(
             }
         },
         confirmButton = { dialog ->
-            TextButton(
+            SuixingTextButton(
                 onClick = { dialog.closeThen { onSave(current()) } },
                 enabled = nameOk && targetOk,
             ) { Text("保存") }
         },
         dismissButton = { dialog ->
             Row {
-                TextButton(
+                SuixingTextButton(
                     onClick = {
                         testing = true
                         result = null
@@ -408,7 +411,7 @@ internal fun McpEditorDialog(
                     enabled = !testing && nameOk && targetOk,
                 ) { Text(if (testing) "测试中…" else "测试") }
                 Spacer(Modifier.width(4.dp))
-                TextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("取消") }
+                SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("取消") }
             }
         },
     )

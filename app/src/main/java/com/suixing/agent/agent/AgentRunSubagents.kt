@@ -35,7 +35,7 @@ internal suspend fun AgentRun.createSubagentPool(
     parentGoalText: () -> String,
 ): SubagentPool {
     val excluded = SUBAGENT_TOOL_NAMES + GOAL_TOOL_NAMES +
-        setOf("todo_read", "todo_write", "create_assistant", "get_session_status")
+        setOf("todo_read", "todo_write", "create_assistant", "get_session_status", ASK_USER_TOOL)
     val childCatalogue = specs.mapTo(HashSet()) { it.name } - excluded
     return SubagentPool(CoroutineScope(currentCoroutineContext() + Dispatchers.Default),
         parallelism = settings.subagentParallelism,

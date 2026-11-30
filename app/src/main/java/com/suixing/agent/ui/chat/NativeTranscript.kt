@@ -8,16 +8,10 @@ import java.nio.ByteOrder
 
 internal object NativeTranscriptJni {
     external fun nativePlan(request: IntArray): ByteArray
-    external fun nativePage(turns: ByteArray, want: Int): IntArray
 }
 
 internal object NativeTranscript {
-    fun page(messages: List<StoredMessage>, want: Int): TurnPage? {
-        if (!NativeCore.available) return null
-        val flags = ByteArray(messages.size) { if (messages[it].role == Roles.USER && !messages[it].steer) 1 else 0 }
-        val page = NativeTranscriptJni.nativePage(flags, want)
-        return TurnPage(page[0], page[1], page[2])
-    }
+    private const val MIN_NATIVE_MESSAGES = 128
 
     fun rows(
         messages: List<StoredMessage>,
@@ -25,7 +19,7 @@ internal object NativeTranscript {
         running: Boolean,
         pending: String?,
     ): List<ChatRow>? {
-        if (!NativeCore.available) return null
+        if (messages.size < MIN_NATIVE_MESSAGES || !NativeCore.available) return null
         val request = IntArray(5 + messages.size * 4 + active.size * 2)
         var position = 0
         val strings = ArrayList<String>(messages.size * 2 + active.size * 2 + 2)
@@ -65,14 +59,19 @@ internal object NativeTranscript {
                 val regenerate = input.int != 0
                 Branch(turn, List(input.int) { strings[input.int] }, index, regenerate)
             }
+            val eventCount = input.int
+            val firstMessage = messages[first]
+            val ownerMessage = messages[owner]
+            val showTimeLabel = needsTimeLabel(messages.getOrNull(previous), firstMessage)
+            if (eventCount == 0) return@List ChatRow(ownerMessage, showTimeLabel, branch = branch)
             val parts = ArrayList<Part>()
-            val rounds = arrayListOf(messages[first])
+            var rounds: ArrayList<StoredMessage>? = null
             var tools: ArrayList<ToolLine>? = null
             fun finishTools() {
-                tools?.let { parts += Part.Tools(it.toList()) }
+                tools?.let { parts += Part.Tools(it) }
                 tools = null
             }
-            repeat(input.int) {
+            repeat(eventCount) {
                 val kind = input.int
                 val source = input.int
                 val message = messages[source]
@@ -85,7 +84,10 @@ internal object NativeTranscript {
                             parts += Part.Thinking(it, message.reasoningTokens, message.elapsedMs, message.runId.orEmpty())
                         }
                         if (message.text.isNotBlank()) parts += Part.Text(message.text)
-                        if (source != first) rounds += message
+                        if (source != first) {
+                            val combined = rounds ?: arrayListOf(firstMessage).also { rounds = it }
+                            combined.add(message)
+                        }
                     }
                     2 -> {
                         val calls = tools ?: ArrayList<ToolLine>().also { tools = it }
@@ -99,8 +101,7 @@ internal object NativeTranscript {
             }
             finishTools()
             ChatRow(
-                messages[owner], needsTimeLabel(messages.getOrNull(previous), messages[first]),
-                parts.toList(), branch, rounds.toList(),
+                ownerMessage, showTimeLabel, parts, branch, rounds ?: listOf(firstMessage),
             )
         }
     }

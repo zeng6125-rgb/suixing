@@ -4,6 +4,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.agent.SubagentRecords
@@ -29,6 +31,7 @@ import com.suixing.agent.data.ChildRunConfig
 import com.suixing.agent.data.Roles
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.navBarContentPadding
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -49,6 +52,8 @@ internal fun SubagentConversation(
     details: Boolean,
     onDismissDetails: () -> Unit,
     modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
+    topPadding: Dp = 0.dp,
 ) {
     val record by remember(id) { SubagentRecords.record(id) }.collectAsStateWithLifecycle()
     val approval by remember(id) { Core.gate.pending.map { it[id] }.distinctUntilChanged() }
@@ -57,14 +62,13 @@ internal fun SubagentConversation(
         .collectAsStateWithLifecycle(initialValue = AppSettings())
     val value = record
     if (value == null) {
-        Text("正在读取对话…", modifier.padding(SettingsStyle.PageMargin))
+        Text("正在读取对话…", modifier.padding(top = topPadding).padding(SettingsStyle.PageMargin))
         return
     }
     val runElapsed = rememberRunElapsed(value.createdAt, value.status.isActive(), id)
     val finishedElapsed = value.finishedAt?.let { (it - value.createdAt).coerceAtLeast(0L) } ?: 0L
     val history = remember(IdentityKey(value.messages)) { subagentHistory(value.messages) }
     val rows = remember(value, IdentityKey(history)) { subagentTranscript(value, history) }
-    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val atBottom by remember(listState) { derivedStateOf { !listState.canScrollForward } }
     var followLatest by rememberSaveable { mutableStateOf(true) }
@@ -115,7 +119,7 @@ internal fun SubagentConversation(
                             } finally { pressed = false }
                         }
                     }, state = listState,
-                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomPadding),
+                contentPadding = PaddingValues(start = 16.dp, top = topPadding + 16.dp, end = 16.dp, bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 itemsIndexed(rows, key = { index, row ->
@@ -167,21 +171,21 @@ internal fun SubagentConversation(
                 approval?.let { request ->
                     Text("等待审批：${request.toolName}", style = MaterialTheme.typography.bodyMedium)
                     Row {
-                        TextButton(onClick = { Core.gate.resolve(id, true, expectedRequestId = request.id) }) { Text("允许一次") }
-                        TextButton(onClick = { Core.gate.resolve(id, false, expectedRequestId = request.id) }) { Text("拒绝") }
+                        SuixingTextButton(onClick = { Core.gate.resolve(id, true, expectedRequestId = request.id) }) { Text("允许一次") }
+                        SuixingTextButton(onClick = { Core.gate.resolve(id, false, expectedRequestId = request.id) }) { Text("拒绝") }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(subagentStatusLabel(value.status), modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (!atBottom) TextButton(onClick = {
+                    if (!atBottom) SuixingTextButton(onClick = {
                         scope.launch {
                             listState.pinToBottom()
                             followLatest = true
                             position.rebaseAfterNavigation()
                         }
                     }) { Text("最新") }
-                    if (value.status.isActive()) TextButton(onClick = { Core.engine.cancelSubagent(chatId, id) }) { Text("停止") }
+                    if (value.status.isActive()) SuixingTextButton(onClick = { Core.engine.cancelSubagent(chatId, id) }) { Text("停止") }
                 }
             }
         }
@@ -202,7 +206,7 @@ internal fun SubagentConversation(
                 }
             }
         },
-        confirmButton = { dialog -> TextButton(onClick = { dialog.closeThen(onDismissDetails) }) { Text("关闭") } },
+        confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen(onDismissDetails) }) { Text("关闭") } },
     )
 }
 
@@ -215,7 +219,7 @@ internal fun SubagentEffectiveConfig(config: ChildRunConfig) {
     Text("审批：${subagentApprovalLabel(config.approvalMode)} · 工具 ${config.allowedTools.size} 个", style = SettingsStyle.description)
     Text("预算：${if (config.maxToolRounds == 0) "不限轮数" else "${config.maxToolRounds} 轮"}，${if (config.timeoutSeconds == 0) "不限时" else "${config.timeoutSeconds} 秒"}",
         style = SettingsStyle.description)
-    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起工具范围" else "查看工具范围") }
+    SuixingTextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起工具范围" else "查看工具范围") }
     if (expanded) SelectionContainer {
         Column {
             Text(config.allowedTools.joinToString("、").ifBlank { "没有获准的工具" }, style = SettingsStyle.description)

@@ -14,25 +14,18 @@ class EarlierPageAlignmentTest {
             override val size: Int = 100
         }
 
-    @Test fun `capture ignores load-earlier header and picks first real message row`() {
+    @Test fun `page placement keeps the same key and offset when the earliest visible row was regrouped`() {
         val visible = listOf(
             fakeItem("load-earlier", index = 0, offset = -18),
             fakeItem("msg-10", index = 1, offset = 126),
             fakeItem("msg-11", index = 2, offset = 240),
         )
-        val anchor = captureEarlierPageAnchor(visible)
-        assertEquals(EarlierPageAnchor("msg-10", 126), anchor)
+        val incoming = mapOf<Any, Int>("msg-11" to 25)
+        assertEquals(EarlierPageTarget(25, -240, "msg-11"), earlierPageTarget(visible, incoming::get))
     }
 
     @Test fun `capture returns null when only header is visible`() {
         val visible = listOf(fakeItem("load-earlier", index = 0, offset = 0))
-        assertNull(captureEarlierPageAnchor(visible))
-    }
-
-    @Test fun `drift measures exact offset shift or null when pushed offscreen`() {
-        val anchor = EarlierPageAnchor("msg-10", 126)
-        assertEquals(0, earlierAnchorDriftPx(listOf(fakeItem("msg-10", 25, 126)), anchor))
-        assertEquals(210, earlierAnchorDriftPx(listOf(fakeItem("msg-10", 25, 336)), anchor))
-        assertNull(earlierAnchorDriftPx(listOf(fakeItem("msg-5", 20, 40)), anchor))
+        assertNull(earlierPageTarget(visible) { null })
     }
 }

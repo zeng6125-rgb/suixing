@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.imeAnimationSource
 import androidx.compose.foundation.layout.imeAnimationTarget
 import com.suixing.agent.ui.components.ImeInsetFilter
 import com.suixing.agent.ui.components.LocalComposerImeReservePx
+import com.suixing.agent.ui.components.LocalImeLayoutPx
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.drawer.SuixingDrawer
@@ -37,6 +38,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,6 +68,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -159,10 +162,7 @@ private const val SCREEN_CORNER_DP = 57.33f
 /** 内置浏览器入口沿用原来的初始网页。 */
 private const val BROWSER_HOME_URL = "https://github.com/zeng6125-rgb/suixing"
 
-
-
-
-
+private val OverlayTapShieldModifier = Modifier.pointerInput(Unit) { detectTapGestures { } }
 
 /**
  * The app shell.
@@ -178,8 +178,12 @@ fun SuixingApp() {
     val navController = rememberNavController()
     val subagentReadingState = rememberSaveableStateHolder()
     val backStackEntry by navController.currentBackStackEntryAsState()
+    val visibleEntries by navController.visibleEntries.collectAsState()
     // 当前**覆盖层**的路由；"empty" 是栈底那层透明的占位 —— 也就是"chat 露着"。
     val route = backStackEntry?.destination?.route?.substringBefore('?') ?: "empty"
+    val overlaySettledOnChat = route == "empty" && visibleEntries.all { entry ->
+        (entry.destination.route?.substringBefore('?') ?: "empty") == "empty"
+    }
     // 覆盖层是否盖着（0＝没有，1＝有）：推进/退回时下面那层跟着让位用。
     // 与 NavHost 的位移同一时长、同一曲线，两层的动作才是**一件事**。
     // **不在组合期解包**（`by` 会立刻读一次，于是推进/退回的 300ms 里外壳每帧重组一遍，
@@ -290,18 +294,24 @@ fun SuixingApp() {
         }
     } }
     // A row inside the settings page pushes, so back returns to the list it came from.
-    val push: (String) -> Unit = { target ->
-        switchIntents.invalidate()
-        navController.navigate(target)
-    }
+    val push: (String) -> Unit = remember(navController, switchIntents) { { target ->
+        if (target != routeNow) {
+            switchIntents.invalidate()
+            navController.navigate(target) { launchSingleTop = true }
+        }
+    } }
     val openSubagents: (String, String?) -> Unit = remember(navController, switchIntents) { { chatId, id ->
         switchIntents.invalidate()
         val target = "subagents/${Uri.encode(chatId)}" + (id?.let { "/${Uri.encode(it)}" } ?: "")
-        navController.navigate(target)
+        navController.navigate(target) { launchSingleTop = true }
     } }
     // chat 常驻（见下面 NavHost 那段），所以"回聊天"不是导航到某个目的地，而是**把覆盖层收掉**：
     // pop 到透明的 "empty" 就等于"什么都没有在盖着 chat"。
-    val showChat: () -> Unit = { navController.popBackStack("empty", inclusive = false) }
+    val showChat: () -> Unit = remember(navController) { {
+        if (routeNow != "empty") {
+            navController.popBackStack("empty", inclusive = false)
+        }
+    } }
 
     val openBrowserTarget: (BrowserTarget) -> Unit = remember(navController, switchIntents) { { target ->
         switchIntents.invalidate()
@@ -326,7 +336,7 @@ fun SuixingApp() {
         BrowserUriHandler(openBrowserTarget, externalUriHandler)
     }
     val openBrowser: () -> Unit = remember(openBrowserTarget) { { openBrowserTarget(BrowserTarget.Web(BROWSER_HOME_URL)) } }
-    val openTerminal: () -> Unit = { open("terminal") }
+    val openTerminal: () -> Unit = remember(open) { { open("terminal") } }
     LaunchedEffect(Unit) {
         Core.terminals.openRequested.collect { requested ->
             if (requested) {
@@ -337,15 +347,15 @@ fun SuixingApp() {
     }
 
     // Back and explicit drawer actions share the same close motion.
-    val closeDrawer: () -> Unit = {
+    val closeDrawer: () -> Unit = remember(switchIntents, scope, drawerState) { {
         switchIntents.invalidate()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             drawerState.animateTo(DrawerValue.Closed, DRAWER_CLOSE_SPEC)
         }
-    }
+    } }
     // 点会话 / 新对话：与点页面行不同——那是"换我在读的那一份内容"，覆盖层收掉、抽屉也收起来，
     // 用户直接落在会话里。
-    val chatFromDrawer: () -> Unit = {
+    val chatFromDrawer: () -> Unit = remember(switchIntents, scope, drawerState, showChat) { {
         switchIntents.invalidate()
         // **与 `closeDrawer()`（助手 / 返回键）逐字相同**：只启动同一条
         // `animateTo(Closed, DRAWER_CLOSE_SPEC)` —— 同一帧开始、同一时长、同一曲线。
@@ -353,7 +363,7 @@ fun SuixingApp() {
             drawerState.animateTo(DrawerValue.Closed, DRAWER_CLOSE_SPEC)
         }
         showChat()
-    }
+    } }
     // Keep the source visible while the target mounts. Closing starts after its first draw.
     val switchFromDrawer: (Conversation) -> Unit = switch@{ conversation ->
         if (chat.state.value.conversationId == conversation.id &&
@@ -387,7 +397,7 @@ fun SuixingApp() {
                             snapshotFlow { !switchIntents.isCurrent(token) },
                         ) { presented, obsolete -> obsolete || presented == conversation.id }.first { it }
                         if (!switchIntents.isCurrent(token)) return@prepare false
-                        conversationHandoff.awaitDraw()
+                        conversationHandoff.awaitDraw(closeToken = token)
                         switchIntents.isCurrent(token)
                     },
                 ) {
@@ -412,10 +422,12 @@ fun SuixingApp() {
         }
     }
     // 返回上一页：顶栏按钮与系统返回都走这里。
-    val goBack: () -> Unit = {
-        switchIntents.invalidate()
-        navController.popBackStack()
-    }
+    val goBack: () -> Unit = remember(navController, switchIntents) { {
+        if (routeNow != "empty" && navController.previousBackStackEntry != null) {
+            switchIntents.invalidate()
+            navController.popBackStack()
+        }
+    } }
 
 
     // The keyboard is a layout change, not a scroll, and the platform already animates the
@@ -438,21 +450,36 @@ fun SuixingApp() {
     val imeSource = WindowInsets.imeAnimationSource
     val imeTarget = WindowInsets.imeAnimationTarget
     val imeFilter = remember { ImeInsetFilter() }
-    val heldImeState = remember(rootDensity, imeInsets, imeTarget) {
+    val heldImeState = remember(rootDensity, imeInsets, imeSource, imeTarget) {
         derivedStateOf {
             // Read the system inset in the consumer's layout pass. Relaying it through a
             // collector and another state could leave the layout one frame behind IME.
+            val target = imeTarget.getBottom(rootDensity)
+            val source = imeSource.getBottom(rootDensity)
             imeFilter.update(
-                imeInsets.getBottom(rootDensity),
-                imeTarget.getBottom(rootDensity),
-                selectionActive,
+                rawPx = imeInsets.getBottom(rootDensity),
+                targetPx = target,
+                frozen = selectionActive && target != 0,
+                animating = source != target,
             )
         }
     }
-    val composerImeReserve = remember(rootDensity, imeSource, imeTarget, heldImeState) {
+    val composerImeReserve = remember(rootDensity, imeInsets, imeSource, imeTarget, heldImeState) {
         derivedStateOf {
-            if (selectionActive) heldImeState.value
-            else maxOf(imeSource.getBottom(rootDensity), imeTarget.getBottom(rootDensity))
+            val raw = imeInsets.getBottom(rootDensity)
+            val source = imeSource.getBottom(rootDensity)
+            val target = imeTarget.getBottom(rootDensity)
+            if (selectionActive && target != 0) heldImeState.value
+            else if (raw == target) target else maxOf(source, target)
+        }
+    }
+    val imeLayoutState = remember(rootDensity, imeInsets, imeSource, imeTarget, heldImeState) {
+        derivedStateOf {
+            val raw = imeInsets.getBottom(rootDensity)
+            val source = imeSource.getBottom(rootDensity)
+            val target = imeTarget.getBottom(rootDensity)
+            if (selectionActive && target != 0) return@derivedStateOf heldImeState.value
+            if (source == target || raw == target) heldImeState.value else 0
         }
     }
     val chatFrozen = remember(drawerState, drawerBusyState, heldImeState) {
@@ -462,27 +489,49 @@ fun SuixingApp() {
     }
     val homeFreezeLayer = rememberGraphicsLayer()
     val freezeCache = remember { DrawerFreezeCache() }
-    val freezeChatDrawing = remember(chatFrozen, homeFreezeLayer, freezeCache) {
+    val chatDrawing = remember(
+        chatFrozen, homeFreezeLayer, freezeCache, conversationLayer, conversationHandoff,
+        homeView, heldImeState, switchIntents,
+    ) {
         Modifier.drawWithContent {
-            if (!chatFrozen.value) {
-                if (freezeCache.recorded) {
-                    freezeCache.recorded = false
-                    freezeCache.width = 0f
-                    freezeCache.height = 0f
+            fun recordFrozenFrame(closeToken: Int? = null) {
+                homeFreezeLayer.compositingStrategy = CompositingStrategy.Offscreen
+                homeFreezeLayer.record { this@drawWithContent.drawContent() }
+                freezeCache.record(size, closeToken)
+            }
+            fun releaseFrozenFrame() {
+                if (freezeCache.clear()) {
                     homeFreezeLayer.compositingStrategy = CompositingStrategy.Auto
+                    homeFreezeLayer.record(size = IntSize.Zero) {}
                 }
-                drawContent()
-            } else {
-                val w = size.width
-                val h = size.height
-                if (!freezeCache.recorded || freezeCache.width != w || freezeCache.height != h) {
-                    homeFreezeLayer.compositingStrategy = CompositingStrategy.Offscreen
-                    homeFreezeLayer.record { this@drawWithContent.drawContent() }
-                    freezeCache.recorded = true
-                    freezeCache.width = w
-                    freezeCache.height = h
+            }
+            if (chatFrozen.value) {
+                if (!freezeCache.takeForFreeze(size, switchIntents)) {
+                    recordFrozenFrame()
                 }
                 drawLayer(homeFreezeLayer)
+            } else {
+                conversationHandoff.draw(
+                    content = {
+                        releaseFrozenFrame()
+                        drawContent()
+                    },
+                    record = {
+                        releaseFrozenFrame()
+                        conversationLayer.record { this@drawWithContent.drawContent() }
+                        drawLayer(conversationLayer)
+                    },
+                    post = { action -> homeView.post { action() } },
+                    drawForClose = { token ->
+                        if (heldImeState.value == 0 && switchIntents.isCurrent(token)) {
+                            if (!freezeCache.isPreparedFor(size, token)) recordFrozenFrame(token)
+                            drawLayer(homeFreezeLayer)
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                )
             }
         }
     }
@@ -514,6 +563,7 @@ fun SuixingApp() {
         // gesture bar that padding is dead space, which is the band the user photographed).
         LocalHeldImePx provides heldImeState,
         LocalComposerImeReservePx provides composerImeReserve,
+        LocalImeLayoutPx provides imeLayoutState,
         LocalSetSelectionActive provides setSelectionActive,
     ) {
         // 用户明确要求保留这一段（2026-10-11：先被自审删掉，用户看到键盘后面那块颜色变了，要求回退）。
@@ -543,29 +593,32 @@ fun SuixingApp() {
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithCache {
-                    val keyboard = heldImeState.value
-                    val canvasHeight = (size.height - keyboard).coerceAtLeast(0f)
-                    val canvasSize = Size(size.width, canvasHeight)
-                    val keyboardTop = Offset(0f, canvasHeight)
-                    val keyboardSize = Size(size.width, size.height - canvasHeight)
-                    // Only the strip behind the IME can show the shell gradient.
-                    val keyboardGradient = if (!useMiuix && canvasHeight < size.height && !darkShell) {
-                        Brush.verticalGradient(
-                            colors = listOf(surfaceColor, canvasTint),
-                            startY = 0f,
-                            endY = (screenHeightPx - keyboard).coerceAtLeast(1f),
-                        )
-                    } else null
+                    // Only the strip behind the IME can show the shell gradient; read heldImeState
+                    // inside onDrawBehind so IME animation frames never rebuild this cache block.
+                    val colors = if (!useMiuix && !darkShell) listOf(surfaceColor, canvasTint) else null
                     onDrawBehind {
+                        val keyboard = heldImeState.value
+                        val canvasHeight = (size.height - keyboard).coerceAtLeast(0f)
+                        val canvasSize = Size(size.width, canvasHeight)
+                        val keyboardTop = Offset(0f, canvasHeight)
+                        val keyboardSize = Size(size.width, size.height - canvasHeight)
                         if (canvasHeight > 0f) {
                             val backing = if (drawerState.isHomeExposed) drawerSurfaceColor else surfaceColor
                             drawRect(color = backing, size = canvasSize)
                         }
                         if (canvasHeight < size.height) {
-                            if (keyboardGradient == null) {
+                            if (colors == null) {
                                 drawRect(color = surfaceColor, topLeft = keyboardTop, size = keyboardSize)
                             } else {
-                                drawRect(brush = keyboardGradient, topLeft = keyboardTop, size = keyboardSize)
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = colors,
+                                        startY = 0f,
+                                        endY = (screenHeightPx - keyboard).coerceAtLeast(1f),
+                                    ),
+                                    topLeft = keyboardTop,
+                                    size = keyboardSize,
+                                )
                             }
                         }
                     }
@@ -680,11 +733,6 @@ fun SuixingApp() {
                 // The outline eases back to a rectangle as the home layer reaches full screen.
                 val panelWidthPx = with(LocalDensity.current) { DRAWER_SHEET_WIDTH.dp.toPx() }
                 val homeShape = remember { RoundedCornerShape(SCREEN_CORNER_DP.dp) }
-                val transitionShapes = remember {
-                    Array(DRAWER_CORNER_STEPS) { step ->
-                        RoundedCornerShape(SCREEN_CORNER_DP.dp * ((step + 1).toFloat() / (DRAWER_CORNER_STEPS + 1)))
-                    }
-                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -701,8 +749,7 @@ fun SuixingApp() {
                             shape = when {
                                 rounding <= 0f -> RectangleShape
                                 rounding >= 1f -> homeShape
-                                else -> transitionShapes[((rounding * (DRAWER_CORNER_STEPS + 1)).toInt() - 1)
-                                    .coerceIn(0, DRAWER_CORNER_STEPS - 1)]
+                                else -> RoundedCornerShape(SCREEN_CORNER_DP.dp * rounding)
                             }
                             clip = progress > 0f
                         },
@@ -718,16 +765,7 @@ fun SuixingApp() {
                 // 连同它们的布局修饰符链一起被重新测量（不重组 ≠ 不重测）。
                 // 现在整页保持满高，IME 只在聊天内部被消费一次：
                 // 输入框按 IME 做放置偏移，列表/空状态在**布局期**把键盘那一截让出来。
-                Box(Modifier.fillMaxSize().then(freezeChatDrawing).drawWithContent {
-                    conversationHandoff.draw(
-                        content = { this@drawWithContent.drawContent() },
-                        record = {
-                            conversationLayer.record { this@drawWithContent.drawContent() }
-                            drawLayer(conversationLayer)
-                        },
-                        post = { action -> homeView.post { action() } },
-                    )
-                }) {
+                Box(Modifier.fillMaxSize().then(chatDrawing)) {
                     // **首启的引导还没走完时，先别组合 chat**（用户：「第一次出现引导页感觉卡卡的」）。
                     // 冷启动时 chat 要做 turnPage、receipts/transcript 统计、每条消息的 Markdown
                     // 渲染（ChatScreen.kt:465/512/560/621、ChatBlocks.kt:895/1519），
@@ -738,14 +776,16 @@ fun SuixingApp() {
                     // 盖一层引导不能把常驻的 chat 拆了。
                     if (!(showOnboarding && onboardingIsFirstRun)) {
                         val chatVisible = route == "empty" && !showOnboarding && editorAssistantId == null
+                        val chatResumed = overlaySettledOnChat && !showOnboarding && editorAssistantId == null
                         val chatLifecycle = com.suixing.agent.ui.chat.rememberChatUiLifecycleOwner {
-                            chatVisible && !chatFrozen.value
+                            chatResumed && !chatFrozen.value
                         }
                         ObserveConversationRead(chat, visible = chatVisible)
+                        val openSettingsFromChat = remember(open) { { open("settings") } }
                         CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides chatLifecycle) {
                             ChatScreen(
                                 viewModel = chat,
-                                onOpenSettings = remember(open) { { open("settings") } },
+                                onOpenSettings = openSettingsFromChat,
                                 onOpenBrowser = openBrowser,
                                 onOpenTerminal = openTerminal,
                                 onViewSubagents = openSubagents,
@@ -759,6 +799,20 @@ fun SuixingApp() {
             }
             // SuixingDrawer owns the transparent right-side input shield while open;
             // tapping it closes the drawer. Back and drawer actions share DRAWER_CLOSE_SPEC.
+            val openOnboardingFromSettings = remember { { showOnboarding = true } }
+            val openFileFromFiles = remember<((java.io.File) -> Unit)>(chat, chatFromDrawer) { { file ->
+                if (chat.referenceFile(file.absolutePath)) chatFromDrawer()
+            } }
+            val openSubagentDetail = remember(openSubagents) { { parentId: String, id: String? ->
+                openSubagents(parentId, id)
+            } }
+            val openConversationFromRoute = remember(chat, showChat) { { id: String ->
+                // 回调里读当前值就够（不在组合期订阅）：外壳根部
+                // 订阅会让整个外壳跟着会话列表每次变化重组。
+                chat.conversations.value.firstOrNull { it.id == id }
+                    ?.let { chat.openConversation(it) }
+                showChat()
+            } }
             NavHost(
                             navController = navController,
                             // 覆盖层的栈底：什么都不画（透明），所以"当前是 empty"就等于"chat 露着"。
@@ -784,10 +838,9 @@ fun SuixingApp() {
                                     if (route == "empty") {
                                         Modifier
                                     } else {
-                                        Modifier.pointerInput(route) { detectTapGestures { } }
+                                        OverlayTapShieldModifier
                                     },
                                 ),
-                            // 进页**不播动画**（按最小、最保守的形态落地）：
                             // Foreground and background routes share one depth/timing policy.
                             enterTransition = {
                                 slideInHorizontally(
@@ -834,7 +887,7 @@ fun SuixingApp() {
                                  }
                                 composable("subagents/{chatId}") { entry ->
                                     val parentId = checkNotNull(entry.arguments?.getString("chatId"))
-                                    SubagentListScreen(parentId, goBack, { id -> openSubagents(parentId, id) })
+                                    SubagentListScreen(parentId, goBack, { id -> openSubagentDetail(parentId, id) })
                                 }
                                 composable("subagents/{chatId}/{id}") { entry ->
                                     SubagentConversationScreen(
@@ -847,9 +900,7 @@ fun SuixingApp() {
                                 composable("files") {
                                     FilesScreen(
                                         onBack = goBack,
-                                        onReference = { file ->
-                                            if (chat.referenceFile(file.absolutePath)) chatFromDrawer()
-                                        },
+                                        onReference = openFileFromFiles,
                                     )
                                 }
                             composable("tasks") { TasksScreen(onBack = goBack) }
@@ -861,7 +912,7 @@ fun SuixingApp() {
                                     onOpen = push,
                                     onBack = goBack,
                                     // 「重新看一遍引导」：走的是同一个覆盖层，不是另一条路由。
-                                    onOpenOnboarding = { showOnboarding = true },
+                                    onOpenOnboarding = openOnboardingFromSettings,
                                 )
                             }
                             // 设置里的七个子页各是一条真路由，而不是设置页内部的 when 分支：同一
@@ -888,13 +939,7 @@ fun SuixingApp() {
                                         onBack = goBack,
                                         // 「打开」一个会话 = 切到它 + 收掉覆盖层，与抽屉里点会话
                                         // 完全同一条路（chat 常驻，所以这不是一次导航）。
-                                        onOpenConversation = { id ->
-                                            // 回调里读当前值就够（不在组合期订阅）：外壳根部
-                                            // 订阅会让整个外壳跟着会话列表每次变化重组。
-                                            chat.conversations.value.firstOrNull { it.id == id }
-                                                ?.let { chat.openConversation(it) }
-                                            showChat()
-                                        },
+                                        onOpenConversation = openConversationFromRoute,
                                     )
                                 }
                             }
@@ -1009,14 +1054,6 @@ private fun FrozenConversation(snapshot: State<Pair<Int, ImageBitmap>?>) {
     snapshot.value?.second?.let { image ->
         Image(bitmap = image, contentDescription = null, modifier = Modifier.fillMaxSize())
     }
-}
-
-private const val DRAWER_CORNER_STEPS = 32
-
-private class DrawerFreezeCache {
-    var recorded = false
-    var width = 0f
-    var height = 0f
 }
 
 /**

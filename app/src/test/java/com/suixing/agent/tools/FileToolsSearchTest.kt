@@ -98,6 +98,35 @@ class FileToolsSearchTest {
     }
 
     @Test
+    fun `native case fold eligibility covers cjk and excludes cased non ascii`() {
+        assertTrue(NativeFileSearch.isNativeCaseFoldQuery("配置查找_01"))
+        assertTrue(NativeFileSearch.isNativeCaseFoldQuery("中文ConfigKey"))
+        assertFalse(NativeFileSearch.isNativeCaseFoldQuery("äUDIT"))
+        assertFalse(NativeFileSearch.isNativeCaseFoldQuery("Ⓐ"))
+        assertFalse(NativeFileSearch.isNativeCaseFoldQuery("ＡＢＣ"))
+        // Exhaustively check BMP code units against JVM case mappings so native and Kotlin parity cannot diverge.
+        for (code in 0..0xFFFF) {
+            val ch = code.toChar()
+            if (code >= 0x80 && NativeFileSearch.isNativeCaseFoldQuery(ch.toString())) {
+                assertEquals("uppercase must be identity for U+%04X".format(code), ch, ch.uppercaseChar())
+                assertEquals("lowercase must be identity for U+%04X".format(code), ch, ch.lowercaseChar())
+                assertEquals("titlecase must be identity for U+%04X".format(code), ch, Character.toTitleCase(ch))
+            }
+        }
+    }
+
+    @Test
+    fun `grep finds cjk and mixed cjk ascii case insensitively alongside german text`() = runBlocking {
+        val dir = workspace()
+        File(dir, "cn.txt").writeText("第一行\n设置项：中文Key\nÄudit\n")
+        val tools = tools(dir)
+        val cjk = tools.runForTest("grep_files", args("query" to "中文key"))
+        assertTrue(cjk.output, cjk.ok && ":2: 设置项：中文Key" in cjk.output)
+        val pureCjk = tools.runForTest("grep_files", args("query" to "设置项"))
+        assertTrue(pureCjk.output, pureCjk.ok && ":2: 设置项：中文Key" in pureCjk.output)
+    }
+
+    @Test
     fun `grep context is clamped and does not run off the file`() = runBlocking {
         val dir = workspace()
         File(dir, "a.txt").writeText("MATCH\nb\n")

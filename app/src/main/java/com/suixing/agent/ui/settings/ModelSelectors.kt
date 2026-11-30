@@ -3,6 +3,7 @@ package com.suixing.agent.ui.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -20,17 +21,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Checkbox
 import com.suixing.agent.ui.components.ActionMenuItem
 import com.suixing.agent.ui.components.ActionMenuStyle
 import com.suixing.agent.ui.components.MenuRippleSurface
 import com.suixing.agent.ui.components.MenuRippleCheckbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +50,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
+import com.suixing.agent.ui.components.MiuixSurfaceContainer
+import com.suixing.agent.ui.theme.LocalUseMiuix
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.suixing.agent.data.ProviderConfig
 import com.suixing.agent.ui.components.MenuCard
 import com.suixing.agent.ui.components.PopupShadowMargin
@@ -61,6 +62,8 @@ import com.suixing.agent.data.PROTOCOL_ANTHROPIC
 import com.suixing.agent.data.PROTOCOL_RESPONSES
 import com.suixing.agent.ui.components.CompactOutlinedTextField
 import com.suixing.agent.ui.components.SettingsStyle
+import com.suixing.agent.ui.components.SuixingIconButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingDialog
 
 /**
@@ -102,6 +105,16 @@ private fun ModelDropdownMenu(
 ) {
     val density = LocalDensity.current
     val width = with(density) { anchorWidth.toDp() }
+    if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        com.suixing.agent.ui.components.ActionMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            anchorWidth = width.takeIf { anchorWidth > 0 },
+        ) {
+            content()
+        }
+        return
+    }
     val gapPx = with(density) { 4.dp.roundToPx() }
     // provider 必须 remember：否则每次重组都是新实例 ⇒ MenuCard 的参数恒变，开着时每帧重跑定位。
     val provider = remember(gapPx) { AnchorBelowProvider(gapPx) }
@@ -129,7 +142,7 @@ private fun ModelDropdownMenu(
         // A shared popup surface and hairline separate the menu from the page in both themes.
         containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
         borderColor = MaterialTheme.colorScheme.outlineVariant,
-        contentPadding = PaddingValues(vertical = ActionMenuStyle.VerticalPadding),
+        contentPadding = ActionMenuVerticalPadding,
         compactMotion = true,
     ) {
         // **滚动必须在卡片内容里、不能挂在 MenuCard 的 modifier 上**：那个 modifier 在
@@ -166,17 +179,19 @@ private fun SelectionCardButton(
 ) {
     val colors = MaterialTheme.colorScheme
     val rotation = animateFloatAsState(if (expanded && enabled) 180f else 0f, tween(160), label = "selectionArrow")
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = MaterialTheme.shapes.small,
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, if (expanded && enabled) colors.primary else colors.outlineVariant.copy(alpha = 0.65f)),
-        modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.38f }.semantics {
-            contentDescription = description
-            stateDescription = if (expanded && enabled) "已展开" else "已收起"
-        },
-    ) {
+    val border = remember(expanded, enabled, colors.primary, colors.outlineVariant) {
+        BorderStroke(1.dp, if (expanded && enabled) colors.primary else colors.outlineVariant.copy(alpha = 0.65f))
+    }
+    val useMiuix = LocalUseMiuix.current
+    val miuixColors = if (useMiuix) MiuixTheme.colorScheme else null
+    val miuixStyles = if (useMiuix) MiuixTheme.textStyles else null
+    val secondary = miuixColors?.onSurfaceVariantSummary ?: colors.onSurfaceVariant
+    val cardModifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.38f }.semantics {
+        contentDescription = description
+        stateDescription = if (expanded && enabled) "已展开" else "已收起"
+        if (useMiuix && !enabled) disabled()
+    }
+    val cardContent: @Composable () -> Unit = {
         Row(
             Modifier.heightIn(min = SettingsStyle.ControlHeight).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -184,14 +199,33 @@ private fun SelectionCardButton(
         ) {
             identity()
             Column(Modifier.weight(1f)) {
-                Text(title, style = SettingsStyle.body, fontWeight = FontWeight.Medium,
+                Text(title, style = miuixStyles?.body1 ?: SettingsStyle.body, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = SettingsStyle.badge, color = colors.onSurfaceVariant,
+                Text(subtitle, style = miuixStyles?.footnote1 ?: SettingsStyle.badge, color = secondary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down), null,
-                Modifier.size(18.dp).graphicsLayer { rotationZ = rotation.value }, tint = colors.onSurfaceVariant)
+                Modifier.size(18.dp).graphicsLayer { rotationZ = rotation.value }, tint = secondary)
         }
+    }
+    if (miuixColors != null) {
+        MiuixSurfaceContainer(
+            modifier = cardModifier,
+            onClick = onClick.takeIf { enabled },
+            color = miuixColors.surfaceContainer,
+            border = border.takeIf { expanded && enabled },
+            content = cardContent,
+        )
+    } else {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            shape = MaterialTheme.shapes.small,
+            color = colors.surfaceContainerLow,
+            border = border,
+            modifier = cardModifier,
+            content = cardContent,
+        )
     }
 }
 
@@ -226,10 +260,15 @@ internal fun ProviderDropdown(
         ModelDropdownMenu(
             expanded = open && enabled, onDismiss = { onExpandedChange(false) }, anchorWidth = anchorWidth,
         ) {
-            Row(Modifier.fillMaxWidth().padding(start = ActionMenuStyle.HorizontalPadding, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            val headerPadding = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+                PaddingValues(start = 20.dp, end = 8.dp)
+            } else {
+                PaddingValues(start = ActionMenuStyle.HorizontalPadding, end = 4.dp)
+            }
+            Row(Modifier.fillMaxWidth().padding(headerPadding), verticalAlignment = Alignment.CenterVertically) {
                 Text("切换供应商", style = SettingsStyle.metadata, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
                 if (onDelete != null) {
-                    IconButton(enabled = selected != null && providers.size > 1,
+                    SuixingIconButton(enabled = selected != null && providers.size > 1,
                         onClick = { onExpandedChange(false); onDelete() }) {
                         Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash), "删除当前供应商", Modifier.size(16.dp),
                             tint = if (selected != null && providers.size > 1) colors.onSurfaceVariant else colors.onSurface.copy(alpha = 0.38f))
@@ -442,18 +481,23 @@ internal fun FetchedModelsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (groups.isEmpty()) Text(if (candidates.isEmpty()) "尚无模型，请先获取或添加自定义模型。" else "没有匹配的模型。",
                     style = SettingsStyle.description)
+                val onSurface = MaterialTheme.colorScheme.onSurface
+                val selectedModelColor = remember(onSurface) { onSurface.copy(alpha = 0.04f) }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                     groups.forEach { (group, ids) ->
                         item(key = "group:$group", contentType = "model-group") {
                             Text(group, style = SettingsStyle.badge, color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+                                modifier = ModelGroupHeaderModifier)
                         }
                         items(ids, key = { "model:$it" }, contentType = { "model-choice" }) { id ->
-                            MenuRippleSurface(onClick = { onToggle(id, id !in provider.enabled) }, shape = MaterialTheme.shapes.small,
-                                color = if (id in provider.enabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+                            val selected = id in provider.enabled
+                            val toggleRow = remember(id, selected, onToggle) { { onToggle(id, !selected) } }
+                            val toggleChecked = remember(id, onToggle) { { checked: Boolean -> onToggle(id, checked) } }
+                            MenuRippleSurface(onClick = toggleRow, shape = MaterialTheme.shapes.small,
+                                color = if (selected) selectedModelColor
                                     else androidx.compose.ui.graphics.Color.Transparent) {
-                                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    MenuRippleCheckbox(checked = id in provider.enabled, onCheckedChange = { onToggle(id, it) })
+                                Row(ModelChoiceRowModifier, verticalAlignment = Alignment.CenterVertically) {
+                                    MenuRippleCheckbox(checked = selected, onCheckedChange = toggleChecked)
                                     Text(provider.displayModel(id), style = SettingsStyle.body, modifier = Modifier.weight(1f))
                                 }
                             }
@@ -462,6 +506,10 @@ internal fun FetchedModelsDialog(
                 }
             }
         },
-        confirmButton = { dialog -> TextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("完成") } },
+        confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("完成") } },
     )
 }
+
+private val ActionMenuVerticalPadding = PaddingValues(vertical = ActionMenuStyle.VerticalPadding)
+private val ModelGroupHeaderModifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+private val ModelChoiceRowModifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)

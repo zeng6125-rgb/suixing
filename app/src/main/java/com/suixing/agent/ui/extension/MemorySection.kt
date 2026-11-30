@@ -13,12 +13,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,6 +60,9 @@ fun MemorySection(
     refresh: Int,
     newRequest: Int,
     onNotify: (String) -> Unit,
+    listModifier: Modifier = Modifier.fillMaxSize(),
+    topPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     val scope = rememberCoroutineScope()
     val entries by Core.memory.entries.collectAsStateWithLifecycle()
@@ -73,12 +76,12 @@ fun MemorySection(
 
     val rows = remember(entries) { entries.entries.sortedByDescending { it.value.updatedAt } }
 
-    Column(Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = settingsPagePadding(),
-            verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
-        ) {
+    LazyColumn(
+        state = listState,
+        modifier = listModifier,
+        contentPadding = settingsPagePadding(topPadding),
+        verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+    ) {
             item {
                 SuixingCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Text(
@@ -124,7 +127,7 @@ fun MemorySection(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            IconButton(
+                            SuixingIconButton(
                                 onClick = { deleting = row.key },
                                 modifier = Modifier.minimumInteractiveComponentSize().size(30.dp),
                             ) {
@@ -174,7 +177,6 @@ fun MemorySection(
                 }
             }
         }
-    }
 
     editing?.let { draft ->
         MemoryEditorDialog(
@@ -206,7 +208,7 @@ fun MemorySection(
             title = { Text("删除这条备忘") },
             text = { Text("「$key」会从模型下次看到的记忆里消失。") },
             confirmButton = { dialog ->
-                TextButton(
+                SuixingTextButton(
                     onClick = {
                         dialog.closeThen {
                             deleting = null
@@ -218,7 +220,7 @@ fun MemorySection(
                     },
                 ) { Text("删除") }
             },
-            dismissButton = { dialog -> TextButton(onClick = { dialog.closeThen { deleting = null } }) { Text("取消") } },
+            dismissButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { deleting = null } }) { Text("取消") } },
         )
     }
 }
@@ -271,7 +273,7 @@ private fun MemoryEditorDialog(
             }
         },
         confirmButton = { dialog ->
-            TextButton(
+            SuixingTextButton(
                 enabled = key.isNotBlank() && !saving,
                 onClick = {
                     saving = true
@@ -282,7 +284,7 @@ private fun MemoryEditorDialog(
                 },
             ) { Text("保存") }
         },
-        dismissButton = { dialog -> TextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("取消") } },
+        dismissButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("取消") } },
     )
 }
 

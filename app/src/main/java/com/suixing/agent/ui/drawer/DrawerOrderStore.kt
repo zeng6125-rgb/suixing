@@ -32,7 +32,7 @@ internal data class DrawerOrder(
     val normal: List<String> = emptyList(),
 ) {
     /** 去掉已经不存在的会话 id。 */
-    fun prunedTo(known: Set<String>): DrawerOrder = NativeDrawerOrder.prune(this, known) ?: DrawerOrder(
+    fun prunedTo(known: Set<String>): DrawerOrder = DrawerOrder(
         pinned = pinned.filter { it in known },
         normal = normal.filter { it in known },
     )

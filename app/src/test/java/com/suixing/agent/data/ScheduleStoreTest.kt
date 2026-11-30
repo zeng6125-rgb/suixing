@@ -84,6 +84,10 @@ class ScheduleStoreTest {
         assertEquals(at("2026-10-09T07:30:00"), parseLocalMoment("2026-10-09 07:30", zone))
         assertEquals(at("2026-10-09T07:30:05"), parseLocalMoment("2026-10-09 07:30:05", zone))
         assertNull(parseLocalMoment("明天早上", zone))
+        assertNull(parseLocalMoment("2026-02-30 12:00", zone))
+        assertNull(parseLocalMoment("2025-02-29 12:00", zone))
+        assertEquals(at("2024-02-29T12:00:00"), parseLocalMoment("2024-02-29 12:00", zone))
+        assertNull(daily("25:00").nextTriggerAfter(now, zone))
     }
 
     // ---- the file ----

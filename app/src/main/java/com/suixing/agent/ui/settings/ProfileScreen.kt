@@ -18,17 +18,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import com.suixing.agent.ui.components.SuixingIconButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingButton
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import com.suixing.agent.ui.components.PageBackdropScaffold
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,7 +49,6 @@ import com.suixing.agent.data.PROFILE_MAX_TURNS
 import com.suixing.agent.data.PROFILE_MIN_TURNS
 import com.suixing.agent.data.PROFILE_STEP_TURNS
 import com.suixing.agent.data.UserProfileStore
-import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.SettingRow
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -83,20 +82,19 @@ fun ProfileScreen(onBack: () -> Unit) {
     val text = draft ?: stored
     val over = text.length > UserProfileStore.MAX_LENGTH
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { PageTopBar(title = "用户画像", onBack = onBack) },
+    val scrollState = rememberScrollState()
+    PageBackdropScaffold(
+        title = "用户画像",
+        onBack = onBack,
+        isContentScrolled = scrollState.canScrollBackward,
         snackbarHost = {
             SnackbarHost(snackbar, modifier = Modifier.navigationBarsPadding())
         },
-    ) { padding ->
+    ) { contentModifier, topPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(settingsPagePadding()),
+            modifier = contentModifier
+                .verticalScroll(scrollState)
+                .padding(settingsPagePadding(topPadding)),
             verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
         ) {
             Row(
@@ -119,7 +117,7 @@ fun ProfileScreen(onBack: () -> Unit) {
                         strokeWidth = 2.dp,
                     )
                 } else {
-                    TextButton(
+                    SuixingTextButton(
                         onClick = {
                             // 先置位再 launch：这一位决定按钮换成转圈，置在协程里会留出一帧
                             // 连点窗口，两次 summarizeProfileNow 并发写同一份画像。
@@ -235,7 +233,7 @@ fun ProfileScreen(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.alpha(if (settings.autoProfile) 1f else 0.38f),
                     ) {
-                        IconButton(
+                        SuixingIconButton(
                             enabled = settings.autoProfile,
                             onClick = {
                                 scope.persist { s ->
@@ -253,7 +251,7 @@ fun ProfileScreen(onBack: () -> Unit) {
                             textAlign = TextAlign.Center,
                             modifier = Modifier.widthIn(min = 44.dp),
                         )
-                        IconButton(
+                        SuixingIconButton(
                             enabled = settings.autoProfile,
                             onClick = {
                                 scope.persist { s ->

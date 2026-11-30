@@ -134,4 +134,21 @@ class GlobMatchTest {
         assertTrue(trailing(File(root, "src/a/deep/file.txt")))
         assertFalse(trailing(File(root, "other/a/file.txt")))
     }
+
+    @Test
+    fun `native fast path handles cjk filenames paths and literal directory prefixes`() {
+        assertTrue(Glob.nameMatches("文档/*.md".substringAfter('/'), "笔记.MD"))
+        assertTrue(Glob.nameMatches("笔记?ey.md", "笔记Key.md"))
+        assertFalse(Glob.nameMatches("笔记?ey.md", "笔记ey.md"))
+        val root = File("build/tmp/cjk-glob")
+        val pathMatcher = Glob.pathMatcher("/文档//**/*.txt", root)
+        assertFalse(pathMatcher(File(root, "文档/a.txt")))
+        assertTrue(Glob.pathMatcher("文档/**/说明?.txt", root)(File(root, "文档/子目录/说明1.TXT")))
+        val descend = Glob.directoryMatcher("/文档/子目录/*.md", root)
+        assertTrue(descend(File(root, "文档")))
+        assertTrue(descend(File(root, "文档/子目录/深层")))
+        assertFalse(descend(File(root, "其他")))
+        val doubleSlash = Glob.directoryMatcher("/src//main/*.kt", root)
+        assertTrue(doubleSlash(File(root, "src/other")))
+    }
 }

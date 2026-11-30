@@ -48,8 +48,31 @@ internal object NativeFileSearch {
     fun supports(query: String, caseSensitive: Boolean, regex: Boolean): Boolean =
         !regex && query.isNotEmpty() &&
             query.toByteArray(Charsets.UTF_8).let { it.size <= MAX_QUERY_BYTES && it.toString(Charsets.UTF_8) == query &&
-                (caseSensitive || it.all { byte -> byte.toInt() >= 0 }) } &&
+                (caseSensitive || isNativeCaseFoldQuery(query)) } &&
             available
+
+    internal fun isNativeCaseFoldQuery(query: String): Boolean = isNativeCaseFoldText(query)
+
+    internal fun isNativeCaseFoldText(text: String): Boolean {
+        for (i in text.indices) {
+            val ch = text[i]
+            if (ch.code >= 0x80 && !isCaselessNonAsciiChar(ch)) return false
+        }
+        return true
+    }
+
+    internal fun isCaselessNonAsciiChar(ch: Char): Boolean = ch in '\u2000'..'\u206F' ||
+        ch in '\u2190'..'\u24B5' ||
+        ch in '\u2500'..'\u27BF' ||
+        ch in '\u3000'..'\u31EF' ||
+        ch in '\u3400'..'\u4DBF' ||
+        ch in '\u4E00'..'\u9FFF' ||
+        ch in '\uAC00'..'\uD7AF' ||
+        ch in '\uF900'..'\uFAFF' ||
+        ch in '\uFE10'..'\uFE6F' ||
+        ch in '\uFF01'..'\uFF20' ||
+        ch in '\uFF3B'..'\uFF40' ||
+        ch in '\uFF5B'..'\uFF9F'
 
     /** Library absence and unrepresentable paths fall back before any native work starts. */
     suspend fun scan(
@@ -89,7 +112,7 @@ internal object NativeFileSearch {
             }
         }
         if (strings.first().size > MAX_QUERY_BYTES) return null
-        if (!caseSensitive && strings.first().any { it.toInt() < 0 }) return null
+        if (!caseSensitive && !isNativeCaseFoldQuery(query)) return null
         val size = 24L + strings.sumOf { 4L + it.size }
         if (size > MAX_REQUEST_BYTES) return null
         val output = ByteArrayOutputStream(size.toInt())

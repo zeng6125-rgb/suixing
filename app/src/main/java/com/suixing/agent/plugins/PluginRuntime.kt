@@ -207,8 +207,14 @@ object PluginRuntime {
     }
 
     /** 按注册名反查 —— M3 执行管道用它找 `(插件, 工具)`。注册名 `<id>_<tool>`（下划线，见 toolSpecs）。 */
-    fun resolve(specs: List<PluginSpec>, toolName: String): Pair<PluginSpec, ToolDecl>? =
-        toolsFor(specs).firstOrNull { (spec, decl) -> "${spec.id}_${decl.name}" == toolName }
+    fun resolve(specs: List<PluginSpec>, toolName: String): Pair<PluginSpec, ToolDecl>? {
+        for (spec in specs) {
+            for (decl in spec.tools) {
+                if ("${spec.id}_${decl.name}" == toolName) return spec to decl
+            }
+        }
+        return null
+    }
 
     /**
      * context 求值：`static` 原样返回；`template` 用 [vars] 替换白名单变量。
@@ -353,7 +359,7 @@ object PluginRuntime {
         }
         val missing = mutableListOf<String>()
         // url 里的替换值百分号编码，header / body 原样：编码会把 `Bearer x` 变成 `Bearer+x`。
-        val url = render(exec.url, vars, missing, ::urlEncode)
+        val url = renderMode(exec.url, vars, missing, NativePluginOps.MODE_URL_ENCODE, ::urlEncode)
         // header 值**不做 URL 编码**（`Bearer x` 不能变成 `Bearer+x`），但必须挡掉换行：
         // OkHttp 遇到 CR/LF 会抛 IllegalArgumentException（issue #34 的补充）。
         // 模型给的参数里带换行是很可能的，所以这里把换行压成空格而不是让它炸在 header()。
@@ -616,6 +622,8 @@ object PluginRuntime {
         return quotes % 2 == 1
     }
 
+    private const val HEX_DIGITS = "0123456789abcdef"
+
     /**
      * 在 JSON 字符串内部就转义；在数字 / 字面量位置原样返回。
      *
@@ -631,7 +639,12 @@ object PluginRuntime {
                 ch.code == 10 -> out.append(JSON_BACKSLASH).append('n')
                 ch.code == 13 -> out.append(JSON_BACKSLASH).append('r')
                 ch.code == 9 -> out.append(JSON_BACKSLASH).append('t')
-                ch < ' ' -> out.append(JSON_BACKSLASH).append(String.format("u%04x", ch.code))
+                ch < ' ' -> {
+                    val code = ch.code
+                    out.append(JSON_BACKSLASH).append("u00")
+                        .append(HEX_DIGITS[(code ushr 4) and 0xf])
+                        .append(HEX_DIGITS[code and 0xf])
+                }
                 else -> out.append(ch)
             }
         }

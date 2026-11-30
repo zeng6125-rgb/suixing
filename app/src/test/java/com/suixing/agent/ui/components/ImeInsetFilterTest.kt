@@ -34,4 +34,14 @@ class ImeInsetFilterTest {
         assertEquals(100, filter.update(300, 300, true))
         assertEquals(99, filter.update(99, 0, false))
     }
+
+    @Test fun `non animated height updates and settled dismissals sync without target lag`() {
+        val filter = ImeInsetFilter()
+        assertEquals(900, filter.update(900, 900, frozen = false, animating = false))
+        // Keyboard strip toggles taller or shorter without an animation target update.
+        assertEquals(1040, filter.update(1040, 900, frozen = false, animating = false))
+        assertEquals(780, filter.update(780, 900, frozen = false, animating = false))
+        // Aborted or settled dismiss with stale non-zero target snaps cleanly when animating=false.
+        assertEquals(0, filter.update(0, 900, frozen = false, animating = false))
+    }
 }

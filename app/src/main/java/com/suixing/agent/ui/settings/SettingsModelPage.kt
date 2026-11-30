@@ -1,8 +1,10 @@
 package com.suixing.agent.ui.settings
 
-import com.suixing.agent.ui.components.settingsPagePadding
+import com.suixing.agent.core.formatFixed1
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.CompletionDot
+import com.suixing.agent.ui.components.DialogScope
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,11 +15,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -32,23 +34,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Checkbox
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.SuixingOutlinedButton
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -93,8 +89,10 @@ import com.suixing.agent.data.COMPRESS_STEP_PERCENT
 import com.suixing.agent.llm.MAX_RETRY_ATTEMPTS
 import com.suixing.agent.llm.MAX_RETRY_DELAY_SECONDS
 import com.suixing.agent.llm.MIN_RETRY_DELAY_SECONDS
+import com.suixing.agent.data.LlmChoice
 import com.suixing.agent.data.ProviderConfig
 import com.suixing.agent.data.PROTOCOL_ANTHROPIC
+import com.suixing.agent.data.withResolvedChoice
 import com.suixing.agent.llm.ChatMessage
 import com.suixing.agent.llm.LocalNetworkAccess
 import com.suixing.agent.llm.describeError
@@ -102,7 +100,6 @@ import com.suixing.agent.ui.drawer.DrawerOrder
 import com.suixing.agent.ui.drawer.DrawerOrderStore
 import com.suixing.agent.ui.drawer.drawerSections
 import com.suixing.agent.ui.components.EmptyState
-import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.REASONING_LEVELS
 import com.suixing.agent.ui.components.RowChevron
 import com.suixing.agent.ui.components.SegmentedPill
@@ -128,6 +125,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ModelSettingsPage(onBack: () -> Unit) {
     val pendingFields = rememberDebouncedSettingsWrites()
@@ -200,6 +198,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
     // 按供应商 id 隔离，换 chip 自动清空，A 的候选不会串到 B。
     var fetchedCandidates by remember(selectedId) { mutableStateOf<List<String>?>(null) }
     var fetchedWindows by remember(selectedId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var fetchedMaxOutputs by remember(selectedId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     LaunchedEffect(stored.providers.map { it.id }) {
         // Re-point only when the chip the user is on has gone away (migration, a deletion
         // elsewhere): the draft is what this page shows, so it stays where the user put it.
@@ -329,21 +328,14 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
         if (!closeMenusFirst()) leavePage()
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            PageTopBar(
-                title = SettingsPage.MODEL.title,
-                onBack = {
-                    if (seeded) {
-                        if (!closeMenusFirst()) leavePage()
-                    } else {
-                        onBack()
-                    }
-                },
-                // Draft status stays in the fixed action area, without shifting form rows.
-            )
+    SettingsListScaffold(
+        title = SettingsPage.MODEL.title,
+        onBack = {
+            if (seeded) {
+                if (!closeMenusFirst()) leavePage()
+            } else {
+                onBack()
+            }
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
@@ -367,9 +359,10 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val statusColor = if (dirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        val statusDotColor = remember(statusColor) { statusColor.copy(alpha = 0.65f) }
                         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(5.dp).background(statusColor.copy(alpha = 0.65f), CircleShape))
+                            Box(Modifier.size(5.dp).background(statusDotColor, CircleShape))
                             Text(when {
                                 saving -> "保存中"
                                 !seeded -> "读取中"
@@ -390,9 +383,13 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                                     try {
                                         // Test the draft without committing an unsaved supplier.
                                         outcome = runCatching {
-                                            client.complete(settings = form.copy(model = testModel),
+                                            client.complete(
+                                                settings = form.withResolvedChoice(
+                                                    LlmChoice(selected?.id, form.baseUrl, form.apiKey, testModel, form.protocol),
+                                                ),
                                                 messages = listOf(ChatMessage.user("你好，请只回复两个字：可用")),
-                                                tools = emptyList())
+                                                tools = emptyList(),
+                                            )
                                         }.fold(
                                             onSuccess = { TestOutcome(true, "连接成功，模型回了：${it.text.trim().take(60)}") },
                                             onFailure = {
@@ -419,13 +416,11 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                 }
             }
         },
-    ) { padding ->
+    ) { listModifier, listPadding, listState ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
-            contentPadding = settingsPagePadding(),
+            state = listState,
+            modifier = listModifier,
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(SettingsStyle.RowGap),
         ) {
             item {
@@ -556,7 +551,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                     SuixingOutlinedButton(
                         enabled = !loadingModels && selected != null && baseUrlText.isNotBlank(),
                         modifier = Modifier.heightIn(min = SettingsStyle.ControlHeight),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        contentPadding = FetchModelsButtonPadding,
                         shape = MaterialTheme.shapes.small,
                         onClick = {
                             scope.launch {
@@ -578,9 +573,12 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                                         // 结果放进页面级候选，不写 form —— 拉取不是编辑，
                                         // 不触发底部「未保存」；只有「启用」才改草稿。
                                         fetchedCandidates = fetched
-                                        // 上游声明的窗口暂存，等用户真正启用某个模型时才并入草稿。
+                                        // 上游声明的上限暂存，等用户真正启用某个模型时才按「不改用户已设值、未声明默认 1M/128K」写入草稿。
                                         fetchedWindows = details.mapNotNull { model ->
                                             model.contextLength?.let { model.id to it }
+                                        }.toMap()
+                                        fetchedMaxOutputs = details.mapNotNull { model ->
+                                            model.maxOutputTokens?.let { model.id to it }
                                         }.toMap()
                                         modelsOpen = true
                                         if (fetched.isEmpty()) {
@@ -648,7 +646,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                 )
             }
             item {
-                TextButton(onClick = { addingModel = true }) { Text("添加自定义模型") }
+                SuixingTextButton(onClick = { addingModel = true }) { Text("添加自定义模型") }
             }
             item {
                 // **测试用的模型只属于测试**（用户：「下拉只给测试用，不动全局模型」）：
@@ -739,13 +737,15 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                             )
                         },
                     )
-                    Spacer(Modifier.height(12.dp))
+                    if (!com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+                        Spacer(Modifier.height(12.dp))
+                    }
                     val own = selected?.takeIf { it.ownSampling }
                     LabeledSlider(
                         label = if (!form.sendTemperature) {
                             "温度 · 不发送"
                         } else {
-                            "温度 ${"%.1f".format(own?.temperature ?: form.temperature)}"
+                            "温度 ${formatFixed1(own?.temperature ?: form.temperature, java.util.Locale.getDefault())}"
                         },
                         // **最左一档 = 不发送**（用户 2026-10-23：「只保留滑块就行了，
                         // 俩滑块左侧或者右侧就是不发的档次」）。
@@ -769,7 +769,9 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                             }
                         },
                     )
-                    Spacer(Modifier.height(12.dp))
+                    if (!com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+                        Spacer(Modifier.height(12.dp))
+                    }
                     LabeledSlider(
                         label = if (!form.sendTopP) {
                             "Top P · 不发送"
@@ -846,13 +848,20 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                 // 候选优先用本次拉取结果；没拉过就退回草稿里已有的清单（自定义模型也能勾）。
                 candidates = fetchedCandidates ?: selected.models,
                 onToggle = { id, enabled ->
+                    val wasEnabled = form.providers.firstOrNull { it.id == selected.id }?.enabled?.contains(id) == true
                     // 只有「启用/停用」写草稿，这才是需要保存的改动。
                     form = form.mapProvider(selected.id) { it.withModelEnabled(id, enabled) }
                         .let { updated ->
-                            // 上游窗口只在启用时按「不改用户已设值」补缺，随草稿一起保存。
-                            if (enabled && fetchedWindows.containsKey(id)) {
-                                updated.copy(modelContexts = updated.modelContexts.withUpstreamDefaults(fetchedWindows))
-                            } else updated
+                            if (!enabled || wasEnabled) {
+                                updated
+                            } else {
+                                updated.withAddedModelLimits(
+                                    model = id,
+                                    isNewModel = true,
+                                    upstreamContextWindow = fetchedWindows[id],
+                                    upstreamMaxTokens = fetchedMaxOutputs[id],
+                                )
+                            }
                         }
                 },
                 onDismiss = { modelsOpen = false },
@@ -870,29 +879,52 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
         })
     }
     if (addingModel) {
-        AddModelDialog(onDismiss = { addingModel = false }, onConfirm = { id ->
-            form = form.mapProvider(selected?.id) { it.withModelEnabled(id, true) }
-            addingModel = false
-        })
+        AddModelDialog(
+            onDismiss = { addingModel = false },
+            onConfirm = { id, contextWindow, maxTokens ->
+                val wasEnabled = form.providers.firstOrNull { it.id == selected?.id }?.enabled?.contains(id) == true
+                form = form.mapProvider(selected?.id) { it.withModelEnabled(id, true) }
+                    .withAddedModelLimits(
+                        model = id,
+                        contextWindow = contextWindow,
+                        maxTokens = maxTokens,
+                        isNewModel = !wasEnabled,
+                    )
+                addingModel = false
+            },
+        )
     }
     if (leavingWithDraft) {
+        val useMiuix = LocalUseMiuix.current
+        val saveAction: @Composable (DialogScope) -> Unit = { dialog ->
+            SuixingTextButton(onClick = { dialog.closeThen {
+                leavingWithDraft = false
+                scope.launch {
+                    if (saveForm()) onBack()
+                }
+            } }) { Text("保存并返回") }
+        }
+        val dismissActions: @Composable (DialogScope) -> Unit = { dialog ->
+            SuixingTextButton(onClick = { dialog.closeThen { leavingWithDraft = false; onBack() } }) { Text("放弃") }
+            SuixingTextButton(onClick = { dialog.closeThen { leavingWithDraft = false } }) { Text("继续编辑") }
+        }
         SuixingDialog(
             onDismissRequest = { leavingWithDraft = false },
             title = { Text("保存模型配置？") },
             text = { Text("供应商、已启用模型或生成参数还有未保存的改动。") },
-            confirmButton = { dialog ->
-                TextButton(onClick = { dialog.closeThen {
-                    leavingWithDraft = false
-                    scope.launch {
-                        if (saveForm()) onBack()
+            confirmButton = if (useMiuix) {
+                { dialog ->
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        dismissActions(dialog)
+                        saveAction(dialog)
                     }
-                } }) { Text("保存并返回") }
-            },
-            dismissButton = { dialog ->
-                Row {
-                    TextButton(onClick = { dialog.closeThen { leavingWithDraft = false; onBack() } }) { Text("放弃") }
-                    TextButton(onClick = { dialog.closeThen { leavingWithDraft = false } }) { Text("继续编辑") }
                 }
+            } else saveAction,
+            dismissButton = if (useMiuix) null else { dialog ->
+                Row { dismissActions(dialog) }
             },
         )
     }
@@ -903,7 +935,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
             title = { Text("切换提供方？") },
             text = { Text("当前提供方的接口地址、API Key 或模型还没保存，切过去会丢掉这些改动。") },
             confirmButton = { scope ->
-                TextButton(
+                SuixingTextButton(
                     onClick = {
                         scope.closeThen {
                             pendingSwitch = null
@@ -912,7 +944,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                     },
                 ) { Text("继续") }
             },
-            dismissButton = { scope -> TextButton(onClick = { scope.closeThen { pendingSwitch = null } }) { Text("取消") } },
+            dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen { pendingSwitch = null } }) { Text("取消") } },
         )
     }
 
@@ -922,7 +954,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
             title = { Text("删除提供方？") },
             text = { Text("当前提供方还有未保存的改动，删除会连同这些改动一起丢掉，并切到下一个提供方。") },
             confirmButton = { scope ->
-                TextButton(
+                SuixingTextButton(
                     onClick = {
                         scope.closeThen {
                             pendingDelete = null
@@ -931,7 +963,9 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                     },
                 ) { Text("删除") }
             },
-            dismissButton = { scope -> TextButton(onClick = { scope.closeThen { pendingDelete = null } }) { Text("取消") } },
+            dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen { pendingDelete = null } }) { Text("取消") } },
         )
     }
 }
+
+private val FetchModelsButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)

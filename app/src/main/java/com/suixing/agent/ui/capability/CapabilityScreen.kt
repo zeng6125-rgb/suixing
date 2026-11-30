@@ -31,13 +31,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.suixing.agent.ui.components.SuixingButton
-import androidx.compose.material3.HorizontalDivider
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.SuixingOutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,11 +70,13 @@ import com.suixing.agent.tools.TIER_ROOT
 import com.suixing.agent.tools.TIER_SHELL
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.suixingClickable
-import com.suixing.agent.ui.components.PageTopBar
+import com.suixing.agent.ui.components.PageListBackdropScaffold
 import com.suixing.agent.ui.components.SectionCard
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.ui.theme.Tone
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -120,19 +122,14 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
     // 调用就是主线程等 IPC，冷启动进这一页会顿一下。它没有回调可等，所以只是挪走，不改成异步。
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Core.capabilities.refresh() } }
 
-    // 根节点必须自己铺不透明底：转场里进页是**不淡入**的（见 SuixingApp 顶部那段），这一页
-    // 若透出外壳的底，进页的那一帧就会看到上一页的残影。
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
-        // 顶栏不带副标题（用户：「任何页都不要副标题」）；无副标题时标题在行内居中 ⇒
-        // 与返回箭头中心天然重合（结构性对齐，不需要任何补偿）。
-        PageTopBar(title = "能力", onBack = onBack)
+    PageListBackdropScaffold(
+        title = "能力",
+        onBack = onBack,
+    ) { listModifier, listPadding, listState ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = settingsPagePadding(),
+            state = listState,
+            modifier = listModifier,
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
         ) {
             item(key = "capability-0", contentType = "capability-card") {
@@ -363,7 +360,7 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
                             }
                         },
                     ) { Text("打开设置") }
-                    TextButton(
+                    SuixingTextButton(
                         onClick = { scope.launch { withContext(Dispatchers.IO) { Core.capabilities.refresh() } } },
                     ) {
                         Icon(
@@ -384,18 +381,18 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
                 icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_question_mark),
                 subtitle = if (explainerOpen) "点右侧按钮收起" else "点右侧按钮展开",
                 trailing = {
-                    TextButton(onClick = { explainerOpen = !explainerOpen }) {
+                    SuixingTextButton(onClick = { explainerOpen = !explainerOpen }) {
                         Text(if (explainerOpen) "收起" else "展开")
                     }
                 },
             ) {
                 if (explainerOpen) {
                     ExplainerRow("标准档", "默认就在这一档：聊天、记忆与文件工具，只能碰应用私有目录。")
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SuixingHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     ExplainerRow("无障碍", "看得见屏幕、点得动按钮，但碰不到命令与系统目录。")
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SuixingHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     ExplainerRow("Shizuku", "相当于把手机连上电脑用 adb：能执行 shell、装卸应用、读写 Android/data，重启后要重新启动服务。")
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SuixingHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     ExplainerRow("Root", "最稳也最危险，系统分区可写。不开也能正常用。")
                 } else {
                     Text(
@@ -414,9 +411,31 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
     }
 }
 
+private val CapabilityHeroIconShape = RoundedCornerShape(14.dp)
+private val CapabilityBarShape = RoundedCornerShape(3.dp)
+private val CapabilityButtonHeight = 36.dp
+private val CapabilityCardButtonPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+
 @Composable
 private fun CapabilityHero(state: CapabilityState) {
     val scheme = MaterialTheme.colorScheme
+    val miuixScheme = if (LocalUseMiuix.current) MiuixTheme.colorScheme else null
+    val heroBackground = if (miuixScheme != null) {
+        Modifier.background(miuixScheme.primaryContainer)
+    } else {
+        val heroBrush = remember(scheme.primary, scheme.secondary) {
+            Brush.linearGradient(
+                listOf(scheme.primary.copy(alpha = 0.85f), scheme.secondary.copy(alpha = 0.45f)),
+            )
+        }
+        Modifier.background(heroBrush)
+    }
+    val heroInk = miuixScheme?.onPrimaryContainer ?: scheme.onPrimary
+    val iconSurfaceBg = heroInk.copy(alpha = 0.18f)
+    val captionColor = heroInk.copy(alpha = 0.75f)
+    val stepColor = heroInk.copy(alpha = 0.85f)
+    val inactiveBarColor = heroInk.copy(alpha = 0.25f)
+    val detailColor = heroInk.copy(alpha = 0.9f)
     val level = when {
         state.rootReady -> 3
         state.shellReady -> 2
@@ -440,25 +459,19 @@ private fun CapabilityHero(state: CapabilityState) {
         shape = MaterialTheme.shapes.large,
         color = Color.Transparent,
     ) {
-        Box(
-            Modifier.background(
-                Brush.linearGradient(
-                    listOf(scheme.primary.copy(alpha = 0.85f), scheme.secondary.copy(alpha = 0.45f)),
-                ),
-            ),
-        ) {
+        Box(heroBackground) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         modifier = Modifier.size(42.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = scheme.onPrimary.copy(alpha = 0.18f),
+                        shape = CapabilityHeroIconShape,
+                        color = iconSurfaceBg,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_shield_alert),
                                 contentDescription = null,
-                                tint = scheme.onPrimary,
+                                tint = heroInk,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
@@ -468,19 +481,19 @@ private fun CapabilityHero(state: CapabilityState) {
                         Text(
                             text = "当前权限",
                             style = SettingsStyle.metadata,
-                            color = scheme.onPrimary.copy(alpha = 0.75f),
+                            color = captionColor,
                         )
                         Text(
                             text = label,
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = scheme.onPrimary,
+                            color = heroInk,
                         )
                     }
                     Text(
                         text = "${level + 1} / 4",
                         style = SettingsStyle.cardTitle,
-                        color = scheme.onPrimary.copy(alpha = 0.85f),
+                        color = stepColor,
                     )
                 }
                 Spacer(Modifier.height(14.dp))
@@ -490,14 +503,8 @@ private fun CapabilityHero(state: CapabilityState) {
                             Modifier
                                 .weight(1f)
                                 .height(5.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(
-                                    if (index <= level) {
-                                        scheme.onPrimary
-                                    } else {
-                                        scheme.onPrimary.copy(alpha = 0.25f)
-                                    },
-                                ),
+                                .clip(CapabilityBarShape)
+                                .background(if (index <= level) heroInk else inactiveBarColor),
                         )
                     }
                 }
@@ -505,7 +512,7 @@ private fun CapabilityHero(state: CapabilityState) {
                 Text(
                     text = detail,
                     style = SettingsStyle.body,
-                    color = scheme.onPrimary.copy(alpha = 0.9f),
+                    color = detailColor,
                 )
             }
         }
@@ -725,7 +732,7 @@ private fun CapabilityCard(
                 Box(
                     Modifier
                         .size(5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(CapabilityBarShape)
                         .background(MaterialTheme.colorScheme.outline),
                 )
                 Spacer(Modifier.width(9.dp))
@@ -741,20 +748,20 @@ private fun CapabilityCard(
             SuixingOutlinedButton(
                 onClick = {},
                 enabled = false,
-                modifier = Modifier.height(36.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                modifier = Modifier.height(CapabilityButtonHeight),
+                contentPadding = CapabilityCardButtonPadding,
             ) { Text(actionLabel) }
         } else if (granted) {
             SuixingOutlinedButton(
                 onClick = onAction,
-                modifier = Modifier.height(36.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                modifier = Modifier.height(CapabilityButtonHeight),
+                contentPadding = CapabilityCardButtonPadding,
             ) { Text(actionLabel) }
         } else {
             SuixingButton(
                 onClick = onAction,
-                modifier = Modifier.height(36.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                modifier = Modifier.height(CapabilityButtonHeight),
+                contentPadding = CapabilityCardButtonPadding,
             ) { Text(actionLabel) }
         }
         footer?.let {

@@ -60,7 +60,6 @@ class LiveSampler {
             "/sys/class/kgsl/kgsl-3d0/gpuclk",
             "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
         )
-        private val FIRST_INTEGER = Regex("-?\\d+")
     }
 
     private var lastWallMs = 0L
@@ -68,6 +67,7 @@ class LiveSampler {
     private var lastSysTotal = 0L
     private var lastSysIdle = 0L
     private val systemStatFile = File("/proc/stat")
+    private val selfStatusFile = File("/proc/self/status")
     private var systemStatReadable: Boolean? = null
 
     /** PSS 的节流状态。 */
@@ -133,7 +133,7 @@ class LiveSampler {
         if (systemStatReadable == null) systemStatReadable = runCatching { systemStatFile.canRead() }.getOrDefault(false)
         if (systemStatReadable != true) return null
         return runCatching {
-            systemStatFile.useLines { lines -> lines.firstOrNull() }
+            systemStatFile.bufferedReader().use { it.readLine() }
         }.getOrElse { systemStatReadable = false; null }
         ?.takeIf { it.startsWith("cpu ") }
         ?.let(::parseProcStatCpuLine)
@@ -181,9 +181,20 @@ class LiveSampler {
 
     /** /proc/self/status 的 Threads 是准数；读不到退回 Java 的近似值。 */
     private fun threadCount(): Int? = runCatching {
-        File("/proc/self/status").useLines { lines ->
-            lines.firstOrNull { it.startsWith("Threads:") }
-        }?.substringAfter(':')?.trim()?.toIntOrNull()
+        selfStatusFile.bufferedReader().use { reader ->
+            while (true) {
+                val line = reader.readLine() ?: return@use null
+                if (!line.startsWith("Threads:")) continue
+                var i = 8
+                val len = line.length
+                while (i < len && line[i] <= ' ') i++
+                var end = len
+                while (end > i && line[end - 1] <= ' ') end--
+                return@use parseUnsignedLong(line, i, end)?.toInt()
+            }
+            @Suppress("UNREACHABLE_CODE")
+            null
+        }
     }.getOrNull() ?: Thread.activeCount()
 
     /** 见 [gpuProbed]：只探一次，之后只读已确认可读的那个节点。 */
@@ -226,7 +237,22 @@ class LiveSampler {
     }.getOrNull()
 
     private fun readFirstInt(path: String): Int? = runCatching {
-        File(path).takeIf { it.canRead() }?.readText()?.trim()
-            ?.let { text -> FIRST_INTEGER.find(text)?.value?.toInt() }
+        File(path).takeIf { it.canRead() }?.readText()?.let(::parseFirstInt)
     }.getOrNull()
+
+    private fun parseFirstInt(text: String): Int? {
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val ch = text[i]
+            if (ch in '0'..'9' || (ch == '-' && i + 1 < n && text[i + 1] in '0'..'9')) {
+                val start = i
+                i++
+                while (i < n && text[i] in '0'..'9') i++
+                return text.substring(start, i).toIntOrNull()
+            }
+            i++
+        }
+        return null
+    }
 }

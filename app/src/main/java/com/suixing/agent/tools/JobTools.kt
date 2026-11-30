@@ -1,5 +1,6 @@
 package com.suixing.agent.tools
 
+import com.suixing.agent.core.formatFixed1
 import com.suixing.agent.data.JOB_RUNNING
 import com.suixing.agent.data.JobStore
 import kotlinx.coroutines.Dispatchers
@@ -155,5 +156,5 @@ class JobTools(private val jobs: JobStore) : ToolGroup() {
             "restarts (the logs are still under filesDir/jobs). job_list shows what is running now.",
     )
 
-    private fun seconds(ms: Long): String = String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
+    private fun seconds(ms: Long): String = formatFixed1(ms / 1000.0, java.util.Locale.US, "s")
 }

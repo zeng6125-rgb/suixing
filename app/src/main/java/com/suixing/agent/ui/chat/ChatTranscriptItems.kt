@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
@@ -17,6 +17,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.data.AppSettings
@@ -124,12 +127,27 @@ private fun LoadEarlierRow(
     onLoad: () -> Unit,
 ) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        TextButton(enabled = !loading && presented, onClick = onLoad) {
-            Text(
-                text = if (loading) "正在加载更早的内容…"
-                    else "加载更早的 $PAGE_TURNS 轮 · 上面还有 $earlierCount 轮",
-                style = MaterialTheme.typography.labelLarge,
-            )
+        SuixingTextButton(enabled = !loading && presented, onClick = onLoad) {
+            val style = MaterialTheme.typography.labelLarge
+            Box(contentAlignment = Alignment.Center) {
+                // Keep the same footprint when the resting label wraps at large font scales.
+                Text(
+                    text = "加载更早的 $PAGE_TURNS 轮 · 上面还有 $earlierCount 轮",
+                    modifier = if (loading) Modifier.clearAndSetSemantics {} else Modifier,
+                    color = if (loading) Color.Transparent else Color.Unspecified,
+                    style = style,
+                )
+                if (loading) {
+                    Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "正在加载更早的内容…",
+                            style = style,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -153,16 +171,16 @@ private fun TranscriptMessageWithCheckpoints(
     revision: Long,
     messagePositions: Map<String, Int>,
 ) {
-    val message: @Composable () -> Unit = {
+    if (checkpoints.isEmpty()) {
         ChatMessageRowHost(
             row, readingKey, settings, assistant, bubbleMaxWidth, contextWindow,
             runElapsedMs, providerOfModel, reasoningExpansion, rowDocuments, actions, onEdit,
         )
-    }
-    if (checkpoints.isEmpty()) {
-        message()
     } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        message()
+        ChatMessageRowHost(
+            row, readingKey, settings, assistant, bubbleMaxWidth, contextWindow,
+            runElapsedMs, providerOfModel, reasoningExpansion, rowDocuments, actions, onEdit,
+        )
         // Keep the checkpoint directly under the last message it folded away.
         checkpoints.forEach { checkpoint ->
             CheckpointUnderRow(

@@ -22,6 +22,15 @@ internal fun MenuRippleTextButton(
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
+    if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        MiuixMenuRippleTextButton(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            content = content,
+        )
+        return
+    }
     val shape = ButtonDefaults.textShape
     val feedback = rememberMenuRippleItem(shape)
     val configuration = if (feedback == null) rememberMenuRippleConfiguration() else null
@@ -40,6 +49,16 @@ internal fun MenuRippleSurface(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        MiuixMenuRippleSurface(
+            onClick = onClick,
+            shape = shape,
+            color = color,
+            modifier = modifier,
+            content = content,
+        )
+        return
+    }
     val feedback = rememberMenuRippleItem(shape)
     val configuration = if (feedback == null) rememberMenuRippleConfiguration() else null
     CompositionLocalProvider(LocalRippleConfiguration provides configuration) {

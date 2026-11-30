@@ -17,6 +17,9 @@ import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.ui.chat.markdown.LocalPreparedMarkdown
 import com.suixing.agent.ui.chat.markdown.LocalPreparedImageSegments
 
+private val HeavyRowGraphicsLayerModifier = Modifier.graphicsLayer()
+private val TimeLabelSpacerModifier = Modifier.height(12.dp)
+
 /** Stored message rendering; transcript keys, paging and checkpoints stay with the list. */
 @Composable
 internal fun ChatMessageRowHost(
@@ -67,14 +70,8 @@ internal fun ChatMessageRowHost(
             it is Part.Thinking || it is Part.Tools || it is Part.Compress
         }
     Column(
-        Modifier
-            .then(if (heavyRow) Modifier.graphicsLayer() else Modifier),
+        modifier = if (heavyRow) HeavyRowGraphicsLayerModifier else Modifier,
     ) {
-        androidx.compose.runtime.CompositionLocalProvider(
-            // Nested thinking/tool LazyColumns and horizontal code scrolls inside message cards
-            // must not stretch or capture overscroll inside the parent transcript list.
-            androidx.compose.foundation.LocalOverscrollFactory provides null,
-        ) {
         // 外观 → 显示时间: off means no labels at all, not fewer.
         if (settings.showTimestamps && row.showTimeLabel &&
             reasoningExpansion.stored("time:${row.message.runId}") != false) {
@@ -83,7 +80,7 @@ internal fun ChatMessageRowHost(
             // （用户要求），让时间读作一个完整的抬头行，与正文块之间拉开一档。
             // 注意：这个 Spacer 对**用户行与助手行共用**（都在同一个 Column 里），
             // 所以两边一起变，正好也保证同一条转录里两处抬头间距一致。
-            Spacer(Modifier.height(12.dp))
+            Spacer(TimeLabelSpacerModifier)
         }
         // 稳定引用（issue #5）：每次重组新建 lambda ⇒ `MessageRow` 的 equals
         // 恒为 false ⇒ Compose 的跳过优化失效，每个可见项每帧都重组。
@@ -133,7 +130,6 @@ internal fun ChatMessageRowHost(
                 onRegenerate = onRegenerate,
                 onEdit = onEdit,
             )
-        }
         }
         // 中断/截断/失败的原因不再挂在这里：错误提醒统一画在列表最底
         // （回执行 + 无回执时的实时红字），同一次失败只通知一次。

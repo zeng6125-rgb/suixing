@@ -1,6 +1,7 @@
 //! Transcript selection and grouping. Payloads remain owned by Kotlin.
 use crate::{Input, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     ptr, slice,
@@ -11,13 +12,20 @@ struct Message {
     run: u32,
     role: u32,
     flags: u32,
+    turn: u32,
+}
+#[derive(Default)]
+struct Turn {
+    runs: Vec<u32>,
+    selected: u32,
+    tail: Option<usize>,
 }
 struct Row {
     first: usize,
     owner: usize,
     previous: Option<usize>,
-    branch: Option<usize>,
-    events: Vec<(u32, usize)>,
+    branch: Option<u32>,
+    events: Range<usize>,
     render: bool,
 }
 fn integer(out: &mut Vec<u8>, value: usize) {
@@ -36,6 +44,7 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
             run: input.u32().ok_or(STATUS_REQUEST_ERROR)?,
             role: input.u32().ok_or(STATUS_REQUEST_ERROR)?,
             flags: input.u32().ok_or(STATUS_REQUEST_ERROR)?,
+            turn: 0,
         });
     }
     let picks = input.u32().ok_or(STATUS_REQUEST_ERROR)?;
@@ -49,47 +58,46 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
     if input.at != bytes.len() {
         return Err(STATUS_REQUEST_ERROR);
     }
-    let mut turns = HashMap::with_capacity(count);
+    let mut message_turns = HashMap::with_capacity(count);
     let mut current = 0;
     for message in &messages {
         if message.role == 1 && message.flags & 1 == 0 {
             current = message.id;
         }
-        turns.insert(message.id, current);
+        message_turns.insert(message.id, current);
     }
-    let mut runs: HashMap<u32, Vec<u32>> = HashMap::new();
-    for message in &messages {
-        let turn = turns[&message.id];
-        if message.role == 1 || turn == 0 {
+    let mut turns: HashMap<u32, Turn> = HashMap::new();
+    for message in &mut messages {
+        // Legacy repeated message IDs use their last occurrence's turn.
+        message.turn = message_turns[&message.id];
+        if message.role == 1 || message.turn == 0 {
             continue;
         }
-        let list = runs.entry(turn).or_default();
+        let list = &mut turns.entry(message.turn).or_default().runs;
         if !list.contains(&message.run) {
             list.push(message.run);
         }
     }
-    let chosen: HashMap<_, _> = runs
-        .iter()
-        .map(|(&turn, list)| {
-            let wanted = active.get(&turn).copied();
-            let selected = wanted
-                .filter(|value| list.contains(value) || has_pending && *value == pending)
-                .unwrap_or_else(|| {
-                    list.iter()
-                        .rev()
-                        .find(|run| **run != 0)
-                        .copied()
-                        .unwrap_or(list[list.len() - 1])
-                });
-            (turn, selected)
-        })
-        .collect();
+    drop(message_turns);
+    for (id, turn) in &mut turns {
+        let list = &turn.runs;
+        turn.selected = active
+            .get(id)
+            .copied()
+            .filter(|value| list.contains(value) || has_pending && *value == pending)
+            .unwrap_or_else(|| {
+                list.iter()
+                    .rev()
+                    .find(|run| **run != 0)
+                    .copied()
+                    .unwrap_or(list[list.len() - 1])
+            });
+    }
     let shown: Vec<_> = messages
         .iter()
         .enumerate()
         .filter_map(|(index, message)| {
-            let turn = turns[&message.id];
-            (message.role == 1 || turn == 0 || chosen.get(&turn).copied() == Some(message.run))
+            (message.role == 1 || message.turn == 0 || turns[&message.turn].selected == message.run)
                 .then_some(index)
         })
         .collect();
@@ -99,24 +107,25 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
         .find(|&&i| messages[i].role == 1 && messages[i].flags & 1 == 0)
         .map(|&i| messages[i].id)
         .unwrap_or(0);
-    let mut tails = HashMap::new();
     for &i in &shown {
         let m = &messages[i];
-        let turn = turns[&m.id];
-        if !(has_pending && m.run == pending) && m.role == 2 && m.flags & 2 != 0 && turn != 0 {
-            tails.insert(turn, i);
+        if !(has_pending && m.run == pending) && m.role == 2 && m.flags & 2 != 0 && m.turn != 0 {
+            turns.get_mut(&m.turn).expect("visible assistant turn").tail = Some(i);
         }
     }
     let branch_for = |i: usize| {
         let m = &messages[i];
-        let turn = turns[&m.id];
-        if has_pending && m.run == pending || turn == 0 || tails.get(&turn) != Some(&i) {
+        if has_pending && m.run == pending || m.turn == 0 {
             return None;
         }
-        let siblings = &runs[&turn];
-        (siblings.len() >= 2 || turn == last_question && !running).then_some(i)
+        let turn = &turns[&m.turn];
+        (turn.tail == Some(i) && (turn.runs.len() >= 2 || m.turn == last_question && !running))
+            .then_some(m.turn)
     };
     let mut rows: Vec<Row> = Vec::new();
+    // Only the open row can receive later events. Rows inserted without closing it
+    // (system receipts) have no events, so each row uses a contiguous range.
+    let mut events = Vec::new();
     let mut previous = None;
     let mut open: Option<usize> = None;
     for &i in &shown {
@@ -125,15 +134,17 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
         let render = !(has_pending && m.run == pending);
         match m.role {
             3 => {
+                let start = events.len();
+                events.push((2u32, i as u32));
                 if let Some(row) = open {
-                    rows[row].events.push((2, i));
+                    rows[row].events.end = events.len();
                 } else {
                     rows.push(Row {
                         first: i,
                         owner: i,
                         previous,
                         branch: None,
-                        events: vec![(2, i)],
+                        events: start..events.len(),
                         render,
                     });
                     open = Some(rows.len() - 1);
@@ -141,8 +152,10 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
                 }
             }
             2 if visible => {
+                let start = events.len();
+                events.push((1u32, i as u32));
                 if let Some(row) = open.filter(|&row| messages[rows[row].first].run == m.run) {
-                    rows[row].events.push((1, i));
+                    rows[row].events.end = events.len();
                     rows[row].owner = i;
                     if let Some(branch) = branch_for(i) {
                         rows[row].branch = Some(branch);
@@ -153,7 +166,7 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
                         owner: i,
                         previous,
                         branch: branch_for(i),
-                        events: vec![(1, i)],
+                        events: start..events.len(),
                         render,
                     });
                     open = Some(rows.len() - 1);
@@ -162,15 +175,17 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
             }
             2 => {}
             1 if m.flags & 1 != 0 => {
+                let start = events.len();
+                events.push((3u32, i as u32));
                 if let Some(row) = open {
-                    rows[row].events.push((3, i));
+                    rows[row].events.end = events.len();
                 } else {
                     rows.push(Row {
                         first: i,
                         owner: i,
                         previous,
                         branch: None,
-                        events: vec![(3, i)],
+                        events: start..events.len(),
                         render,
                     });
                 }
@@ -182,7 +197,7 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
                     owner: i,
                     previous,
                     branch: None,
-                    events: Vec::new(),
+                    events: 0..0,
                     render,
                 });
                 previous = Some(i);
@@ -199,19 +214,19 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
         integer(&mut output, row.first);
         integer(&mut output, row.owner);
         integer(&mut output, row.previous.unwrap_or(usize::MAX));
-        if let Some(index) = row.branch {
-            let turn = turns[&messages[index].id];
-            let siblings = &runs[&turn];
+        if let Some(id) = row.branch {
+            let turn = &turns[&id];
+            let siblings = &turn.runs;
             integer(&mut output, 1);
-            integer(&mut output, turn as usize);
+            integer(&mut output, id as usize);
             integer(
                 &mut output,
                 siblings
                     .iter()
-                    .position(|&run| run == chosen[&turn])
+                    .position(|&run| run == turn.selected)
                     .unwrap_or(0),
             );
-            integer(&mut output, usize::from(turn == last_question && !running));
+            integer(&mut output, usize::from(id == last_question && !running));
             integer(&mut output, siblings.len());
             for run in siblings {
                 integer(&mut output, *run as usize);
@@ -220,9 +235,9 @@ fn plan(bytes: &[u8]) -> Result<Vec<u8>, i32> {
             integer(&mut output, 0);
         }
         integer(&mut output, row.events.len());
-        for &(kind, source) in &row.events {
+        for &(kind, source) in &events[row.events.clone()] {
             integer(&mut output, kind as usize);
-            integer(&mut output, source);
+            integer(&mut output, source as usize);
         }
     }
     Ok(output)
