@@ -224,7 +224,7 @@ class InlineMarkdownWorkerTest {
                 harness.await { harness.output.text == "one alpha\u200B" }
                 assertEquals(1, harness.output.text.count { it == '\u200B' })
             } finally {
-                release.release()
+                release.release(16)
                 harness.close()
                 unmockkObject(NativeMarkdown)
             }
@@ -362,7 +362,8 @@ class InlineMarkdownWorkerTest {
 
         suspend fun close() = withContext(NonCancellable) {
             composition.dispose()
-            recomposer.close()
+            recomposer.cancel()
+            recomposer.join()
             runner.cancelAndJoin()
         }
     }
