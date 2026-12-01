@@ -70,8 +70,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -1449,7 +1454,7 @@ internal fun MiuixFilterChip(
     val chipCorner = miuixScaledCorner(10.dp, LocalMiuixCornerScale.current)
     val shape = remember(chipCorner) { RoundedCornerShape(chipCorner) }
     val selectedBg = remember(scheme.primary) { scheme.primary.copy(alpha = 0.14f) }
-    val bg by animateColorAsState(
+    val bgState = animateColorAsState(
         targetValue = if (selected) selectedBg else scheme.secondaryVariant,
         animationSpec = SuixingMotion.ColorTween,
         label = "miuixChipBg",
@@ -1464,13 +1469,12 @@ internal fun MiuixFilterChip(
         animationSpec = SuixingMotion.ColorTween,
         label = "miuixChipFg",
     )
-    val borderColor by animateColorAsState(
+    val borderColorState = animateColorAsState(
         targetValue = if (selected) scheme.primary.copy(alpha = if (enabled) 0.55f else 0.25f) else Color.Transparent,
         animationSpec = SuixingMotion.ColorTween,
         label = "miuixChipBorder",
     )
     val styles = MiuixTheme.textStyles
-    val border = remember(borderColor) { BorderStroke(1.dp, borderColor) }
     val labelStyle = remember(styles.footnote1, fg) {
         styles.footnote1.merge(TextStyle(color = fg))
     }
@@ -1478,8 +1482,23 @@ internal fun MiuixFilterChip(
         modifier = modifier
             .defaultMinSize(minHeight = 32.dp)
             .clip(shape)
-            .background(bg, shape)
-            .border(border, shape)
+            .drawBehind {
+                val radiusPx = chipCorner.toPx()
+                val cornerRadius = CornerRadius(radiusPx, radiusPx)
+                drawRoundRect(color = bgState.value, cornerRadius = cornerRadius)
+                val borderCol = borderColorState.value
+                if (borderCol.alpha > 0f) {
+                    val strokePx = 1.dp.toPx()
+                    val inset = strokePx * 0.5f
+                    drawRoundRect(
+                        color = borderCol,
+                        topLeft = Offset(inset, inset),
+                        size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
+                        cornerRadius = CornerRadius((radiusPx - inset).coerceAtLeast(0f)),
+                        style = Stroke(width = strokePx),
+                    )
+                }
+            }
             .clickable(
                 interactionSource = null,
                 indication = androidx.compose.foundation.LocalIndication.current,

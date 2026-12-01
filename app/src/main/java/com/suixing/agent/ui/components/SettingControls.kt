@@ -642,6 +642,7 @@ fun SettingsSwitch(
         contentAlignment = Alignment.Center,
     ) {
         val trackOff = lerp(colors.surface, colors.onSurface, offTrackTint)
+        val thumbColor = if (com.suixing.agent.ui.theme.LocalDarkTheme.current) Color(0xFFF5F4EF) else colors.surface
         val alpha = if (enabled && onCheckedChange != null) 1f else 0.38f
         val thumbPressed by source.collectIsPressedAsState()
         val thumbExpand = animateFloatAsState(
@@ -665,8 +666,8 @@ fun SettingsSwitch(
             val thumbR = baseThumbR + 1.25.dp.toPx() * thumbExpand.value
             val cx = if (rtl) fLerp(w - baseThumbR - inset, baseThumbR + inset, progress)
             else fLerp(baseThumbR + inset, w - baseThumbR - inset, progress)
-            // 圆点：页面色 + 细边（学分段控件的选中块：面 + 0.5dp 描边，而不是纯色圆片）。
-            drawCircle(color = colors.surface, radius = thumbR, center = Offset(cx, h / 2f))
+            // 圆点：浅色始终用明亮面色，深色提亮为暖白（避免随近黑 surface 一起沉成黑圆），配 0.5dp 描边。
+            drawCircle(color = thumbColor, radius = thumbR, center = Offset(cx, h / 2f))
             drawCircle(
                 color = colors.outlineVariant.copy(alpha = 0.55f),
                 radius = thumbR,

@@ -38,7 +38,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -178,7 +177,7 @@ fun SuixingApp() {
     val navController = rememberNavController()
     val subagentReadingState = rememberSaveableStateHolder()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val visibleEntries by navController.visibleEntries.collectAsState()
+    val visibleEntries by navController.visibleEntries.collectAsStateWithLifecycle()
     // 当前**覆盖层**的路由；"empty" 是栈底那层透明的占位 —— 也就是"chat 露着"。
     val route = backStackEntry?.destination?.route?.substringBefore('?') ?: "empty"
     val overlaySettledOnChat = route == "empty" && visibleEntries.all { entry ->

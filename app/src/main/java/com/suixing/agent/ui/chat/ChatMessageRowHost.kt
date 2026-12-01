@@ -20,6 +20,11 @@ import com.suixing.agent.ui.chat.markdown.LocalPreparedImageSegments
 private val HeavyRowGraphicsLayerModifier = Modifier.graphicsLayer()
 private val TimeLabelSpacerModifier = Modifier.height(12.dp)
 
+internal fun isHeavyTranscriptRow(row: ChatRow): Boolean =
+    row.message.imageCount > 0 || row.parts.any {
+        it is Part.Thinking || it is Part.Tools || it is Part.Compress
+    }
+
 /** Stored message rendering; transcript keys, paging and checkpoints stay with the list. */
 @Composable
 internal fun ChatMessageRowHost(
@@ -64,11 +69,7 @@ internal fun ChatMessageRowHost(
     // 拿它当键 ⇒ 每拍每个可见行都要先做一次整行的深比较（`remember` 比较键用
     // `equals`）才能判断"没变"，而这段本体的成本只是 O(parts) 的类型判断。
     // 去掉之后省一次深比较，判定结果不变。
-    val imageCount = row.message.imageCount
-    val heavyRow = imageCount > 0 ||
-        row.parts.any {
-            it is Part.Thinking || it is Part.Tools || it is Part.Compress
-        }
+    val heavyRow = isHeavyTranscriptRow(row)
     Column(
         modifier = if (heavyRow) HeavyRowGraphicsLayerModifier else Modifier,
     ) {

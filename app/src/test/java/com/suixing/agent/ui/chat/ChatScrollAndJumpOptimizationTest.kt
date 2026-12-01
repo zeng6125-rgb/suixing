@@ -515,4 +515,40 @@ class ChatScrollAndJumpOptimizationTest {
             }
         }
     }
+
+    @Test
+    fun `transcriptRowContentType separates user, user media, plain assistant, and rich assistant rows`() {
+        val plainUser = ChatRow(
+            message = StoredMessage(id = "u1", role = Roles.USER, text = "hi"),
+            showTimeLabel = true,
+        )
+        val mediaUser = ChatRow(
+            message = StoredMessage(id = "u2", role = Roles.USER, text = "look", imageBase64 = "abc"),
+            showTimeLabel = false,
+        )
+        val plainAssistant = ChatRow(
+            message = StoredMessage(id = "a1", role = Roles.ASSISTANT, text = "hello"),
+            showTimeLabel = false,
+            parts = listOf(Part.Text("hello")),
+        )
+        val thinkingAssistant = ChatRow(
+            message = StoredMessage(id = "a2", role = Roles.ASSISTANT, text = "done"),
+            showTimeLabel = false,
+            parts = listOf(Part.Thinking("thought", tokens = 10, elapsedMs = 5), Part.Text("done")),
+        )
+        val mediaAssistant = ChatRow(
+            message = StoredMessage(id = "a3", role = Roles.ASSISTANT, text = "img", imagesBase64 = listOf("xyz")),
+            showTimeLabel = false,
+            parts = listOf(Part.Text("img")),
+        )
+
+        assertEquals("user", transcriptRowContentType(plainUser))
+        assertEquals("user-media", transcriptRowContentType(mediaUser))
+        assertEquals("assistant-plain", transcriptRowContentType(plainAssistant))
+        assertEquals("assistant-rich", transcriptRowContentType(thinkingAssistant))
+        assertEquals("assistant-rich", transcriptRowContentType(mediaAssistant))
+        assertFalse(isHeavyTranscriptRow(plainAssistant))
+        assertTrue(isHeavyTranscriptRow(thinkingAssistant))
+        assertTrue(isHeavyTranscriptRow(mediaAssistant))
+    }
 }

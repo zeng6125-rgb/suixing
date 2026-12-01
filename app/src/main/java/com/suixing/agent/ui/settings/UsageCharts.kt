@@ -17,14 +17,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
 import com.suixing.agent.core.formatFixed1
@@ -36,6 +41,7 @@ import com.suixing.agent.ui.components.SuixingIconButton
 import com.suixing.agent.ui.components.SuixingCard
 import java.time.LocalDate
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 internal fun usageHeatLevel(value: Long, peak: Long): Int =
     if (value <= 0 || peak <= 0) 0 else ceil(value.toDouble() / peak * 4).toInt().coerceIn(1, 4)
@@ -117,115 +123,145 @@ internal fun UsageHeatmap(days: List<DayUsage>) {
             scheme.primary,
         )
     }
+    val textMeasurer = rememberTextMeasurer(cacheSize = 16)
+    val badgeStyle = SettingsStyle.badge
+    val badgeColor = scheme.onSurfaceVariant
+    val labelTextStyle = remember(badgeStyle, badgeColor) { badgeStyle.copy(color = badgeColor) }
+    val gap = 4.dp
+    val labelWidth = 18.dp
+    val colCount = grid.columns.size
+    val gridDescription = current?.let {
+        "活动热力图：${it.date}，已报告 ${usageExact(it.tokens.total)} tokens，${it.unreported} 次未报告用量"
+    } ?: "活动热力图：暂无记录"
     SuixingCard {
         Text("活动热力图", style = SettingsStyle.cardTitle)
         Text("近 90 个自然日 · 按已报告 tokens 着色", style = SettingsStyle.description, color = scheme.onSurfaceVariant)
         Spacer(Modifier.height(12.dp))
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val gap = 4.dp
-            val labelWidth = 18.dp
-            val colCount = grid.columns.size
-            // Round once in pixels so every week uses the same square, including the last column.
-            val cellSize = with(density) {
-                if (colCount == 0) 16.dp else
-                    ((constraints.maxWidth - labelWidth.roundToPx() - gap.roundToPx() * colCount) / colCount)
-                        .coerceAtLeast(0).toDp()
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    val gapPx = gap.roundToPx()
+                    val labelWidthPx = labelWidth.roundToPx()
+                    val headerHeightPx = headerHeight.roundToPx()
+                    val cellPx = if (colCount == 0) {
+                        16.dp.roundToPx()
+                    } else {
+                        ((constraints.maxWidth - labelWidthPx - gapPx * colCount) / colCount).coerceAtLeast(0)
+                    }
+                    val totalHeightPx = headerHeightPx + gapPx + cellPx * 7 + gapPx * 6
+                    val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, totalHeightPx))
+                    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                }
+                .semantics { contentDescription = gridDescription }
+                .pointerInput(grid, headerHeight) {
+                    detectTapGestures { tap ->
+                        if (colCount == 0) return@detectTapGestures
+                        val gapInt = gap.roundToPx()
+                        val labelInt = labelWidth.roundToPx()
+                        val headerInt = headerHeight.roundToPx()
+                        val cellPx = ((size.width - labelInt - gapInt * colCount) / colCount).coerceAtLeast(0).toFloat()
+                        if (cellPx <= 0f) return@detectTapGestures
+                        val localX = tap.x - (labelInt + gapInt)
+                        val localY = tap.y - (headerInt + gapInt)
+                        if (localX < 0f || localY < 0f) return@detectTapGestures
+                        val step = cellPx + gapInt
+                        val col = (localX / step).toInt()
+                        val row = (localY / step).toInt()
+                        if (col !in 0 until colCount || row !in 0 until 7) return@detectTapGestures
+                        if (localX - col * step > cellPx || localY - row * step > cellPx) return@detectTapGestures
+                        grid.dates[col * 7 + row]?.let { tappedDate -> selected = tappedDate }
+                    }
+                },
+        ) {
+            val gapInt = gap.roundToPx()
+            val gapPx = gapInt.toFloat()
+            val labelWidthInt = labelWidth.roundToPx()
+            val headerHeightInt = headerHeight.roundToPx()
+            val cellPx = if (colCount == 0) {
+                0f
+            } else {
+                ((size.width.roundToInt() - labelWidthInt - gapInt * colCount) / colCount).coerceAtLeast(0).toFloat()
             }
-            val cellPx = with(density) { cellSize.toPx() }
-            val gapPx = with(density) { gap.toPx() }
-            val cornerPx = with(density) { 3.dp.toPx() }
-            val strokeThinPx = with(density) { 1.dp.toPx() }
-            val strokeSelectedPx = with(density) { 2.dp.toPx() }
-            val gridWidth = if (colCount == 0) 0.dp else cellSize * colCount + gap * (colCount - 1)
-            val gridHeight = cellSize * 7 + gap * 6
-            val gridDescription = current?.let {
-                "活动热力图：${it.date}，已报告 ${usageExact(it.tokens.total)} tokens，${it.unreported} 次未报告用量"
-            } ?: "活动热力图：暂无记录"
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                    Spacer(Modifier.height(headerHeight))
-                    HeatWeekLabels.forEach { label ->
-                        Box(Modifier.width(labelWidth).height(cellSize), contentAlignment = Alignment.Center) {
-                            Text(label, style = SettingsStyle.badge, color = scheme.onSurfaceVariant)
+            val originX = labelWidthInt + gapPx
+            val originY = headerHeightInt + gapPx
+            val step = cellPx + gapPx
+            val cornerPx = 3.dp.toPx()
+            val strokeThinPx = 1.dp.toPx()
+            val strokeSelectedPx = 2.dp.toPx()
+
+            HeatWeekLabels.forEachIndexed { row, label ->
+                if (label.isNotEmpty()) {
+                    val measured = textMeasurer.measure(label, style = labelTextStyle)
+                    drawText(
+                        textLayoutResult = measured,
+                        topLeft = Offset(
+                            x = (labelWidthInt - measured.size.width) * 0.5f,
+                            y = originY + row * step + (cellPx - measured.size.height) * 0.5f,
+                        ),
+                    )
+                }
+            }
+            if (colCount > 0 && cellPx > 0f) {
+                val cellWidthPx = cellPx.roundToInt().coerceAtLeast(0)
+                val labelConstraints = Constraints(maxWidth = cellWidthPx, maxHeight = headerHeightInt.coerceAtLeast(0))
+                for (col in 0 until colCount) {
+                    val monthLabel = grid.columns[col].monthLabel
+                    if (monthLabel.isNotEmpty()) {
+                        val x = originX + col * step
+                        val measured = textMeasurer.measure(
+                            text = monthLabel,
+                            style = labelTextStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Clip,
+                            constraints = labelConstraints,
+                        )
+                        clipRect(left = x, top = 0f, right = x + cellPx, bottom = headerHeightInt.toFloat()) {
+                            drawText(textLayoutResult = measured, topLeft = Offset(x, 0f))
                         }
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        grid.columns.forEach { column ->
-                            Box(Modifier.width(cellSize).height(headerHeight)) {
-                                if (column.monthLabel.isNotEmpty()) {
-                                    Text(
-                                        text = column.monthLabel,
-                                        style = SettingsStyle.badge,
-                                        color = scheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Clip,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Canvas(
-                        Modifier
-                            .width(gridWidth)
-                            .height(gridHeight)
-                            .semantics { contentDescription = gridDescription }
-                            .pointerInput(grid) {
-                                detectTapGestures { tap ->
-                                    if (colCount == 0 || cellPx <= 0f) return@detectTapGestures
-                                    val step = cellPx + gapPx
-                                    val col = (tap.x / step).toInt()
-                                    val row = (tap.y / step).toInt()
-                                    if (col !in 0 until colCount || row !in 0 until 7) return@detectTapGestures
-                                    if (tap.x - col * step > cellPx || tap.y - row * step > cellPx) return@detectTapGestures
-                                    grid.dates[col * 7 + row]?.let { tappedDate -> selected = tappedDate }
-                                }
-                            },
-                    ) {
-                        val step = cellPx + gapPx
-                        val fillSize = Size(cellPx, cellPx)
-                        val fillCorner = CornerRadius(cornerPx, cornerPx)
-                        val thinInset = strokeThinPx * 0.5f
-                        val thinSize = Size((cellPx - strokeThinPx).coerceAtLeast(0f), (cellPx - strokeThinPx).coerceAtLeast(0f))
-                        val thinCorner = CornerRadius((cornerPx - thinInset).coerceAtLeast(0f))
-                        val thinStroke = Stroke(width = strokeThinPx)
-                        val selInset = strokeSelectedPx * 0.5f
-                        val selSize = Size((cellPx - strokeSelectedPx).coerceAtLeast(0f), (cellPx - strokeSelectedPx).coerceAtLeast(0f))
-                        val selCorner = CornerRadius((cornerPx - selInset).coerceAtLeast(0f))
-                        val selStroke = Stroke(width = strokeSelectedPx)
-                        for (col in 0 until colCount) {
-                            val x = col * step
-                            val base = col * 7
-                            for (row in 0 until 7) {
-                                val idx = base + row
-                                val date = grid.dates[idx] ?: continue
-                                val y = row * step
-                                drawRoundRect(
-                                    color = palette[grid.levels[idx]],
-                                    topLeft = Offset(x, y),
-                                    size = fillSize,
-                                    cornerRadius = fillCorner,
-                                )
-                                if (date == selected) {
-                                    drawRoundRect(
-                                        color = scheme.onSurface,
-                                        topLeft = Offset(x + selInset, y + selInset),
-                                        size = selSize,
-                                        cornerRadius = selCorner,
-                                        style = selStroke,
-                                    )
-                                } else if (grid.hollow[idx]) {
-                                    drawRoundRect(
-                                        color = scheme.primary,
-                                        topLeft = Offset(x + thinInset, y + thinInset),
-                                        size = thinSize,
-                                        cornerRadius = thinCorner,
-                                        style = thinStroke,
-                                    )
-                                }
-                            }
-                        }
+            }
+
+            val fillSize = Size(cellPx, cellPx)
+            val fillCorner = CornerRadius(cornerPx, cornerPx)
+            val thinInset = strokeThinPx * 0.5f
+            val thinSize = Size((cellPx - strokeThinPx).coerceAtLeast(0f), (cellPx - strokeThinPx).coerceAtLeast(0f))
+            val thinCorner = CornerRadius((cornerPx - thinInset).coerceAtLeast(0f))
+            val thinStroke = Stroke(width = strokeThinPx)
+            val selInset = strokeSelectedPx * 0.5f
+            val selSize = Size((cellPx - strokeSelectedPx).coerceAtLeast(0f), (cellPx - strokeSelectedPx).coerceAtLeast(0f))
+            val selCorner = CornerRadius((cornerPx - selInset).coerceAtLeast(0f))
+            val selStroke = Stroke(width = strokeSelectedPx)
+            for (col in 0 until colCount) {
+                val x = originX + col * step
+                val base = col * 7
+                for (row in 0 until 7) {
+                    val idx = base + row
+                    val date = grid.dates[idx] ?: continue
+                    val y = originY + row * step
+                    drawRoundRect(
+                        color = palette[grid.levels[idx]],
+                        topLeft = Offset(x, y),
+                        size = fillSize,
+                        cornerRadius = fillCorner,
+                    )
+                    if (date == selected) {
+                        drawRoundRect(
+                            color = scheme.onSurface,
+                            topLeft = Offset(x + selInset, y + selInset),
+                            size = selSize,
+                            cornerRadius = selCorner,
+                            style = selStroke,
+                        )
+                    } else if (grid.hollow[idx]) {
+                        drawRoundRect(
+                            color = scheme.primary,
+                            topLeft = Offset(x + thinInset, y + thinInset),
+                            size = thinSize,
+                            cornerRadius = thinCorner,
+                            style = thinStroke,
+                        )
                     }
                 }
             }

@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -743,7 +744,7 @@ internal fun CircleActionContentButton(
     shadowColor: Color = Color.Black.copy(alpha = 0.12f),
     content: @Composable (resolvedContentColor: Color) -> Unit,
 ) {
-    val animatedBg by animateColorAsState(containerColor, SuixingMotion.ColorTween, label = "circleActionBg")
+    val animatedBgState = animateColorAsState(containerColor, SuixingMotion.ColorTween, label = "circleActionBg")
     val animatedFg by animateColorAsState(contentColor, SuixingMotion.ColorTween, label = "circleActionFg")
     // Two boxes on purpose. M3's clickable Surface folds its 48dp minimum touch size into
     // the same box that carries the shape, so a 40dp disc asked for inside a 36dp row came
@@ -756,7 +757,7 @@ internal fun CircleActionContentButton(
     key(enabled) {
         val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
         val interaction = remember { MutableInteractionSource() }
-        val pressed by interaction.collectIsPressedAsState()
+        val pressed = if (shadowElevation > 0.dp) interaction.collectIsPressedAsState().value else false
         Box(
             modifier = modifier
                 .touchTargetMinSize()
@@ -796,7 +797,7 @@ internal fun CircleActionContentButton(
                         spotColor = shadowColor,
                     )
                     .clip(CircleShape)
-                    .background(animatedBg)
+                    .drawBehind { drawCircle(animatedBgState.value) }
                     .let { if (useMiuix) it.indication(interaction, LocalIndication.current) else it },
                 contentAlignment = Alignment.Center,
             ) {

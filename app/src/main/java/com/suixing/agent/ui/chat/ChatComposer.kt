@@ -793,12 +793,23 @@ internal fun Composer(
                 width = slashWidth,
                 labelForItem = FileReferenceLabelProvider,
             )
-            // Dark mode steps one surface above the canvas.
-            val pillColor = if (LocalDarkTheme.current) scheme.surfaceContainer else scheme.surface
+            val dark = LocalDarkTheme.current
+            val sameAsBackground = scheme.surface == scheme.background
+            val pillColor = when {
+                dark -> if (sameAsBackground) scheme.surfaceContainerHigh else scheme.surfaceContainer
+                sameAsBackground -> scheme.surfaceContainer
+                else -> scheme.surface
+            }
+            val pillBorder = if (sameAsBackground) {
+                remember(scheme.outlineVariant) { BorderStroke(1.dp, scheme.outlineVariant) }
+            } else {
+                null
+            }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = ComposerPillShape,
                 color = pillColor,
+                border = pillBorder,
                 shadowElevation = 0.dp,
             ) {
                 val openAddMenu: () -> Unit = remember {
@@ -1547,15 +1558,6 @@ private fun ComposerLeadingControls(
     }
     Box {
         val approvalInteraction = remember { MutableInteractionSource() }
-        val approvalTint by animateColorAsState(
-            targetValue = when (approvalMode) {
-                ApprovalMode.DENY -> scheme.error
-                ApprovalMode.AUTO -> scheme.primary
-                else -> scheme.onSurfaceVariant
-            },
-            animationSpec = SuixingMotion.ColorTween,
-            label = "approvalIconTint",
-        )
         SuixingIconButton(
             onClick = onOpenApproval,
             modifier = Modifier
@@ -1563,6 +1565,15 @@ private fun ComposerLeadingControls(
                 .suixingPressScale(approvalInteraction, pressedScale = 0.90f),
             interactionSource = approvalInteraction,
         ) {
+            val approvalTint by animateColorAsState(
+                targetValue = when (approvalMode) {
+                    ApprovalMode.DENY -> scheme.error
+                    ApprovalMode.AUTO -> scheme.primary
+                    else -> scheme.onSurfaceVariant
+                },
+                animationSpec = SuixingMotion.ColorTween,
+                label = "approvalIconTint",
+            )
             Icon(
                 imageVector = com.suixing.agent.ui.components.suixingIcon(approvalIcon(approvalMode)),
                 contentDescription = "当前会话工具审批：${approvalMode.label}",

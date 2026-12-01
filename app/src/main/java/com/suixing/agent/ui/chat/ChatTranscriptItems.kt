@@ -31,6 +31,12 @@ import com.suixing.agent.data.StoredMessage
 internal fun transcriptItemsRegistered(prepared: Boolean, conversationId: String): Boolean =
     prepared || conversationId.isBlank()
 
+internal fun transcriptRowContentType(row: ChatRow): String = when (row.message.role) {
+    com.suixing.agent.data.Roles.USER -> if (row.message.imageCount > 0) "user-media" else "user"
+    com.suixing.agent.data.Roles.ASSISTANT -> if (isHeavyTranscriptRow(row)) "assistant-rich" else "assistant-plain"
+    else -> row.message.role
+}
+
 /** List registration stays chronological; each rendering branch has its own composition scope. */
 internal fun LazyListScope.chatTranscriptItems(
     state: ChatUiState,
@@ -70,7 +76,7 @@ internal fun LazyListScope.chatTranscriptItems(
     items(
         count = visible.size,
         key = { rowKeys[it] },
-        contentType = { visible[it].message.role },
+        contentType = { transcriptRowContentType(visible[it]) },
     ) { index ->
         val row = visible[index]
         TranscriptMessageWithCheckpoints(
@@ -109,7 +115,7 @@ internal fun LazyListScope.chatTranscriptItems(
     }
     // One key spans initial wait, streaming, and handover to the stored assistant row.
     if (live || state.runningHere) {
-        item(key = liveRowKey(state.conversationId, state.liveRunId), contentType = "assistant") {
+        item(key = liveRowKey(state.conversationId, state.liveRunId), contentType = "assistant-live") {
             LiveTranscriptRow(
                 actions, state.conversationId, state.liveRunId, settings, assistant,
                 bubbleMaxWidth, contextWindow, reasoningExpansion, state.runningHere,

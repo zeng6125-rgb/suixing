@@ -435,6 +435,12 @@ GLM、OpenAI 兼容（自填地址）、本机 Ollama、Kimi、千问、硅基�
 - **Compose 重组与绘制层收口**：抽屉冻结复用 `GraphicsLayer` 与预建分级圆角，头像裁剪遮罩缓存 `EvenOdd` `Path`；工具调用/思考块按压叠加沉入 `drawBehind`，输入框键入回调与测量/阴影修饰符、`TurnScrubber` 颜色/度量、抽屉 `LazyColumn` 项动画及 `MarkdownText` 流式 LF 单趟归一化与块间距修饰符均完成记忆化/预分配，同时在 `LlmClient` / `JobStore` / `LiveMetrics` / `SkillStore` / `ShellTools` 等热点减少正则与中间集合分配。
 - **列表小浮层上下留白**：列表型小浮层菜单（`PopupListPadding`、`ActionMenuStyle`、`MiuixActionMenuItem`）收紧上下边缘内边距，左右边缘维持原有留白。
 
+### 0.9.13 后续：列表预取、绘制层动画下沉与 JAgent 配色细节打磨
+
+- **热点列表预取与槽位细分**：为聊天主列表、抽屉会话列表、文件列表、设置通用脚手架（`PageListBackdropScaffold`）、子智能体会话与思考块虚拟列表接入 `LazyLayoutCacheWindow`；聊天列表 `contentType` 细分 `user` / `user-media` / `assistant-plain` / `assistant-rich` / `assistant-live`，与重行独立 `graphicsLayer` 共用 `isHeavyTranscriptRow` 判定。
+- **绘制期动画与重组收敛**：`CircleActionContentButton` 背景色与 `MiuixFilterChip` 背景/描边过渡下沉至 `drawBehind` 并避免无阴影按钮订阅按压态，收窄 `ChatComposer` 审批图标与 `MiuixGlassHost` 的重组作用域；`UsageHeatmap` 移除 `BoxWithConstraints` 子组合改由单层 `Canvas` + `Modifier.layout` + `TextMeasurer` 绘制；`SuixingApp` 导航可见条目改用 `collectAsStateWithLifecycle()`，`FilesScreen` 复用 `ThreadLocal<SimpleDateFormat>`。
+- **JAgent 配色细节打磨**：恢复 `MiuixThemeBridge` 的 `onSecondary` 映射并提亮默认主题深色开关圆钮，修复开关关闭态圆钮发黑问题；当 `surface == background` 时（如 JAgent 浅/深色）为聊天输入栏抬升一阶容器底色并补充 1 dp `outlineVariant` 细描边，拉开输入框与聊天主页层次。
+
 ## 贡献者
 
 - [zeng6125-rgb](https://github.com/zeng6125-rgb)：项目维护与开发。

@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -131,10 +133,13 @@ internal fun File.readListingMetadata(): FileListingMetadata = try {
 private const val FILE_ATTRIBUTE_WORKERS = 4
 private const val PARALLEL_LISTING_MIN_FILES = 512
 private val fileAttributeDispatcher = Dispatchers.IO.limitedParallelism(FILE_ATTRIBUTE_WORKERS)
+private val FILE_TIME_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("M月d日 HH:mm", Locale.getDefault())
+}
 
 internal suspend fun readFileListing(directory: File): FileListing? {
     val files = directory.listFiles() ?: return null
-    val timeFormat = SimpleDateFormat("M月d日 HH:mm", Locale.getDefault())
+    val timeFormat = FILE_TIME_FORMAT.get()!!
     suspend fun readRange(start: Int, end: Int): ArrayList<FileListingEntry> {
         val context = currentCoroutineContext()
         val entries = ArrayList<FileListingEntry>(end - start)
@@ -195,7 +200,10 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
     var notice by remember { mutableStateOf<String?>(null) }
     val rootMenuState = remember { mutableStateOf(false) }
     var rootMenu by rootMenuState
-    val listState = rememberLazyListState()
+    @OptIn(ExperimentalFoundationApi::class)
+    val listState = rememberLazyListState(
+        cacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f) },
+    )
     val allFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {

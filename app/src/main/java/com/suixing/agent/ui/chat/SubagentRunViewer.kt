@@ -1,11 +1,13 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -45,6 +47,7 @@ private val ExpansionSaver = mapSaver<androidx.compose.runtime.snapshots.Snapsho
 )
 
 /** Only the selected child subscribes to token updates; reading state belongs to that child. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SubagentConversation(
     chatId: String,
@@ -52,7 +55,9 @@ internal fun SubagentConversation(
     details: Boolean,
     onDismissDetails: () -> Unit,
     modifier: Modifier = Modifier,
-    listState: LazyListState = rememberLazyListState(),
+    listState: LazyListState = rememberLazyListState(
+        cacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f) },
+    ),
     topPadding: Dp = 0.dp,
 ) {
     val record by remember(id) { SubagentRecords.record(id) }.collectAsStateWithLifecycle()

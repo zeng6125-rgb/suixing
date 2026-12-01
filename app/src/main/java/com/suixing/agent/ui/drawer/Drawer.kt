@@ -13,6 +13,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -232,7 +234,10 @@ internal fun Drawer(
     // 或被删除/归档时，行位置会变，"上次命中的那一行"不再是同一行 —— 继续沿用会让
     // 预览停在错的位置。这里只清缓存，不动正在进行的拖动本身。
     LaunchedEffect(conversations) { lastDragTarget[0] = null }
-    val listState = rememberLazyListState()
+    @OptIn(ExperimentalFoundationApi::class)
+    val listState = rememberLazyListState(
+        cacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f) },
+    )
     // 每行上次看到的 updatedAt：数值变大 = 那条会话来了新消息 ⇒ 把它从普通表里摘掉，
     // 它就按 updatedAt 冒回普通区顶部（用户：「新会话照常出现在普通会话上面」）。
     val lastSeen = remember { HashMap<String, Long>() }

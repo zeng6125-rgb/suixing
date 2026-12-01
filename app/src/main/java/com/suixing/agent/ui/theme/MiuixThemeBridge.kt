@@ -117,7 +117,7 @@ internal fun miuixColorsFrom(scheme: ColorScheme, dark: Boolean): Colors {
         primaryContainer = scheme.primaryContainer,
         onPrimaryContainer = scheme.onPrimaryContainer,
         secondary = lerp(scheme.surface, scheme.onSurface, if (dark) 0.24f else 0.10f),
-        onSecondary = scheme.onSurface,
+        onSecondary = base.onSecondary,
         secondaryVariant = fieldSurface,
         onSecondaryVariant = scheme.onSurface,
         disabledSecondary = cardSurface,

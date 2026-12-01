@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -116,13 +117,14 @@ internal fun MiuixOverlayHost(
 internal fun MiuixGlassHost(content: @Composable () -> Unit) {
     val backdrop = rememberLayerBackdrop(backgroundColor = MaterialTheme.colorScheme.background)
     val scene = remember(backdrop) { GlassScene(backdrop) }
+    val hasConsumers by remember(scene) { derivedStateOf { scene.consumers > 0 } }
     CompositionLocalProvider(LocalGlassScene provides scene) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = Color.Transparent,
         ) {
-            Box(Modifier.fillMaxSize().then(if (scene.consumers > 0) Modifier.layerBackdrop(backdrop) else Modifier)) {
+            Box(Modifier.fillMaxSize().then(if (hasConsumers) Modifier.layerBackdrop(backdrop) else Modifier)) {
                 content()
             }
         }

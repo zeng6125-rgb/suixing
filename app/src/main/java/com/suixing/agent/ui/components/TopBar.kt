@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.OverscrollFactory
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -442,7 +444,10 @@ internal fun PageListBackdropScaffold(
     bottomBar: @Composable () -> Unit = {},
     content: @Composable (Modifier, PaddingValues, androidx.compose.foundation.lazy.LazyListState) -> Unit,
 ) {
-    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    @OptIn(ExperimentalFoundationApi::class)
+    val state = androidx.compose.foundation.lazy.rememberLazyListState(
+        cacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f) },
+    )
     PageBackdropScaffold(
         title = title,
         onBack = onBack,
