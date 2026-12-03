@@ -55,13 +55,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,12 +110,10 @@ internal fun TopBarContextEntry(
     model: String = "",
 ) {
     var open by remember { mutableStateOf(false) }
-    BackHandler(enabled = open) { open = false }
+    val openEntry = remember { { open = true } }
+    val closeEntry = remember { { open = false } }
+    BackHandler(enabled = open, onBack = closeEntry)
     val density = LocalDensity.current
-    val screenPx = with(density) {
-        LocalConfiguration.current.screenWidthDp.dp.toPx()
-    }
-    val edgePx = with(density) { POPUP_EDGE_AIR.toPx() }
     // 锚定 Box：MenuCard 的 Popup 以它为锚（原 28dp Box 的壳，壳里的按钮统一走
     // [CircleIconAction]：28dp 圆、字形 16dp、有界圆形涟漪 —— 原参数原样收编）。
     // enforceTouchTarget = false：嵌在头部行的既有热区里，不补 48dp（会撑高行）。
@@ -125,7 +121,7 @@ internal fun TopBarContextEntry(
         CircleIconAction(
             icon = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_chart_column),
             label = "上下文用量明细",
-            onClick = { open = true },
+            onClick = openEntry,
             size = 32.dp,
             glyphSize = 20.dp,
             enforceTouchTarget = false,
@@ -135,6 +131,8 @@ internal fun TopBarContextEntry(
         // **provider 必须 remember**（优化清单 chat-P1）：原来每次重组都在组合体里 new 一个
         // 匿名对象 ⇒ `MenuCard` 的参数恒变，弹卡开着时每帧都重跑定位。
         val ringProvider = remember(density) {
+            val gap = with(density) { 8.dp.roundToPx() }
+            val edge = with(density) { POPUP_EDGE_AIR.roundToPx() }
             object : PopupPositionProvider {
                 override fun calculatePosition(
                     anchorBounds: IntRect,
@@ -142,8 +140,6 @@ internal fun TopBarContextEntry(
                     layoutDirection: LayoutDirection,
                     popupContentSize: IntSize,
                 ): IntOffset {
-                    val gap = with(density) { 8.dp.roundToPx() }
-                    val edge = with(density) { POPUP_EDGE_AIR.roundToPx() }
                     val maxLeft = (windowSize.width - edge - popupContentSize.width).coerceAtLeast(edge)
                     val x = anchorBounds.left.coerceIn(edge, maxLeft)
                     val maxTop = (windowSize.height - edge - popupContentSize.height).coerceAtLeast(edge)
@@ -155,7 +151,7 @@ internal fun TopBarContextEntry(
         val windowWidth = LocalConfiguration.current.screenWidthDp.dp
         MenuCard(
             visible = open,
-            onDismiss = { open = false },
+            onDismiss = closeEntry,
             // **显式定位**：锚点就是这个 28dp 的图表按钮，卡片顶边 = 按钮下沿 + 8dp（向下长），
             // 右缘 = 按钮右缘，横纵都留 16dp 边距。全程只用 Popup 给的 anchorBounds 与卡片实际
             // 尺寸，不依赖 cardWidth 之类的测量状态 ⇒ 打开后位置不会再变一次。
@@ -313,6 +309,11 @@ internal fun checkpointSpan(
 @Composable
 private fun checkpointMetaStyle() = MaterialTheme.typography.labelMedium
 
+private val CheckpointButtonPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+private val QueueRowShape = RoundedCornerShape(14.dp)
+private val QueueThumbShape = RoundedCornerShape(6.dp)
+private val FailureReceiptShape = RoundedCornerShape(12.dp)
+
 @Composable
 internal fun CheckpointCard(
     checkpoint: ContextCheckpoint,
@@ -322,13 +323,17 @@ internal fun CheckpointCard(
     val scheme = MaterialTheme.colorScheme
     var expanded by rememberSaveable { mutableStateOf(false) }
     var showOriginal by remember { mutableStateOf(false) }
+    val title = remember(checkpoint.at) { "已压缩上下文 · ${formatTime(checkpoint.at)}" }
+    val preview = remember(originals.size) { "${originals.size} 条消息 → 摘要" }
+    val onToggle = remember { { expanded = !expanded } }
+    val onToggleOriginal = remember { { showOriginal = !showOriginal } }
     // *和思考块/工具块同一个折叠壳**（用户：「不要直勾勾显示在卡片下方，像工具块思考块一样
     ProcessCard(
         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_minimize_2),
-        title = "已压缩上下文 · ${formatTime(checkpoint.at)}",
+        title = title,
         expanded = expanded,
-        onToggle = { expanded = !expanded },
-        preview = "${originals.size} 条消息 → 摘要",
+        onToggle = onToggle,
+        preview = preview,
         modifier = modifier,
     ) {
         Box(
@@ -356,12 +361,12 @@ internal fun CheckpointCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SuixingTextButton(
-                onClick = { showOriginal = !showOriginal },
+                onClick = onToggleOriginal,
                 colors = ButtonDefaults.textButtonColors(
                     containerColor = Color.Transparent,
                     contentColor = scheme.primary,
                 ),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                contentPadding = CheckpointButtonPadding,
                 modifier = Modifier.heightIn(min = 0.dp),
             ) {
                 Text(
@@ -371,7 +376,7 @@ internal fun CheckpointCard(
                 )
             }
             Text(
-                text = "压缩前约 ${shortTokens(checkpoint.promptTokens)} tokens",
+                text = remember(checkpoint.promptTokens) { "压缩前约 ${shortTokens(checkpoint.promptTokens)} tokens" },
                 style = checkpointMetaStyle(),
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 8.dp),
@@ -379,6 +384,8 @@ internal fun CheckpointCard(
             )
         }
         if (showOriginal) {
+            val baseLabelSmall = MaterialTheme.typography.labelSmall
+            val headerStyle = remember(baseLabelSmall) { baseLabelSmall.copy(fontWeight = FontWeight.SemiBold) }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -388,18 +395,18 @@ internal fun CheckpointCard(
                 item(key = "original-header", contentType = "header") {
                     Text(
                         text = "被压缩的原文（${originals.size} 条）",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
+                        style = headerStyle,
                         color = scheme.onSurfaceVariant,
                     )
                 }
                 items(originals, key = { it.id }, contentType = { "original-message" }) { original ->
+                    val heading = remember(original.role, original.timestamp) {
+                        "${if (original.role == Roles.USER) "我" else "JAgent"} · ${formatTime(original.timestamp)}"
+                    }
                     Column {
                         Text(
-                            text = "${if (original.role == Roles.USER) "我" else "JAgent"} · " +
-                                formatTime(original.timestamp),
-                            style = MaterialTheme.typography.labelSmall,
+                            text = heading,
+                            style = baseLabelSmall,
                             color = scheme.onSurfaceVariant,
                         )
                         Text(
@@ -426,6 +433,13 @@ internal fun CheckpointCard(
  * (see [STEER_ROWS_SHOWN]) — a queue long enough to push the field off screen would be worse
  * than the count that replaces it.
  */
+private val QueueRowModifier = Modifier.fillMaxWidth().height(36.dp)
+private val QueueRowSteerPaddingModifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 2.dp)
+private val QueueRowTodoPaddingModifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 12.dp)
+private val QueueIconModifier = Modifier.size(15.dp)
+private val QueueGapModifier = Modifier.width(8.dp)
+private val QueueThumbModifier = Modifier.size(24.dp).clip(QueueThumbShape)
+
 @Composable
 internal fun SteerQueueRow(
     steer: PendingSteer,
@@ -443,16 +457,12 @@ internal fun SteerQueueRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = QueueRowShape,
         color = scheme.surfaceContainerHigh,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(36.dp),
+        modifier = QueueRowModifier,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 10.dp, end = 2.dp),
+            modifier = QueueRowSteerPaddingModifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // A clock, not a speech mark: the line is waiting, and that is the whole point of
@@ -461,9 +471,9 @@ internal fun SteerQueueRow(
                 imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_clock),
                 contentDescription = null,
                 tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(15.dp),
+                modifier = QueueIconModifier,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(QueueGapModifier)
             // A line that is only a picture has no text to show, and an empty bar leaves the user
             // unable to tell what is waiting — so it says what it is.
             val label = steer.text.ifBlank { if (steer.imagesBase64.isNotEmpty()) "（图片）" else steer.text }
@@ -484,16 +494,19 @@ internal fun SteerQueueRow(
             val rowContext = LocalContext.current
             var fullPicture by remember(firstImage) { mutableStateOf<ImageBitmap?>(null) }
             thumb?.let { picture ->
+                val thumbIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+                    LocalIndication.current
+                } else {
+                    remember { ripple() }
+                }
                 Image(
                     bitmap = picture,
                     contentDescription = "查看图片",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                    modifier = QueueThumbModifier
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
-                            indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
+                            indication = thumbIndication,
                         ) {
                             val base64 = firstImage ?: return@clickable
                             rowScope.launch {
@@ -506,7 +519,7 @@ internal fun SteerQueueRow(
                             }
                         },
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(QueueGapModifier)
             }
             fullPicture?.let { picture ->
                 ImagePreviewDialog(
@@ -565,21 +578,18 @@ internal fun TodoQueueRow(
     val scheme = MaterialTheme.colorScheme
     val done = item.status == TODO_COMPLETED
     val active = item.status == TODO_IN_PROGRESS
+    val doneColor = remember(scheme.onSurfaceVariant) { scheme.onSurfaceVariant.copy(alpha = 0.6f) }
     val ink = when {
         active -> scheme.primary
-        done -> scheme.onSurfaceVariant.copy(alpha = 0.6f)
+        done -> doneColor
         else -> scheme.onSurfaceVariant
     }
     // Surface 的 onClick 重载：可点时它自己带 ripple 与语义，不用另加 clickable。
-    val shape = RoundedCornerShape(14.dp)
-    val modifier = Modifier
-        .fillMaxWidth()
-        .height(36.dp)
+    val shape = QueueRowShape
+    val modifier = QueueRowModifier
     val body: @Composable () -> Unit = {
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 10.dp, end = 12.dp),
+            modifier = QueueRowTodoPaddingModifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -588,9 +598,9 @@ internal fun TodoQueueRow(
                 ),
                 contentDescription = null,
                 tint = if (active) scheme.primary else scheme.onSurfaceVariant,
-                modifier = Modifier.size(15.dp),
+                modifier = QueueIconModifier,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(QueueGapModifier)
             Text(
                 text = item.subject,
                 style = MaterialTheme.typography.labelMedium,
@@ -600,7 +610,7 @@ internal fun TodoQueueRow(
                 modifier = Modifier.weight(1f),
             )
             if (tally != null) {
-                Spacer(Modifier.width(8.dp))
+                Spacer(QueueGapModifier)
                 Text(
                     text = tally,
                     style = MaterialTheme.typography.labelSmall,
@@ -651,6 +661,11 @@ internal fun TodoQueueRow(
  *
  * 可点区大小沿用原值（回执 26dp、瞬时那行 24dp），因此布局与之前逐像素一致。
  */
+private val ErrorIconSizeModifier = Modifier.size(14.dp)
+private val ErrorRowGapModifier = Modifier.width(6.dp)
+private val RunReasonRowModifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, end = 4.dp)
+private val FailureReceiptRowPaddingModifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+
 @Composable
 private fun CopyGlyphIcon(
     tint: Color,
@@ -666,28 +681,40 @@ private fun CopyGlyphIcon(
      */
     lift: Dp = 0.dp,
 ) {
-    Box(
-        modifier = Modifier
+    val interaction = remember { MutableInteractionSource() }
+    val indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        LocalIndication.current
+    } else {
+        remember { ripple() }
+    }
+    val density = LocalDensity.current
+    val liftPx = remember(density, lift) { with(density) { (-lift).roundToPx() } }
+    val boxModifier = remember(touchSize, liftPx, interaction, indication, onClick) {
+        Modifier
             .size(touchSize)
-            .offset(y = -lift)
+            .offset { IntOffset(0, liftPx) }
             // **圆**：涟漪被这个圆裁住（用户：「还是正方形的」）。
             .clip(CircleShape)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 // **有界涟漪**：画在按钮范围内、被上面的圆裁住。
                 // 上一版用的是**无界**涟漪（跟着手指走的小圆，半径只有图标的一半）——
                 // 于是它既小、又和图标对不上（用户：「涟漪和icon位置没不上…涟漪很小」）。
                 // 有界涟漪 + 图标居中 ⇒ 按在图标上时，涟漪的圆心就是图标的圆心。
-                indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
+                indication = indication,
                 onClick = onClick,
-            ),
+            )
+    }
+    val glyphModifier = remember(glyphSize) { Modifier.size(glyphSize) }
+    Box(
+        modifier = boxModifier,
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_copy),
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(glyphSize),
+            modifier = glyphModifier,
         )
     }
 }
@@ -696,9 +723,7 @@ private fun CopyGlyphIcon(
 internal fun RunReasonLine(reason: String) {
     val scheme = MaterialTheme.colorScheme
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, top = 6.dp, end = 4.dp),
+        modifier = RunReasonRowModifier,
         // 垂直居中而不是顶对齐：顶对齐 + 图标自己再 padding(top = 1dp) 会把 14dp 的图标
         // 压成 12dp 并整条偏上 —— 用户看到的「错误提示和 icon 没有对齐」。
         // 居中之后图标、文字行、右侧复制按钮在同一条中线上。
@@ -708,9 +733,9 @@ internal fun RunReasonLine(reason: String) {
             imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_alert),
             contentDescription = null,
             tint = scheme.error,
-            modifier = Modifier.size(14.dp),
+            modifier = ErrorIconSizeModifier,
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(ErrorRowGapModifier)
         Text(
             text = reason,
             style = MaterialTheme.typography.labelSmall,
@@ -718,12 +743,13 @@ internal fun RunReasonLine(reason: String) {
             modifier = Modifier.weight(1f),
         )
         // 错误提醒可复制（用户：「错误提醒怎么还不能复制」）：排查要的就是这段原文。
-        val clip = LocalClipboardManager.current
+        val copyReason = rememberCopyAction()
+        val onCopyReason = remember(copyReason, reason) { { copyReason(reason) } }
         CopyGlyphIcon(
             tint = scheme.error,
             glyphSize = 13.dp,
             contentDescription = "复制错误提醒",
-            onClick = { clip.setText(AnnotatedString(reason)) },
+            onClick = onCopyReason,
             touchSize = 24.dp,
         )
     }
@@ -739,10 +765,11 @@ internal fun RunReasonLine(reason: String) {
 @Composable
 internal fun FailureReceiptRow(text: String) {
     val scheme = MaterialTheme.colorScheme
+    val receiptColor = remember(scheme.errorContainer) { scheme.errorContainer.copy(alpha = 0.5f) }
     Surface(
         modifier = Modifier.fillMaxWidth().readingRowContent(),
-        shape = RoundedCornerShape(12.dp),
-        color = scheme.errorContainer.copy(alpha = 0.5f),
+        shape = FailureReceiptShape,
+        color = receiptColor,
     ) {
         // 图标要与**正文第一行的中线**对齐（用户：「我要你让icon和正文第一行对齐」）。
         // 图标 14dp、正文行高比它高 ⇒ 直接顶对齐会让图标整体偏上；写死一个上边距也只是
@@ -750,16 +777,19 @@ internal fun FailureReceiptRow(text: String) {
         // 这里按行高算：图标中心 = 行高的一半 = 第一行的中线。
         val bodySmall = MaterialTheme.typography.bodySmall
         val density = LocalDensity.current
-        val lineHeight = with(density) { bodySmall.lineHeight.toDp() }
-        // **对准字形的墨迹中心，不是行框中心**（用户：「视觉上没有对齐中心啊」）。
-        // 行框（lineHeight）比 em 框高，中文字形只占 em 框的 ~86% 且坐在基线上 ⇒
-        // 墨迹中心比行框中心低约 0.06em。真机截图量过（12sp 正文）：差 ~1.5px ≈ 0.9dp，
-        // 两枚图标彼此是齐的（都是 51.0），只是都比第一行高。
-        // 用 em 的比例算（而不是写死 dp），字体缩放时依然对得上。
-        val inkShift = with(density) { (bodySmall.fontSize.value * 0.06f).sp.toDp() }
-        val iconTop = ((lineHeight - 14.dp) / 2 + inkShift).coerceAtLeast(0.dp)
+        val iconTop = remember(density, bodySmall) {
+            with(density) {
+                val lineHeight = bodySmall.lineHeight.toDp()
+                val inkShift = (bodySmall.fontSize.value * 0.06f).sp.toDp()
+                ((lineHeight - 14.dp) / 2 + inkShift).coerceAtLeast(0.dp)
+            }
+        }
+        val iconTopPx = remember(density, iconTop) { with(density) { iconTop.roundToPx() } }
+        val alertIconModifier = remember(iconTopPx) {
+            ErrorIconSizeModifier.offset { IntOffset(0, iconTopPx) }
+        }
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = FailureReceiptRowPaddingModifier,
             verticalAlignment = Alignment.Top,
         ) {
             Icon(
@@ -770,9 +800,9 @@ internal fun FailureReceiptRow(text: String) {
                 // 14−iconTop 高（墨迹中心也随之偏上），两枚图标因此不等大。offset 只挪位置、
                 // 不改尺寸 ⇒ 告警图标与右边那枚复制图标都是完整的 14dp，墨迹中心都在
                 // 「正文第一行的中线 + inkShift」上（这本来就是上面那段注释的意图）。
-                modifier = Modifier.size(14.dp).offset(y = iconTop),
+                modifier = alertIconModifier,
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(ErrorRowGapModifier)
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodySmall,
@@ -785,12 +815,13 @@ internal fun FailureReceiptRow(text: String) {
             // 早先是 Material 的 `IconButton`，它把图标在 26dp 的方框里**居中**，于是它比左边的
             // 告警图标低了 6dp —— 文字换行成两行时，两枚图标更不在同一条中线上。现在是 26dp 的
             // 可点区域 + 顶部对齐，图标自己补上边距（与左边那枚一致，正文第一行的中线就在那儿）。
-            val clip = LocalClipboardManager.current
+            val copyError = rememberCopyAction()
+            val onCopyError = remember(copyError, text) { { copyError(text) } }
             CopyGlyphIcon(
                 tint = scheme.error,
                 glyphSize = 14.dp,
                 contentDescription = "复制错误提醒",
-                onClick = { clip.setText(AnnotatedString(text)) },
+                onClick = onCopyError,
                 touchSize = 24.dp,
                 // 图标在按钮里**居中**（涟漪的圆心因此就是图标的圆心），所以按钮整体要上移
                 // 「按钮半径 − 图标半径 − iconTop」，好让图标落到左边告警图标那条基线上。

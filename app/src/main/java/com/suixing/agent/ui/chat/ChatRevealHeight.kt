@@ -2,88 +2,34 @@ package com.suixing.agent.ui.chat
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Easing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.unit.Dp
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.suixing.agent.ui.components.INLINE_ICON_BOX
-import com.suixing.agent.ui.components.InlineIconAction
-import com.suixing.agent.R
-import com.suixing.agent.agent.StreamStats
-import com.suixing.agent.data.ContextCheckpoint
-import com.suixing.agent.data.StoredMessage
-import com.suixing.agent.ui.chat.markdown.MarkdownText
 import kotlin.math.abs
-import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.roundToInt
-import androidx.compose.ui.res.painterResource
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+
+private val RevealClipModifier = Modifier.fillMaxWidth().clipToBounds()
 
 /** 展开/收起的实测高度驱动：测量、动画规格与滚动补偿。 */
 
@@ -185,22 +131,25 @@ internal fun RevealHeight(
         }
     }
     val mounted by remember(visible) { derivedStateOf { visible || fraction.value > 0f } }
+    val alphaLayerModifier = remember(fraction) {
+        Modifier.graphicsLayer {
+            alpha = revealAlphaForFraction(fraction.value, alphaFloor)
+        }
+    }
     if (mounted) Layout(
         // Fresh expansion fades in by 40%. A reversal carries its current alpha across the
         // direction switch, so changing the target cannot jump between the ramp and full opacity.
         content = {
-            Box(Modifier.graphicsLayer {
-                alpha = revealAlphaForFraction(fraction.value, alphaFloor)
-            }) { content() }
+            Box(alphaLayerModifier) { content() }
         },
-        modifier = Modifier.fillMaxWidth().clipToBounds(),
+        modifier = RevealClipModifier,
     ) { measurables, constraints ->
         val child = measurables.first().measure(constraints.copy(minHeight = 0))
         // 实测高度写回（只在变化时写，避免每帧触发重组）。
         if (contentHeight != child.height) contentHeight = child.height
         // 时长用的那份只在显著变化时更新：差得少就沿用当前时长，别把动画重启成"换挡"。
-        val delta = kotlin.math.abs(contentHeight - durationHeight)
-        if (durationHeight < 0 || delta > kotlin.math.max(48, durationHeight / 8)) {
+        val delta = abs(contentHeight - durationHeight)
+        if (durationHeight < 0 || delta > max(48, durationHeight / 8)) {
             durationHeight = contentHeight
         }
         val height = (child.height * fraction.value).roundToInt().coerceIn(0, child.height)

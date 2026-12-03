@@ -83,8 +83,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.suixing.agent.ui.components.INLINE_ICON_BOX
-import com.suixing.agent.ui.components.InlineIconAction
 import com.suixing.agent.R
 import com.suixing.agent.agent.StreamStats
 import com.suixing.agent.data.ContextCheckpoint
@@ -96,48 +94,47 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.res.painterResource
 import kotlinx.coroutines.flow.collectLatest
 
-/**
- * 折叠块的展开箭头（过程卡 / 思考块 / 单个工具共用）。
- *
- * 两件事一次做完（用户：「回复卡片中的箭头icon要对齐大小和位置，同时折叠展开icon要有动效」）：
- *  · **对齐**：三处原来各写一份，尺寸是 18 / 18 / **16**dp，而且有的直接贴在行末、有的夹在
- *    文字后面，位置随内容浮动。现在统一成「24dp 盒里居中、图标 16dp」—— 与 [ProcessCard]
- *    左侧那枚图标（24dp 盒 + 16dp 图标）同一基准，所以左右两端对得齐。
- *  · **动效**：原来靠 `if (expanded) chevron_up else chevron_down` 直接换资源，是硬切。
- *    现在只用一个 chevron_down，按状态旋转 0↔180°，180ms 缓动。
- */
+private val ExpandChevronBoxModifier = Modifier.size(24.dp)
+private val ExpandChevronIconBaseModifier = Modifier.size(16.dp)
+private val ReasoningBlankSpacerModifier = Modifier.height(4.dp)
+private val ReasoningChainEndModifier = Modifier.height(0.dp)
+private val ProcessMetaGapModifier = Modifier.width(7.dp)
+private val ProcessHeaderGapModifier = Modifier.width(8.dp)
+private val ProcessHeaderIconModifier = Modifier.size(16.dp)
+private val ToolStaticIconModifier = Modifier.size(14.dp)
+private val StreamingSpinnerGapModifier = Modifier.width(2.dp)
+private val StreamingSpinnerBoxModifier = Modifier.size(14.dp)
+private val NestedChainIndentModifier = Modifier.padding(start = 44.dp, top = 0.dp)
+private val ToolCopyButtonModifier = Modifier.size(28.dp)
+private val ToolCopyIconModifier = Modifier.size(14.dp)
+private val FailedToolBarModifier = Modifier.width(3.dp).heightIn(min = 16.dp)
+private val FillMaxWidthModifier = Modifier.fillMaxWidth()
+
+private val ExpandChevronTweenSpec = tween<Float>(durationMillis = 180, easing = FastOutSlowInEasing)
+
+@OptIn(ExperimentalFoundationApi::class)
+private val ReasoningCacheWindow = LazyLayoutCacheWindow(aheadFraction = 0.5f, behindFraction = 0.25f)
+
+/** Shared 24dp expand/collapse chevron rotated in [graphicsLayer] (0° ↔ 180°). */
 @Composable
 internal fun ExpandChevron(expanded: Boolean) {
     val rotation = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = ExpandChevronTweenSpec,
         label = "expandChevron",
     )
-    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+    val chevronModifier = remember(rotation) {
+        ExpandChevronIconBaseModifier.graphicsLayer { rotationZ = rotation.value }
+    }
+    Box(ExpandChevronBoxModifier, contentAlignment = Alignment.Center) {
         Icon(
             imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = rotation.value },
+            modifier = chevronModifier,
         )
     }
 }
-
-
-@Composable
-internal fun BranchArrow(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    boxWidth: Dp = INLINE_ICON_BOX,
-) = InlineIconAction(
-    icon = icon,
-    label = label,
-    onClick = onClick,
-    enabled = enabled,
-    boxWidth = boxWidth,
-)
 
 /**
  * How wide a process block's own name may get before it starts yielding.
@@ -327,10 +324,7 @@ internal class ReasoningViewport {
         liveMarkdown?.releaseInline()
         liveMarkdown = null
     }
-    @OptIn(ExperimentalFoundationApi::class)
-    val listState by lazy {
-        LazyListState(cacheWindow = LazyLayoutCacheWindow(aheadFraction = 0.5f, behindFraction = 0.25f))
-    }
+    val listState by lazy { LazyListState() }
     val scrollState by lazy { ScrollState(0) }
     var follow by mutableStateOf(true)
 }
@@ -410,6 +404,7 @@ internal fun reasoningPreview(text: String): String {
  * of the screen's [ReasoningExpansion] table, so the choice outlives this composable and
  * survives the hand-over from the live row to the stored message.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ReasoningBlock(
     text: String,
@@ -474,7 +469,26 @@ internal fun ReasoningBlock(
             if (elapsedMs > 0) add(formatDuration(elapsedMs))
         }
     }
-    val firstLine = remember(shown) { reasoningPreview(shown) }
+    val firstLineCache = remember(blockId) { arrayOfNulls<String>(2) }
+    val firstLine = remember(shown) {
+        val cachedPrefix = firstLineCache[0]
+        val cachedPreview = firstLineCache[1]
+        if (cachedPrefix != null && cachedPreview != null && shown.startsWith(cachedPrefix)) {
+            cachedPreview
+        } else {
+            val preview = reasoningPreview(shown)
+            val start = shown.indexOfFirst { !it.isWhitespace() }
+            val nl = if (start >= 0) shown.indexOf('\n', start) else -1
+            if (nl >= 0) {
+                firstLineCache[0] = shown.substring(0, nl + 1)
+                firstLineCache[1] = preview
+            } else {
+                firstLineCache[0] = null
+                firstLineCache[1] = null
+            }
+            preview
+        }
+    }
     // The chain itself, shared by both shapes: a think with no text at all (the
     // endpoint reported time but no chain) must not render as an empty slab, and a
     // monster chain stays bounded at 320dp of lazy list that follows its tail while
@@ -533,35 +547,26 @@ internal fun ReasoningBlock(
             }
             val thoughtStyle = thinkingStyle()
             val thoughtColor = MaterialTheme.colorScheme.onSurfaceVariant
-            val blankSpacerModifier = remember { Modifier.height(4.dp) }
-            val chainSpacerModifier = remember { Modifier.height(0.dp) }
+            val reasoningListModifier = remember(maxHeight) { FillMaxWidthModifier.heightIn(max = maxHeight) }
             LazyColumn(
                 state = inner,
+                cacheWindow = ReasoningCacheWindow,
                 reverseLayout = false,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    // Configurable in 外观: a chain of thought is context, and the
-                    // answer has to stay on screen while it is being read.
-                    .heightIn(max = maxHeight),
-                // 首行上边距放在**列表内部**（contentPadding），不是容器上：容器内边距在滚动区
-                // 外面，滑到哪它都留在那儿 —— 用户说的「列表滑下去那个空白条还在」就是它。
-                // contentPadding 属于可滚动内容，第一行滚上去时这段空白一起滚走。
+                modifier = reasoningListModifier,
                 contentPadding = BlockTopContentPadding,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(
                     count = lines.size,
-                    // Appending a logical line never changes an existing line's identity.
                     key = { index -> index },
-                    contentType = { "reasoning-line" },
+                    contentType = { index ->
+                        val line = lines[index]
+                        if (line.isBlank() && !(streaming && index == cursorAt)) "reasoning-blank" else "reasoning-line"
+                    },
                 ) { index ->
                     val line = lines[index]
                     if (line.isBlank()) {
-                        // **最新行是空行时，光标就画在这里**：它才是「已显示文本的末尾」
-                        // （刚换行、下一个字还没被打字机放出来）。原来是 `Spacer`，光标于是
-                        // 跳回上一行末尾 —— 见 cursorAt 上面的说明。
                         if (streaming && index == cursorAt) {
-                            // 与有字那行同一个光标实现（内联绘制），空串也会画出竖条。
                             MarkdownText(
                                 text = "",
                                 style = thoughtStyle,
@@ -569,69 +574,45 @@ internal fun ReasoningBlock(
                                 cursor = true,
                             )
                         } else if (index > 0) {
-                            // A leading blank line takes no extra space below the header.
-                            Spacer(blankSpacerModifier)
+                            Spacer(ReasoningBlankSpacerModifier)
                         }
                     } else {
-                        // 思考链每一行都可选中复制（用户：「确实所有情况都要可复制」）——
-                        // 由长按武装制满足：不按时零选区成本，长按那一刻容器就位。
                         SelectableWhenArmed(enabled = !(streaming && index == cursorAt)) {
-                        MarkdownText(
-                            text = line,
-                            // 13sp with roomier leading than bodySmall's: a long chain of
-                            // thought is read, not skimmed.
-                            style = thoughtStyle,
-                            color = thoughtColor,
-                            // 不再额外加上边距：thinkingStyle 是 13sp 字号配 20sp 行高
-                            // （ChatBlocks.thinkingStyle），首行上方已经有约 3.5dp 的半行距，
-                            // 再叠 padding 就成了用户看到的那点「空白」。
-                            modifier = Modifier,
-                            // **光标直接拼在这一行的末字符后面**（用户：「根本没有跟在思考链
-                            // 的后面」）：以前是一个独立的 `BlinkingCursor()` 跟在 item 后面，
-                            // 它自成一行、位置和文字对不上。现在作为 AnnotatedString 的尾段，
-                            // 换行和对齐都跟着正文走。
-                            // The current final logical line owns the streaming cursor.
-                            cursor = streaming && index == cursorAt,
-                        )
+                            MarkdownText(
+                                text = line,
+                                style = thoughtStyle,
+                                color = thoughtColor,
+                                modifier = Modifier,
+                                cursor = streaming && index == cursorAt,
+                            )
                         }
                     }
-                    // 光标已内联进上一段 MarkdownText（见 cursor 参数），这里不再另起一行。
                 }
-                // A zero-height terminal item provides exact bottom following even when
-                // the final logical line wraps taller than this capped viewport.
-                item(key = "reasoning-end", contentType = "reasoning-end") { Spacer(chainSpacerModifier) }
+                // Zero-height terminal item provides exact bottom following when the final line wraps.
+                item(key = "reasoning-end", contentType = "reasoning-end") { Spacer(ReasoningChainEndModifier) }
             }
         }
     }
-    val toggle = {
-        // Written to the table, not to a local: the choice has to survive the hand-over
-        // from the live block to the stored one.
-        // 贴底这件事不在这里做：底锚下卡片长高天然向上、底边不动，这里再滚一次就会滚两倍。
-        expansion.set(blockId, !expanded)
+    val toggle = remember(expansion, blockId, expanded) {
+        { expansion.set(blockId, !expanded) }
     }
     val status: @Composable () -> Unit = {
-        // The gap in front of the first item belongs to the caller: [ProcessCard] already puts
-        // 8dp between the name and this trailing slot, so a second one here doubled it to 16dp —
-        // the band of nothing the user pointed at after 「思考过程」. The nested row below has no
-        // ProcessCard and adds its own.
-        // Item by item with a real gap: joining them into one " · " string is what made
-        // "256 tokens · 25.1s" read as a single glued-together word at 13sp.
         meta.forEachIndexed { index, item ->
-            if (index > 0) Spacer(Modifier.width(7.dp))
+            if (index > 0) Spacer(ProcessMetaGapModifier)
             ProcessStatus(item)
         }
         if (streaming) {
             // 用户口径三次叠加：先「运行中的 icon 左右间距不一致」⇒ 放进方槽居中；
             // 再「左右边距小一点」⇒ 7dp → 4dp；再「再小一点」⇒ 4dp → 2dp。
             // **这一处故意不跟 meta 项的 7dp 走**：spinner 是图标不是文字，和「256 tokens」读成一组太松。
-            Spacer(Modifier.width(2.dp))
+            Spacer(StreamingSpinnerGapModifier)
             Box(
-                modifier = Modifier.size(14.dp),
+                modifier = StreamingSpinnerBoxModifier,
                 contentAlignment = Alignment.Center,
             ) {
                 ProcessSpinner(MaterialTheme.colorScheme.primary)
             }
-            Spacer(Modifier.width(2.dp))
+            Spacer(StreamingSpinnerGapModifier)
         }
     }
     if (nested) {
@@ -651,15 +632,15 @@ internal fun ReasoningBlock(
                     .blockPress(MaterialTheme.shapes.small, expanded, "思考过程", onClick = toggle),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                Box(ExpandChevronBoxModifier, contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_brain),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
+                        modifier = ProcessHeaderIconModifier,
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(ProcessHeaderGapModifier)
                 Text(
                     text = "思考过程",
                     style = MaterialTheme.typography.labelMedium,
@@ -667,10 +648,10 @@ internal fun ReasoningBlock(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (meta.isNotEmpty()) Spacer(Modifier.width(8.dp))
+                if (meta.isNotEmpty()) Spacer(ProcessHeaderGapModifier)
                 status()
                 if (!expanded && firstLine.isNotEmpty()) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(ProcessHeaderGapModifier)
                     Text(
                         text = firstLine,
                         style = metaStyle(),
@@ -693,7 +674,7 @@ internal fun ReasoningBlock(
                 // 逐行虚拟化 + heightIn(max = 外观里的思考块高度) 上限。
                 // top 归 0：首行边距已经放进 chain 内部列表的 contentPadding（会随滚动消失），
                 // 这里再留一层就是固定不动的空白条。
-                Column(Modifier.padding(start = 44.dp, top = 0.dp)) { chain() }
+                Column(NestedChainIndentModifier) { chain() }
             }
         }
     } else {
@@ -785,6 +766,9 @@ internal fun ToolBundle(
     // 本仓库已有 6 处这么用，这里漏了。重算本体只是 count + 取首行，O(calls)。
     val failures = remember(IdentityKey(tools)) { tools.count { it.done && !it.ok } }
     val preparing = remember(IdentityKey(tools)) { tools.any { it.preparing } }
+    val isRunningTool = remember(IdentityKey(tools), runningTool) {
+        runningTool != null && tools.any { it.name == runningTool && !it.done && !it.preparing }
+    }
     val (title, preview) = remember(IdentityKey(tools)) {
         // One call is its own name; several are a count, because the names are what the
         // expanded list is for.
@@ -798,17 +782,18 @@ internal fun ToolBundle(
         val p = tools.lastOrNull()?.let { toolArgumentPreview(it.name, it.args) }
         t to p
     }
+    val onToggle = remember(expansion, blockId, expanded) { { expansion.set(blockId, !expanded) } }
     ProcessCard(
         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_wrench),
         title = title,
         expanded = expanded,
-        onToggle = { expansion.set(blockId, !expanded) },
+        onToggle = onToggle,
         preview = preview,
         trailing = {
             when {
                 // The name of the tool being waited on is the only useful thing the header
                 // can say while it is waiting.
-                runningTool != null && tools.any { it.name == runningTool && !it.done && !it.preparing } -> {
+                isRunningTool && runningTool != null -> {
                     ProcessStatus(runningTool, MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(6.dp))
                     ProcessSpinner(MaterialTheme.colorScheme.primary)
@@ -854,17 +839,18 @@ internal fun ToolBundle(
                     // 每个工具**各自**点开（用户：「不是点击多个工具马上平铺各个工具」），
                     // 但彼此**不互斥**：展开第二个不会收起第一个（issue #20）。
                     // 展开后的内容与单个工具同一套（ToolRow 内部不再加缩进）。
-                    val key = "$blockId:call:$index"
-                    key(key) {
+                    key(blockId, index) {
+                        val key = remember(blockId, index) { "$blockId:call:$index" }
+                        val onRowToggle = remember(expansion, key) {
+                            { expansion.set(key, !(expansion.stored(key) ?: false)) }
+                        }
                         ToolRow(
                             line = tool,
                             listState = remember(expansion, key) { expansion.viewport("$key:output").listState },
                             // 只有这一轮还在跑才转圈；历史 done=false 是中断遗留。
                             running = runningTool != null,
                             expanded = expansion.stored(key) ?: false,
-                            onToggle = {
-                                expansion.set(key, !(expansion.stored(key) ?: false))
-                            },
+                            onToggle = onRowToggle,
                         )
                     }
                 }
@@ -902,7 +888,8 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
             .fillMaxWidth()
             .padding(start = if (line.ok) 0.dp else 11.dp)
     }
-    LazyColumn(Modifier.fillMaxWidth().heightIn(max = maxHeight), state = listState ?: rememberLazyListState()) {
+    val outputListModifier = remember(maxHeight) { FillMaxWidthModifier.heightIn(max = maxHeight) }
+    LazyColumn(outputListModifier, state = listState ?: rememberLazyListState()) {
         if (args != null) {
             item(key = "args", contentType = "tool-args") {
                 Text(
@@ -942,13 +929,11 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
                     if (!line.ok) {
                         // A failed call's output is the evidence; the bar marks it as such.
                         Box(
-                            Modifier
-                                .width(3.dp)
-                                .heightIn(min = 16.dp)
+                            FailedToolBarModifier
                                 .clip(FailedToolBarShape)
                                 .background(scheme.error),
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(ProcessHeaderGapModifier)
                     }
                     // 左边标出「输出」：复制按钮在右边，左侧空着时那一行看不出是什么区段
                     // （用户：「显得左侧很空，可以在左侧写上输出二字」）。
@@ -958,15 +943,16 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
                         color = scheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.weight(1f))
+                    val onCopyOutput = remember(copyOutput, output) { { copyOutput(output) } }
                     SuixingIconButton(
-                        onClick = { copyOutput(output) },
-                        modifier = Modifier.size(28.dp),
+                        onClick = onCopyOutput,
+                        modifier = ToolCopyButtonModifier,
                     ) {
                         Icon(
                             imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_copy),
                             contentDescription = "复制输出",
                             tint = scheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
+                            modifier = ToolCopyIconModifier,
                         )
                     }
                 }
@@ -985,7 +971,13 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
     }
     }
     val message = line.message
-    if (message != null && message.imageCount > 0) message.allImages.forEach { ImageBlock(it) }
+    if (message != null && message.imageCount > 0) {
+        if (message.imagesBase64.isEmpty()) {
+            message.imageBase64?.let { ImageBlock(it) }
+        } else {
+            message.imagesBase64.forEach { ImageBlock(it) }
+        }
+    }
 }
 
 /**
@@ -1048,18 +1040,18 @@ internal fun ToolRow(
             // 展开后还有内容，给 Column 定高会把详情裁掉）。
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(processHeaderHeight()),
+            modifier = FillMaxWidthModifier.height(processHeaderHeight()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Same 24dp slot the thinking rows use, so both icon columns share one
             // left edge inside the expanded card.
-            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            Box(ExpandChevronBoxModifier, contentAlignment = Alignment.Center) {
                 if (line.done) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(icon),
                         contentDescription = null,
                         tint = tone,
-                        modifier = Modifier.size(16.dp),
+                        modifier = ProcessHeaderIconModifier,
                     )
                 } else if (running && !line.preparing) {
                     // A call in flight is a spinner, not a dot: the row has to say "still
@@ -1076,11 +1068,11 @@ internal fun ToolRow(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(icon),
                         contentDescription = null,
                         tint = tone,
-                        modifier = Modifier.size(14.dp),
+                        modifier = ToolStaticIconModifier,
                     )
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(ProcessHeaderGapModifier)
             Text(
                 text = line.name,
                 style = MaterialTheme.typography.labelMedium,
@@ -1097,7 +1089,7 @@ internal fun ToolRow(
                 // 「sh」 sitting in the header.
                 modifier = Modifier.widthIn(max = PROCESS_TITLE_MAX),
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(ProcessHeaderGapModifier)
             Text(
                 text = when {
                     line.preparing -> "准备调用"
@@ -1119,7 +1111,7 @@ internal fun ToolRow(
                 toolArgumentPreview(line.name, line.args)
             }
             if (firstArg != null) {
-                Spacer(Modifier.width(8.dp))
+                Spacer(ProcessHeaderGapModifier)
                 Text(
                     text = firstArg,
                     style = metaStyle(),
@@ -1136,7 +1128,7 @@ internal fun ToolRow(
         RevealHeight(visible = expanded, durationMs = PROCESS_EXPAND_MS) {
             // 与「单个工具」同一套边距：这里**不加** 44dp 缩进 —— 那是多工具独有的、用户
             // 明确指出的多余边距（「要像单个工具一样没有边距」）。
-            Column(Modifier.fillMaxWidth()) {
+            Column(FillMaxWidthModifier) {
                 ToolDetail(line = line, listState = listState)
             }
         }
@@ -1229,6 +1221,9 @@ internal fun TurnSummary(
     // 尾段起点只取决于 parts —— 记住它，展开判定与下面的内容用**同一个**值
     // （原来这里又算了一遍 `processTailStart(parts)`）。
     val tailStart = remember(IdentityKey(parts)) { processTailStart(parts) }
+    val onSummaryToggle = remember(reasoningExpansion, runId, expanded) {
+        { reasoningExpansion.set(summarySlot(runId), !expanded) }
+    }
     TurnSummaryProcessCard(
         thoughtCount = thoughtCount,
         callCount = callCount,
@@ -1238,7 +1233,7 @@ internal fun TurnSummary(
         settledElapsedMs = settledElapsedMs,
         expandable = parts.isNotEmpty() && tailStart > 0,
         expanded = expanded,
-        onToggle = { reasoningExpansion.set(summarySlot(runId), !expanded) },
+        onToggle = onSummaryToggle,
         // The elapsed title is the run indicator; no summary spinner (user preference).
     ) {
         // Expanding means the run as it happened: every piece in arrival order —
@@ -1307,9 +1302,15 @@ internal fun TurnSummary(
                         // column's 8dp keeps it off its neighbours.
                         // This prose already appeared in the flat tail. Reparenting
                         // it here must never replay its typewriter from an empty string.
-                        is Part.Text -> AssistantProse(part, streaming, deferSettlement = deferredCompletion,
-                            readingKey = "$runId:text:$index",
-                            viewport = reasoningExpansion.viewport("$runId:text:$index"))
+                        is Part.Text -> {
+                            val textKey = remember(runId, index) { "$runId:text:$index" }
+                            val textViewport = remember(reasoningExpansion, textKey) {
+                                reasoningExpansion.viewport(textKey)
+                            }
+                            AssistantProse(part, streaming, deferSettlement = deferredCompletion,
+                                readingKey = textKey,
+                                viewport = textViewport)
+                        }
 
                         // Earlier steering remains at its actual position in the process.
                         is Part.Steer -> Row(
@@ -1387,6 +1388,3 @@ private fun TurnSummaryProcessCard(
         content = content,
     )
 }
-
-/** One line inside [TurnSummary] is gone with the segment rows; the expanded card now
- * draws full thinking blocks and two-level tool rows instead. */

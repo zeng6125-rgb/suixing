@@ -7,7 +7,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.draw.alpha
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.core.Animatable
@@ -125,7 +124,7 @@ fun SettingRow(
     shape: Shape = MaterialTheme.shapes.small,
     /** 内容内边距，落在**点击区之内** ⇒ 涟漪照样铺满整行（横向），内容仍缩进。 */
     contentPadding: PaddingValues = ZeroRowPadding,
-    verticalPadding: Dp = SettingsStyle.RowPadding,
+    verticalPadding: Dp = SettingsStyle.rowPadding,
     interactiveControl: Boolean = false,
 ) {
     if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
@@ -182,6 +181,7 @@ fun SettingRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
+                Spacer(SettingsStyle.SubtitleSpacerModifier)
                 Text(
                     text = subtitle,
                     style = SettingsStyle.description,
@@ -248,6 +248,9 @@ private class TapRippleNode(
     override fun onReset() { presses.clear() }
     override fun onDetach() { presses.clear() }
 }
+private val SwitchSettleSpec = spring<Float>(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
+private val SegmentLabelColorTween = androidx.compose.animation.core.tween<Color>(140)
+
 /** Logical segment position under a pointer; centered on each equal-width option. */
 internal fun segmentPositionAt(x: Float, width: Float, count: Int, rtl: Boolean): Float? {
     if (count <= 0 || width <= 0f || !width.isFinite() || !x.isFinite()) return null
@@ -329,18 +332,15 @@ fun SegmentedPill(
     val highlight = remember(options.size) {
         Animatable(selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0)).toFloat())
     }
-    val settleSpec = remember {
-        spring<Float>(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
-    }
     LaunchedEffect(selectedIndex, options.size) {
         if (dragPosition == null) {
             highlight.animateTo(
                 selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0)).toFloat(),
-                settleSpec,
+                SwitchSettleSpec,
             )
         }
     }
-    val visibleIndex by remember(options, selectedIndex) {
+    val visibleIndexState = remember(options, selectedIndex) {
         derivedStateOf { dragPosition?.roundToInt() ?: selectedIndex }
     }
     // `selectedIndex` is a non-State capture. Keep it as a remember key so a transition
@@ -374,7 +374,7 @@ fun SegmentedPill(
                                 dragPosition = null
                                 highlight.animateTo(
                                     selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0)).toFloat(),
-                                    settleSpec,
+                                    SwitchSettleSpec,
                                 )
                             }
                         },
@@ -392,7 +392,7 @@ fun SegmentedPill(
                                     // Finish the remaining travel instead of leaving it between cells.
                                     highlight.animateTo(
                                         selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0)).toFloat(),
-                                        settleSpec,
+                                        SwitchSettleSpec,
                                     )
                                 }
                             }
@@ -467,40 +467,63 @@ fun SegmentedPill(
                         )
                         .clearAndSetSemantics { contentDescription = label },
                 ) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp, vertical = if (useMiuix) 6.dp else 7.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val targetLabelColor = when {
-                            index == visibleIndex -> colors.onSurface
-                            !optionEnabled(index) -> colors.onSurfaceVariant.copy(alpha = 0.45f)
-                            else -> colors.onSurfaceVariant
-                        }
-                        val labelColor by animateColorAsState(
-                            targetValue = targetLabelColor,
-                            animationSpec = androidx.compose.animation.core.tween(140),
-                            label = "segmentLabelColor",
-                        )
-                        val labelStyle = SettingsStyle.controlLabel
-                        val resolvedStyle = if (useMiuix && index == visibleIndex) {
-                            remember(labelStyle) { labelStyle.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) }
-                        } else {
-                            labelStyle
-                        }
-                        Text(
-                            text = label,
-                            style = resolvedStyle,
-                            color = labelColor,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    SegmentedPillLabel(
+                        label = label,
+                        index = index,
+                        visibleIndexState = visibleIndexState,
+                        enabled = optionEnabled(index),
+                        useMiuix = useMiuix,
+                        onSurface = colors.onSurface,
+                        onSurfaceVariant = colors.onSurfaceVariant,
+                    )
                 }
             }
         }
+    }
+}
+
+/** Isolates label color animation and drag-crossing reads to one cell so SegmentedPill stays skipped. */
+@Composable
+private fun SegmentedPillLabel(
+    label: String,
+    index: Int,
+    visibleIndexState: androidx.compose.runtime.State<Int>,
+    enabled: Boolean,
+    useMiuix: Boolean,
+    onSurface: Color,
+    onSurfaceVariant: Color,
+) {
+    val active = index == visibleIndexState.value
+    val targetLabelColor = when {
+        active -> onSurface
+        !enabled -> remember(onSurfaceVariant) { onSurfaceVariant.copy(alpha = 0.45f) }
+        else -> onSurfaceVariant
+    }
+    val labelColor by animateColorAsState(
+        targetValue = targetLabelColor,
+        animationSpec = SegmentLabelColorTween,
+        label = "segmentLabelColor",
+    )
+    val labelStyle = SettingsStyle.controlLabel
+    val resolvedStyle = if (useMiuix && active) {
+        remember(labelStyle) { labelStyle.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) }
+    } else {
+        labelStyle
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 8.dp, vertical = if (useMiuix) 6.dp else 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = resolvedStyle,
+            color = labelColor,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -540,15 +563,13 @@ fun SettingsSwitch(
     val changeNow by rememberUpdatedState(onCheckedChange)
     val scope = rememberCoroutineScope()
     val source = remember { MutableInteractionSource() }
-    val settleSpec = spring<Float>(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
 
     val anim = remember { Animatable(if (checked) 1f else 0f) }
     var dragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(0f) }
-    var dragStartX by remember { mutableFloatStateOf(0f) }
-    var dragStartProgress by remember { mutableFloatStateOf(0f) }
+    val dragAnchor = remember { FloatArray(2) }
     LaunchedEffect(checked) {
-        if (!dragging) anim.animateTo(if (checked) 1f else 0f, settleSpec)
+        if (!dragging) anim.animateTo(if (checked) 1f else 0f, SwitchSettleSpec)
     }
     // Track drawing and the thumb feedback layer read animation progress locally.
     val progressNow = remember(anim) { { (if (dragging) dragProgress else anim.value).coerceIn(0f, 1f) } }
@@ -596,8 +617,8 @@ fun SettingsSwitch(
                         source.tryEmit(androidx.compose.foundation.interaction.PressInteraction.Cancel(it))
                         press[0] = null
                     }
-                    dragStartX = it.x
-                    dragStartProgress = anim.value
+                    dragAnchor[0] = it.x
+                    dragAnchor[1] = anim.value
                     dragProgress = anim.value
                     dragging = true
                 },
@@ -608,7 +629,7 @@ fun SettingsSwitch(
                         // source, just as on release; cancellation must not jump to the old value.
                         anim.snapTo(released)
                         dragging = false
-                        anim.animateTo(if (checked) 1f else 0f, settleSpec)
+                        anim.animateTo(if (checked) 1f else 0f, SwitchSettleSpec)
                     }
                 },
                 onDragEnd = {
@@ -619,7 +640,7 @@ fun SettingsSwitch(
                         dragging = false
                         val next = released >= 0.5f
                         if (next != checked) changeNow?.invoke(next)
-                        else anim.animateTo(if (checked) 1f else 0f, settleSpec)
+                        else anim.animateTo(if (checked) 1f else 0f, SwitchSettleSpec)
                     }
                 },
             ) { change, _ ->
@@ -628,8 +649,8 @@ fun SettingsSwitch(
                 // 之前误用 `size.width`（外层 48dp 命中区）减 56dp，结果被 coerce 成 1px，
                 // 手指一动就跳到底 —— 表现就是「拖动只有两个状态，没有中间态」。
                 val travel = (46.dp - 8.dp).toPx().coerceAtLeast(1f)
-                val delta = (change.position.x - dragStartX) / travel * (if (rtl) -1f else 1f)
-                dragProgress = (dragStartProgress + delta).coerceIn(0f, 1f)
+                val delta = (change.position.x - dragAnchor[0]) / travel * (if (rtl) -1f else 1f)
+                dragProgress = (dragAnchor[1] + delta).coerceIn(0f, 1f)
             }
         }
     } else Modifier
@@ -653,7 +674,7 @@ fun SettingsSwitch(
         Canvas(
             Modifier
                 .size(width = 46.dp, height = 28.dp)
-                .alpha(alpha),
+                .graphicsLayer { this.alpha = alpha },
         ) {
             val progress = progressNow()
             val trackColor = lerp(trackOff, colors.primary, progress)

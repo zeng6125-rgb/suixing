@@ -61,12 +61,16 @@ fn put_terminal_styles(bytes: &mut Vec<u8>, styles: &[i64]) {
     bytes.extend(styles.iter().flat_map(|style| style.to_le_bytes()));
 }
 
+fn utf16_wire_bytes(units: &[u16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(units.len() * 2);
+    put_terminal_characters(&mut out, units);
+    out
+}
+
 fn text(bytes: &mut Vec<u8>, value: Option<&[u16]>) {
     put32(bytes, value.map_or(-1, |text| text.len() as i32));
     if let Some(value) = value {
-        for unit in value {
-            bytes.extend_from_slice(&unit.to_le_bytes());
-        }
+        put_terminal_characters(bytes, value);
     }
 }
 
@@ -214,7 +218,20 @@ pub unsafe extern "C" fn sx_terminal_rows(
             }
             rendered.rotate_left(rotation as usize);
         }
-        let mut result = vec![0; 4];
+        let row_count = count.max(0) as usize;
+        let expected_updates = if full {
+            row_count
+        } else {
+            (rotation.unsigned_abs() as usize).max(2).min(row_count)
+        };
+        let per_row_est =
+            28usize.saturating_add((buffer.columns.max(0) as usize).saturating_mul(5));
+        let mut result = Vec::with_capacity(
+            8usize
+                .saturating_add(expected_updates.saturating_mul(per_row_est))
+                .min(256 * 1024),
+        );
+        result.extend_from_slice(&0_i32.to_le_bytes());
         put32(&mut result, rotation);
         let mut updates = 0_i32;
         for (index, external) in (from..from + count).enumerate() {
@@ -280,10 +297,7 @@ pub unsafe extern "C" fn sx_terminal_selected(
         };
         let coords = unsafe { slice::from_raw_parts(coords, 4) };
         let value = buffer.selected(coords[0], coords[1], coords[2], coords[3], joined, full);
-        bytes(
-            unsafe { &mut *output },
-            value.into_iter().flat_map(u16::to_le_bytes).collect(),
-        );
+        bytes(unsafe { &mut *output }, utf16_wire_bytes(&value));
     }))
     .map_or(1, |_| 0)
 }
@@ -303,14 +317,8 @@ pub unsafe extern "C" fn sx_terminal_word(
         } else {
             &emulator.main
         };
-        bytes(
-            unsafe { &mut *output },
-            buffer
-                .word(x, y)
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect(),
-        );
+        let value = buffer.word(x, y);
+        bytes(unsafe { &mut *output }, utf16_wire_bytes(&value));
     }))
     .map_or(1, |_| 0)
 }

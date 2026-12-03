@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.terminal
 
+import android.content.ClipData
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -16,12 +17,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -156,15 +157,38 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
         title = "终端",
         onBack = onBack,
         isContentScrolled = false,
+        imeAvoidance = false,
         actions = { PageTopBarTextAction(label = "会话 · ${entries.size}", onClick = { sessions = true }) },
     ) { contentModifier, topPadding ->
         Column(contentModifier.padding(top = topPadding).navigationBarsPadding().imePadding()) {
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp)) }
-            warning?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp)) }
+            error?.let {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            warning?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
             when {
                 current == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
-                    Column(Modifier.padding(12.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(if (preparing) "正在准备终端…" else "暂无终端会话")
                         if (!preparing) SuixingTextButton(onClick = { newSession = true }) { Text("新建会话") }
                     }
@@ -174,7 +198,10 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
                         onStop = { closing = current },
                         onRemove = { remove(current) }, onError = { error = it }, modifier = Modifier.weight(1f))
                 }
-                else -> Column(Modifier.weight(1f).padding(12.dp)) {
+                else -> Column(
+                    modifier = Modifier.weight(1f).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(current.info.note ?: "会话已结束，请新建会话。")
                     SuixingTextButton(onClick = { remove(current) }) { Text("移除记录") }
                 }
@@ -182,6 +209,9 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
         }
     }
 }
+
+private val TerminalSessionListModifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)
+private val TerminalSessionRowPaddingModifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
 
 @Composable
 private fun TerminalSessionsDialog(
@@ -204,9 +234,13 @@ private fun TerminalSessionsDialog(
             MenuRippleHost(horizontalOverflow = 24.dp) {
             Column {
                 if (entries.isEmpty()) Text("暂无会话", style = MaterialTheme.typography.bodyMedium)
-                else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    itemsIndexed(entries, key = { _, entry -> entry.info.id }) { index, entry ->
+                else LazyColumn(TerminalSessionListModifier,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(
+                        entries,
+                        key = { _, entry -> entry.info.id },
+                        contentType = { _, _ -> "terminal-session" },
+                    ) { index, entry ->
                         val selected = entry.info.id == selectedId
                         val running = entry.info.phase == "running"
                         val titleColor = if (selected && miuixScheme != null) {
@@ -214,12 +248,15 @@ private fun TerminalSessionsDialog(
                         } else {
                             LocalContentColor.current
                         }
+                        val onSelectEntry = remember(entry, onSelect) { { onSelect(entry) } }
+                        val onStopEntry = remember(entry, onStop) { { onStop(entry) } }
+                        val onRemoveEntry = remember(entry, onRemove) { { onRemove(entry) } }
                         Row(Modifier.fillMaxWidth()
                             .background(if (selected) selectedBackground else idleBackground, rowShape)
                             .semantics { this.selected = selected }
                             .clip(rowShape)
-                            .menuRippleClickable { onSelect(entry) }
-                            .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                            .menuRippleClickable(onClick = onSelectEntry)
+                            .then(TerminalSessionRowPaddingModifier),
                             verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("会话 ${index + 1} · ${entry.info.name}", maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -230,8 +267,8 @@ private fun TerminalSessionsDialog(
                                     else -> "已结束"
                                 }, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
                             }
-                            if (running) MenuRippleTextButton(onClick = { onStop(entry) }) { Text("停止") }
-                            else MenuRippleTextButton(onClick = { onRemove(entry) }) { Text("移除") }
+                            if (running) MenuRippleTextButton(onClick = onStopEntry) { Text("停止") }
+                            else MenuRippleTextButton(onClick = onRemoveEntry) { Text("移除") }
                         }
                     }
                 }
@@ -258,7 +295,7 @@ private fun TerminalContent(
     val historyLimited by session.historyLimited.collectAsStateWithLifecycle()
     val running = status == TerminalSession.SessionStatus.RUNNING
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var modifierKey by remember { mutableStateOf(TerminalModifier.NONE) }
     var view by remember { mutableStateOf<TerminalView?>(null) }
@@ -278,20 +315,31 @@ private fun TerminalContent(
         }
     }
     fun requestPaste() {
-        val text = clipboard.getText()?.text.orEmpty()
-        if (text.toByteArray().size > 16 * 1024) {
-            Toast.makeText(context, "每次粘贴最多 16 KiB", Toast.LENGTH_SHORT).show()
-        } else if (text.any { it < ' ' && it != '\t' || it.code == 127 }) {
-            paste = text
-        } else if (running) {
-            session.takeOver()
-            session.display.emulator.paste(text)
-            keyboard()
+        scope.launch {
+            val clipData = clipboard.getClipEntry()?.clipData
+            val text = if (clipData != null && clipData.itemCount > 0) {
+                clipData.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+            } else {
+                ""
+            }
+            if (text.toByteArray().size > 16 * 1024) {
+                Toast.makeText(context, "每次粘贴最多 16 KiB", Toast.LENGTH_SHORT).show()
+            } else if (text.any { it < ' ' && it != '\t' || it.code == 127 }) {
+                paste = text
+            } else if (running) {
+                session.takeOver()
+                session.display.emulator.paste(text)
+                keyboard()
+            }
         }
     }
     val currentPaste by rememberUpdatedState { requestPaste() }
-    DisposableEffect(session) {
-        session.onCopy = { clipboard.setText(AnnotatedString(it)) }
+    DisposableEffect(session, scope, clipboard) {
+        session.onCopy = { copied ->
+            scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("terminal", copied)))
+            }
+        }
         session.onPaste = { currentPaste() }
         onDispose { session.onCopy = null; session.onPaste = null }
     }
@@ -299,7 +347,14 @@ private fun TerminalContent(
         SuixingDialog(onDismissRequest = { paste = null }, title = { Text("确认粘贴内容") },
             text = { Column {
                 Text("内容包含换行或控制字符，粘贴后可能执行命令。", style = MaterialTheme.typography.bodySmall)
-                CompactOutlinedTextField(value = text, onValueChange = { paste = it }, maxLines = 8)
+                CompactOutlinedTextField(
+                    value = text,
+                    onValueChange = { paste = it },
+                    placeholder = { Text("确认或编辑要粘贴的命令") },
+                    minLines = 2,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             } },
             confirmButton = { dialog -> SuixingTextButton(onClick = {
                 dialog.closeThen {
@@ -339,7 +394,7 @@ private fun TerminalContent(
                     ActionMenuItem(text = { Text("复制全部输出") }, onClick = {
                         menu = false
                         scope.launch {
-                            clipboard.setText(AnnotatedString(session.transcript()))
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("terminal", session.transcript())))
                             Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                         }
                     })

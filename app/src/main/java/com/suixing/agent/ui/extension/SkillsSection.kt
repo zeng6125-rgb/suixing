@@ -32,16 +32,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.vector.ImageVector
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.skills.Skill
 import com.suixing.agent.skills.SkillSource
 import com.suixing.agent.skills.groupSkills
 import com.suixing.agent.ui.components.SuixingCard
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
 import com.suixing.agent.ui.components.SuixingDialog
@@ -92,34 +91,49 @@ fun SkillsSection(
     // 分组结果与 `loaded` 一一对应：`LazyListScope` 里不能 remember，所以在这里取一次
     // （原来在列表内容 lambda 里每次重组都跑 2 次 filter + 建 2 个 List）。
     val groups = remember(loaded) { loaded?.let { groupSkills(it) }.orEmpty() }
+    val infoCardColor = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
     LazyColumn(
         state = listState,
         modifier = listModifier,
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
-        item { SkillIntroCard(rootPath) }
+        item(key = "skill-intro", contentType = "skill-intro") { SkillIntroCard(rootPath) }
 
         when {
-            failure != null -> item {
-                Text(
-                    text = failure,
-                    style = SettingsStyle.body,
-                    color = MaterialTheme.colorScheme.error,
-                )
+            failure != null -> item(key = "skill-error", contentType = "skill-status") {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ) {
+                    Text(
+                        text = failure,
+                        style = SettingsStyle.body,
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    )
+                }
             }
 
             // 首帧不画任何东西：读盘只要几毫秒，而"闪一下"正是这一帧造成的 —— 进度条画一帧再被列表
             // 顶掉，看起来和"先空后满"一样是闪。空态只在**确实读完了且确实是空的**时候画（下一支）。
             loaded == null -> Unit
 
-            loaded.isEmpty() -> item {
-                Text(
-                    text = "还没有技能。可以在右上角「导入技能」里选一个含 SKILL.md 的文件夹、" +
-                        "选一个 .md 文件，或直接填一个 SKILL.md 的链接导入。",
-                    style = SettingsStyle.body,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            loaded.isEmpty() -> item(key = "skill-empty", contentType = "skill-status") {
+                SuixingCard(containerColor = infoCardColor) {
+                    Text(
+                        text = "还没有技能。可以在右上角「导入技能」里选一个含 SKILL.md 的文件夹、" +
+                            "选一个 .md 文件，或直接填一个 SKILL.md 的链接导入。",
+                        style = SettingsStyle.body,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             else -> {
@@ -127,17 +141,22 @@ fun SkillsSection(
                 // a group of its own: a switched-off download is still a download, and a user
                 // who turned something off is looking for it where they left it.
                 for (group in groups) {
-                    item(key = "group-${group.title}") { SkillGroupHeader(group.title, group.skills.size) }
+                    item(key = "group-${group.title}", contentType = "skill-group") {
+                        SkillGroupHeader(group.title, group.skills.size)
+                    }
                     items(
                         group.skills,
                         key = { it.path },
                         contentType = { "skill-row" },
                     ) { skill ->
+                        val handleView = remember(skill, onView) { { onView(skill) } }
+                        val handleDelete = remember(skill, onDelete) { { onDelete(skill) } }
+                        val handleToggle = remember(skill, onToggle) { { enabled: Boolean -> onToggle(skill, enabled) } }
                         SkillCard(
                             skill = skill,
-                            onView = { onView(skill) },
-                            onDelete = { onDelete(skill) },
-                            onToggle = { enabled -> onToggle(skill, enabled) },
+                            onView = handleView,
+                            onDelete = handleDelete,
+                            onToggle = handleToggle,
                         )
                     }
                 }
@@ -149,7 +168,7 @@ fun SkillsSection(
 @Composable
 private fun SkillGroupHeader(title: String, count: Int) {
     Row(
-        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+        modifier = Modifier.padding(top = SettingsStyle.SectionTop, bottom = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, style = SettingsStyle.sectionTitle)
@@ -268,6 +287,7 @@ private fun SkillCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(SettingsStyle.SubtitleSpacerModifier)
                 Text(
                     text = skill.description.ifBlank { "id: ${skill.id}" },
                     style = SettingsStyle.description,
@@ -319,7 +339,9 @@ private fun SkillCard(
             color = MaterialTheme.colorScheme.outline,
         )
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
+        SuixingHorizontalDivider()
+        Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             SuixingTextButton(onClick = onView) { Text("查看全文") }
             Spacer(Modifier.weight(1f))

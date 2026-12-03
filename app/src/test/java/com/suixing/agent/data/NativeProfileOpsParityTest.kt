@@ -1,12 +1,15 @@
 package com.suixing.agent.data
 
+import android.content.Context
 import com.suixing.agent.core.NativeCore
 import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.File
 
 class NativeProfileOpsParityTest {
 
@@ -47,6 +50,38 @@ class NativeProfileOpsParityTest {
                     "apply mismatch for combo #$index",
                     nativeApplied[index],
                     applyProfileOps(old, ops, limit),
+                )
+            }
+        } finally {
+            unmockkObject(NativeCore)
+        }
+    }
+
+    @Test
+    fun `native and kotlin profile bullet loss agree across whitespace, CRLF, and unicode cases`() {
+        assumeTrue("Native profile ops library is unavailable", NativeCore.available)
+        val context = mockk<Context>()
+        every { context.filesDir } returns File(".")
+        val store = UserProfileStore(context)
+
+        val pairs = listOf(
+            "" to "- 新增",
+            "没有成条内容\n只有段落" to "",
+            "### 沟通风格\r\n  -  喜欢\u3000先看 结论\t\n- 说话 简短\n- 说话 简短\n- \u3000 \n- 保留\t制表符\n- 保留\u00A0空格\n- 带表情😀" to
+                "### 沟通风格\n- 喜欢先看结论\n- 说话　简短\n- 保留制表符\n- 保留空格\n- 带表情 😀",
+            "- A\n- B\n- C\n- D" to "- A",
+            "- 单行无换行" to "",
+        )
+        val nativeResults = pairs.map { (old, next) -> store.bulletLossPacked(old, next) }
+
+        mockkObject(NativeCore)
+        try {
+            every { NativeCore.available } returns false
+            pairs.forEachIndexed { index, (old, next) ->
+                assertEquals(
+                    "bullet loss mismatch for case #$index",
+                    nativeResults[index],
+                    store.bulletLossPacked(old, next),
                 )
             }
         } finally {

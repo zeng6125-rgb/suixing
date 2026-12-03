@@ -33,8 +33,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
@@ -50,6 +48,7 @@ import com.suixing.agent.ui.components.SuixingIconButton
 import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import com.suixing.agent.ui.theme.LocalDarkTheme
 import com.suixing.agent.ui.theme.MonoStyle
 import com.suixing.agent.ui.theme.Tone
@@ -66,22 +65,30 @@ internal fun McpSection(
 ) {
     val scope = rememberCoroutineScope()
     val servers by Core.mcp.servers.collectAsStateWithLifecycle()
+    val infoCardColor = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
 
     LazyColumn(
         state = listState,
         modifier = listModifier,
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
-        item { McpIntroCard() }
+        item(key = "mcp-intro", contentType = "mcp-intro") { McpIntroCard(infoCardColor) }
 
         if (servers.isEmpty()) {
-            item {
-                Text(
-                    text = "还没有配置服务器。点右上角「+」，填一条启动命令（stdio）或一个地址（http）即可。",
-                    style = SettingsStyle.body,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            item(key = "mcp-empty", contentType = "mcp-empty") {
+                SuixingCard(containerColor = infoCardColor) {
+                    Text(
+                        text = "还没有配置服务器。点右上角「+」，填一条启动命令（stdio）或一个地址（http）即可。",
+                        style = SettingsStyle.body,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -90,50 +97,63 @@ internal fun McpSection(
             key = { it.config.name },
             contentType = { "mcp-row" },
         ) { state ->
-            ServerCard(
-                state = state,
-                onToggleEnabled = { enabled ->
+            val serverName = state.config.name
+            val onToggleEnabled = remember(serverName, scope, onNotify) {
+                { enabled: Boolean ->
                     scope.launch {
-                        Core.mcp.setEnabled(state.config.name, enabled)
-                        onNotify(if (enabled) "已启用 ${state.config.name}" else "已停用 ${state.config.name}")
+                        Core.mcp.setEnabled(serverName, enabled)
+                        onNotify(if (enabled) "已启用 $serverName" else "已停用 $serverName")
                     }
-                },
-                onConnect = {
+                    Unit
+                }
+            }
+            val onConnect = remember(serverName, scope, onNotify) {
+                {
                     scope.launch {
-                        Core.mcp.connect(state.config.name)
-                        onNotify("已连接 ${state.config.name}")
+                        Core.mcp.connect(serverName)
+                        onNotify("已连接 $serverName")
                     }
-                },
-                onReconnect = {
+                    Unit
+                }
+            }
+            val onReconnect = remember(serverName, scope, onNotify) {
+                {
                     // Manual retry from FAILED/RECONNECTING: reconnect() resets the
                     // backoff counter and starts a fresh attempt immediately.
                     scope.launch {
-                        Core.mcp.reconnect(state.config.name)
-                        onNotify("正在重连 ${state.config.name}")
+                        Core.mcp.reconnect(serverName)
+                        onNotify("正在重连 $serverName")
                     }
-                },
-                onDisconnect = {
+                    Unit
+                }
+            }
+            val onDisconnect = remember(serverName, scope, onNotify) {
+                {
                     scope.launch {
-                        Core.mcp.disconnect(state.config.name)
-                        onNotify("已断开 ${state.config.name}")
+                        Core.mcp.disconnect(serverName)
+                        onNotify("已断开 $serverName")
                     }
-                },
-                onEdit = { onEdit(state.config) },
-                onDelete = { onDelete(state.config) },
+                    Unit
+                }
+            }
+            val onEditServer = remember(state.config, onEdit) { { onEdit(state.config) } }
+            val onDeleteServer = remember(state.config, onDelete) { { onDelete(state.config) } }
+            ServerCard(
+                state = state,
+                onToggleEnabled = onToggleEnabled,
+                onConnect = onConnect,
+                onReconnect = onReconnect,
+                onDisconnect = onDisconnect,
+                onEdit = onEditServer,
+                onDelete = onDeleteServer,
             )
         }
     }
 }
 
 @Composable
-private fun McpIntroCard() {
-    SuixingCard(
-        containerColor = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-            MaterialTheme.colorScheme.surfaceContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-    ) {
+private fun McpIntroCard(containerColor: androidx.compose.ui.graphics.Color) {
+    SuixingCard(containerColor = containerColor) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SoftIcon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_info), size = 34.dp, tint = MaterialTheme.colorScheme.secondary)
             Spacer(Modifier.width(12.dp))
@@ -187,6 +207,7 @@ private fun ServerCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(SettingsStyle.SubtitleSpacerModifier)
                 Text(
                     text = state.statusLine(),
                     style = SettingsStyle.description,
@@ -201,14 +222,14 @@ private fun ServerCard(
 
         val target = if (state.config.isStdio) state.config.command else state.config.url
         if (target.isNotBlank()) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Text(
                     text = target,
-                    modifier = Modifier.fillMaxWidth().padding(6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                     style = MonoStyle,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -217,7 +238,9 @@ private fun ServerCard(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+        SuixingHorizontalDivider()
+        Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             StatusPill(
                 text = if (state.config.isStdio) "stdio" else "http",
@@ -319,6 +342,7 @@ internal fun McpEditorDialog(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("名称（会进工具名，建议用英文）") },
+                    placeholder = { Text("例如：github / filesystem") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -342,6 +366,7 @@ internal fun McpEditorDialog(
                         value = env,
                         onValueChange = { env = it },
                         label = { Text("环境变量（每行 KEY=VALUE，可空）") },
+                        placeholder = { Text("API_KEY=your_token") },
                         minLines = 1,
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier.fillMaxWidth(),
@@ -363,6 +388,7 @@ internal fun McpEditorDialog(
                         value = headers,
                         onValueChange = { headers = it },
                         label = { Text("请求头（每行 Name: value，可空）") },
+                        placeholder = { Text("Authorization: Bearer your_token") },
                         minLines = 1,
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier.fillMaxWidth(),

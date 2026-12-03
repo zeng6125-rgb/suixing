@@ -42,18 +42,26 @@ internal class TableColumns(val width: Int, val count: Int, val divider: Int) {
 
 /** Geometry has no text/font dependency; only a small set of widths/counts is retained per table. */
 internal class TableColumnCache {
-    private data class Key(val width: Int, val count: Int, val divider: Int)
-    private val entries = LinkedHashMap<Key, TableColumns>(8, .75f, true)
+    private val entries = ArrayList<TableColumns>(8)
     private var last: TableColumns? = null
 
     fun get(width: Int, count: Int, divider: Int): TableColumns {
         last?.let { if (it.width == width && it.count == count && it.divider == divider) return it }
-        val key = Key(width, count, divider)
-        val result = entries[key] ?: TableColumns(width, count, divider).also { columns ->
-            entries[key] = columns
-            if (entries.size > 8) entries.entries.iterator().let { it.next(); it.remove() }
+        for (index in entries.lastIndex downTo 0) {
+            val cached = entries[index]
+            if (cached.width == width && cached.count == count && cached.divider == divider) {
+                if (index != entries.lastIndex) {
+                    entries.removeAt(index)
+                    entries.add(cached)
+                }
+                last = cached
+                return cached
+            }
         }
-        last = result
-        return result
+        val columns = TableColumns(width, count, divider)
+        if (entries.size == 8) entries.removeAt(0)
+        entries.add(columns)
+        last = columns
+        return columns
     }
 }

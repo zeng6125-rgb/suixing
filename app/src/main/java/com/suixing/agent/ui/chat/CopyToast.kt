@@ -1,11 +1,16 @@
 package com.suixing.agent.ui.chat
 
+import android.content.ClipData
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * 「复制」按钮的统一入口：写剪贴板 + 一条 Toast。
@@ -18,12 +23,28 @@ import androidx.compose.ui.text.AnnotatedString
  */
 @Composable
 internal fun rememberCopyToClipboard(): (String) -> Unit {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    return remember(clipboard, context) {
+    return remember(clipboard, scope, context) {
         { text ->
-            clipboard.setText(AnnotatedString(text))
+            scope.launchPlainTextCopy(clipboard, text)
             Toast.makeText(context.applicationContext, "已复制", Toast.LENGTH_SHORT).show()
         }
+    }
+}
+
+@Composable
+internal fun rememberCopyAction(): (String) -> Unit {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    return remember(clipboard, scope) {
+        { text -> scope.launchPlainTextCopy(clipboard, text) }
+    }
+}
+
+internal fun CoroutineScope.launchPlainTextCopy(clipboard: Clipboard, text: String) {
+    launch {
+        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Suixing", text)))
     }
 }

@@ -40,15 +40,41 @@ internal class TranscriptPosition(private val list: LazyListState) {
     private val contentRegions = LinkedHashMap<Any, LayoutCoordinates>()
     private val visibleRows = HashSet<Any>()
     private var anchor: ReadingPoint? = null
-    private var lastRepair: Triple<Int, Int, Int>? = null
+    private var hasLastRepair = false
+    private var lastRepairIndex = 0
+    private var lastRepairOffset = 0
+    private var lastRepairTarget = 0
     private var userChangeUntil = 0L
     private var userTransitions = 0
     private var captureAfterPlacement = false
     private var earlierPage: EarlierPagePlacement? = null
     /** List position at the moment reading became unavailable (press / fling). */
-    private var unreadableAt: Pair<Int, Int>? = null
+    private var hasUnreadableAt = false
+    private var unreadableIndex = 0
+    private var unreadableOffset = 0
     private var nestedScrolls by mutableStateOf<Set<LazyListState>>(emptySet())
-    val nestedScrolling: Boolean get() = nestedScrolls.any { it.isScrollInProgress }
+    val nestedScrolling: Boolean get() = nestedScrolls.isNotEmpty() && nestedScrolls.any { it.isScrollInProgress }
+
+    private fun clearLastRepair() {
+        hasLastRepair = false
+    }
+
+    private fun matchesLastRepair(index: Int, offset: Int, target: Int): Boolean =
+        hasLastRepair && lastRepairIndex == index && lastRepairOffset == offset && lastRepairTarget == target
+
+    private fun recordLastRepair(index: Int, offset: Int, target: Int) {
+        hasLastRepair = true
+        lastRepairIndex = index
+        lastRepairOffset = offset
+        lastRepairTarget = target
+    }
+
+    private fun containsRowKey(items: List<LazyListItemInfo>, key: Any): Boolean {
+        for (i in 0 until items.size) {
+            if (items[i].key == key) return true
+        }
+        return false
+    }
 
     fun registerNestedScroll(state: LazyListState) {
         nestedScrolls = nestedScrolls + state
@@ -64,7 +90,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
         earlierPage = null
         userChangeUntil = android.os.SystemClock.uptimeMillis() + PROCESS_EXPAND_MS + 48L
         anchor = null
-        lastRepair = null
+        clearLastRepair()
     }
 
     fun beginRevealTransition(): Boolean {
@@ -77,7 +103,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
         userTransitions = (userTransitions - 1).coerceAtLeast(0)
         if (userTransitions == 0) userChangeUntil = android.os.SystemClock.uptimeMillis() + 32L
         anchor = null
-        lastRepair = null
+        clearLastRepair()
     }
 
     private fun canRead(): Boolean = reading() && !nestedScrolling && userTransitions == 0 &&
@@ -89,7 +115,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
         earlierPage = null
         latestRequested = true
         anchor = null
-        lastRepair = null
+        clearLastRepair()
         captureAfterPlacement = false
         val count = list.layoutInfo.totalItemsCount
         if (count > 0) list.requestScrollToItem(count - 1, TRANSCRIPT_END_OFFSET)
@@ -103,6 +129,8 @@ internal class TranscriptPosition(private val list: LazyListState) {
         contentRegions.clear()
         visibleRows.clear()
         anchor = null
+        clearLastRepair()
+        hasUnreadableAt = false
         captureAfterPlacement = false
         earlierPage = null
         latestRequested = false
@@ -113,7 +141,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
         if (latestRequested && !latestStillWanted()) latestRequested = false
         if (latestRequested || (following() && !nestedScrolling)) {
             anchor = null
-            lastRepair = null
+            clearLastRepair()
             val canScrollForward = list.canScrollForward
             val count = if (latestRequested || canScrollForward) list.layoutInfo.totalItemsCount else 0
             if (latestRequested && count > 0 && !canScrollForward) {
@@ -150,14 +178,18 @@ internal class TranscriptPosition(private val list: LazyListState) {
     fun interactionChanged() {
         if (earlierPage != null && (!reading() || nestedScrolling)) earlierPage = null
         if (!canRead()) {
-            val at = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
-            if (unreadableAt == null) unreadableAt = at
-            else if (unreadableAt != at) {
+            val currentIndex = list.firstVisibleItemIndex
+            val currentOffset = list.firstVisibleItemScrollOffset
+            if (!hasUnreadableAt) {
+                hasUnreadableAt = true
+                unreadableIndex = currentIndex
+                unreadableOffset = currentOffset
+            } else if (unreadableIndex != currentIndex || unreadableOffset != currentOffset) {
                 // A real scroll during the unreadable window: the old anchor is stale.
                 anchor = null
-                lastRepair = null
+                clearLastRepair()
                 captureAfterPlacement = true
-                unreadableAt = null
+                hasUnreadableAt = false
             }
             // While a press/fling owns scrolling there is no anchor repair to perform.
             // Reading's next idle transition requests the required placement once.
@@ -166,11 +198,14 @@ internal class TranscriptPosition(private val list: LazyListState) {
             return
         }
         // Reading resumed. Repair only if the list never moved; otherwise re-capture fresh.
-        val stationary = unreadableAt?.let { it == list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }
-        unreadableAt = null
-        if (stationary == false) {
+        val moved = hasUnreadableAt && (
+            unreadableIndex != list.firstVisibleItemIndex ||
+                unreadableOffset != list.firstVisibleItemScrollOffset
+            )
+        hasUnreadableAt = false
+        if (moved) {
             anchor = null
-            lastRepair = null
+            clearLastRepair()
             // A child's remaining fling can update the parent offset before its text is placed.
             captureAfterPlacement = true
         }
@@ -182,7 +217,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
     fun rebaseAfterNavigation() {
         earlierPage = null
         anchor = null
-        lastRepair = null
+        clearLastRepair()
         // LazyList's placement-only scroll fast path updates layoutInfo before text
         // LayoutCoordinates move. Neither this callback nor a delayed interaction
         // observer may capture that mixed-generation geometry as a reading point.
@@ -257,7 +292,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
     private fun rowContentDelta(rowKey: Any, expectedY: Float, items: List<LazyListItemInfo>): Int? {
         val viewport = viewportCoordinates?.takeIf { it.isAttached } ?: return null
         val coordinates = contentRegions[rowKey]?.takeIf { it.isAttached } ?: return null
-        if (items.none { it.key == rowKey }) return null
+        if (!containsRowKey(items, rowKey)) return null
         return (viewport.localPositionOf(coordinates, Offset.Zero).y - expectedY).roundToInt()
     }
 
@@ -284,13 +319,13 @@ internal class TranscriptPosition(private val list: LazyListState) {
             // Establish the new point without repairing against a pre-navigation Y.
             captureAfterPlacement = false
             anchor = capture()
-            lastRepair = null
+            clearLastRepair()
             return
         }
         val point = anchor ?: capture()?.also { anchor = it } ?: return
         val region = regions[point.key] ?: return
         val coordinates = region.coordinates
-        if (!coordinates.isAttached || list.layoutInfo.visibleItemsInfo.none { it.key == region.rowKey }) return
+        if (!coordinates.isAttached || !containsRowKey(list.layoutInfo.visibleItemsInfo, region.rowKey)) return
         val textLayout = region.layout() ?: return
         if (textLayout.lineCount == 0) return
         val offset = point.offsetIn(textLayout.layoutInput.text.text)
@@ -299,20 +334,21 @@ internal class TranscriptPosition(private val list: LazyListState) {
             // Its old character offset no longer identifies the reader's text.
             // Drop that point instead of pulling unrelated content to the old Y.
             anchor = null
-            lastRepair = null
+            clearLastRepair()
             return
         }
         val delta = point.delta(viewport, coordinates, textLayout, offset)
-        if (delta == 0) { lastRepair = null; return }
+        if (delta == 0) { clearLastRepair(); return }
         // The first lazy item may change after prepend. Use this pass's current
         // index/offset, rather than retaining an obsolete index with the text point.
-        val target = readingScrollOffset(list.firstVisibleItemScrollOffset, delta)
-        val repair = Triple(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, target)
+        val firstIndex = list.firstVisibleItemIndex
+        val firstOffset = list.firstVisibleItemScrollOffset
+        val target = readingScrollOffset(firstOffset, delta)
         // A changed/shortened document can make the old point physically unreachable.
         // Never keep invalidating at an end clamp when another pass cannot improve it.
-        if (target == list.firstVisibleItemScrollOffset || repair == lastRepair) return
-        lastRepair = repair
-        list.requestScrollToItem(list.firstVisibleItemIndex, target)
+        if (target == firstOffset || matchesLastRepair(firstIndex, firstOffset, target)) return
+        recordLastRepair(firstIndex, firstOffset, target)
+        list.requestScrollToItem(firstIndex, target)
         invalidate?.invoke()
     }
 
@@ -363,7 +399,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
     private fun readingLineDelta(point: ReadingPoint, items: List<LazyListItemInfo>): Int? {
         val viewport = viewportCoordinates?.takeIf { it.isAttached } ?: return null
         val region = regions[point.key] ?: return null
-        if (!region.coordinates.isAttached || items.none { it.key == region.rowKey }) return null
+        if (!region.coordinates.isAttached || !containsRowKey(items, region.rowKey)) return null
         val layout = region.layout()?.takeIf { it.lineCount > 0 } ?: return null
         val offset = point.offsetIn(layout.layoutInput.text.text) ?: return null
         return point.delta(viewport, region.coordinates, layout, offset)

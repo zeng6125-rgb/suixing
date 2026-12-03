@@ -19,6 +19,18 @@ int sx_plugin_render_template(
     int mode,
     SearchBuffer* output);
 void sx_search_free(std::uint8_t* data, std::size_t len);
+int sx_plugin_is_official_id(const std::uint16_t* units, std::size_t len);
+int sx_plugin_is_valid_tool_name(const std::uint16_t* units, std::size_t len);
+int sx_plugin_is_valid_env_name(const std::uint16_t* units, std::size_t len);
+int sx_plugin_is_allowed_http_url(const std::uint16_t* units, std::size_t len);
+int sx_plugin_infer_risk(bool needs_root, const std::uint16_t* exec_type, std::size_t exec_type_len,
+                         const std::uint16_t* method, std::size_t method_len,
+                         bool has_declared, const std::uint16_t* declared, std::size_t declared_len);
+int sx_plugin_transform_text(const std::uint16_t* input, std::size_t len, int mode, SearchBuffer* output);
+int sx_plugin_is_inside_json_string(const std::uint16_t* input, std::size_t len, std::size_t index);
+int sx_plugin_shape_pick(const std::uint16_t* raw, std::size_t raw_len,
+                         const std::uint16_t* path, std::size_t path_len,
+                         std::size_t max_chars, SearchBuffer* output);
 }
 
 namespace {
@@ -154,6 +166,146 @@ Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeRenderTemplate(
                 static_cast<std::size_t>(varsLen),
                 static_cast<int>(mode),
                 &response.value);
+        return finishByteOutput(env, status, response, outStatus);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeIsOfficialId(
+        JNIEnv* env, jobject, jstring id) {
+    if (id == nullptr) return -2;
+    jchar stack[128];
+    std::vector<jchar> heap;
+    const std::uint16_t* ptr = nullptr;
+    std::size_t len = 0;
+    if (!loadUtf16(env, id, stack, heap, ptr, len)) return -1;
+    const int status = sx_plugin_is_official_id(ptr, len);
+    return status >= 0 ? static_cast<jint>(status) : -1;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeIsValidToolName(
+        JNIEnv* env, jobject, jstring name) {
+    if (name == nullptr) return -2;
+    jchar stack[128];
+    std::vector<jchar> heap;
+    const std::uint16_t* ptr = nullptr;
+    std::size_t len = 0;
+    if (!loadUtf16(env, name, stack, heap, ptr, len)) return -1;
+    const int status = sx_plugin_is_valid_tool_name(ptr, len);
+    return status >= 0 ? static_cast<jint>(status) : -1;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeIsValidEnvName(
+        JNIEnv* env, jobject, jstring name) {
+    if (name == nullptr) return -2;
+    jchar stack[128];
+    std::vector<jchar> heap;
+    const std::uint16_t* ptr = nullptr;
+    std::size_t len = 0;
+    if (!loadUtf16(env, name, stack, heap, ptr, len)) return -1;
+    const int status = sx_plugin_is_valid_env_name(ptr, len);
+    return status >= 0 ? static_cast<jint>(status) : -1;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeIsAllowedHttpUrl(
+        JNIEnv* env, jobject, jstring url) {
+    if (url == nullptr) return -2;
+    jchar stack[512];
+    std::vector<jchar> heap;
+    const std::uint16_t* ptr = nullptr;
+    std::size_t len = 0;
+    if (!loadUtf16(env, url, stack, heap, ptr, len)) return -1;
+    const int status = sx_plugin_is_allowed_http_url(ptr, len);
+    return status >= 0 ? static_cast<jint>(status) : -1;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeInferRisk(
+        JNIEnv* env, jobject, jboolean needsRoot, jstring execType, jstring method, jstring declaredRisk) {
+    if (execType == nullptr) return -2;
+    jchar etStack[32], mStack[32], dStack[32];
+    std::vector<jchar> etHeap, mHeap, dHeap;
+    const std::uint16_t* etPtr = nullptr;
+    std::size_t etLen = 0;
+    if (!loadUtf16(env, execType, etStack, etHeap, etPtr, etLen)) return -1;
+
+    const std::uint16_t* mPtr = nullptr;
+    std::size_t mLen = 0;
+    if (method != nullptr && !loadUtf16(env, method, mStack, mHeap, mPtr, mLen)) return -1;
+
+    const bool hasDeclared = (declaredRisk != nullptr);
+    const std::uint16_t* dPtr = nullptr;
+    std::size_t dLen = 0;
+    if (hasDeclared && !loadUtf16(env, declaredRisk, dStack, dHeap, dPtr, dLen)) return -1;
+
+    const int status = sx_plugin_infer_risk(
+        needsRoot == JNI_TRUE, etPtr, etLen, mPtr, mLen, hasDeclared, dPtr, dLen);
+    return status >= 1 ? static_cast<jint>(status) : -1;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeTransformText(
+        JNIEnv* env, jobject, jstring value, jint mode, jintArray outStatus) {
+    setStatus(env, outStatus, 4);
+    try {
+        jchar stack[512];
+        std::vector<jchar> heap;
+        const std::uint16_t* ptr = nullptr;
+        std::size_t len = 0;
+        if (!loadUtf16(env, value, stack, heap, ptr, len)) return nullptr;
+        RustResponse response;
+        const int status = sx_plugin_transform_text(ptr, len, static_cast<int>(mode), &response.value);
+        if (status == 5) {
+            setStatus(env, outStatus, 5);
+            return nullptr;
+        }
+        return finishByteOutput(env, status, response, outStatus);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeIsInsideJsonString(
+        JNIEnv* env, jobject, jstring text, jint index) {
+    if (text == nullptr) return -2;
+    if (index <= 0) return 0;
+    try {
+        jchar stack[1024];
+        std::vector<jchar> heap;
+        const std::uint16_t* ptr = nullptr;
+        std::size_t len = 0;
+        if (!loadUtf16(env, text, stack, heap, ptr, len)) return -1;
+        const int status = sx_plugin_is_inside_json_string(
+            ptr, len, static_cast<std::size_t>(index));
+        return status >= 0 ? static_cast<jint>(status) : -1;
+    } catch (...) {
+        return -1;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeShapePick(
+        JNIEnv* env, jobject, jstring raw, jstring path, jint maxChars, jintArray outStatus) {
+    setStatus(env, outStatus, 4);
+    if (raw == nullptr || path == nullptr || maxChars < 0) return nullptr;
+    try {
+        jchar rawStack[2048], pathStack[256];
+        std::vector<jchar> rawHeap, pathHeap;
+        const std::uint16_t* rawPtr = nullptr;
+        const std::uint16_t* pathPtr = nullptr;
+        std::size_t rawLen = 0;
+        std::size_t pathLen = 0;
+        if (!loadUtf16(env, raw, rawStack, rawHeap, rawPtr, rawLen)) return nullptr;
+        if (!loadUtf16(env, path, pathStack, pathHeap, pathPtr, pathLen)) return nullptr;
+        RustResponse response;
+        const int status = sx_plugin_shape_pick(
+            rawPtr, rawLen, pathPtr, pathLen, static_cast<std::size_t>(maxChars), &response.value);
         return finishByteOutput(env, status, response, outStatus);
     } catch (...) {
         return nullptr;

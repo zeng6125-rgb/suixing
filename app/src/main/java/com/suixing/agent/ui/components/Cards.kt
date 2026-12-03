@@ -106,6 +106,7 @@ fun SectionCard(
             Column(Modifier.weight(1f)) {
                 Text(title, style = SettingsStyle.cardTitle)
                 if (subtitle != null) {
+                    Spacer(SettingsStyle.SubtitleSpacerModifier)
                     Text(
                         text = subtitle,
                         style = SettingsStyle.description,

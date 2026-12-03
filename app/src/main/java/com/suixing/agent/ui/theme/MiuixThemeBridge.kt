@@ -86,12 +86,12 @@ internal fun miuixColorsFrom(scheme: ColorScheme, dark: Boolean): Colors {
         }
     }
     val fieldSurface = if (dark) {
-        lerp(cardSurface, Color.White, 0.06f)
+        lerp(cardSurface, Color.White, 0.08f)
     } else {
         if (scheme.background == Color.White) {
-            Color(0xFFEDEDEE)
+            Color(0xFFEAEAEF)
         } else {
-            scheme.surfaceContainerHigh
+            lerp(scheme.surfaceContainerHigh, scheme.onSurface, 0.04f)
         }
     }
     val highSurface = if (dark) {
@@ -120,9 +120,9 @@ internal fun miuixColorsFrom(scheme: ColorScheme, dark: Boolean): Colors {
         onSecondary = base.onSecondary,
         secondaryVariant = fieldSurface,
         onSecondaryVariant = scheme.onSurface,
-        disabledSecondary = cardSurface,
+        disabledSecondary = lerp(cardSurface, scheme.onSurface, if (dark) 0.04f else 0.03f),
         disabledOnSecondary = scheme.onSurface.copy(alpha = 0.38f),
-        disabledSecondaryVariant = cardSurface,
+        disabledSecondaryVariant = lerp(cardSurface, scheme.onSurface, if (dark) 0.04f else 0.03f),
         disabledOnSecondaryVariant = scheme.onSurface.copy(alpha = 0.38f),
         secondaryContainer = fieldSurface,
         onSecondaryContainer = scheme.onSurfaceVariant,

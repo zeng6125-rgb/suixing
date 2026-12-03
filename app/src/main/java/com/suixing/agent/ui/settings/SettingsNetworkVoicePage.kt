@@ -30,10 +30,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.SuixingOutlinedButton
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import com.suixing.agent.ui.components.SettingsSwitch
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import com.suixing.agent.ui.components.SuixingIconButton
+import com.suixing.agent.ui.components.actionIconButtonColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,13 +63,13 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
-import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.SubagentModelSelection
 import com.suixing.agent.data.resolve
 import com.suixing.agent.data.ChatRepository
@@ -115,12 +119,32 @@ import kotlinx.coroutines.flow.drop
 
 @Composable
 internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
-    val stored by Core.settings.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val initialStored = remember { Core.settings.peekOrDefault() }
+    val stored by Core.settings.flow.collectAsStateWithLifecycle(initialValue = initialStored)
     val scope = rememberCoroutineScope()
     val pendingFields = rememberDebouncedSettingsWrites()
+    val initialSearchKeySeed = remember {
+        val cipher = initialStored.searchApiKey
+        val cached = Core.settings.peekDecryptedPairOrNull()
+        when {
+            cipher.isBlank() -> "" to ""
+            cached != null && cached.first.searchApiKey == cipher -> cached.second.searchApiKey to cipher
+            else -> "" to null
+        }
+    }
+    val initialAsrKeySeed = remember {
+        val cipher = initialStored.asrApiKey
+        val cached = Core.settings.peekDecryptedPairOrNull()
+        when {
+            cipher.isBlank() -> "" to ""
+            cached != null && cached.first.asrApiKey == cipher -> cached.second.asrApiKey to cipher
+            else -> "" to null
+        }
+    }
     var searchEndpoint by remember { mutableStateOf(stored.searchEndpoint) }
     // 输入框里必须是明文（issue #58 #4）：持久化形态是 `enc1:` 密文。
-    var searchApiKey by remember { mutableStateOf("") }
+    var searchApiKey by remember { mutableStateOf(initialSearchKeySeed.first) }
+    var lastDecodedSearchCipher by remember { mutableStateOf(initialSearchKeySeed.second) }
     var endpointEdited by remember { mutableStateOf(false) }
     var keyEdited by remember { mutableStateOf(false) }
     // 语音转写模型原来逐击键 `persist{}`：一个字符一次「整份 JSON 编码 + Keystore 加密 +
@@ -130,32 +154,50 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
     var asrModelEdited by remember { mutableStateOf(false) }
     var asrEndpointText by remember { mutableStateOf(stored.asrBaseUrl) }
     var asrEndpointEdited by remember { mutableStateOf(false) }
-    var asrKeyText by remember { mutableStateOf("") }
+    var asrKeyText by remember { mutableStateOf(initialAsrKeySeed.first) }
+    var lastDecodedAsrCipher by remember { mutableStateOf(initialAsrKeySeed.second) }
     var asrKeyEdited by remember { mutableStateOf(false) }
     LaunchedEffect(stored.searchEndpoint, stored.asrModel, stored.asrBaseUrl) {
         // Seed from the first real repository emission, without a delayed disk echo
         // replacing characters typed after an earlier debounced batch was dispatched.
-        if (!endpointEdited) searchEndpoint = stored.searchEndpoint
-        if (!asrModelEdited) asrModelText = stored.asrModel
-        if (!asrEndpointEdited) asrEndpointText = stored.asrBaseUrl
+        if (!endpointEdited && searchEndpoint != stored.searchEndpoint) searchEndpoint = stored.searchEndpoint
+        if (!asrModelEdited && asrModelText != stored.asrModel) asrModelText = stored.asrModel
+        if (!asrEndpointEdited && asrEndpointText != stored.asrBaseUrl) asrEndpointText = stored.asrBaseUrl
     }
     // Key changes alone trigger decryption; editing a model/URL must not repeat Keystore work.
     LaunchedEffect(stored.searchApiKey) {
-        if (!keyEdited) {
-            val key = if (stored.searchApiKey.isBlank()) "" else withContext(Dispatchers.IO) {
-                SecretBox.decrypt(stored.searchApiKey)
+        val cipher = stored.searchApiKey
+        if (!keyEdited && cipher != lastDecodedSearchCipher) {
+            val cached = Core.settings.peekDecryptedPairOrNull()
+            val key = when {
+                cipher.isBlank() -> ""
+                cached != null && cached.first.searchApiKey == cipher -> cached.second.searchApiKey
+                else -> withContext(Dispatchers.IO) { SecretBox.decrypt(cipher) }
             }
-            if (!keyEdited) searchApiKey = key
+            if (!keyEdited) {
+                if (searchApiKey != key) searchApiKey = key
+                lastDecodedSearchCipher = cipher
+            }
         }
     }
     LaunchedEffect(stored.asrApiKey) {
-        if (!asrKeyEdited) {
-            val key = if (stored.asrApiKey.isBlank()) "" else withContext(Dispatchers.IO) {
-                SecretBox.decrypt(stored.asrApiKey)
+        val cipher = stored.asrApiKey
+        if (!asrKeyEdited && cipher != lastDecodedAsrCipher) {
+            val cached = Core.settings.peekDecryptedPairOrNull()
+            val key = when {
+                cipher.isBlank() -> ""
+                cached != null && cached.first.asrApiKey == cipher -> cached.second.asrApiKey
+                else -> withContext(Dispatchers.IO) { SecretBox.decrypt(cipher) }
             }
-            if (!asrKeyEdited) asrKeyText = key
+            if (!asrKeyEdited) {
+                if (asrKeyText != key) asrKeyText = key
+                lastDecodedAsrCipher = cipher
+            }
         }
     }
+
+    var searchKeyRevealed by remember { mutableStateOf(false) }
+    var asrKeyRevealed by remember { mutableStateOf(false) }
 
     SettingsListScaffold(
         title = SettingsPage.NETWORK.title,
@@ -165,140 +207,207 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(SettingsStyle.RowGap),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item { SectionHeader("联网搜索", first = true) }
-            item {
-                OutlinedTextField(
-                    textStyle = settingsFieldText,
-                    value = searchEndpoint,
-                    onValueChange = { value ->
-                        endpointEdited = true
-                        searchEndpoint = value
-                        pendingFields.put("search-endpoint") { it.copy(searchEndpoint = value) }
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    label = { Text("搜索接口（可留空）") },
-                    placeholder = { Text("https://api.tavily.com/search") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    supportingText = {
-                        Text("留空时用内置的 DuckDuckGo 抓取，容易被限流；填 Tavily 兼容接口更稳。")
-                    },
-                )
-            }
-            item {
-                OutlinedTextField(
-                    textStyle = settingsFieldText,
-                    value = searchApiKey,
-                    onValueChange = { value ->
-                        keyEdited = true
-                        searchApiKey = value
-                        pendingFields.put("search-api-key") { it.copy(searchApiKey = value) }
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    label = { Text("搜索接口 Key（可留空）") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    visualTransformation = PasswordVisualTransformation(),
-                )
-            }
-            item { SectionHeader("语音朗读") }
-            item {
-                val engineLabel by Core.speaker.engineLabel.collectAsStateWithLifecycle()
-                LaunchedEffect(Unit) { Core.speaker.prepare() }
-                SettingRow(
-                    title = "朗读回复",
-                    subtitle = "用系统语音引擎读出来。引擎状态：${engineLabel}。" +
-                        "输入框左边的麦克风按钮负责语音输入。",
-                    control = {
-                        SettingsSwitch(
-                            checked = stored.speakReplies,
-                            onCheckedChange = { on -> scope.persist { it.copy(speakReplies = on) } },
+            item(key = "sec-search", contentType = "section") { SectionHeader("联网搜索", first = true) }
+            item(key = "card-search", contentType = "card") {
+                SuixingCard {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedTextField(
+                            textStyle = settingsFieldText,
+                            value = searchEndpoint,
+                            onValueChange = { value ->
+                                endpointEdited = true
+                                searchEndpoint = value
+                                pendingFields.put("search-endpoint") { it.copy(searchEndpoint = value) }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            label = { Text("搜索接口（可留空）") },
+                            placeholder = { Text("https://api.tavily.com/search") },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.small,
+                            supportingText = {
+                                Text("留空时用内置的 DuckDuckGo 抓取，容易被限流；填 Tavily 兼容接口更稳。")
+                            },
                         )
-                    },
-                )
-            }
-            if (stored.speakReplies) {
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SuixingOutlinedButton(onClick = { Core.speaker.speak("你好，我是 JAgent。") }) {
-                            Text("试听")
-                        }
-                        SuixingOutlinedButton(onClick = { Core.speaker.stop() }) { Text("停止朗读") }
+                        OutlinedTextField(
+                            textStyle = settingsFieldText,
+                            value = searchApiKey,
+                            onValueChange = { value ->
+                                keyEdited = true
+                                searchApiKey = value
+                                pendingFields.put("search-api-key") { it.copy(searchApiKey = value) }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            label = { Text("搜索接口 Key（可留空）") },
+                            placeholder = { Text("输入搜索服务 API Key") },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.small,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            visualTransformation = if (searchKeyRevealed) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                KeyVisibilityToggle(
+                                    revealed = searchKeyRevealed,
+                                    enabled = searchApiKey.isNotEmpty(),
+                                    onToggle = { searchKeyRevealed = !searchKeyRevealed },
+                                )
+                            },
+                        )
                     }
                 }
             }
-            item { SectionHeader("语音转写") }
-            item {
-                SettingRow(
-                    title = "语音输入",
-                    subtitle = "开＝输入框右侧显示麦克风，用JAgent自己的录音发给你配置的转写接口（不会再弹系统识别面板）；" +
-                        "关＝完全不显示麦克风。",
-                    control = {
-                        SettingsSwitch(
-                            checked = stored.voiceInput,
-                            onCheckedChange = { on -> scope.persist { it.copy(voiceInput = on) } },
+            item(key = "sec-tts", contentType = "section") { SectionHeader("语音朗读") }
+            item(key = "card-tts", contentType = "card") {
+                val engineLabel by Core.speaker.engineLabel.collectAsStateWithLifecycle()
+                LaunchedEffect(Unit) { Core.speaker.prepare() }
+                SuixingCard {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SettingRow(
+                            title = "朗读回复",
+                            subtitle = "用系统语音引擎读出来。引擎状态：${engineLabel}。" +
+                                "输入框左边的麦克风按钮负责语音输入。",
+                            verticalPadding = 4.dp,
+                            control = {
+                                SettingsSwitch(
+                                    checked = stored.speakReplies,
+                                    onCheckedChange = { on -> scope.persist { it.copy(speakReplies = on) } },
+                                )
+                            },
                         )
-                    },
-                )
+                        if (stored.speakReplies) {
+                            SuixingHorizontalDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                SuixingOutlinedButton(
+                                    onClick = { Core.speaker.speak("你好，我是 JAgent。") },
+                                    modifier = Modifier.weight(1f).heightIn(min = SettingsStyle.ControlHeight),
+                                    shape = MaterialTheme.shapes.small,
+                                ) {
+                                    Text("试听")
+                                }
+                                SuixingOutlinedButton(
+                                    onClick = { Core.speaker.stop() },
+                                    modifier = Modifier.weight(1f).heightIn(min = SettingsStyle.ControlHeight),
+                                    shape = MaterialTheme.shapes.small,
+                                ) {
+                                    Text("停止朗读")
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            // Keep configuration available even while the microphone switch is off.
-            item {
-                OutlinedTextField(
-                    textStyle = settingsFieldText,
-                    value = asrEndpointText,
-                    onValueChange = { value ->
-                        asrEndpointEdited = true
-                        asrEndpointText = value
-                        pendingFields.put("asr-endpoint") { it.copy(asrBaseUrl = value) }
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    label = { Text("语音转写接口（可留空）") },
-                    placeholder = { Text("https://api.example.com/v1") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    supportingText = { Text("留空沿用当前聊天接口；也可以配置独立的语音服务。") },
-                )
-            }
-            item {
-                OutlinedTextField(
-                    textStyle = settingsFieldText,
-                    value = asrModelText,
-                    onValueChange = { value ->
-                        asrModelEdited = true
-                        asrModelText = value
-                        pendingFields.put("asr-model") { it.copy(asrModel = value) }
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    label = { Text("语音转写模型") },
-                    placeholder = { Text("whisper-1") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    supportingText = {
-                        Text("填写语音服务支持的转写模型；开启语音输入前可以先完成配置。")
-                    },
-                )
-            }
-            item {
-                OutlinedTextField(
-                    textStyle = settingsFieldText,
-                    value = asrKeyText,
-                    onValueChange = { value ->
-                        asrKeyEdited = true
-                        asrKeyText = value
-                        pendingFields.put("asr-api-key") { it.copy(asrApiKey = value) }
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    label = { Text("语音转写 Key（可留空）") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    visualTransformation = PasswordVisualTransformation(),
-                    supportingText = {
-                        Text("语音接口与聊天接口相同时可沿用聊天 Key；接口不同时请填写独立 Key。")
-                    },
-                )
+            item(key = "sec-asr", contentType = "section") { SectionHeader("语音转写") }
+            item(key = "card-asr", contentType = "card") {
+                SuixingCard {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SettingRow(
+                            title = "语音输入",
+                            subtitle = "开＝输入框右侧显示麦克风，用JAgent自己的录音发给你配置的转写接口（不会再弹系统识别面板）；" +
+                                "关＝完全不显示麦克风。",
+                            verticalPadding = 4.dp,
+                            control = {
+                                SettingsSwitch(
+                                    checked = stored.voiceInput,
+                                    onCheckedChange = { on -> scope.persist { it.copy(voiceInput = on) } },
+                                )
+                            },
+                        )
+                        SuixingHorizontalDivider()
+                        // Keep configuration available even while the microphone switch is off.
+                        OutlinedTextField(
+                            textStyle = settingsFieldText,
+                            value = asrEndpointText,
+                            onValueChange = { value ->
+                                asrEndpointEdited = true
+                                asrEndpointText = value
+                                pendingFields.put("asr-endpoint") { it.copy(asrBaseUrl = value) }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            label = { Text("语音转写接口（可留空）") },
+                            placeholder = { Text("https://api.example.com/v1") },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.small,
+                            supportingText = { Text("留空沿用当前聊天接口；也可以配置独立的语音服务。") },
+                        )
+                        OutlinedTextField(
+                            textStyle = settingsFieldText,
+                            value = asrModelText,
+                            onValueChange = { value ->
+                                asrModelEdited = true
+                                asrModelText = value
+                                pendingFields.put("asr-model") { it.copy(asrModel = value) }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            label = { Text("语音转写模型") },
+                            placeholder = { Text("whisper-1") },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.small,
+                            supportingText = {
+                                Text("填写语音服务支持的转写模型；开启语音输入前可以先完成配置。")
+                            },
+                        )
+                        OutlinedTextField(
+                            textStyle = settingsFieldText,
+                            value = asrKeyText,
+                            onValueChange = { value ->
+                                asrKeyEdited = true
+                                asrKeyText = value
+                                pendingFields.put("asr-api-key") { it.copy(asrApiKey = value) }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            label = { Text("语音转写 Key（可留空）") },
+                            placeholder = { Text("留空则沿用当前聊天 Key") },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.small,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            visualTransformation = if (asrKeyRevealed) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                KeyVisibilityToggle(
+                                    revealed = asrKeyRevealed,
+                                    enabled = asrKeyText.isNotEmpty(),
+                                    onToggle = { asrKeyRevealed = !asrKeyRevealed },
+                                )
+                            },
+                            supportingText = {
+                                Text("语音接口与聊天接口相同时可沿用聊天 Key；接口不同时请填写独立 Key。")
+                            },
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun KeyVisibilityToggle(
+    revealed: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+) {
+    SuixingIconButton(
+        enabled = enabled,
+        onClick = onToggle,
+        colors = actionIconButtonColors(),
+    ) {
+        Icon(
+            com.suixing.agent.ui.components.suixingIcon(
+                if (revealed) R.drawable.ic_eye_off else R.drawable.ic_eye,
+            ),
+            contentDescription = if (revealed) "隐藏 Key" else "显示 Key",
+            modifier = Modifier.size(18.dp),
+        )
     }
 }

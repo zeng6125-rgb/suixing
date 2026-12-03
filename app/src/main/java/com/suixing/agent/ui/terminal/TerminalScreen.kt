@@ -56,11 +56,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -215,7 +213,8 @@ internal fun KeyStrip(
                 TerminalKey.ALT -> activeModifier == TerminalModifier.ALT
                 else -> false
             }
-            KeyPill(label = keyLabel(key), spoken = keySpoken(key), enabled = enabled, active = active) { onKey(key) }
+            val onKeyClick = remember(key, onKey) { { onKey(key) } }
+            KeyPill(label = keyLabel(key), spoken = keySpoken(key), enabled = enabled, active = active, onClick = onKeyClick)
         }
         // 键盘图标：把焦点还给输入行让系统 IME 起来。不是悬浮球那根羽毛。
         KeyPill(label = null, spoken = "显示键盘", enabled = enabled, active = false, onClick = onKeyboard)
@@ -227,7 +226,14 @@ internal fun KeyStrip(
 private fun KeyPill(label: String?, spoken: String, enabled: Boolean, active: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.small
-    val ink = if (enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.4f)
+    val ink = if (enabled) scheme.onSurface else remember(scheme.onSurfaceVariant) { scheme.onSurfaceVariant.copy(alpha = 0.4f) }
+    val baseLabelStyle = MaterialTheme.typography.labelMedium
+    val keyTextStyle = remember(baseLabelStyle) {
+        baseLabelStyle.copy(
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+        )
+    }
     // Key feedback stays neutral; the sticky modifier still uses its original selected background.
     CompositionLocalProvider(LocalContentColor provides neutralRippleColor()) {
         Row(
@@ -252,10 +258,7 @@ private fun KeyPill(label: String?, spoken: String, enabled: Boolean, active: Bo
             } else {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                    ),
+                    style = keyTextStyle,
                     color = if (active) scheme.onPrimaryContainer else ink,
                     maxLines = 1,
                 )

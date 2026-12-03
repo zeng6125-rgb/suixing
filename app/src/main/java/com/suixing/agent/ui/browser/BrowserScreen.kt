@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import com.suixing.agent.ui.components.SuixingLinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
@@ -42,6 +43,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -50,14 +52,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -340,19 +341,25 @@ internal fun BrowserScreen(
 
     val pageColor = MaterialTheme.colorScheme.background
     val backdrop = rememberGlassTopBarBackdrop(pageColor)
+    val latestTarget by rememberUpdatedState(target)
+    val latestToolRequest by rememberUpdatedState(toolRequest)
+    val onReload = remember(session) {
+        {
+            latestToolRequest?.fail("用户重新加载了网页")
+            session.error = null
+            if (!session.reload()) navigate(latestTarget)
+        }
+    }
+    val onNavigate: (BrowserTarget) -> Unit = remember(session) { { next -> navigate(next) } }
     Column(
         modifier.fillMaxSize().background(pageColor)
             .navigationBarsPadding().imePadding(),
     ) {
-        BrowserToolbar(session, onBack, backdrop, onReload = {
-            toolRequest?.fail("用户重新加载了网页")
-            session.error = null
-            if (!session.reload()) navigate(target)
-        }, onNavigate = { navigate(it) })
+        BrowserToolbar(session, onBack, backdrop, onReload = onReload, onNavigate = onNavigate)
         BrowserContent(
             session,
             uriHandler,
-            { navigate(it) },
+            onNavigate,
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -404,28 +411,58 @@ private fun BrowserTopBar(
     backdrop: Backdrop?,
     onReload: () -> Unit,
 ) {
-    PageTopBar(title = session.title, onBack = onBack, backdrop = backdrop) {
-        PageTopBarAction(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_left), "后退", {
+    val onGoBack = remember(session) {
+        {
             session.loadedPage?.toolRequest?.fail("用户切换了网页")
             session.view?.goBack()
-        }, enabled = session.canBack, glyphSize = 22.dp)
-        PageTopBarAction(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_right), "前进", {
+            Unit
+        }
+    }
+    val onGoForward = remember(session) {
+        {
             session.loadedPage?.toolRequest?.fail("用户切换了网页")
             session.view?.goForward()
-        }, enabled = session.canForward, glyphSize = 22.dp)
+            Unit
+        }
+    }
+    PageTopBar(title = session.title, onBack = onBack, backdrop = backdrop) {
+        PageTopBarAction(
+            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_left),
+            "后退",
+            onGoBack,
+            enabled = session.canBack,
+            glyphSize = 22.dp,
+        )
+        PageTopBarAction(
+            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_right),
+            "前进",
+            onGoForward,
+            enabled = session.canForward,
+            glyphSize = 22.dp,
+        )
         PageTopBarTextAction(label = "刷新", onClick = onReload)
     }
 }
+
+private val BrowserUrlKeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go)
+private val BrowserAddressRowPadding = Modifier.padding(start = 16.dp, end = 4.dp, bottom = 8.dp)
+private val BrowserErrorOuterModifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+private val BrowserErrorInnerModifier = Modifier.fillMaxWidth().padding(12.dp)
 
 @Composable
 private fun BrowserAddressBar(
     session: BrowserSession,
     onNavigate: (BrowserTarget) -> Unit,
 ) {
-    fun submit() {
-        val destination = browserAddressTarget(session.address)
-        if (destination != null) onNavigate(destination) else session.error = "请输入网址或 HTML 文件路径"
+    val onSubmit = remember(session, onNavigate) {
+        {
+            val destination = browserAddressTarget(session.address)
+            if (destination != null) onNavigate(destination) else session.error = "请输入网址或 HTML 文件路径"
+        }
     }
+    val onAddressChange = remember(session) { { value: String -> session.address = value } }
+    val onAddressFocus = remember(session) { { state: FocusState -> session.editing = state.isFocused } }
+    val keyboardActions = remember(onSubmit) { KeyboardActions(onGo = { onSubmit() }) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -436,19 +473,19 @@ private fun BrowserAddressBar(
                     Modifier
                 },
             )
-            .padding(start = 16.dp, end = 4.dp, bottom = 8.dp),
+            .then(BrowserAddressRowPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CompactOutlinedTextField(
             value = session.address,
-            onValueChange = { session.address = it },
-            modifier = Modifier.weight(1f).onFocusChanged { session.editing = it.isFocused },
+            onValueChange = onAddressChange,
+            modifier = Modifier.weight(1f).onFocusChanged(onAddressFocus),
             placeholder = { Text("输入网址或 HTML 文件路径") },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { submit() }),
+            keyboardOptions = BrowserUrlKeyboardOptions,
+            keyboardActions = keyboardActions,
         )
-        SuixingTextButton(onClick = { submit() }) { Text("前往") }
+        SuixingTextButton(onClick = onSubmit) { Text("前往") }
     }
 }
 
@@ -462,8 +499,20 @@ private fun BrowserContent(
 ) {
     val loading by remember(session) { derivedStateOf { session.progress < 100 } }
     Column(modifier.clipToBounds()) {
-        session.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+        session.error?.let {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = BrowserErrorOuterModifier,
+            ) {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = BrowserErrorInnerModifier,
+                )
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val page = session.page
             if (page != null) AndroidView(

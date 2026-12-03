@@ -58,7 +58,10 @@ private val FX_KEYEVENT = Regex(FX_INPUT + """keyevent\s+\S""")
  * The one argument that goes into a command which may run as root. A package name has a fixed
  * shape, so anything else — spaces, `;`, `$` — is refused instead of escaped.
  */
-internal fun isValidPackageName(pkg: String): Boolean {
+internal fun isValidPackageName(pkg: String): Boolean =
+    NativeFilePathOps.isValidPackageName(pkg) ?: isValidPackageNameKotlin(pkg)
+
+internal fun isValidPackageNameKotlin(pkg: String): Boolean {
     if (pkg.isEmpty()) return false
     for (i in 0 until pkg.length) {
         val c = pkg[i]

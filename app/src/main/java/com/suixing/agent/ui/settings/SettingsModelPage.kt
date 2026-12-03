@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -68,7 +67,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,6 +91,7 @@ import com.suixing.agent.data.LlmChoice
 import com.suixing.agent.data.ProviderConfig
 import com.suixing.agent.data.PROTOCOL_ANTHROPIC
 import com.suixing.agent.data.withResolvedChoice
+import com.suixing.agent.data.withoutEmptyProviders
 import com.suixing.agent.llm.ChatMessage
 import com.suixing.agent.llm.LocalNetworkAccess
 import com.suixing.agent.llm.describeError
@@ -107,12 +106,15 @@ import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
 import com.suixing.agent.ui.components.SuixingCard
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import com.suixing.agent.ui.components.navBarPaddingExcludingIme
 import com.suixing.agent.ui.components.suixingClickable
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.theme.AppearancePalette
 import com.suixing.agent.ui.theme.LocalDarkTheme
 import com.suixing.agent.ui.theme.Tone
 import com.suixing.agent.ui.theme.color
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -129,12 +131,26 @@ import kotlinx.coroutines.flow.drop
 @Composable
 internal fun ModelSettingsPage(onBack: () -> Unit) {
     val pendingFields = rememberDebouncedSettingsWrites()
+    val initialStored = remember { Core.settings.peekStoredOrNull() }
+    val initialDecrypted = remember(initialStored) {
+        val cached = Core.settings.peekDecryptedPairOrNull()
+        when {
+            initialStored != null && cached != null && initialStored == cached.first -> cached.second
+            initialStored != null && cached != null -> initialStored.reuseDecodedSecrets(cached.first, cached.second)
+            else -> null
+        }
+    }
+    val initialDisplay = initialDecrypted ?: initialStored
+    val initialSelected = remember(initialDisplay) {
+        initialDisplay?.let { it.activeProvider() ?: it.providers.firstOrNull() }
+    }
     // Null distinguishes loading from a genuinely empty supplier list.
-    val loadedStored by produceState<AppSettings?>(null) {
+    val loadedStored by produceState<AppSettings?>(initialDecrypted) {
         // Compare every stored credential, including search, speech and request headers.
         // Unrelated settings updates reuse decoded values; changed credentials decode on IO.
-        var lastStored: AppSettings? = null
-        var lastDecrypted: AppSettings? = null
+        val cachedPair = Core.settings.peekDecryptedPairOrNull()
+        var lastStored: AppSettings? = cachedPair?.first
+        var lastDecrypted: AppSettings? = cachedPair?.second
         Core.settings.flow.collect { incoming ->
             val previous = lastStored
             val cached = lastDecrypted
@@ -143,25 +159,24 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
             }
             lastStored = incoming
             lastDecrypted = decrypted
-            value = decrypted
+            Core.settings.cacheDecrypted(incoming, decrypted)
+            if (value != decrypted) value = decrypted
         }
     }
-    val stored = loadedStored ?: AppSettings()
-    var form by remember { mutableStateOf(stored) }
-    var seeded by remember { mutableStateOf(false) }
-    LaunchedEffect(loadedStored) {
-        if (!seeded && loadedStored != null) {
-            form = stored
-            seeded = true
-        }
-    }
+    val stored = loadedStored ?: initialStored ?: AppSettings()
+    var form by remember { mutableStateOf(initialDisplay ?: stored) }
+    var lastSyncedStored by remember { mutableStateOf(initialDecrypted) }
+    var seeded by remember { mutableStateOf(initialDecrypted != null) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) {
-        try { Core.settings.cleanupEmptyProviders() }
-        catch (failure: Exception) {
-            if (failure is kotlinx.coroutines.CancellationException) throw failure
-            snackbar.showSnackbar("供应商清理未保存，请稍后重试")
+    LaunchedEffect(loadedStored) {
+        val current = loadedStored ?: return@LaunchedEffect
+        if (current.withoutEmptyProviders() !== current) {
+            try { Core.settings.cleanupEmptyProviders() }
+            catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                snackbar.showSnackbar("供应商清理未保存，请稍后重试")
+            }
         }
     }
     val client = remember { Core.llm }
@@ -192,20 +207,13 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
         return false
     }
     // Keep selection by identity while the supplier's editable draft changes.
-    var selectedId by remember { mutableStateOf("") }
+    var selectedId by remember { mutableStateOf(initialSelected?.id.orEmpty()) }
     // 拉取结果只进候选，不进草稿：点「获取模型列表」不该把页面标成「未保存」。
     // 只有勾选/取消勾选（启用）才写 form，那才是需要保存的改动。
     // 按供应商 id 隔离，换 chip 自动清空，A 的候选不会串到 B。
     var fetchedCandidates by remember(selectedId) { mutableStateOf<List<String>?>(null) }
     var fetchedWindows by remember(selectedId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var fetchedMaxOutputs by remember(selectedId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    LaunchedEffect(stored.providers.map { it.id }) {
-        // Re-point only when the chip the user is on has gone away (migration, a deletion
-        // elsewhere): the draft is what this page shows, so it stays where the user put it.
-        if (stored.providers.none { it.id == selectedId }) {
-            selectedId = stored.activeProvider()?.id ?: stored.providers.firstOrNull()?.id.orEmpty()
-        }
-    }
     // The endpoint the model fields edit; tapping a chip also makes it the active one.
     val selected = form.providers.firstOrNull { it.id == selectedId } ?: form.providers.firstOrNull()
 
@@ -215,9 +223,10 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
     // **400ms 防抖**写回 form（snapshotFlow+collectLatest 合帧，喂 dirty/保存钮）；
     // 所有"消费 form"的出口（保存/离开/换 chip/删除/测试连接/拉取模型）先 flush——
     // 行为与逐键写 form 完全一致，打字期间零整页开销。
-    var baseUrlText by remember { mutableStateOf("") }
-    var nameText by remember { mutableStateOf("") }
-    var apiKeyText by remember { mutableStateOf("") }
+    var baseUrlText by remember { mutableStateOf(initialSelected?.baseUrl.orEmpty()) }
+    var nameText by remember { mutableStateOf(initialSelected?.name.orEmpty()) }
+    var apiKeyText by remember { mutableStateOf(if (initialDecrypted != null) initialSelected?.apiKey.orEmpty() else "") }
+    var lastSeededProviderId by remember { mutableStateOf(initialSelected?.id) }
     var testModelText by remember(selected?.id, seeded) {
         mutableStateOf(stored.model.takeIf {
             selected?.id == stored.activeProvider()?.id && it in selected?.enabled.orEmpty()
@@ -225,19 +234,48 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
     }
     val testModel = testModelText.takeIf { it in selected?.enabled.orEmpty() }.orEmpty()
     var endpointTouched by remember { mutableStateOf(false) }
+    LaunchedEffect(loadedStored) {
+        val current = loadedStored ?: return@LaunchedEffect
+        if (!seeded) {
+            val picked = current.providers.firstOrNull { it.id == selectedId }
+                ?: current.activeProvider()
+                ?: current.providers.firstOrNull()
+            form = current
+            selectedId = picked?.id.orEmpty()
+            lastSeededProviderId = picked?.id
+            if (!endpointTouched) {
+                baseUrlText = picked?.baseUrl.orEmpty()
+                nameText = picked?.name.orEmpty()
+                apiKeyText = picked?.apiKey.orEmpty()
+            }
+            lastSyncedStored = current
+            seeded = true
+        } else {
+            if (current.providers.none { it.id == selectedId }) {
+                selectedId = current.activeProvider()?.id ?: current.providers.firstOrNull()?.id.orEmpty()
+            }
+            if (!endpointTouched && form == lastSyncedStored && current != lastSyncedStored) {
+                form = current
+                lastSyncedStored = current
+            }
+        }
+    }
     // 下拉的展开状态提到页面：BACK 时页面要先收起它们，否则会直接退页、
     // 而浮层窗口在页面退场动画里还挂着（用户：「下拉框还会残留一会」）。
     var testModelMenuOpen by remember(selected?.id) { mutableStateOf(false) }
     var providerMenuOpen by remember { mutableStateOf(false) }
     var protocolMenuOpen by remember { mutableStateOf(false) }
     LaunchedEffect(selected?.id, seeded) {
+        if (!seeded || selected?.id == lastSeededProviderId) return@LaunchedEffect
         // 换 provider（chip/删除/初次装载）＝三个字段全部重新播种，触碰标记清零。
+        lastSeededProviderId = selected?.id
         endpointTouched = false
         baseUrlText = selected?.baseUrl.orEmpty()
         nameText = selected?.name.orEmpty()
         apiKeyText = selected?.apiKey.orEmpty()
     }
     fun flushEndpointFields() {
+        if (!endpointTouched) return
         form = form.copy(baseUrl = baseUrlText, apiKey = apiKeyText)
             .mapProvider(selectedId) {
                 it.copy(baseUrl = baseUrlText, name = nameText, apiKey = apiKeyText)
@@ -246,7 +284,11 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         snapshotFlow { Triple(baseUrlText, nameText, apiKeyText) }
             .drop(1)
-            .collectLatest { delay(400); flushEndpointFields() }
+            .collectLatest {
+                if (!endpointTouched) return@collectLatest
+                delay(400)
+                if (endpointTouched) flushEndpointFields()
+            }
     }
 
     // A chip tap rewrites the endpoint triple (address, key, model) in the draft without
@@ -305,9 +347,11 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
         // Do not replace edits typed while persistence was running.
         if (form === snapshot) {
             form = saved
+            lastSyncedStored = saved
             val keptId = saved.providers.firstOrNull { it.id == selectedId }?.id
                 ?: saved.activeProvider()?.id ?: saved.providers.firstOrNull()?.id.orEmpty()
             val keptProvider = saved.providers.firstOrNull { it.id == keptId }
+            lastSeededProviderId = keptProvider?.id
             baseUrlText = keptProvider?.baseUrl ?: saved.baseUrl
             nameText = keptProvider?.name.orEmpty()
             apiKeyText = keptProvider?.apiKey ?: saved.apiKey
@@ -339,79 +383,85 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.background) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // The bar is the bottom-most thing on the page, so it is what
-                        // has to clear the navigation bar.
-                        .navigationBarsPadding()
-                        .padding(horizontal = SettingsStyle.PageMargin)
-                        .padding(top = 8.dp, bottom = 12.dp),
+            val useMiuix = LocalUseMiuix.current
+            Column(Modifier.fillMaxWidth()) {
+                SuixingHorizontalDivider()
+                Surface(
+                    color = if (useMiuix) MiuixTheme.colorScheme.background else MaterialTheme.colorScheme.surface,
                 ) {
-                    outcome?.let { current ->
-                        OutcomeCard(current) { outcome = null }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            // The bar is the bottom-most thing on the page, so it is what
+                            // has to clear the navigation bar.
+                            .navBarPaddingExcludingIme()
+                            .padding(horizontal = SettingsStyle.pageMargin)
+                            .padding(top = 10.dp, bottom = 12.dp),
                     ) {
-                        val statusColor = if (dirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        val statusDotColor = remember(statusColor) { statusColor.copy(alpha = 0.65f) }
-                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(5.dp).background(statusDotColor, CircleShape))
-                            Text(when {
-                                saving -> "保存中"
-                                !seeded -> "读取中"
-                                dirty -> "未保存"
-                                else -> "已保存"
-                            }, style = SettingsStyle.description, color = statusColor, maxLines = 1)
+                        outcome?.let { current ->
+                            OutcomeCard(current) { outcome = null }
+                            Spacer(Modifier.height(8.dp))
                         }
-                        ModelActionButton(
-                            text = if (testing) "测试中" else "测试连接", busy = testing,
-                            enabled = seeded && !saving && !loadingModels && testModel.isNotEmpty(),
-                            icon = R.drawable.ic_rotate_cw,
-                            onClick = {
-                                scope.launch {
-                                    flushEndpointFields()   // 测试的是刚敲完的字，别等防抖
-                                    if (!ensureLocalNetwork()) return@launch
-                                    testing = true
-                                    outcome = null
-                                    try {
-                                        // Test the draft without committing an unsaved supplier.
-                                        outcome = runCatching {
-                                            client.complete(
-                                                settings = form.withResolvedChoice(
-                                                    LlmChoice(selected?.id, form.baseUrl, form.apiKey, testModel, form.protocol),
-                                                ),
-                                                messages = listOf(ChatMessage.user("你好，请只回复两个字：可用")),
-                                                tools = emptyList(),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val statusColor = if (dirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            val statusDotColor = remember(statusColor) { statusColor.copy(alpha = 0.65f) }
+                            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(5.dp).background(statusDotColor, CircleShape))
+                                Text(when {
+                                    saving -> "保存中"
+                                    !seeded && initialDisplay == null -> "读取中"
+                                    dirty -> "未保存"
+                                    else -> "已保存"
+                                }, style = SettingsStyle.description, color = statusColor, maxLines = 1)
+                            }
+                            ModelActionButton(
+                                text = if (testing) "测试中" else "测试连接", busy = testing,
+                                enabled = seeded && !saving && !loadingModels && testModel.isNotEmpty(),
+                                icon = R.drawable.ic_rotate_cw,
+                                onClick = {
+                                    scope.launch {
+                                        flushEndpointFields()   // 测试的是刚敲完的字，别等防抖
+                                        if (!ensureLocalNetwork()) return@launch
+                                        testing = true
+                                        outcome = null
+                                        try {
+                                            // Test the draft without committing an unsaved supplier.
+                                            outcome = runCatching {
+                                                client.complete(
+                                                    settings = form.withResolvedChoice(
+                                                        LlmChoice(selected?.id, form.baseUrl, form.apiKey, testModel, form.protocol),
+                                                    ),
+                                                    messages = listOf(ChatMessage.user("你好，请只回复两个字：可用")),
+                                                    tools = emptyList(),
+                                                )
+                                            }.fold(
+                                                onSuccess = { TestOutcome(true, "连接成功，模型回了：${it.text.trim().take(60)}") },
+                                                onFailure = {
+                                                    if (it is CancellationException) throw it
+                                                    TestOutcome(false, describeError(it))
+                                                },
                                             )
-                                        }.fold(
-                                            onSuccess = { TestOutcome(true, "连接成功，模型回了：${it.text.trim().take(60)}") },
-                                            onFailure = {
-                                                if (it is CancellationException) throw it
-                                                TestOutcome(false, describeError(it))
-                                            },
-                                        )
-                                    } finally { testing = false }
-                                }
-                            },
-                        )
-                        ModelActionButton(
-                            text = if (saving) "保存中" else "保存", primary = true, busy = saving,
-                            enabled = seeded && !testing && !loadingModels, icon = R.drawable.ic_check,
-                            onClick = {
-                                scope.launch {
-                                    saving = true
-                                    val saved = try { saveForm() } finally { saving = false }
-                                    if (saved) snackbar.showSnackbar("已保存")
-                                }
-                            },
-                        )
+                                        } finally { testing = false }
+                                    }
+                                },
+                            )
+                            ModelActionButton(
+                                text = if (saving) "保存中" else "保存", primary = true, busy = saving,
+                                enabled = seeded && !testing && !loadingModels, icon = R.drawable.ic_check,
+                                onClick = {
+                                    scope.launch {
+                                        saving = true
+                                        val saved = try { saveForm() } finally { saving = false }
+                                        if (saved) snackbar.showSnackbar("已保存")
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -421,31 +471,41 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(SettingsStyle.RowGap),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item {
+            item(key = "sec-provider", contentType = "section") {
+                SectionHeader("供应商", first = true)
+            }
+            item(key = "provider-picker", contentType = "selector") {
                 ProviderDropdown(
-                    providers = form.providers, selected = selected, enabled = seeded && !loadingModels && !testing && !saving,
+                    providers = form.providers,
+                    selected = selected,
+                    enabled = (seeded || initialDisplay != null) && !loadingModels && !testing && !saving,
                     expanded = providerMenuOpen,
-                    onExpandedChange = { providerMenuOpen = it },
+                    onExpandedChange = { if (seeded) providerMenuOpen = it },
                     onSelect = { provider ->
+                        if (!seeded) return@ProviderDropdown
                         if (provider.id != selected?.id) {
                             if (endpointEdited && stored.providers.any { it.id == selected?.id }) pendingSwitch = provider.id
                             else switchProvider(provider)
                         }
                     },
                     onAdd = {
+                        if (!seeded) return@ProviderDropdown
                         if (endpointEdited && stored.providers.any { it.id == selected?.id })
                             outcome = TestOutcome(false, "请先保存当前接口改动，再添加供应商。")
                         else providerPickerOpen = true
                     },
-                    onDelete = { selected?.let { provider ->
-                        if (endpointEdited) pendingDelete = provider.id else deleteProvider(provider)
-                    } },
+                    onDelete = {
+                        if (!seeded) return@ProviderDropdown
+                        selected?.let { provider ->
+                            if (endpointEdited) pendingDelete = provider.id else deleteProvider(provider)
+                        }
+                    },
                 )
             }
-            item { SectionHeader("接口配置") }
-            item {
+            item(key = "sec-endpoint", contentType = "section") { SectionHeader("接口配置") }
+            item(key = "protocol-picker", contentType = "selector") {
                 // 协议在地址之上：换了协议，同一个地址要拼的路径、要带鉴权头都不一样，
                 // 所以用户是先选「这个端点说哪种话」，再填地址。
                 CompactProtocolPicker(
@@ -459,173 +519,207 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                 // Anthropic 的提示只在这个协议下出现：默认地址栏那句「填到 /v1 即可」
                 // 对它的意义最具体 —— 路径由客户端补 /messages。
                 if (selected?.protocol == PROTOCOL_ANTHROPIC) {
-                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = "地址填到 /v1 即可，/messages 会自动补上。",
                         style = SettingsStyle.description,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = SettingsStyle.sectionIndent, top = 6.dp),
                     )
                 }
             }
-            item {
-                OutlinedTextField(
-                    // 15sp 走比例式而不是 `15.sp`：写死 sp 会关掉「外观 → 字号」的缩放（规范第 6 条），
-                    // 详见文件底部 settingsFieldText 的 KDoc。
-                    textStyle = settingsFieldText,
-                    value = baseUrlText,
-                    onValueChange = { value ->
-                        endpointTouched = true
-                        baseUrlText = value
-                    },
-                    // Compact field shares the 48dp editing minimum with selectors/actions;
-                    // floating labels, supporting text and larger fonts may grow naturally.
-                    label = { Text("接口地址") },
-                    // 明文 http 是刻意留着的（局域网里的 Ollama / LM Studio 就只有 http），但
-                    // key 会跟着明文走——这一句是用户敲下那个地址之前唯一的提醒。
-                    supportingText = {
-                        Text(
-                            "例如 https://api.deepseek.com/v1\n" +
-                                "填 http:// 地址时，API Key 会明文传输，仅建议在可信局域网内使用。",
-                        )
-                    },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight),
-                )
-            }
-            item {
-                // The provider's own name, editable in place: the chip row's long-press
-                // rename stays, but the name is read every day and typed once a month.
-                OutlinedTextField(
-                    // Uses CompactOutlinedTextField via the import alias; the shared
-                    // editing minimum stays flexible rather than clipping scaled text.
-                    textStyle = settingsFieldText,
-                    value = nameText,
-                    onValueChange = { value ->
-                        endpointTouched = true
-                        nameText = value
-                    },
-                    label = { Text("提供方名称") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight),
-                )
-            }
-            item {
-                SettingRow(
-                    title = "允许自签名证书",
-                    subtitle = "接口是 https 且证书自签时打开。局域网上的反代（例如 " +
-                        "https://192.168.0.50:8914/v1）基本都要开，开了就不再校验证书与域名。",
-                    control = {
-                        SettingsSwitch(
-                            checked = form.allowInsecureTls,
-                            onCheckedChange = { form = form.copy(allowInsecureTls = it) },
-                        )
-                    },
-                )
-            }
-            item {
-                ProviderApiKeyField(
-                    value = apiKeyText,
-                    onValueChange = { value ->
-                        endpointTouched = true
-                        apiKeyText = value
-                    },
-                    providerId = selected?.id,
-                )
-            }
-            item {
-                // **Key 存在哪**（用户要求「更加保密化」后新增）：现在是 Android Keystore 加密后
-                // 落盘，密钥在系统里、不随应用数据走 ⇒ 换机后解不开，用户要在这里重填一次。
-                // 说清楚比不说好 —— 否则用户换了手机发现 Key 没了，以为是 bug。
-                Text(
-                    text = "Key 用系统 Keystore 加密后存在这台手机上，不随备份迁移；换机后需要重填一次。",
-                    style = SettingsStyle.description,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                )
-            }
-            item { SectionHeader("模型列表") }
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SuixingOutlinedButton(
-                        enabled = !loadingModels && selected != null && baseUrlText.isNotBlank(),
-                        modifier = Modifier.heightIn(min = SettingsStyle.ControlHeight),
-                        contentPadding = FetchModelsButtonPadding,
-                        shape = MaterialTheme.shapes.small,
-                        onClick = {
-                            scope.launch {
-                                // 内网地址且还没授权时，先弹系统授权；不发出注定超时的请求。
-                                if (!ensureLocalNetwork()) return@launch
-                                loadingModels = true
-                                outcome = null
-                                val requestForm = form
-                                val requestProviderId = selectedId
-                                runCatching { client.listModelDetails(requestForm) }.fold(
-                                    onSuccess = fetchedModels@{ details ->
-                                        if (selectedId != requestProviderId || form.baseUrl != requestForm.baseUrl ||
-                                            form.apiKey != requestForm.apiKey || form.protocol != requestForm.protocol) {
-                                            outcome = TestOutcome(false, "接口配置已变化，请重新获取模型列表。")
-                                            return@fetchedModels
-                                        }
-                                        val fetched = details.map { it.id }.distinct()
-                                        // **上游说了算**（issue #3）：/models 是唯一来源，不做并集。
-                                        // 结果放进页面级候选，不写 form —— 拉取不是编辑，
-                                        // 不触发底部「未保存」；只有「启用」才改草稿。
-                                        fetchedCandidates = fetched
-                                        // 上游声明的上限暂存，等用户真正启用某个模型时才按「不改用户已设值、未声明默认 1M/128K」写入草稿。
-                                        fetchedWindows = details.mapNotNull { model ->
-                                            model.contextLength?.let { model.id to it }
-                                        }.toMap()
-                                        fetchedMaxOutputs = details.mapNotNull { model ->
-                                            model.maxOutputTokens?.let { model.id to it }
-                                        }.toMap()
-                                        modelsOpen = true
-                                        if (fetched.isEmpty()) {
-                                            outcome = TestOutcome(false, "接口没返回任何模型，直接手填吧。")
-                                        } else {
-                                            outcome = TestOutcome(true, "已获取 ${fetched.size} 个模型，勾选即启用。")
-                                        }
-                                    },
-                                    onFailure = {
-                                        if (it is CancellationException) throw it
-                                        outcome = TestOutcome(false, describeError(it))
-                                    },
-                                )
-                                loadingModels = false
-                            }
-                        },
+            item(key = "endpoint-card", contentType = "card") {
+                SuixingCard {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (loadingModels) {
-                            SuixingCircularProgressIndicator(size = 14.dp, strokeWidth = 2.dp)
-                        } else {
-                            Icon(
-                                imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (loadingModels) "获取中…" else "获取模型列表", style = SettingsStyle.metadata)
+                        OutlinedTextField(
+                            // 15sp 走比例式而不是 `15.sp`：写死 sp 会关掉「外观 → 字号」的缩放（规范第 6 条），
+                            // 详见文件底部 settingsFieldText 的 KDoc。
+                            textStyle = settingsFieldText,
+                            value = baseUrlText,
+                            onValueChange = { value ->
+                                endpointTouched = true
+                                baseUrlText = value
+                            },
+                            // Compact field shares the 48dp editing minimum with selectors/actions;
+                            // floating labels, supporting text and larger fonts may grow naturally.
+                            label = { Text("接口地址") },
+                            placeholder = { Text("https://api.deepseek.com/v1") },
+                            // 明文 http 是刻意留着的（局域网里的 Ollama / LM Studio 就只有 http），但
+                            // key 会跟着明文走——这一句是用户敲下那个地址之前唯一的提醒。
+                            supportingText = {
+                                Text(
+                                    "例如 https://api.deepseek.com/v1\n" +
+                                        "填 http:// 地址时，API Key 会明文传输，仅建议在可信局域网内使用。",
+                                )
+                            },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight),
+                        )
+                        // The provider's own name, editable in place: the chip row's long-press
+                        // rename stays, but the name is read every day and typed once a month.
+                        OutlinedTextField(
+                            // Uses CompactOutlinedTextField via the import alias; the shared
+                            // editing minimum stays flexible rather than clipping scaled text.
+                            textStyle = settingsFieldText,
+                            value = nameText,
+                            onValueChange = { value ->
+                                endpointTouched = true
+                                nameText = value
+                            },
+                            label = { Text("提供方名称") },
+                            placeholder = { Text("例如：DeepSeek / OpenAI") },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight),
+                        )
+                        // **Key 存在哪**（用户要求「更加保密化」后新增）：现在是 Android Keystore 加密后
+                        // 落盘，密钥在系统里、不随应用数据走 ⇒ 换机后解不开，用户要在这里重填一次。
+                        ProviderApiKeyField(
+                            value = apiKeyText,
+                            onValueChange = { value ->
+                                endpointTouched = true
+                                apiKeyText = value
+                            },
+                            providerId = selected?.id,
+                            supportingText = {
+                                Text("Key 用系统 Keystore 加密存放在本机，不随备份迁移；换机后需重填。")
+                            },
+                        )
+                        SuixingHorizontalDivider()
+                        SettingRow(
+                            title = "允许自签名证书",
+                            subtitle = "接口是 https 且证书自签时打开。局域网上的反代（例如 " +
+                                "https://192.168.0.50:8914/v1）基本都要开，开了就不再校验证书与域名。",
+                            verticalPadding = 4.dp,
+                            control = {
+                                SettingsSwitch(
+                                    checked = form.allowInsecureTls,
+                                    onCheckedChange = { form = form.copy(allowInsecureTls = it) },
+                                )
+                            },
+                        )
                     }
-                    Spacer(Modifier.width(10.dp))
+                }
+            }
+            item(key = "sec-models", contentType = "section") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Box(Modifier.weight(1f)) { SectionHeader("模型") }
                     Text(
                         text = "已启用 ${selected?.enabled?.size ?: 0} 个",
                         style = SettingsStyle.description,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 4.dp, bottom = 2.dp),
                     )
                 }
-                Spacer(Modifier.height(SettingsStyle.FieldGap))
-                Text(
-                    text = "从接口获取后在弹窗勾选启用模型；只有启用/停用需要点底部保存。",
-                    style = SettingsStyle.description,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
-            item { SectionHeader("已启用模型") }
+            item(key = "model-actions", contentType = "actions") {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SuixingOutlinedButton(
+                            enabled = !loadingModels && selected != null && baseUrlText.isNotBlank(),
+                            modifier = Modifier.weight(1f).heightIn(min = SettingsStyle.ControlHeight),
+                            contentPadding = FetchModelsButtonPadding,
+                            shape = MaterialTheme.shapes.small,
+                            onClick = {
+                                scope.launch {
+                                    // 内网地址且还没授权时，先弹系统授权；不发出注定超时的请求。
+                                    if (!ensureLocalNetwork()) return@launch
+                                    loadingModels = true
+                                    outcome = null
+                                    val requestForm = form
+                                    val requestProviderId = selectedId
+                                    runCatching { client.listModelDetails(requestForm) }.fold(
+                                        onSuccess = fetchedModels@{ details ->
+                                            if (selectedId != requestProviderId || form.baseUrl != requestForm.baseUrl ||
+                                                form.apiKey != requestForm.apiKey || form.protocol != requestForm.protocol) {
+                                                outcome = TestOutcome(false, "接口配置已变化，请重新获取模型列表。")
+                                                return@fetchedModels
+                                            }
+                                            val fetched = details.map { it.id }.distinct()
+                                            // **上游说了算**（issue #3）：/models 是唯一来源，不做并集。
+                                            // 结果放进页面级候选，不写 form —— 拉取不是编辑，
+                                            // 不触发底部「未保存」；只有「启用」才改草稿。
+                                            fetchedCandidates = fetched
+                                            // 上游声明的上限暂存，等用户真正启用某个模型时才按「不改用户已设值、未声明默认 1M/128K」写入草稿。
+                                            fetchedWindows = details.mapNotNull { model ->
+                                                model.contextLength?.let { model.id to it }
+                                            }.toMap()
+                                            fetchedMaxOutputs = details.mapNotNull { model ->
+                                                model.maxOutputTokens?.let { model.id to it }
+                                            }.toMap()
+                                            modelsOpen = true
+                                            if (fetched.isEmpty()) {
+                                                outcome = TestOutcome(false, "接口没返回任何模型，直接手填吧。")
+                                            } else {
+                                                outcome = TestOutcome(true, "已获取 ${fetched.size} 个模型，勾选即启用。")
+                                            }
+                                        },
+                                        onFailure = {
+                                            if (it is CancellationException) throw it
+                                            outcome = TestOutcome(false, describeError(it))
+                                        },
+                                    )
+                                    loadingModels = false
+                                }
+                            },
+                        ) {
+                            if (loadingModels) {
+                                SuixingCircularProgressIndicator(size = 14.dp, strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (loadingModels) "获取中…" else "获取模型", style = SettingsStyle.metadata)
+                        }
+                        SuixingOutlinedButton(
+                            enabled = seeded && !loadingModels,
+                            modifier = Modifier.weight(1f).heightIn(min = SettingsStyle.ControlHeight),
+                            contentPadding = FetchModelsButtonPadding,
+                            shape = MaterialTheme.shapes.small,
+                            onClick = { addingModel = true },
+                        ) {
+                            Icon(
+                                imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("添加自定义", style = SettingsStyle.metadata)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "从接口获取后在弹窗勾选启用；或手动添加自定义模型 ID。",
+                        style = SettingsStyle.description,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = SettingsStyle.sectionIndent),
+                    )
+                }
+            }
             if (selected?.enabled.isNullOrEmpty()) {
-                item { Text("尚未启用模型。获取模型列表后勾选，或添加自定义模型。",
-                    style = SettingsStyle.description, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item(key = "models-empty", contentType = "empty") {
+                    SuixingCard {
+                        Text(
+                            text = "尚未启用模型。点击上方「获取模型」勾选，或「添加自定义」手动填入。",
+                            style = SettingsStyle.description,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
             items(selected?.enabled.orEmpty(), key = { "enabled:${selected?.id}:$it" },
                 contentType = { "enabled-model" }) { id ->
@@ -645,10 +739,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                     onRemove = { form = form.mapProvider(selected?.id) { it.withModelEnabled(id, false) } },
                 )
             }
-            item {
-                SuixingTextButton(onClick = { addingModel = true }) { Text("添加自定义模型") }
-            }
-            item {
+            item(key = "test-model-picker", contentType = "selector") {
                 // **测试用的模型只属于测试**（用户：「下拉只给测试用，不动全局模型」）：
                 // 选项只列当前供应商已启用的模型；这里选什么都不会改写全局聊天模型。
                 EnabledModelDropdown(
@@ -662,19 +753,21 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                     onPick = { testModelText = it },
                 )
             }
-            item {
-                SettingRow(
-                    title = "支持图片输入",
-                    subtitle = "截图会随消息发给模型，需要视觉模型；纯文字模型开着会直接报错。",
-                    control = {
-                        SettingsSwitch(
-                            checked = form.imageInput,
-                            onCheckedChange = { form = form.copy(imageInput = it) },
-                        )
-                    },
-                )
+            item(key = "image-input-card", contentType = "card") {
+                SuixingCard(contentPadding = PaddingValues(horizontal = SettingsStyle.CardPadding, vertical = 4.dp)) {
+                    SettingRow(
+                        title = "支持图片输入",
+                        subtitle = "截图会随消息发给模型，需要视觉模型；纯文字模型开着会直接报错。",
+                        control = {
+                            SettingsSwitch(
+                                checked = form.imageInput,
+                                onCheckedChange = { form = form.copy(imageInput = it) },
+                            )
+                        },
+                    )
+                }
             }
-            item { SectionHeader("生成参数") }
+            item(key = "sec-generation", contentType = "section") { SectionHeader("生成参数") }
             // 「最大工具轮数」与「显示思考过程」搬到了「对话配置」页：一个是它一次任务能跑几轮、
             // 一个是对话里显示什么，都不属于模型端点本身。字段与存储没动。
             //
@@ -684,10 +777,11 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
             // 把它拼进请求（AgentEngine.systemPrompt 的第一段），助手页写的就是它。
             // Sampling lives behind a fold: these three are set once and then never
             // touched, and they were the rows pushing the daily switches off the screen.
-            item {
-                // **思考强度是初级参数**（用户 2026-10-23：「思考强度不用放进高级参数里面」）：
-                // 它是日常最常调的那一个，藏在折叠里每次都要多点两下。
-                val own = selected?.takeIf { it.ownSampling }
+            item(key = "reasoning-card", contentType = "card") {
+                SuixingCard {
+                    // **思考强度是初级参数**（用户 2026-10-23：「思考强度不用放进高级参数里面」）：
+                    // 它是日常最常调的那一个，藏在折叠里每次都要多点两下。
+                    val own = selected?.takeIf { it.ownSampling }
                     // 滑杆而不是 pill：六档在一行 pill 上每格只剩两个字的宽度，滑杆顺带
                     // 把线上值写进标题，不用另起一行解释 reasoning_effort 收到的是什么。
                     // 同源显示：provider(own) > global，与 forAssistant 的解析顺序一致。
@@ -711,17 +805,19 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                         value = effort.toFloat(),
                         range = 0f..REASONING_LEVELS.lastIndex.toFloat(),
                         steps = REASONING_LEVELS.size - 2,
+                        topPadding = 0.dp,
                         onValueChange = { index ->
                             val level = REASONING_LEVELS[index.toInt()].first
                             form = if (own != null) {
-                                form.mapProvider(selected?.id) { it.copy(reasoningEffort = level) }
+                                form.mapProvider(own.id) { it.copy(reasoningEffort = level) }
                             } else {
                                 form.copy(reasoningEffort = level)
                             }
                         },
                     )
+                }
             }
-            item {
+            item(key = "advanced-section", contentType = "card") {
                 AdvancedSection {
                     // 独立采样: off = the four knobs below read and write the globals,
                     // on = they read and write this provider's nullable overrides.
@@ -761,7 +857,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                             val send = stop > 0
                             val temp = if (send) (stop - 1) / 10.0 else (own?.temperature ?: form.temperature)
                             form = if (own != null) {
-                                form.mapProvider(selected?.id) {
+                                form.mapProvider(own.id) {
                                     it.copy(temperature = temp)
                                 }.copy(sendTemperature = send)
                             } else {
@@ -789,7 +885,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                             val send = stop > 0
                             val p = if (send) stop / 10f else (own?.topP ?: form.topP)
                             form = if (own != null) {
-                                form.mapProvider(selected?.id) { it.copy(topP = p) }
+                                form.mapProvider(own.id) { it.copy(topP = p) }
                                     .copy(sendTopP = send)
                             } else {
                                 form.copy(topP = p, sendTopP = send)

@@ -1,9 +1,11 @@
 package com.suixing.agent.data
 
 /** Keys and model catalogs are optional: named LAN endpoints may be keyless or not fetched yet. */
-internal fun ProviderConfig.hasProviderDetails(): Boolean =
-    id.isNotBlank() && name.trim().let { it.isNotEmpty() && it != "未命名" && it != "未命名供应商" } &&
+internal fun ProviderConfig.hasProviderDetails(): Boolean {
+    NativeDomainRules.hasProviderDetails(id, name, baseUrl)?.let { return it }
+    return id.isNotBlank() && name.trim().let { it.isNotEmpty() && it != "未命名" && it != "未命名供应商" } &&
         baseUrl.isNotBlank()
+}
 
 /** Remove incomplete entries without changing the live endpoint or any model/assistant references. */
 internal fun AppSettings.withoutEmptyProviders(): AppSettings {

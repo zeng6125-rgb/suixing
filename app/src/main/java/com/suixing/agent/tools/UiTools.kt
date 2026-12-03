@@ -473,7 +473,7 @@ class UiTools(
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { runCatching { file.delete() } }
         }
         if (png.isEmpty()) {
-            return ToolResult.failure("${shellName()} 截图没有产出内容：${result?.render(300)}")
+            return ToolResult.failure("${shellName()} 截图没有产出内容：${result.render(300)}")
         }
 
         val bytes = withContext(Dispatchers.IO) { encodeJpeg(png, maxWidth, quality) }

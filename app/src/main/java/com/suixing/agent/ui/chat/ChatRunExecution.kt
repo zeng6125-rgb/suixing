@@ -155,25 +155,25 @@ internal fun ChatRuntime.start(
                 // One snapshot under the lock, not a lookup per line.
                 val stillWaiting = steersOf(chatId)
                 // O(n×m) 的字符串两两比较 → 建一次集合后 O(n+m)。
-                run {
-                    val waitingIds = stillWaiting.mapTo(HashSet(stillWaiting.size)) { it.id }
-                    carried.filter { it.id in waitingIds }
+                val waitingIds = HashSet<String>(maxOf((stillWaiting.size * 4 + 2) / 3, 4))
+                for (index in stillWaiting.indices) waitingIds.add(stillWaiting[index].id)
+                for (index in carried.indices) {
+                    val queued = carried[index]
+                    if (queued.id !in waitingIds) continue
+                    // The picture rides along: a steer carries text *and* image, and
+                    // re-sending only the text dropped the screenshot without a word.
+                    val command = parseSlashCommand(queued.text)
+                    val directTool = command?.let { prepareSlashTool(chatId, it, queued.imagesBase64) }
+                    if (command != null && directTool == null) continue
+                    environment.engine.steer(
+                        chatId,
+                        queued.id,
+                        queued.text,
+                        immediate = false,
+                        imagesBase64 = queued.imagesBase64,
+                        directTool = directTool,
+                    )
                 }
-                    .forEach { queued ->
-                        // The picture rides along: a steer carries text *and* image, and
-                        // re-sending only the text dropped the screenshot without a word.
-                        val command = parseSlashCommand(queued.text)
-                        val directTool = command?.let { prepareSlashTool(chatId, it, queued.imagesBase64) }
-                        if (command != null && directTool == null) return@forEach
-                        environment.engine.steer(
-                            chatId,
-                            queued.id,
-                            queued.text,
-                            immediate = false,
-                            imagesBase64 = queued.imagesBase64,
-                            directTool = directTool,
-                        )
-                    }
             }
         }
         // Decided in the catches, applied once in the finally: there is exactly one
@@ -265,9 +265,12 @@ internal fun ChatRuntime.start(
             } else {
                 ""
             }
-            val described = listOf(describeError(error), note)
-                .filter { it.isNotBlank() }
-                .joinToString("\n")
+            val errorText = describeError(error)
+            val described = when {
+                errorText.isBlank() -> note
+                note.isBlank() -> errorText
+                else -> "$errorText\n$note"
+            }
             // 用户按了中断按钮：这不是失败。传输层被取消时抛的是 IOException("Canceled") 而不是
             // CancellationException，会掉进这个分支被当成失败 —— 写回执、留红色提示（用户：
             // 「点击中断按钮中断的不必弹出错误提示」）。此时只把状态收成「已停止」，不写回执、不留错误。

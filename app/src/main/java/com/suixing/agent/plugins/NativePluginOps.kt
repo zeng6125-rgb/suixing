@@ -17,6 +17,35 @@ internal object NativePluginOpsJni {
         mode: Int,
         outStatus: IntArray,
     ): ByteArray?
+
+    @JvmStatic
+    external fun nativeIsOfficialId(id: String): Int
+
+    @JvmStatic
+    external fun nativeIsValidToolName(name: String): Int
+
+    @JvmStatic
+    external fun nativeIsValidEnvName(name: String): Int
+
+    @JvmStatic
+    external fun nativeIsAllowedHttpUrl(url: String): Int
+
+    @JvmStatic
+    external fun nativeInferRisk(
+        needsRoot: Boolean,
+        execType: String,
+        method: String?,
+        declaredRisk: String?,
+    ): Int
+
+    @JvmStatic
+    external fun nativeTransformText(value: String, mode: Int, outStatus: IntArray): ByteArray?
+
+    @JvmStatic
+    external fun nativeIsInsideJsonString(template: String, index: Int): Int
+
+    @JvmStatic
+    external fun nativeShapePick(raw: String, path: String, maxChars: Int, outStatus: IntArray): ByteArray?
 }
 
 internal object NativePluginOps {
@@ -25,6 +54,17 @@ internal object NativePluginOps {
     const val MODE_HEADER_SAFE = 2
     const val MODE_JSON_AWARE = 3
     const val MODE_URL_ENCODE = 4
+    const val MODE_JSON_ESCAPE = 5
+
+    private const val STATUS_UNCHANGED = 5
+    const val SHAPE_NOT_JSON_CONTAINER = 10
+    const val SHAPE_PATH_MISSING = 11
+
+    sealed interface ShapePickOutcome {
+        data class Ok(val text: String) : ShapePickOutcome
+        data object NotJsonContainer : ShapePickOutcome
+        data object PathMissing : ShapePickOutcome
+    }
 
     private const val MAX_INPUT_UNITS = 4 * 1024 * 1024
     private const val MAX_PACKED_BYTES = 8 * 1024 * 1024
@@ -166,4 +206,78 @@ internal object NativePluginOps {
             ((raw[off + 3].toInt() and 0xff) shl 24)
 
     private val EMPTY_BYTES = ByteArray(0)
+
+    fun isOfficialId(id: String): Boolean? = boolCall { NativePluginOpsJni.nativeIsOfficialId(id) }
+
+    fun isValidToolName(name: String): Boolean? = boolCall { NativePluginOpsJni.nativeIsValidToolName(name) }
+
+    fun isValidEnvName(name: String): Boolean? = boolCall { NativePluginOpsJni.nativeIsValidEnvName(name) }
+
+    fun isAllowedHttpExecUrl(url: String): Boolean? = boolCall { NativePluginOpsJni.nativeIsAllowedHttpUrl(url) }
+
+    fun inferRisk(needsRoot: Boolean, execType: String, method: String?, declaredRisk: String?): String? {
+        if (!NativeCore.available) return null
+        val code = try {
+            NativePluginOpsJni.nativeInferRisk(needsRoot, execType, method, declaredRisk)
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        return when (code) {
+            1 -> "low"
+            2 -> "medium"
+            3 -> "high"
+            else -> null
+        }
+    }
+
+    private inline fun boolCall(block: () -> Int): Boolean? {
+        if (!NativeCore.available) return null
+        val status = try {
+            block()
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        return when (status) {
+            0 -> false
+            1 -> true
+            else -> null
+        }
+    }
+
+    fun transformText(value: String, mode: Int): String? {
+        if (!NativeCore.available || value.length > MAX_INPUT_UNITS) return null
+        val status = IntArray(1)
+        val raw = try {
+            NativePluginOpsJni.nativeTransformText(value, mode, status)
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        if (status[0] == STATUS_UNCHANGED) return value
+        if (status[0] != 0 || raw == null) return null
+        return raw.decodeToString()
+    }
+
+    fun isInsideJsonString(template: String, index: Int): Boolean? {
+        if (index <= 0 || template.isEmpty()) return false
+        if (!NativeCore.available || template.length > MAX_INPUT_UNITS) return null
+        return boolCall { NativePluginOpsJni.nativeIsInsideJsonString(template, index) }
+    }
+
+    fun shapePick(raw: String, path: String, maxChars: Int): ShapePickOutcome? {
+        if (!NativeCore.available || raw.length > MAX_INPUT_UNITS || path.length > MAX_INPUT_UNITS) {
+            return null
+        }
+        val status = IntArray(1)
+        val bytes = try {
+            NativePluginOpsJni.nativeShapePick(raw, path, maxChars.coerceAtLeast(100), status)
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        return when (status[0]) {
+            0 -> bytes?.let { ShapePickOutcome.Ok(it.decodeToString()) }
+            SHAPE_NOT_JSON_CONTAINER -> ShapePickOutcome.NotJsonContainer
+            SHAPE_PATH_MISSING -> ShapePickOutcome.PathMissing
+            else -> null
+        }
+    }
 }

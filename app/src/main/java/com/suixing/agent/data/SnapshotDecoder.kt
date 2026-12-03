@@ -6,6 +6,9 @@ internal class SnapshotDecoder<T : Any>(private val decode: (String?) -> T) {
     private var latest: Entry<T>? = null
 
     @Synchronized
+    fun peekOrNull(): T? = latest?.value
+
+    @Synchronized
     fun read(raw: String?): T {
         val saved = latest
         if (saved != null && saved.raw == raw) return saved.value

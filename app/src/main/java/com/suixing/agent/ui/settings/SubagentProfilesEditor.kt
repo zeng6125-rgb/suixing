@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
@@ -35,8 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,7 +93,7 @@ internal fun SubagentProfilesCard(settings: AppSettings) {
     var editing by remember { mutableStateOf<SubagentProfile?>(null) }
     var deleting by remember { mutableStateOf<SubagentProfile?>(null) }
     var defaultMenu by remember { mutableStateOf(false) }
-    var defaultAnchorWidth by remember { mutableIntStateOf(0) }
+    val defaultAnchorWidthPx = remember { IntArray(1) }
     val density = LocalDensity.current
     val default = settings.subagentProfiles.firstOrNull { it.id == settings.defaultSubagentProfileId }
     SuixingCard(contentPadding = ProfileCardPadding) {
@@ -102,12 +101,12 @@ internal fun SubagentProfilesCard(settings: AppSettings) {
         Text("创建子任务时可选模板，再单独调整助手、模型、工具和预算；修改模板不影响已经启动的任务。",
             style = SettingsStyle.description, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = SettingsStyle.CardPadding))
-        Box(Modifier.fillMaxWidth().onSizeChanged { defaultAnchorWidth = it.width }) {
+        Box(Modifier.fillMaxWidth().onSizeChanged { defaultAnchorWidthPx[0] = it.width }) {
             SettingRow(title = "默认模板", subtitle = default?.name ?: "跟随父任务与子任务模型设置",
                 onClick = { defaultMenu = true }, control = { RowChevron() },
                 contentPadding = ProfileRowPadding)
             ActionMenu(expanded = defaultMenu, onDismissRequest = { defaultMenu = false },
-                anchorWidth = with(density) { defaultAnchorWidth.toDp() }) {
+                anchorWidth = with(density) { defaultAnchorWidthPx[0].toDp() }) {
                 ActionMenuItem(text = { Text("跟随父任务") }, selected = default == null, onClick = {
                     defaultMenu = false
                     scope.persist { it.copy(defaultSubagentProfileId = "") }
@@ -125,35 +124,37 @@ internal fun SubagentProfilesCard(settings: AppSettings) {
             }
         }
         settings.subagentProfiles.forEach { profile ->
-            var menu by remember(profile.id) { mutableStateOf(false) }
-            val editProfile = remember(profile) { { editing = profile } }
-            val openMenu = remember(profile.id) { { menu = true } }
-            val dismissMenu = remember(profile.id) { { menu = false } }
-            SettingRow(title = profile.name + if (profile.id == default?.id) " · 默认" else "",
-                subtitle = subagentProfileSummary(profile, settings), onClick = editProfile,
-                contentPadding = ProfileRowPadding, interactiveControl = true,
-                control = {
-                    Box {
-                        SuixingIconButton(onClick = openMenu, colors = actionIconButtonColors()) {
-                            Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_more_vertical), "${profile.name}的操作", Modifier.size(18.dp))
+            key(profile.id) {
+                var menu by remember(profile.id) { mutableStateOf(false) }
+                val editProfile = remember(profile) { { editing = profile } }
+                val openMenu = remember(profile.id) { { menu = true } }
+                val dismissMenu = remember(profile.id) { { menu = false } }
+                SettingRow(title = profile.name + if (profile.id == default?.id) " · 默认" else "",
+                    subtitle = subagentProfileSummary(profile, settings), onClick = editProfile,
+                    contentPadding = ProfileRowPadding, interactiveControl = true,
+                    control = {
+                        Box {
+                            SuixingIconButton(onClick = openMenu, colors = actionIconButtonColors()) {
+                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_more_vertical), "${profile.name}的操作", SubagentActionIconModifier)
+                            }
+                            ActionMenu(expanded = menu, onDismissRequest = dismissMenu) {
+                                ActionMenuItem(text = { Text("编辑") }, onClick = { menu = false; editing = profile })
+                                ActionMenuItem(text = { Text("复制") }, onClick = {
+                                    menu = false
+                                    editing = profile.copy(id = newProfileId(), name = "${profile.name}副本")
+                                })
+                                ActionMenuItem(text = { Text("设为默认") }, onClick = {
+                                    menu = false
+                                    scope.persist { current ->
+                                        if (current.subagentProfiles.any { it.id == profile.id }) current.copy(defaultSubagentProfileId = profile.id)
+                                        else current
+                                    }
+                                })
+                                ActionMenuItem(text = { Text("删除") }, onClick = { menu = false; deleting = profile })
+                            }
                         }
-                        ActionMenu(expanded = menu, onDismissRequest = dismissMenu) {
-                            ActionMenuItem(text = { Text("编辑") }, onClick = { menu = false; editing = profile })
-                            ActionMenuItem(text = { Text("复制") }, onClick = {
-                                menu = false
-                                editing = profile.copy(id = newProfileId(), name = "${profile.name}副本")
-                            })
-                            ActionMenuItem(text = { Text("设为默认") }, onClick = {
-                                menu = false
-                                scope.persist { current ->
-                                    if (current.subagentProfiles.any { it.id == profile.id }) current.copy(defaultSubagentProfileId = profile.id)
-                                    else current
-                                }
-                            })
-                            ActionMenuItem(text = { Text("删除") }, onClick = { menu = false; deleting = profile })
-                        }
-                    }
-                })
+                    })
+            }
         }
         if (settings.subagentProfiles.isEmpty()) Text("还没有模板，可从新建模板开始。", style = SettingsStyle.description,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -173,7 +174,8 @@ internal fun SubagentProfilesCard(settings: AppSettings) {
                 Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
                     CompactOutlinedTextField(value = draft.name, onValueChange = { draft = draft.copy(name = it) },
-                        label = { Text("模板名称") }, enabled = !saving, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        label = { Text("模板名称") }, placeholder = { Text("例如：代码审查 / 资料调研") },
+                        enabled = !saving, singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (tools == null) Text("正在读取工具目录…", style = SettingsStyle.description)
                     else SubagentConfigEditor(draft, { if (!saving) draft = it }, settings, tools)
                     if (error.isNotBlank()) Text(error, style = SettingsStyle.description, color = MaterialTheme.colorScheme.error)
@@ -239,6 +241,12 @@ internal fun subagentProfileValidation(profile: SubagentProfile, settings: AppSe
     else -> null
 }
 
+private val SubagentModelOptions = listOf("继承", "指定模型")
+private val SubagentApprovalModes = listOf(null, ApprovalMode.ASK, ApprovalMode.AUTO, ApprovalMode.DENY)
+private val SubagentApprovalOptions = listOf("继承", "询问", "自动", "禁止")
+private val SubagentToolScopeOptions = listOf("继承父工具", "自选工具")
+private val SubagentRoundOptions = listOf("继承", "不限制", "指定")
+
 /** Shared by template editing and per-task creation; callers own scrolling and confirmation. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -283,7 +291,7 @@ internal fun SubagentConfigEditor(
             listOf("" to "跟随父助手") + settings.assistants.map { it.id to it.label }) { id -> onChange(profile.copy(assistantId = id)) }
         Text("只改变子任务使用的助手，不切换父会话助手。", style = SettingsStyle.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("模型", style = SettingsStyle.metadata)
-        SegmentedPill(options = listOf("继承", "指定模型"), selectedIndex = if (profile.model == null) 0 else 1,
+        SegmentedPill(options = SubagentModelOptions, selectedIndex = if (profile.model == null) 0 else 1,
             onSelect = { onChange(profile.copy(model = if (it == 0) null else profile.model ?: SubagentModelSelection("", ""))) })
         profile.model?.let { selection ->
             val provider = providers.firstOrNull { it.id == selection.providerId }
@@ -296,14 +304,13 @@ internal fun SubagentConfigEditor(
             if (providers.isEmpty()) Text("请先在模型设置中启用模型。", style = SettingsStyle.description,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        val modeOptions = listOf(null, ApprovalMode.ASK, ApprovalMode.AUTO, ApprovalMode.DENY)
         Text("工具审批", style = SettingsStyle.metadata)
-        SegmentedPill(options = listOf("继承", "询问", "自动", "禁止"), selectedIndex = modeOptions.indexOf(profile.approvalMode),
-            onSelect = { onChange(profile.copy(approvalMode = modeOptions[it])) })
+        SegmentedPill(options = SubagentApprovalOptions, selectedIndex = SubagentApprovalModes.indexOf(profile.approvalMode),
+            onSelect = { onChange(profile.copy(approvalMode = SubagentApprovalModes[it])) })
         Text("实际权限取父任务和本配置的交集，审批只能更严格。", style = SettingsStyle.description,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("工具范围", style = SettingsStyle.metadata)
-        SegmentedPill(options = listOf("继承父工具", "自选工具"), selectedIndex = if (profile.allowedTools == null) 0 else 1,
+        SegmentedPill(options = SubagentToolScopeOptions, selectedIndex = if (profile.allowedTools == null) 0 else 1,
             onSelect = { index ->
                 val chosen = if (index == 0) null else profile.allowedTools ?: emptyList()
                 onChange(profile.copy(allowedTools = chosen,
@@ -316,25 +323,28 @@ internal fun SubagentConfigEditor(
             if (profile.allowedTools.isEmpty()) Text("未选择工具时，子任务只生成文字。", style = SettingsStyle.description,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (toolsExpanded) {
-                CompactOutlinedTextField(query, { query = it }, label = { Text("搜索工具名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                CompactOutlinedTextField(query, { query = it }, label = { Text("搜索工具名称") },
+                    placeholder = { Text("输入工具名筛选") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 val options = remember(toolNames, profile.allowedTools, query) {
                     val needle = query.trim()
                     (toolNames + profile.allowedTools).distinct().filter { it.contains(needle, true) }
                 }
+                val allowedSet = remember(profile.allowedTools) { profile.allowedTools.toHashSet() }
+                val toolNameSet = remember(toolNames) { toolNames.toHashSet() }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
                     SuixingTextButton(onClick = { onChange(profile.copy(allowedTools = (profile.allowedTools + options).distinct())) }) { Text("全选当前列表") }
                     SuixingTextButton(onClick = { onChange(profile.copy(allowedTools = emptyList(), allowedActions = emptyMap())) }) { Text("清空选择") }
                 }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 230.dp)) {
                     items(options, key = { it }, contentType = { "tool-choice" }) { name ->
-                        val checked = name in profile.allowedTools
+                        val checked = name in allowedSet
                         fun setSelected(selected: Boolean) {
                             val chosen = if (selected) (profile.allowedTools + name).distinct() else profile.allowedTools - name
                             onChange(profile.copy(allowedTools = chosen,
                                 allowedActions = profile.allowedActions.filterKeys { it in chosen }))
                         }
                         SettingRow(title = name, titleMaxLines = 2,
-                            subtitle = if (name in toolNames) Core.tools.groupOf(name).ifBlank { if (name.startsWith("mcp_")) "MCP" else "插件或扩展" }
+                            subtitle = if (name in toolNameSet) Core.tools.groupOf(name).ifBlank { if (name.startsWith("mcp_")) "MCP" else "插件或扩展" }
                                 else "当前未连接或不可用",
                             onClick = { setSelected(!checked) }, control = { SuixingCheckbox(checked, { setSelected(it) }) })
                     }
@@ -342,7 +352,8 @@ internal fun SubagentConfigEditor(
             }
         }
         val actionOptions = remember(toolNames, toolActions, profile.allowedTools) {
-            toolNames.filter { profile.allowedTools == null || it in profile.allowedTools }.mapNotNull { name ->
+            val allowed = profile.allowedTools?.toHashSet()
+            toolNames.filter { allowed == null || it in allowed }.mapNotNull { name ->
                 toolActions[name]?.let { name to it }
             }
         }
@@ -370,18 +381,18 @@ internal fun SubagentConfigEditor(
         }
         Text("轮数预算", style = SettingsStyle.metadata)
         val roundMode = when (profile.maxToolRounds) { null -> 0; 0 -> 1; else -> 2 }
-        SegmentedPill(options = listOf("继承", "不限制", "指定"), selectedIndex = roundMode, onSelect = { index ->
+        SegmentedPill(options = SubagentRoundOptions, selectedIndex = roundMode, onSelect = { index ->
             onChange(profile.copy(maxToolRounds = when (index) { 0 -> null; 1 -> 0; else -> profile.maxToolRounds?.takeIf { it > 0 } ?: 20 }))
         })
         if (roundMode == 2) CompactOutlinedTextField(roundText, { next ->
             if (next.all(Char::isDigit)) { roundText = next; onChange(profile.copy(maxToolRounds = next.toIntOrNull() ?: -1)) }
-        }, label = { Text("最多工具轮数") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+        }, label = { Text("最多工具轮数") }, placeholder = { Text("例如：20") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
         CompactOutlinedTextField(timeoutText, { next ->
             if (next.all(Char::isDigit)) { timeoutText = next; onChange(profile.copy(timeoutSeconds = next.toIntOrNull() ?: 0)) }
-        }, label = { Text("最长运行时间（秒，0不限时）") }, singleLine = true,
+        }, label = { Text("最长运行时间（秒，0不限时）") }, placeholder = { Text("0 表示不限时，如 120") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
         CompactOutlinedTextField(profile.extraInstructions, { onChange(profile.copy(extraInstructions = it)) },
-            label = { Text("补充要求（可选）") }, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
+            label = { Text("补充要求（可选）") }, placeholder = { Text("例如：只读代码，输出简洁结论") }, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -398,12 +409,12 @@ private fun actionLabel(tool: String, action: String): String = if (tool == "ui_
 @Composable
 private fun ProfileChoiceRow(title: String, selectedId: String, selected: String, choices: List<Pair<String, String>>, onPick: (String) -> Unit) {
     var menu by remember(title) { mutableStateOf(false) }
-    var anchorWidth by remember { mutableIntStateOf(0) }
+    val anchorWidthPx = remember { IntArray(1) }
     val density = LocalDensity.current
-    Box(Modifier.fillMaxWidth().onSizeChanged { anchorWidth = it.width }) {
+    Box(Modifier.fillMaxWidth().onSizeChanged { anchorWidthPx[0] = it.width }) {
         SettingRow(title = title, subtitle = selected, onClick = { menu = true }, control = { RowChevron() })
         ActionMenu(expanded = menu, onDismissRequest = { menu = false },
-            anchorWidth = with(density) { anchorWidth.toDp() }, modifier = Modifier.heightIn(max = 300.dp)) {
+            anchorWidth = with(density) { anchorWidthPx[0].toDp() }, modifier = Modifier.heightIn(max = 300.dp)) {
             choices.forEach { (id, label) ->
                 ActionMenuItem(text = { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) }, selected = selectedId == id,
                     onClick = { menu = false; onPick(id) })
@@ -414,3 +425,4 @@ private fun ProfileChoiceRow(title: String, selectedId: String, selected: String
 
 private val ProfileCardPadding = PaddingValues(vertical = SettingsStyle.CardPadding)
 private val ProfileRowPadding = PaddingValues(horizontal = SettingsStyle.CardPadding)
+private val SubagentActionIconModifier = Modifier.size(18.dp)

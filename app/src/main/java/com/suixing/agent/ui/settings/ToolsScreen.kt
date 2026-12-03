@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,8 +40,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
@@ -62,6 +59,7 @@ import com.suixing.agent.ui.extension.SkillUrlImportDialog
 import com.suixing.agent.ui.components.EmptyState
 import com.suixing.agent.ui.components.PageBackdropScaffold
 import com.suixing.agent.ui.components.PageTopBarAction
+import com.suixing.agent.ui.components.navBarPaddingExcludingIme
 import com.suixing.agent.ui.components.pageTopBarActionGlyphDp
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.StatusPill
@@ -183,11 +181,12 @@ fun ToolsScreen(onBack: () -> Unit) {
     }
 
     val tabStates = remember { List(TABS.size) { LazyListState() } }
+    val onSelectTab = remember { { next: Int -> tab = next } }
 
     PageBackdropScaffold(
         title = "工具",
         onBack = onBack,
-        isContentScrolled = tabStates[tab].canScrollBackward,
+        isContentScrolledProvider = { tabStates[tab].canScrollBackward },
         actions = {
             // 工具页与插件页没有可刷新的东西：工具那栏跟着 MCP 状态与能力状态自己变，
             // 插件页现在只有一个说明（还没有可装卸的东西）。
@@ -233,7 +232,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                         ActionMenuItem(
                             text = { Text("选文件夹（批量）") },
                             leadingIcon = {
-                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open), null, modifier = Modifier.size(20.dp))
+                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open), null, modifier = ToolsMenuIconModifier)
                             },
                             onClick = {
                                 skillImportMenu = false
@@ -243,7 +242,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                         ActionMenuItem(
                             text = { Text("选 .md 文件") },
                             leadingIcon = {
-                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file_text), null, modifier = Modifier.size(20.dp))
+                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file_text), null, modifier = ToolsMenuIconModifier)
                             },
                             onClick = {
                                 skillImportMenu = false
@@ -253,7 +252,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                         ActionMenuItem(
                             text = { Text("从链接导入") },
                             leadingIcon = {
-                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_download), null, modifier = Modifier.size(20.dp))
+                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_download), null, modifier = ToolsMenuIconModifier)
                             },
                             onClick = {
                                 skillImportMenu = false
@@ -265,15 +264,11 @@ fun ToolsScreen(onBack: () -> Unit) {
             }
         },
         topBarBottomContent = {
-            Column(
-                Modifier
-                    .padding(horizontal = SettingsStyle.PageMargin)
-                    .padding(bottom = 8.dp),
-            ) {
+            Column(if (com.suixing.agent.ui.theme.LocalUseMiuix.current) MiuixToolsTabStripModifier else ToolsTabStripModifier) {
                 SegmentedPill(
                     options = TABS,
                     selectedIndex = tab,
-                    onSelect = { tab = it },
+                    onSelect = onSelectTab,
                     role = androidx.compose.ui.semantics.Role.Tab,
                 )
             }
@@ -282,8 +277,8 @@ fun ToolsScreen(onBack: () -> Unit) {
             SnackbarHost(
                 hostState = snackbar,
                 modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .navBarPaddingExcludingIme()
+                    .then(ToolsSnackbarPaddingModifier),
             )
         },
     ) { contentModifier, topPadding ->
@@ -473,7 +468,7 @@ private fun ToolsTab(
         modifier = listModifier,
         // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "tools-header", contentType = "tools-header") {
             Column {
@@ -486,9 +481,10 @@ private fun ToolsTab(
                     // 就被裁掉 —— 0.8.76 收紧密度时压的就是这一处，用户看到的截断即它。
                     // 密度靠下面那些行内边距与间距拿，不靠裁这一个唯一有输入文字的控件。
                     // 字号与最小高度按设置页的统一规格：bodyMedium(14sp) + heightIn(min = 48.dp)。
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    modifier = ToolsSearchFieldModifier,
                     singleLine = true,
                     label = { Text("搜索工具名") },
+                    placeholder = { Text("输入工具名或用途关键字") },
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -523,7 +519,7 @@ private fun ToolsTab(
             }
         } else {
             grouped.forEach { (group, groupTools) ->
-                item(key = "group-$group") { GroupHeader(group, groupTools.size) }
+                item(key = "group-$group", contentType = "tool-group") { GroupHeader(group, groupTools.size) }
                 items(
                     groupTools,
                     key = { (tool, _) -> tool.spec.name },
@@ -532,7 +528,8 @@ private fun ToolsTab(
                     ToolRow(
                         name = tool.spec.name,
                         description = description,
-                        requirement = requirementOf(tool.tier, capabilities),
+                        requirementLabel = requirementLabelOf(tool.tier),
+                        requirementGranted = requirementGrantedOf(tool.tier, capabilities),
                     )
                 }
             }
@@ -540,7 +537,11 @@ private fun ToolsTab(
     }
 }
 
-
+private val ToolsMenuIconModifier = Modifier.size(20.dp)
+private val ToolsTabStripModifier = Modifier.padding(horizontal = SettingsStyle.PageMargin).padding(bottom = 8.dp)
+private val MiuixToolsTabStripModifier = Modifier.padding(horizontal = SettingsStyle.MiuixPageMargin).padding(bottom = 8.dp)
+private val ToolsSnackbarPaddingModifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+private val ToolsSearchFieldModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
 
 /**
  * The privilege a tool needs, with whether it is granted right now; null when it needs none.
@@ -550,13 +551,21 @@ private fun ToolsTab(
  * root is a *runtime* escalation inside those two (ShellTools.kt:128, UiTools.kt:219), not a tier
  * a tool is registered under. The arm is kept because [TIER_ROOT] is a real registry value.
  */
-private fun requirementOf(tier: String, capabilities: CapabilityState): Pair<String, Boolean>? =
+private fun requirementLabelOf(tier: String): String? =
     when (tier) {
-        TIER_ACCESSIBILITY -> "需要无障碍" to capabilities.accessibility
-        TIER_SHELL -> "需要 Shizuku" to capabilities.shellReady
-        TIER_ROOT -> "需要 root" to capabilities.rootReady
+        TIER_ACCESSIBILITY -> "需要无障碍"
+        TIER_SHELL -> "需要 Shizuku"
+        TIER_ROOT -> "需要 root"
         TIER_NONE -> null
-        else -> tier to true
+        else -> tier
+    }
+
+private fun requirementGrantedOf(tier: String, capabilities: CapabilityState): Boolean =
+    when (tier) {
+        TIER_ACCESSIBILITY -> capabilities.accessibility
+        TIER_SHELL -> capabilities.shellReady
+        TIER_ROOT -> capabilities.rootReady
+        else -> true
     }
 
 @Composable
@@ -570,12 +579,18 @@ private fun GroupHeader(name: String, count: Int) {
             text = "$count 个",
             style = SettingsStyle.metadata,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = SettingsStyle.sectionIndent),
         )
     }
 }
 
 @Composable
-private fun ToolRow(name: String, description: String, requirement: Pair<String, Boolean>?) {
+private fun ToolRow(
+    name: String,
+    description: String,
+    requirementLabel: String?,
+    requirementGranted: Boolean,
+) {
     SuixingCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -585,16 +600,16 @@ private fun ToolRow(name: String, description: String, requirement: Pair<String,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (requirement != null) {
+            if (requirementLabel != null) {
                 Spacer(Modifier.width(10.dp))
                 StatusPill(
-                    text = requirement.first,
-                    tone = if (requirement.second) Tone.OK else Tone.WARN,
+                    text = requirementLabel,
+                    tone = if (requirementGranted) Tone.OK else Tone.WARN,
                 )
             }
         }
         if (description.isNotBlank()) {
-            Spacer(Modifier.height(2.dp))
+            Spacer(SettingsStyle.SubtitleSpacerModifier)
             Text(
                 text = description,
                 style = SettingsStyle.badge,

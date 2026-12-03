@@ -103,13 +103,21 @@ internal fun ChatRuntime.refreshContextOverhead() {
         val persona = settings.forAssistant(assistant)
         val registry = environment.tools.excluding(assistant?.disabledTools?.toSet().orEmpty())
         val overhead = withContext(Dispatchers.Default) {
-            val builtinSpecs = registry.all().map { it.spec }
+            val builtinEntries = registry.all()
+            val builtinNames = HashSet<String>(maxOf((builtinEntries.size * 4 + 2) / 3, 16))
+            var toolChars = 0
+            for (index in builtinEntries.indices) {
+                val spec = builtinEntries[index].spec
+                builtinNames.add(spec.name)
+                toolChars += spec.name.length + spec.description.length + spec.parameters.toString().length
+            }
             val pluginSpecs = PluginRuntime.enabledPlugins()
-            val toolSpecs = builtinSpecs +
-                PluginRuntime.toolSpecs(pluginSpecs, builtinSpecs.map { it.name }.toSet())
-            val tools = toolSpecs.sumOf {
-                it.name.length + it.description.length + it.parameters.toString().length
-            } / 4
+            val pluginTools = PluginRuntime.toolSpecs(pluginSpecs, builtinNames)
+            for (index in pluginTools.indices) {
+                val spec = pluginTools[index]
+                toolChars += spec.name.length + spec.description.length + spec.parameters.toString().length
+            }
+            val tools = toolChars / 4
             val system = (persona.systemPrompt.length + registry.promptSummary().length) / 4
             system to tools
         }
@@ -162,8 +170,11 @@ private fun ChatRuntime.recordCheckpointLocked(chatId: String, checkpoint: Conte
     // `distinctBy` 建 LinkedHashSet 再拷一次、`takeLast` 再拷一次。
     // distinctBy 保首次出现，所以先按 id 记首次位置，再取末尾 K 个。
     val unique = ArrayList<ContextCheckpoint>(current.size + 1)
-    val seen = HashSet<String>(current.size + 1)
-    for (item in current) if (seen.add(item.id)) unique.add(item)
+    val seen = HashSet<String>(maxOf(((current.size + 1) * 4 + 2) / 3, 4))
+    for (index in current.indices) {
+        val item = current[index]
+        if (seen.add(item.id)) unique.add(item)
+    }
     // `anchored` 是单个 checkpoint（原来靠 `List + 元素` 运算符追加到末尾），
     // 去重规则相同：id 已出现过就不再追加（distinctBy 保首次出现）。
     if (seen.add(anchored.id)) unique.add(anchored)

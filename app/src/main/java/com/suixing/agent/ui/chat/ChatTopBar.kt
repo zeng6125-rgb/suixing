@@ -77,6 +77,14 @@ private enum class ChatOverflow { Open, Dismissed, Navigating }
 
 private val TopBarCapsuleShape = RoundedCornerShape(50)
 private val TopBarShadowColor = Color.Black.copy(alpha = 0.12f)
+private val TopBarCapsuleModifier = Modifier
+    .height(40.dp)
+    .shadow(
+        elevation = 8.dp,
+        shape = TopBarCapsuleShape,
+        ambientColor = TopBarShadowColor,
+        spotColor = TopBarShadowColor,
+    )
 
 /**
  * The chat header: drawer handle on the left, the conversation's name in the middle,
@@ -170,14 +178,7 @@ internal fun ChatTopBar(
                     )
                 }
             } else {
-                val capsuleModifier = Modifier
-                    .height(40.dp)
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = TopBarCapsuleShape,
-                        ambientColor = TopBarShadowColor,
-                        spotColor = TopBarShadowColor,
-                    )
+                val capsuleModifier = TopBarCapsuleModifier
                 if (miuixToolbarColor != null) {
                     com.suixing.agent.ui.components.MiuixSurfaceContainer(
                         modifier = capsuleModifier,
@@ -372,7 +373,7 @@ private fun CapsuleAction(
     val pressIndication = when {
         useGlass -> miuixGlassPressIndication()
         useMiuix -> LocalIndication.current
-        else -> ripple(bounded = false, radius = 20.dp)
+        else -> remember { ripple(bounded = false, radius = 20.dp) }
     }
     val base = Modifier
         .size(40.dp)

@@ -4,9 +4,11 @@
 
 use crate::{STATUS_CANCELLED, STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR};
 use memchr::memchr;
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
@@ -482,8 +484,26 @@ fn response(consumed: usize, flags: u32, event: Option<Event>) -> Vec<u8> {
     body
 }
 
+#[inline]
+fn utf16_len(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
+}
+
 fn put_string(output: &mut Vec<u8>, text: &str, units: usize) {
     output.extend_from_slice(&(units as u32).to_le_bytes());
+    if text.is_ascii() {
+        output.reserve(units * 2);
+        for &b in text.as_bytes() {
+            output.push(b);
+            output.push(0);
+        }
+        return;
+    }
+    output.reserve(units * 2);
     for unit in text.encode_utf16() {
         output.extend_from_slice(&unit.to_le_bytes());
     }
@@ -496,18 +516,26 @@ fn number_tokens<'a>(
     payload: &'a str,
     cancelled: &AtomicBool,
 ) -> Result<Option<Vec<&'a str>>, i32> {
+    const SMALL_OBJECT_KEYS: usize = 16;
+
     struct Context<'a> {
-        keys: Option<HashSet<Cow<'a, str>>>,
+        key_start: usize,
         expecting_key: bool,
+        overflow: Option<HashSet<Cow<'a, str>>>,
     }
+
     let bytes = payload.as_bytes();
-    let mut contexts: Vec<Context<'a>> = Vec::new();
+    let mut contexts: Vec<Context<'a>> = Vec::with_capacity(8);
+    let mut keys_arena: Vec<Cow<'a, str>> = Vec::with_capacity(16);
     let mut numbers = Vec::new();
     let mut nodes = 0usize;
-    let mut index = 0;
+    let mut index = 0usize;
+    let mut next_cancel_at = 0usize;
+
     while index < bytes.len() {
-        if index % 1024 == 0 {
+        if index >= next_cancel_at {
             check_cancel(cancelled)?;
+            next_cancel_at = index + 1024;
         }
         match bytes[index] {
             b'{' | b'[' => {
@@ -516,19 +544,24 @@ fn number_tokens<'a>(
                     return Ok(None);
                 }
                 contexts.push(Context {
-                    keys: object.then(HashSet::new),
+                    key_start: if object { keys_arena.len() } else { usize::MAX },
                     expecting_key: object,
+                    overflow: None,
                 });
                 nodes += 1;
                 index += 1;
             }
             b'}' | b']' => {
-                contexts.pop();
+                if let Some(ctx) = contexts.pop()
+                    && ctx.key_start != usize::MAX
+                {
+                    keys_arena.truncate(ctx.key_start);
+                }
                 index += 1;
             }
             b',' => {
                 if let Some(context) = contexts.last_mut() {
-                    context.expecting_key = context.keys.is_some();
+                    context.expecting_key = context.key_start != usize::MAX;
                 }
                 index += 1;
             }
@@ -540,25 +573,30 @@ fn number_tokens<'a>(
             }
             b'"' => {
                 let start = index;
-                let mut escaped = false;
                 let mut has_escape = false;
                 index += 1;
-                while index < bytes.len() {
-                    if index % 1024 == 0 {
+                let closed = loop {
+                    if index >= next_cancel_at {
                         check_cancel(cancelled)?;
+                        next_cancel_at = index + 1024;
                     }
-                    let byte = bytes[index];
+                    let Some(rel) = memchr::memchr2(b'"', b'\\', &bytes[index..]) else {
+                        index = bytes.len();
+                        break false;
+                    };
+                    index += rel;
+                    if bytes[index] == b'"' {
+                        index += 1;
+                        break true;
+                    }
+                    has_escape = true;
                     index += 1;
-                    if escaped {
-                        escaped = false;
-                    } else if byte == b'\\' {
-                        escaped = true;
-                        has_escape = true;
-                    } else if byte == b'"' {
-                        break;
+                    if index >= bytes.len() {
+                        break false;
                     }
-                }
-                if index > bytes.len() || bytes.get(index - 1) != Some(&b'"') {
+                    index += 1;
+                };
+                if !closed {
                     return Ok(None);
                 }
                 if let Some(context) = contexts.last_mut().filter(|context| context.expecting_key) {
@@ -570,10 +608,28 @@ fn number_tokens<'a>(
                     } else {
                         Cow::Borrowed(&payload[start + 1..index - 1])
                     };
-                    if key.starts_with("$serde_json::private::")
-                        || !context.keys.as_mut().is_some_and(|keys| keys.insert(key))
-                    {
+                    if key.starts_with("$serde_json::private::") {
                         return Ok(None);
+                    }
+                    if let Some(set) = context.overflow.as_mut() {
+                        if !set.insert(key) {
+                            return Ok(None);
+                        }
+                    } else {
+                        let slice = &keys_arena[context.key_start..];
+                        if slice.iter().any(|existing| existing == &key) {
+                            return Ok(None);
+                        }
+                        if slice.len() >= SMALL_OBJECT_KEYS {
+                            let mut set = HashSet::with_capacity(SMALL_OBJECT_KEYS * 2);
+                            for existing in keys_arena.drain(context.key_start..) {
+                                set.insert(existing);
+                            }
+                            set.insert(key);
+                            context.overflow = Some(set);
+                        } else {
+                            keys_arena.push(key);
+                        }
                     }
                 }
                 nodes += 1;
@@ -584,8 +640,9 @@ fn number_tokens<'a>(
                 while index < bytes.len()
                     && matches!(bytes[index], b'0'..=b'9' | b'e' | b'E' | b'+' | b'-' | b'.')
                 {
-                    if index % 1024 == 0 {
+                    if index >= next_cancel_at {
                         check_cancel(cancelled)?;
+                        next_cancel_at = index + 1024;
                     }
                     index += 1;
                 }
@@ -883,7 +940,7 @@ fn compact_turn_event(chunk: &Value, protocol: u8) -> Option<TurnEvent<'_>> {
 fn put_opt_string(output: &mut Vec<u8>, value: Option<&str>) {
     match value {
         None => output.extend_from_slice(&OPT_STRING_NONE.to_le_bytes()),
-        Some(text) => put_string(output, text, text.encode_utf16().count()),
+        Some(text) => put_string(output, text, utf16_len(text)),
     }
 }
 
@@ -911,7 +968,682 @@ fn encode_turn_event(event: TurnEvent<'_>) -> Option<Vec<u8>> {
     Some(body)
 }
 
+const FAST_MAX_DEPTH: usize = 32;
+const FAST_MAX_NODES: usize = 512;
+const FAST_MAX_KEYS: usize = 24;
+
+struct FastState<'c> {
+    cancelled: &'c AtomicBool,
+    nodes: usize,
+    depth: usize,
+    stop: Option<i32>,
+    bailed: bool,
+}
+
+impl<'c> FastState<'c> {
+    #[inline]
+    fn new(cancelled: &'c AtomicBool) -> Self {
+        Self {
+            cancelled,
+            nodes: 0,
+            depth: 0,
+            stop: None,
+            bailed: false,
+        }
+    }
+
+    #[inline]
+    fn node<E: de::Error>(&mut self) -> Result<(), E> {
+        if self.nodes & 31 == 0
+            && let Err(status) = check_cancel(self.cancelled)
+        {
+            self.stop = Some(status);
+            return Err(de::Error::custom(""));
+        }
+        self.nodes += 1;
+        if self.nodes > FAST_MAX_NODES {
+            self.bailed = true;
+            return Err(de::Error::custom(""));
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn enter<E: de::Error>(&mut self) -> Result<(), E> {
+        if self.depth >= FAST_MAX_DEPTH {
+            self.bailed = true;
+            return Err(de::Error::custom(""));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    #[inline]
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    #[inline]
+    fn bail<E: de::Error>(&mut self) -> E {
+        self.bailed = true;
+        de::Error::custom("")
+    }
+}
+
+struct KeyTracker<'de> {
+    keys: [&'de str; FAST_MAX_KEYS],
+    len: usize,
+}
+
+impl<'de> KeyTracker<'de> {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            keys: [""; FAST_MAX_KEYS],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn insert<E: de::Error>(&mut self, state: &mut FastState<'_>, key: &'de str) -> Result<(), E> {
+        if key.starts_with("$serde_json::private::") || self.len >= FAST_MAX_KEYS {
+            return Err(state.bail());
+        }
+        if self.keys[..self.len].contains(&key) {
+            return Err(state.bail());
+        }
+        self.keys[self.len] = key;
+        self.len += 1;
+        Ok(())
+    }
+}
+
+struct BorrowedKeySeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for BorrowedKeySeed<'_, '_> {
+    type Value = &'de str;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for BorrowedKeySeed<'_, '_> {
+    type Value = &'de str;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("object key")
+    }
+
+    #[inline]
+    fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+        Ok(v)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        // Escaped keys defer to the general DOM path so key unescaping stays trivial and exact.
+        Err(self.0.bail())
+    }
+}
+
+struct SkipValueSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for SkipValueSeed<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for SkipValueSeed<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    #[inline]
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
+        self.0.node()
+    }
+    #[inline]
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> {
+        self.0.node()
+    }
+    #[inline]
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> {
+        self.0.node()
+    }
+    #[inline]
+    fn visit_i128<E: de::Error>(self, _: i128) -> Result<(), E> {
+        self.0.node()
+    }
+    #[inline]
+    fn visit_u128<E: de::Error>(self, _: u128) -> Result<(), E> {
+        self.0.node()
+    }
+    #[inline]
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> {
+        self.0.node()
+    }
+    #[inline]
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        self.0.node()
+    }
+    #[inline]
+    fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<(), E> {
+        self.0.node()
+    }
+    #[inline]
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
+        self.0.node()
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        while seq.next_element_seed(SkipValueSeed(self.0))?.is_some() {}
+        self.0.leave();
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            map.next_value_seed(SkipValueSeed(self.0))?;
+        }
+        self.0.leave();
+        Ok(())
+    }
+}
+
+struct CowStrSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for CowStrSeed<'_, '_> {
+    type Value = Cow<'de, str>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for CowStrSeed<'_, '_> {
+    type Value = Cow<'de, str>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("string")
+    }
+
+    #[inline]
+    fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(Cow::Borrowed(v))
+    }
+
+    #[inline]
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(Cow::Owned(v.to_owned()))
+    }
+}
+
+struct OptStrSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OptStrSeed<'_, '_> {
+    type Value = Option<Cow<'de, str>>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OptStrSeed<'_, '_> {
+    type Value = Option<Cow<'de, str>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("null or string")
+    }
+
+    #[inline]
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+
+    #[inline]
+    fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(Some(Cow::Borrowed(v)))
+    }
+
+    #[inline]
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(Some(Cow::Owned(v.to_owned())))
+    }
+}
+
+struct NullOnlySeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for NullOnlySeed<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for NullOnlySeed<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("null")
+    }
+
+    #[inline]
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        self.0.node()
+    }
+}
+
+#[derive(Default)]
+struct OaiDelta<'de> {
+    content: Option<Cow<'de, str>>,
+    reasoning_content: Option<Cow<'de, str>>,
+    reasoning: Option<Cow<'de, str>>,
+}
+
+struct OaiDeltaSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiDeltaSeed<'_, '_> {
+    type Value = OaiDelta<'de>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiDeltaSeed<'_, '_> {
+    type Value = OaiDelta<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("openai delta object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut delta = OaiDelta::default();
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "tool_calls" => return Err(self.0.bail()),
+                "content" => delta.content = map.next_value_seed(OptStrSeed(self.0))?,
+                "reasoning_content" => {
+                    delta.reasoning_content = map.next_value_seed(OptStrSeed(self.0))?
+                }
+                "reasoning" => delta.reasoning = map.next_value_seed(OptStrSeed(self.0))?,
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        Ok(delta)
+    }
+}
+
+struct OaiChoice0Seed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiChoice0Seed<'_, '_> {
+    type Value = OaiDelta<'de>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiChoice0Seed<'_, '_> {
+    type Value = OaiDelta<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("openai choice object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut delta = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "message" | "reasoning_content" | "reasoning" => return Err(self.0.bail()),
+                "finish_reason" => map.next_value_seed(NullOnlySeed(self.0))?,
+                "delta" => delta = Some(map.next_value_seed(OaiDeltaSeed(self.0))?),
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        delta.ok_or_else(|| self.0.bail())
+    }
+}
+
+struct OaiChoicesSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiChoicesSeed<'_, '_> {
+    type Value = OaiDelta<'de>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiChoicesSeed<'_, '_> {
+    type Value = OaiDelta<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("choices array")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let first = seq
+            .next_element_seed(OaiChoice0Seed(self.0))?
+            .ok_or_else(|| self.0.bail())?;
+        while seq.next_element_seed(SkipValueSeed(self.0))?.is_some() {}
+        self.0.leave();
+        Ok(first)
+    }
+}
+
+struct OaiRootSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiRootSeed<'_, '_> {
+    type Value = (Cow<'de, str>, Cow<'de, str>);
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiRootSeed<'_, '_> {
+    type Value = (Cow<'de, str>, Cow<'de, str>);
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("openai chunk object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut delta = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "error" | "usage" | "reasoning_content" | "reasoning" => return Err(self.0.bail()),
+                "choices" => delta = Some(map.next_value_seed(OaiChoicesSeed(self.0))?),
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        let d = delta.ok_or_else(|| self.0.bail())?;
+        let text = d.content.unwrap_or(Cow::Borrowed(""));
+        let primary = d.reasoning_content.unwrap_or(Cow::Borrowed(""));
+        let secondary = d.reasoning.unwrap_or(Cow::Borrowed(""));
+        let reasoning = if primary.trim_matches(kotlin_whitespace).is_empty() {
+            secondary
+        } else {
+            primary
+        };
+        Ok((text, reasoning))
+    }
+}
+
+#[derive(Default)]
+struct AnthropicDelta<'de> {
+    kind: Option<Cow<'de, str>>,
+    text: Option<Cow<'de, str>>,
+    thinking: Option<Cow<'de, str>>,
+}
+
+struct AnthropicDeltaSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for AnthropicDeltaSeed<'_, '_> {
+    type Value = AnthropicDelta<'de>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for AnthropicDeltaSeed<'_, '_> {
+    type Value = AnthropicDelta<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("anthropic delta object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut delta = AnthropicDelta::default();
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "type" => delta.kind = Some(map.next_value_seed(CowStrSeed(self.0))?),
+                "text" => {
+                    if delta.kind.as_deref().is_none_or(|k| k == "text_delta") {
+                        delta.text = Some(map.next_value_seed(CowStrSeed(self.0))?);
+                    } else {
+                        map.next_value_seed(SkipValueSeed(self.0))?;
+                    }
+                }
+                "thinking" => {
+                    if delta.kind.as_deref().is_none_or(|k| k == "thinking_delta") {
+                        delta.thinking = Some(map.next_value_seed(CowStrSeed(self.0))?);
+                    } else {
+                        map.next_value_seed(SkipValueSeed(self.0))?;
+                    }
+                }
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        match delta.kind.as_deref() {
+            Some("text_delta") if delta.text.is_some() => Ok(delta),
+            Some("thinking_delta") if delta.thinking.is_some() => Ok(delta),
+            _ => Err(self.0.bail()),
+        }
+    }
+}
+
+struct AnthropicRootSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for AnthropicRootSeed<'_, '_> {
+    type Value = (Cow<'de, str>, Cow<'de, str>);
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for AnthropicRootSeed<'_, '_> {
+    type Value = (Cow<'de, str>, Cow<'de, str>);
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("anthropic event object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut kind = None;
+        let mut delta = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "error" => return Err(self.0.bail()),
+                "type" => {
+                    let value = map.next_value_seed(CowStrSeed(self.0))?;
+                    if value != "content_block_delta" {
+                        return Err(self.0.bail());
+                    }
+                    kind = Some(value);
+                }
+                "delta" => delta = Some(map.next_value_seed(AnthropicDeltaSeed(self.0))?),
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        if kind.is_none() {
+            return Err(self.0.bail());
+        }
+        let d = delta.ok_or_else(|| self.0.bail())?;
+        match d.kind.as_deref() {
+            Some("text_delta") => Ok((d.text.ok_or_else(|| self.0.bail())?, Cow::Borrowed(""))),
+            Some("thinking_delta") => {
+                Ok((Cow::Borrowed(""), d.thinking.ok_or_else(|| self.0.bail())?))
+            }
+            _ => Err(self.0.bail()),
+        }
+    }
+}
+
+struct ResponsesRootSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for ResponsesRootSeed<'_, '_> {
+    type Value = (Cow<'de, str>, Cow<'de, str>);
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ResponsesRootSeed<'_, '_> {
+    type Value = (Cow<'de, str>, Cow<'de, str>);
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("responses event object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut kind: Option<Cow<'de, str>> = None;
+        let mut delta: Option<Cow<'de, str>> = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "error" => return Err(self.0.bail()),
+                "type" => {
+                    let value = map.next_value_seed(CowStrSeed(self.0))?;
+                    if !matches!(
+                        value.as_ref(),
+                        "response.output_text.delta"
+                            | "response.reasoning_summary_text.delta"
+                            | "response.reasoning_text.delta"
+                    ) {
+                        return Err(self.0.bail());
+                    }
+                    kind = Some(value);
+                }
+                "delta" => delta = Some(map.next_value_seed(CowStrSeed(self.0))?),
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        let delta = delta.ok_or_else(|| self.0.bail())?;
+        match kind.as_deref() {
+            Some("response.output_text.delta") => Ok((delta, Cow::Borrowed(""))),
+            Some("response.reasoning_summary_text.delta" | "response.reasoning_text.delta") => {
+                Ok((Cow::Borrowed(""), delta))
+            }
+            _ => Err(self.0.bail()),
+        }
+    }
+}
+
+fn fast_compact_delta<'a>(
+    payload: &'a str,
+    cancelled: &AtomicBool,
+    protocol: u8,
+) -> Result<Option<(Cow<'a, str>, Cow<'a, str>)>, i32> {
+    check_cancel(cancelled)?;
+    if !matches!(protocol, 1..=3) {
+        return Ok(None);
+    }
+    let mut state = FastState::new(cancelled);
+    let mut de = serde_json::Deserializer::from_str(payload);
+    let extracted = match protocol {
+        1 => OaiRootSeed(&mut state).deserialize(&mut de),
+        2 => AnthropicRootSeed(&mut state).deserialize(&mut de),
+        3 => ResponsesRootSeed(&mut state).deserialize(&mut de),
+        _ => return Ok(None),
+    };
+    if let Some(status) = state.stop {
+        return Err(status);
+    }
+    match extracted {
+        Ok(pair) if de.end().is_ok() => Ok(Some(pair)),
+        _ => Ok(None),
+    }
+}
+
+fn encode_delta_event(text: &str, reasoning: &str) -> Event {
+    let text_units = utf16_len(text);
+    let reasoning_units = utf16_len(reasoning);
+    let mut body = response_buffer(8 + 2 * (text_units + reasoning_units));
+    put_string(&mut body, text, text_units);
+    put_string(&mut body, reasoning, reasoning_units);
+    Event {
+        kind: KIND_DELTA,
+        body,
+    }
+}
+
 fn decode_event(payload: &str, cancelled: &AtomicBool, protocol: u8) -> Result<Option<Event>, i32> {
+    if let Some((text, reasoning)) = fast_compact_delta(payload, cancelled, protocol)? {
+        return Ok(Some(encode_delta_event(&text, &reasoning)));
+    }
     let Some((value, tokens)) = parse_json(payload, cancelled)? else {
         return Ok(None);
     };
@@ -919,15 +1651,7 @@ fn decode_event(payload: &str, cancelled: &AtomicBool, protocol: u8) -> Result<O
         return Ok(None);
     }
     if let Some((text, reasoning)) = compact_delta(&value, protocol) {
-        let text_units = text.encode_utf16().count();
-        let reasoning_units = reasoning.encode_utf16().count();
-        let mut body = response_buffer(8 + 2 * (text_units + reasoning_units));
-        put_string(&mut body, text, text_units);
-        put_string(&mut body, reasoning, reasoning_units);
-        return Ok(Some(Event {
-            kind: KIND_DELTA,
-            body,
-        }));
+        return Ok(Some(encode_delta_event(text, reasoning)));
     }
     if let Some(turn_event) = compact_turn_event(&value, protocol)
         && let Some(body) = encode_turn_event(turn_event)
@@ -1105,6 +1829,196 @@ mod delta_tests {
             );
         }
     }
+
+    fn decode_event_reference(
+        payload: &str,
+        cancelled: &AtomicBool,
+        protocol: u8,
+    ) -> Result<Option<Event>, i32> {
+        let Some((value, tokens)) = parse_json(payload, cancelled)? else {
+            return Ok(None);
+        };
+        if !value.is_object() {
+            return Ok(None);
+        }
+        if let Some((text, reasoning)) = compact_delta(&value, protocol) {
+            return Ok(Some(encode_delta_event(text, reasoning)));
+        }
+        if let Some(turn_event) = compact_turn_event(&value, protocol)
+            && let Some(body) = encode_turn_event(turn_event)
+        {
+            return Ok(Some(Event {
+                kind: KIND_TURN_EVENT,
+                body,
+            }));
+        }
+        Ok(
+            encode_tree(&value, tokens, cancelled, true)?.map(|body| Event {
+                kind: KIND_TREE,
+                body,
+            }),
+        )
+    }
+
+    #[test]
+    fn fast_delta_matches_reference_decoder_across_edge_cases() {
+        let never = AtomicBool::new(false);
+        let cases = [
+            (
+                1,
+                r#"{"id":"c1","object":"chat.completion.chunk","created":1,"model":"gpt-4","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]}"#,
+            ),
+            (
+                1,
+                r#"{"choices":[{"delta":{"content":"hi","reasoning_content":"\t ","reasoning":"think\n"}}]}"#,
+            ),
+            (
+                1,
+                r#"{"choices":[{"delta":{"role":"assistant","content":null}}]}"#,
+            ),
+            (
+                1,
+                r#"{"choices":[{"delta":{"content":"dup"},"extra":1}],"error":null}"#,
+            ),
+            (
+                1,
+                r#"{"choices":[{"delta":{"content":"dup"}}],"usage":{"total_tokens":3}}"#,
+            ),
+            (
+                1,
+                r#"{"choices":[{"delta":{"content":"dup","content":"dup2"}}]}"#,
+            ),
+            (
+                1,
+                r#"{"choices":[{"delta":{"content":"ok"}}],"nested":{"a":1,"a":2}}"#,
+            ),
+            (
+                1,
+                r#"{"choices":[{"delta":{"content":"ok","tool_calls":[]}}]}"#,
+            ),
+            (
+                1,
+                r#"{"choices":[{"finish_reason":"stop","delta":{"content":"ok"}}]}"#,
+            ),
+            (1, r#"{"choices":[]}"#),
+            (
+                1,
+                r#"{"con\u0074ent":1,"choices":[{"delta":{"content":"escaped-key"}}]}"#,
+            ),
+            (
+                1,
+                r#"{"choices":[{"delta":{"content":"trailing"}}]} garbage"#,
+            ),
+            (
+                2,
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你🙂"}}"#,
+            ),
+            (
+                2,
+                r#"{"delta":{"thinking":"想\n","type":"thinking_delta"},"index":0,"type":"content_block_delta"}"#,
+            ),
+            (
+                2,
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":null}}"#,
+            ),
+            (
+                2,
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"ls","input":{}}}"#,
+            ),
+            (
+                3,
+                r#"{"type":"response.output_text.delta","sequence_number":2,"delta":"chunk"}"#,
+            ),
+            (
+                3,
+                r#"{"delta":"why","type":"response.reasoning_summary_text.delta"}"#,
+            ),
+            (
+                3,
+                r#"{"type":"response.function_call_arguments.delta","item_id":"i1","delta":"{}"}"#,
+            ),
+            (3, r#"[1, 2, 3]"#),
+        ];
+        for (protocol, payload) in cases {
+            let fast = decode_event(payload, &never, protocol).unwrap();
+            let reference = decode_event_reference(payload, &never, protocol).unwrap();
+            assert_eq!(
+                fast.as_ref().map(|e| (e.kind, &e.body)),
+                reference.as_ref().map(|e| (e.kind, &e.body)),
+                "protocol={protocol} payload={payload}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "host timing probe: cargo test --release -- --ignored --nocapture"]
+    fn sse_delta_timing_probe() {
+        let never = AtomicBool::new(false);
+        let samples = [
+            (
+                1u8,
+                r#"{"id":"chatcmpl-123","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"hello world"},"finish_reason":null}]}"#,
+            ),
+            (
+                2u8,
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"reasoning step"}}"#,
+            ),
+            (
+                3u8,
+                r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"流式文本🙂"}"#,
+            ),
+        ];
+        for (protocol, payload) in samples {
+            assert_eq!(
+                decode_event(payload, &never, protocol)
+                    .unwrap()
+                    .unwrap()
+                    .body,
+                decode_event_reference(payload, &never, protocol)
+                    .unwrap()
+                    .unwrap()
+                    .body
+            );
+            let time = |f: &dyn Fn(&str) -> Result<Option<Event>, i32>| {
+                let start = std::time::Instant::now();
+                for _ in 0..10_000 {
+                    std::hint::black_box(f(std::hint::black_box(payload)).unwrap());
+                }
+                start.elapsed().as_secs_f64() * 1e6 / 10_000.0
+            };
+            let old = time(&|p| decode_event_reference(p, &never, protocol));
+            let new = time(&|p| decode_event(p, &never, protocol));
+            println!("sse delta p={protocol}: dom+hash {old:.2} us, fast {new:.2} us");
+        }
+    }
+
+    #[test]
+    fn flat_arena_number_tokens_handles_nested_large_escaped_duplicate_and_reserved_keys() {
+        let never = AtomicBool::new(false);
+        let small = r#"{"a":1,"nested":{"b":2.5,"c":"x\"y"},"arr":[1,-0,1e5],"d":"done"}"#;
+        assert_eq!(
+            number_tokens(small, &never),
+            Ok(Some(vec!["1", "2.5", "1", "-0", "1e5"]))
+        );
+
+        let big_keys: Vec<String> = (0..22).map(|i| format!(r#""k{i}":{i}"#)).collect();
+        let big = format!(r#"{{"wrap":{{{}}},"tail":-3.25}}"#, big_keys.join(","));
+        let got = number_tokens(&big, &never).unwrap().unwrap();
+        assert_eq!(got.len(), 23);
+        assert_eq!(got[0], "0");
+        assert_eq!(got[21], "21");
+        assert_eq!(got[22], "-3.25");
+
+        assert_eq!(number_tokens(r#"{"a":1,"a":2}"#, &never), Ok(None));
+        assert_eq!(number_tokens(r#"{"a":1,"\u0061":2}"#, &never), Ok(None));
+        let mut big_dup = format!(r#"{{{},"k5":99}}"#, big_keys.join(","));
+        assert_eq!(number_tokens(&big_dup, &never), Ok(None));
+        big_dup.clear();
+        assert_eq!(
+            number_tokens(r#"{"$serde_json::private::Number":1}"#, &never),
+            Ok(None)
+        );
+    }
 }
 
 pub(super) fn decode_value(
@@ -1218,12 +2132,19 @@ impl Encoder<'_> {
     }
 
     fn string(&mut self, text: &str) -> Result<bool, i32> {
-        let units = text.encode_utf16().count();
+        let units = utf16_len(text);
         if self.output.len() + 4 + units * 2 > self.max_bytes {
             return Ok(false);
         }
         self.output.reserve(4 + units * 2);
         self.output.extend_from_slice(&(units as u32).to_le_bytes());
+        if text.is_ascii() {
+            for &b in text.as_bytes() {
+                self.output.push(b);
+                self.output.push(0);
+            }
+            return Ok(true);
+        }
         for (index, unit) in text.encode_utf16().enumerate() {
             if index % 1024 == 0 {
                 check_cancel(self.cancelled)?;

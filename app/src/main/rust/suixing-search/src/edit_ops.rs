@@ -120,6 +120,11 @@ fn poll(cancelled: &AtomicBool, work: &mut usize) -> Result<(), i32> {
     Ok(())
 }
 
+#[inline]
+fn count_lf(units: &[u16]) -> u32 {
+    units.iter().filter(|&&u| u == 10).count() as u32
+}
+
 impl<'a> Needle<'a> {
     fn new(units: &'a [u16], cancelled: &AtomicBool) -> Result<Self, i32> {
         let mut prefix = vec![0u32; units.len()];
@@ -152,24 +157,43 @@ impl<'a> Needle<'a> {
         cancelled: &AtomicBool,
         mut hit: impl FnMut(usize, u32) -> Result<(), i32>,
     ) -> Result<(), i32> {
-        let mut matched = 0;
-        let mut work = 0;
+        let first = self.units[0];
+        let n_len = self.units.len();
+        let mut matched = 0usize;
         let mut line = 1u32;
-        for (at, &unit) in text.iter().enumerate() {
-            poll(cancelled, &mut work)?;
-            // This is intentionally LF-only, matching lineOf/lineNumbers in edit_file.
-            line += u32::from(unit == 10);
-            while matched > 0 && unit != self.units[matched] {
-                poll(cancelled, &mut work)?;
-                matched = self.prefix[matched - 1] as usize;
-            }
-            if unit == self.units[matched] {
-                matched += 1;
-            }
-            if matched == self.units.len() {
-                hit(at + 1 - matched, line - self.newlines)?;
-                // A completed match cannot overlap the next one, as String.indexOf(start + len).
-                matched = 0;
+        for (chunk_idx, chunk) in text.chunks(POLL).enumerate() {
+            check_cancelled(cancelled)?;
+            let base = chunk_idx * POLL;
+            let mut i = 0usize;
+            while i < chunk.len() {
+                if matched == 0 {
+                    let Some(rel) = chunk[i..].iter().position(|&u| u == first) else {
+                        if first != 10 {
+                            line += count_lf(&chunk[i..]);
+                        }
+                        break;
+                    };
+                    if first != 10 && rel > 0 {
+                        line += count_lf(&chunk[i..i + rel]);
+                    }
+                    i += rel;
+                }
+                let unit = chunk[i];
+                // This is intentionally LF-only, matching lineOf/lineNumbers in edit_file.
+                line += u32::from(unit == 10);
+                while matched > 0 && unit != self.units[matched] {
+                    matched = self.prefix[matched - 1] as usize;
+                }
+                if unit == self.units[matched] {
+                    matched += 1;
+                    if matched == n_len {
+                        let at = base + i;
+                        hit(at + 1 - matched, line - self.newlines)?;
+                        // A completed match cannot overlap the next one, as String.indexOf(start + len).
+                        matched = 0;
+                    }
+                }
+                i += 1;
             }
         }
         check_cancelled(cancelled)
@@ -187,35 +211,41 @@ fn append_units(output: &mut Vec<u16>, units: &[u16], cancelled: &AtomicBool) ->
 /// String.toByteArray(UTF_8) emits '?' for each unpaired surrogate. Measure the final joined
 /// units, because deleting/replacing half a pair may create a new pair at a replacement boundary.
 fn fits_utf8(units: &[u16], max: usize, cancelled: &AtomicBool) -> Result<bool, i32> {
-    let mut at = 0;
+    check_cancelled(cancelled)?;
+    if units.len().saturating_mul(3) <= max {
+        return Ok(true);
+    }
+    let mut at = 0usize;
     let mut bytes = 0usize;
-    let mut work = 0;
     while at < units.len() {
-        poll(cancelled, &mut work)?;
-        let unit = units[at];
-        bytes += if unit < 0x80 {
-            1
-        } else if unit < 0x800 {
-            2
-        } else if (0xd800..=0xdbff).contains(&unit) {
-            if units
-                .get(at + 1)
-                .is_some_and(|unit| (0xdc00..=0xdfff).contains(unit))
-            {
-                at += 1;
-                4
-            } else {
+        check_cancelled(cancelled)?;
+        let limit = (at + POLL).min(units.len());
+        while at < limit {
+            let unit = units[at];
+            bytes += if unit < 0x80 {
                 1
+            } else if unit < 0x800 {
+                2
+            } else if (0xd800..=0xdbff).contains(&unit) {
+                if units
+                    .get(at + 1)
+                    .is_some_and(|unit| (0xdc00..=0xdfff).contains(unit))
+                {
+                    at += 1;
+                    4
+                } else {
+                    1
+                }
+            } else if (0xdc00..=0xdfff).contains(&unit) {
+                1
+            } else {
+                3
+            };
+            if bytes > max {
+                return Ok(false);
             }
-        } else if (0xdc00..=0xdfff).contains(&unit) {
-            1
-        } else {
-            3
-        };
-        if bytes > max {
-            return Ok(false);
+            at += 1;
         }
-        at += 1;
     }
     check_cancelled(cancelled)?;
     Ok(true)
@@ -247,12 +277,18 @@ fn response(
         bytes.extend_from_slice(&line.to_le_bytes());
     }
     let mut hash = 0u32;
-    for (at, &unit) in changed.iter().enumerate() {
-        if at % POLL == 0 {
-            check_cancelled(cancelled)?;
+    let mut buf = [0u8; 64];
+    for poll_chunk in changed.chunks(POLL) {
+        check_cancelled(cancelled)?;
+        for chunk in poll_chunk.chunks(32) {
+            for (i, &unit) in chunk.iter().enumerate() {
+                hash = hash.wrapping_mul(31).wrapping_add(unit as u32);
+                let le = unit.to_le_bytes();
+                buf[i * 2] = le[0];
+                buf[i * 2 + 1] = le[1];
+            }
+            bytes.extend_from_slice(&buf[..chunk.len() * 2]);
         }
-        hash = hash.wrapping_mul(31).wrapping_add(unit as u32);
-        bytes.extend_from_slice(&unit.to_le_bytes());
     }
     bytes[20..24].copy_from_slice(&hash.to_le_bytes());
     check_cancelled(cancelled)?;
@@ -272,36 +308,58 @@ fn equal_units(before: &[u16], after: &[u16], cancelled: &AtomicBool) -> Result<
     Ok(true)
 }
 
-/// CR, LF and CRLF end a logical line; a terminating newline adds no empty line.
-fn activity_line_ends(text: &[u16], cancelled: &AtomicBool) -> Result<Option<Vec<usize>>, i32> {
-    let mut ends = Vec::new();
-    let mut at = 0;
-    let mut work = 0;
-    while at < text.len() {
-        poll(cancelled, &mut work)?;
-        let unit = text[at];
-        at += 1;
-        if unit == 13 || unit == 10 {
-            if unit == 13 && text.get(at) == Some(&10) {
+#[inline]
+fn is_line_terminator_at(units: &[u16], boundary: usize) -> bool {
+    if boundary == 0 {
+        return true;
+    }
+    let prev = units[boundary - 1];
+    prev == 10 || (prev == 13 && units.get(boundary) != Some(&10))
+}
+
+fn count_lines_bounded(
+    units: &[u16],
+    limit: usize,
+    cancelled: &AtomicBool,
+) -> Result<Option<usize>, i32> {
+    if units.is_empty() {
+        return Ok(Some(0));
+    }
+    let mut count = 0usize;
+    let mut at = 0usize;
+    while at < units.len() {
+        check_cancelled(cancelled)?;
+        let limit_chunk = (at + POLL).min(units.len());
+        while at < limit_chunk {
+            let Some(rel) = units[at..limit_chunk]
+                .iter()
+                .position(|&u| u == 13 || u == 10)
+            else {
+                at = limit_chunk;
+                break;
+            };
+            at += rel;
+            let sep = units[at];
+            at += 1;
+            if sep == 13 && units.get(at) == Some(&10) {
                 at += 1;
             }
-            ends.push(at);
-            if ends.len() > ACTIVITY_LINE_LIMIT {
+            count += 1;
+            if count > limit {
                 return Ok(None);
             }
         }
     }
-    if ends.last().copied().unwrap_or(0) < text.len() {
-        ends.push(text.len());
-        if ends.len() > ACTIVITY_LINE_LIMIT {
+    if !matches!(units[units.len() - 1], 10 | 13) {
+        count += 1;
+        if count > limit {
             return Ok(None);
         }
     }
-    check_cancelled(cancelled)?;
-    Ok(Some(ends))
+    Ok(Some(count))
 }
 
-/// Count the replaced block after trimming equal whole lines, including their newline units.
+/// Count the replaced block after trimming equal whole lines, without heap-allocating line tables.
 fn activity_counts(
     before: &[u16],
     after: &[u16],
@@ -319,31 +377,120 @@ fn activity_counts(
     if equal_units(before, after, cancelled)? {
         return Ok(Some((0, 0)));
     }
-    let Some(old_ends) = activity_line_ends(before, cancelled)? else {
+
+    // Find common prefix boundary chunked by POLL.
+    let min_len = before.len().min(after.len());
+    let mut lcp = 0usize;
+    while lcp < min_len {
+        check_cancelled(cancelled)?;
+        let chunk_end = (lcp + POLL).min(min_len);
+        let b_slice = &before[lcp..chunk_end];
+        let a_slice = &after[lcp..chunk_end];
+        if b_slice == a_slice {
+            lcp = chunk_end;
+        } else {
+            let rel = b_slice
+                .iter()
+                .zip(a_slice.iter())
+                .position(|(&x, &y)| x != y)
+                .unwrap_or(0);
+            lcp += rel;
+            break;
+        }
+    }
+
+    // Do not split a `\r\n` vs bare `\r` boundary right at `lcp`.
+    let mut safe_prefix = lcp;
+    if safe_prefix > 0
+        && before[safe_prefix - 1] == 13
+        && (before.get(safe_prefix) == Some(&10) || after.get(safe_prefix) == Some(&10))
+    {
+        safe_prefix -= 1;
+    }
+
+    let prefix_end = match before[..safe_prefix]
+        .iter()
+        .rposition(|&u| u == 13 || u == 10)
+    {
+        Some(pos) => pos + 1,
+        None => 0,
+    };
+    let Some(prefix_lines) =
+        count_lines_bounded(&before[..prefix_end], ACTIVITY_LINE_LIMIT, cancelled)?
+    else {
         return Ok(None);
     };
-    let Some(new_ends) = activity_line_ends(after, cancelled)? else {
+
+    let b_rem = &before[prefix_end..];
+    let a_rem = &after[prefix_end..];
+    let max_suf = b_rem.len().min(a_rem.len());
+    let mut suf = 0usize;
+    while suf < max_suf {
+        check_cancelled(cancelled)?;
+        let step = (max_suf - suf).min(POLL);
+        let b_part = &b_rem[b_rem.len() - suf - step..b_rem.len() - suf];
+        let a_part = &a_rem[a_rem.len() - suf - step..a_rem.len() - suf];
+        if b_part == a_part {
+            suf += step;
+        } else {
+            let mismatch_from_end = b_part
+                .iter()
+                .rev()
+                .zip(a_part.iter().rev())
+                .position(|(&x, &y)| x != y)
+                .unwrap_or(0);
+            suf += mismatch_from_end;
+            break;
+        }
+    }
+
+    let mut b_cut = b_rem.len() - suf;
+    let mut a_cut = a_rem.len() - suf;
+    if suf > 0
+        && b_rem[b_cut] == 10
+        && ((b_cut > 0 && b_rem[b_cut - 1] == 13) || (a_cut > 0 && a_rem[a_cut - 1] == 13))
+    {
+        suf -= 1;
+        b_cut += 1;
+        a_cut += 1;
+    }
+
+    let suffix_offset = if suf == 0 {
+        0
+    } else if is_line_terminator_at(b_rem, b_cut) && is_line_terminator_at(a_rem, a_cut) {
+        0
+    } else {
+        let common = &b_rem[b_cut..];
+        match common.iter().position(|&u| u == 13 || u == 10) {
+            Some(pos) => {
+                let mut next = pos + 1;
+                if common[pos] == 13 && common.get(next) == Some(&10) {
+                    next += 1;
+                }
+                next
+            }
+            None => suf,
+        }
+    };
+
+    let old_mid_end = b_cut + suffix_offset;
+    let new_mid_end = a_cut + suffix_offset;
+    let suffix_slice = &b_rem[old_mid_end..];
+    let remaining_limit = ACTIVITY_LINE_LIMIT - prefix_lines;
+    let Some(suffix_lines) = count_lines_bounded(suffix_slice, remaining_limit, cancelled)? else {
         return Ok(None);
     };
-    let start = |ends: &[usize], index: usize| if index == 0 { 0 } else { ends[index - 1] };
-    let equal_line = |old_index, new_index| {
-        equal_units(
-            &before[start(&old_ends, old_index)..old_ends[old_index]],
-            &after[start(&new_ends, new_index)..new_ends[new_index]],
-            cancelled,
-        )
+    let mid_limit = remaining_limit - suffix_lines;
+    let Some(mid_old_lines) = count_lines_bounded(&b_rem[..old_mid_end], mid_limit, cancelled)?
+    else {
+        return Ok(None);
     };
-    let mut first = 0;
-    while first < old_ends.len() && first < new_ends.len() && equal_line(first, first)? {
-        first += 1;
-    }
-    let mut old_last = old_ends.len();
-    let mut new_last = new_ends.len();
-    while old_last > first && new_last > first && equal_line(old_last - 1, new_last - 1)? {
-        old_last -= 1;
-        new_last -= 1;
-    }
-    Ok(Some(((new_last - first) as u32, (old_last - first) as u32)))
+    let Some(mid_new_lines) = count_lines_bounded(&a_rem[..new_mid_end], mid_limit, cancelled)?
+    else {
+        return Ok(None);
+    };
+    check_cancelled(cancelled)?;
+    Ok(Some((mid_new_lines as u32, mid_old_lines as u32)))
 }
 
 fn edit(
@@ -360,8 +507,12 @@ fn edit(
     }
     let needle = Needle::new(old, cancelled)?;
     let mut count = 0u32;
+    let mut first_start = 0usize;
     let mut lines = Vec::with_capacity(SUMMARY);
-    needle.scan(text, cancelled, |_, line| {
+    needle.scan(text, cancelled, |start, line| {
+        if count == 0 {
+            first_start = start;
+        }
         count += 1;
         if lines.len() < SUMMARY {
             lines.push(line);
@@ -385,14 +536,20 @@ fn edit(
         return response(TOO_LARGE, count, &lines, &[], None, cancelled);
     }
     let mut changed = Vec::with_capacity(length);
-    let mut copied = 0;
-    needle.scan(text, cancelled, |start, _| {
-        append_units(&mut changed, &text[copied..start], cancelled)?;
+    if count == 1 {
+        append_units(&mut changed, &text[..first_start], cancelled)?;
         append_units(&mut changed, replacement, cancelled)?;
-        copied = start + old.len();
-        Ok(())
-    })?;
-    append_units(&mut changed, &text[copied..], cancelled)?;
+        append_units(&mut changed, &text[first_start + old.len()..], cancelled)?;
+    } else {
+        let mut copied = 0;
+        needle.scan(text, cancelled, |start, _| {
+            append_units(&mut changed, &text[copied..start], cancelled)?;
+            append_units(&mut changed, replacement, cancelled)?;
+            copied = start + old.len();
+            Ok(())
+        })?;
+        append_units(&mut changed, &text[copied..], cancelled)?;
+    }
     if !fits_utf8(&changed, max, cancelled)? {
         return response(TOO_LARGE, count, &lines, &[], None, cancelled);
     }
@@ -596,5 +753,180 @@ mod tests {
             STATUS_OK
         );
         assert_eq!((added, removed), (-1, -1));
+    }
+
+    #[test]
+    fn edit_and_needle_scan_match_across_poll_boundaries_and_utf16_payloads() {
+        let cancelled = AtomicBool::new(false);
+        // Cross POLL=8192 boundary with multi-line KMP match + single-match fast path.
+        let mut text = vec![b'a' as u16; POLL - 2];
+        text.extend([b'x' as u16, b'\n' as u16, b'x' as u16, b'y' as u16]);
+        text.extend([b'a' as u16; 100]);
+        let old: Vec<u16> = "x\nxy".encode_utf16().collect();
+        let rep: Vec<u16> = "DONE".encode_utf16().collect();
+        let encoded = edit(&text, &old, &rep, false, false, 32_768, &cancelled).unwrap();
+        assert_eq!(u32::from_le_bytes(encoded[0..4].try_into().unwrap()), MAGIC);
+        assert_eq!(
+            u32::from_le_bytes(encoded[4..8].try_into().unwrap()),
+            CHANGED
+        );
+        assert_eq!(u32::from_le_bytes(encoded[8..12].try_into().unwrap()), 1);
+        let lines_len = u32::from_le_bytes(encoded[12..16].try_into().unwrap()) as usize;
+        assert_eq!(lines_len, 1);
+        let out_units_len = u32::from_le_bytes(encoded[16..20].try_into().unwrap()) as usize;
+        let expected_hash = {
+            let mut h = 0u32;
+            for &u in &vec![b'a' as u16; POLL - 2]
+                .into_iter()
+                .chain(rep.iter().copied())
+                .chain(std::iter::repeat_n(b'a' as u16, 100))
+                .collect::<Vec<_>>()
+            {
+                h = h.wrapping_mul(31).wrapping_add(u as u32);
+            }
+            h
+        };
+        assert_eq!(
+            u32::from_le_bytes(encoded[20..24].try_into().unwrap()),
+            expected_hash
+        );
+        // First match line = 1 (LF inside `x\nxy` does not advance line start past line 1).
+        assert_eq!(u32::from_le_bytes(encoded[32..36].try_into().unwrap()), 1);
+        assert_eq!(encoded.len(), 36 + out_units_len * 2);
+
+        // Multiple matches with replace_all=false returns SUMMARY_ONLY and accurate line numbers.
+        let multi: Vec<u16> = "ab\nabab\n\nabc".encode_utf16().collect();
+        let ab: Vec<u16> = "ab".encode_utf16().collect();
+        let summ = edit(&multi, &ab, &rep, false, false, 1024, &cancelled).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(summ[4..8].try_into().unwrap()),
+            SUMMARY_ONLY
+        );
+        assert_eq!(u32::from_le_bytes(summ[8..12].try_into().unwrap()), 4);
+        assert_eq!(u32::from_le_bytes(summ[32..36].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(summ[36..40].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(summ[40..44].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(summ[44..48].try_into().unwrap()), 4);
+
+        // Paired vs unpaired surrogate sizing in fits_utf8 at replacement boundary.
+        assert!(fits_utf8(&[0xD83D, 0xDE00], 4, &cancelled).unwrap());
+        assert!(!fits_utf8(&[0xD83D, 0xDE00], 3, &cancelled).unwrap());
+    }
+
+    #[test]
+    #[ignore]
+    fn edit_ops_timing_probe() {
+        use std::time::Instant;
+
+        let cancelled = AtomicBool::new(false);
+        let mut body = "val sampleLine = computeValue(alpha, beta, gamma)\n".repeat(2000);
+        body.push_str("val targetHook = replaceTargetHere(1, 2)\n");
+        body.push_str(&"val trailer = keepMe()\n".repeat(500));
+        let text: Vec<u16> = body.encode_utf16().collect();
+        let old: Vec<u16> = "replaceTargetHere(1, 2)".encode_utf16().collect();
+        let rep: Vec<u16> = "updatedTarget(1, 2, 3)".encode_utf16().collect();
+
+        let start = Instant::now();
+        let mut total = 0usize;
+        for _ in 0..200 {
+            let out = edit(&text, &old, &rep, false, false, 262_144, &cancelled).unwrap();
+            total += out.len();
+        }
+        let elapsed = start.elapsed();
+        println!("edit_ops_timing_probe: 200x120k_units bytes={total} elapsed={elapsed:?}");
+        assert!(total > 0);
+    }
+
+    fn reference_activity_line_ends(text: &[u16]) -> Option<Vec<usize>> {
+        let mut ends = Vec::new();
+        let mut at = 0;
+        while at < text.len() {
+            let unit = text[at];
+            if unit == 13 || unit == 10 {
+                at += 1;
+                if unit == 13 && text.get(at) == Some(&10) {
+                    at += 1;
+                }
+                ends.push(at);
+                if ends.len() > ACTIVITY_LINE_LIMIT {
+                    return None;
+                }
+            } else {
+                at += 1;
+            }
+        }
+        if ends.last().copied().unwrap_or(0) < text.len() {
+            ends.push(text.len());
+            if ends.len() > ACTIVITY_LINE_LIMIT {
+                return None;
+            }
+        }
+        Some(ends)
+    }
+
+    fn reference_activity_counts(before: &[u16], after: &[u16]) -> Option<(u32, u32)> {
+        if before == after {
+            return Some((0, 0));
+        }
+        let old_ends = reference_activity_line_ends(before)?;
+        let new_ends = reference_activity_line_ends(after)?;
+        let start = |ends: &[usize], idx: usize| if idx == 0 { 0 } else { ends[idx - 1] };
+        let mut first = 0;
+        while first < old_ends.len()
+            && first < new_ends.len()
+            && before[start(&old_ends, first)..old_ends[first]]
+                == after[start(&new_ends, first)..new_ends[first]]
+        {
+            first += 1;
+        }
+        let mut old_last = old_ends.len();
+        let mut new_last = new_ends.len();
+        while old_last > first
+            && new_last > first
+            && before[start(&old_ends, old_last - 1)..old_ends[old_last - 1]]
+                == after[start(&new_ends, new_last - 1)..new_ends[new_last - 1]]
+        {
+            old_last -= 1;
+            new_last -= 1;
+        }
+        Some(((new_last - first) as u32, (old_last - first) as u32))
+    }
+
+    #[test]
+    fn activity_counts_zero_alloc_matches_reference_oracle() {
+        let samples = [
+            "",
+            "\n",
+            "\r",
+            "\r\n",
+            "a",
+            "a\n",
+            "a\r",
+            "a\r\n",
+            "a\nb",
+            "a\nb\nc",
+            "a\nb\nc\n",
+            "a\r\nb\r\nc\r\n",
+            "a\rb\rc\r",
+            "a\nb\rc",
+            "a\nb\r\nc",
+            "x\r",
+            "x\r\n",
+            "head\r\nmid\r\ntail",
+            "head\r\nchanged\r\ntail",
+            "\r\n\r\n",
+        ];
+        for b in samples {
+            for a in samples {
+                assert_eq!(
+                    counts(b, a),
+                    reference_activity_counts(
+                        &b.encode_utf16().collect::<Vec<_>>(),
+                        &a.encode_utf16().collect::<Vec<_>>(),
+                    ),
+                    "b={b:?} a={a:?}"
+                );
+            }
+        }
     }
 }

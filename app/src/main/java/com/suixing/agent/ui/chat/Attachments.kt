@@ -84,6 +84,22 @@ internal enum class AttachKind { IMAGE, FILE }
 private val AttachmentChipShape = RoundedCornerShape(16.dp)
 private val AttachmentPreviewClipShape = RoundedCornerShape(12.dp)
 private val AttachmentThumbShape = RoundedCornerShape(8.dp)
+private val ImagePreviewScrimColor = Color.Black.copy(alpha = 0.9f)
+private val FullSizeModifier = Modifier.fillMaxSize()
+private val ImagePreviewScrimModifier = FullSizeModifier.background(ImagePreviewScrimColor)
+private val ImageBlockSpacerModifier = Modifier.height(6.dp)
+private val AttachmentChipInnerPaddingModifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp)
+private val AttachmentChipLabelModifier = Modifier.widthIn(max = 190.dp)
+private val AttachmentChipPreviewLabelModifier = AttachmentChipLabelModifier.clearAndSetSemantics {}
+private val AttachmentRemoveButtonModifier = Modifier.size(26.dp)
+private val AttachmentRemoveIconModifier = Modifier.size(15.dp)
+private val AttachmentThumbModifier = Modifier.size(26.dp).clip(AttachmentThumbShape)
+private val AttachmentFileIconModifier = Modifier.size(18.dp)
+private val AttachmentGapModifier = Modifier.width(8.dp)
+private val ToolImageBlockBaseModifier = Modifier
+    .fillMaxWidth()
+    .heightIn(min = 240.dp, max = 240.dp)
+    .clip(AttachmentPreviewClipShape)
 
 /** The chip above the pill: a thumbnail, the name, and a way out of it. */
 @Composable
@@ -102,58 +118,63 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
             border = border,
         ) {
             Row(
-                modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                modifier = AttachmentChipInnerPaddingModifier,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val preview = attachment.preview
                 var full by remember { mutableStateOf(false) }
-                val previewLabel = if (preview != null) "预览图片：" + attachment.label else ""
                 // The picture and its name are one tap target; 移除 stays its own button beside
                 // them. Making the whole chip clickable would put "preview" and "delete" on the
                 // same 26dp of glass, which is how a user deletes what they meant to look at.
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = if (preview != null) {
+                val previewIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+                    LocalIndication.current
+                } else {
+                    remember { ripple() }
+                }
+                val previewClickModifier = if (preview != null) {
+                    val previewLabel = "预览图片：" + attachment.label
+                    remember(previewIndication, previewLabel) {
                         Modifier
                             .clip(AttachmentPreviewClipShape)
                             .semantics { contentDescription = previewLabel }
                             .clickable(
                                 interactionSource = null,
-                                indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
+                                indication = previewIndication,
                                 role = Role.Button,
                                 onClickLabel = previewLabel,
                                 onClick = { full = true },
                             )
-                    } else {
-                        Modifier
-                    },
+                    }
+                } else {
+                    Modifier
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = previewClickModifier,
                 ) {
                 if (preview != null) {
                     Image(
                         bitmap = preview,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(AttachmentThumbShape),
+                        modifier = AttachmentThumbModifier,
                     )
                 } else {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file),
                         contentDescription = null,
                         tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        modifier = AttachmentFileIconModifier,
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(AttachmentGapModifier)
                 Text(
                     text = attachment.label,
                     style = MaterialTheme.typography.labelMedium,
                     color = scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 190.dp).then(
-                        if (preview != null) Modifier.clearAndSetSemantics {} else Modifier),
+                    modifier = if (preview != null) AttachmentChipPreviewLabelModifier else AttachmentChipLabelModifier,
                 )
                 }
                 if (full && preview != null) {
@@ -172,14 +193,14 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
                 }
                 SuixingIconButton(
                     onClick = onRemove,
-                    modifier = Modifier.size(26.dp),
+                    modifier = AttachmentRemoveButtonModifier,
                     interactionSource = remember { MutableInteractionSource() },
                 ) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
                         contentDescription = "移除附件：" + attachment.label,
                         tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp),
+                        modifier = AttachmentRemoveIconModifier,
                     )
                 }
             }
@@ -415,32 +436,33 @@ internal fun ImagePreviewFrame(
         scale = (scale * zoom).coerceIn(1f, 4f)
         offset = if (scale > 1f) offset + pan else Offset.Zero
     }
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val scrimModifier = remember(scrimInteraction, onDismiss) {
+        ImagePreviewScrimModifier.clickable(
+            interactionSource = scrimInteraction,
+            indication = null,
+            onClick = onDismiss,
+        )
+    }
+    val imageModifier = remember(transformable) {
+        FullSizeModifier
+            .transformable(transformable)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                val currentOffset = offset
+                translationX = currentOffset.x
+                translationY = currentOffset.y
+            }
+    }
     val viewer: @Composable () -> Unit = {
         // 手势返回也要关（用户：「预览图片的时候，手势返回为什么不会关闭图片」）。keepKeyboard 那条
         BackHandler(onBack = onDismiss)
         Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.9f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
+            scrimModifier,
             contentAlignment = Alignment.Center,
         ) {
-            image(
-                Modifier
-                    .fillMaxSize()
-                    .transformable(transformable)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        val currentOffset = offset
-                        translationX = currentOffset.x
-                        translationY = currentOffset.y
-                    },
-            )
+            image(imageModifier)
         }
     }
     if (keepKeyboard) {
@@ -475,35 +497,43 @@ internal fun ImageBlock(base64: String) {
     // （只有 ByteBuffer / File / Uri / String 等）。直接传 ByteArray 编译不报错、
     // 运行时静默不出图 —— 这个坑换成 ByteBuffer 才绕过去。
     // Coil 3.6.3's ByteBufferFetcher reads a slice, leaving this model's position unchanged.
-    val request = remember(context, bytes) {
+    val request = remember(context, decoded) {
         ImageRequest.Builder(context)
             .data(bytes?.let { java.nio.ByteBuffer.wrap(it).asReadOnlyBuffer() })
             .memoryCacheKey(decoded?.second)
             .crossfade(false)
             .build()
     }
-    Spacer(Modifier.height(6.dp))
-    val shape = RoundedCornerShape(12.dp)
+    val openFull = remember { { full = true } }
+    val closeFull = remember { { full = false } }
+    val imageIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        LocalIndication.current
+    } else {
+        remember { ripple() }
+    }
+    val surfaceBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val imageInteraction = remember { MutableInteractionSource() }
+    val imageModifier = remember(surfaceBg, imageInteraction, imageIndication, openFull) {
+        ToolImageBlockBaseModifier
+            .background(surfaceBg)
+            .clickable(
+                interactionSource = imageInteraction,
+                indication = imageIndication,
+                onClick = openFull,
+            )
+    }
+    Spacer(ImageBlockSpacerModifier)
     // **固定占位高度**（滚动跳变根因之一，与替换前一致）：截图几乎都是竖长图，Fit 后顶满
     // 240dp 上限。等 Coil 解码期间保持这个高度，行高不变 ⇒ 整列不会被顶一下。
     AsyncImage(
         model = request,
         contentDescription = "工具截图",
         contentScale = ContentScale.Fit,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 240.dp, max = 240.dp)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
-                onClick = { full = true },
-            ),
+        modifier = imageModifier,
     )
     if (full) {
         // 全屏预览仍用手上这份字节，走同一个对话框（Coil 重新解码一次比传 bitmap 更省事，
         // 而全屏只发生在一次点击里，不在滚动路径上）。
-        ImagePreviewBytes(bytes, contentDescription = "工具截图") { full = false }
+        ImagePreviewBytes(bytes, contentDescription = "工具截图", onDismiss = closeFull)
     }
 }

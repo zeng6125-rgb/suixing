@@ -36,15 +36,19 @@ import kotlinx.coroutines.flow.map
 @Composable
 internal fun SubagentListScreen(chatId: String, onBack: () -> Unit, onOpenChild: (String) -> Unit) {
     LaunchedEffect(chatId) { SubagentRecords.load(chatId) }
-    val tasks by remember(chatId) { SubagentRecords.summaries(chatId) }
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val summaryFlow = remember(chatId) { SubagentRecords.summaries(chatId) }
+    val tasks by summaryFlow.collectAsStateWithLifecycle(
+        initialValue = remember(summaryFlow) {
+            (summaryFlow as? kotlinx.coroutines.flow.StateFlow<List<com.suixing.agent.agent.ChildRunSummary>>)?.value.orEmpty()
+        },
+    )
     val bottomPadding = navBarContentPadding(16.dp).calculateBottomPadding()
     val listState = rememberLazyListState()
     val useMiuix = LocalUseMiuix.current
     PageBackdropScaffold(
         title = "子智能体",
         onBack = onBack,
-        isContentScrolled = listState.canScrollBackward,
+        isContentScrolledProvider = { listState.canScrollBackward },
     ) { contentModifier, topPadding ->
         LazyColumn(
             state = listState,
@@ -95,15 +99,18 @@ internal fun SubagentConversationScreen(
     onBack: () -> Unit,
 ) {
     LaunchedEffect(chatId) { SubagentRecords.load(chatId) }
-    val heading by remember(id) {
-        SubagentRecords.record(id).map { child -> child?.let { it.name to it.status } }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
+    val recordFlow = remember(id) { SubagentRecords.record(id) }
+    val heading by remember(recordFlow) {
+        recordFlow.map { child -> child?.let { it.name to it.status } }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(recordFlow) { recordFlow.value?.let { it.name to it.status } },
+    )
     var details by remember(id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     PageBackdropScaffold(
         title = heading?.first ?: "子智能体",
         onBack = onBack,
-        isContentScrolled = listState.canScrollBackward,
+        isContentScrolledProvider = { listState.canScrollBackward },
         subtitle = heading?.second?.let { "子智能体 · ${subagentStatusLabel(it)}" },
         actions = { if (heading != null) PageTopBarTextAction(label = "详情", onClick = { details = true }) },
     ) { contentModifier, topPadding ->

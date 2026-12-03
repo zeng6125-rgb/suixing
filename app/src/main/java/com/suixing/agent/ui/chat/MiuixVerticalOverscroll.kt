@@ -37,20 +37,34 @@ import kotlin.math.abs
  */
 @Stable
 internal class VerticalOverscrollHost(delegateFactory: OverscrollFactory) {
-    private var tracked by mutableStateOf<List<OverscrollEffect>>(emptyList())
+    private val tracked = ArrayList<OverscrollEffect>(2)
     private val flingTracker = OverscrollFlingTracker()
     var active by mutableStateOf(false)
         private set
 
+    private fun anyInProgress(): Boolean {
+        for (i in 0 until tracked.size) {
+            if (tracked[i].isInProgress) return true
+        }
+        return false
+    }
+
+    private fun addIfAbsent(effect: OverscrollEffect) {
+        for (i in 0 until tracked.size) {
+            if (tracked[i] === effect) return
+        }
+        tracked.add(effect)
+    }
+
     fun refreshActive(): Boolean {
-        val now = tracked.any { it.isInProgress }
+        val now = anyInProgress()
         if (now) flingTracker.clearPending()
         if (active != now) active = now
         return now
     }
 
     fun stepAnimationFrame(): Boolean {
-        val now = flingTracker.step(tracked.any { it.isInProgress })
+        val now = flingTracker.step(anyInProgress())
         if (active != now) active = now
         return now
     }
@@ -61,17 +75,18 @@ internal class VerticalOverscrollHost(delegateFactory: OverscrollFactory) {
     }
 
     fun register(effect: OverscrollEffect) {
-        if (tracked.none { it === effect }) {
-            tracked = tracked + effect
-        }
-        val inProgress = tracked.any { it.isInProgress }
-        if (inProgress || flingTracker.pendingFrames > 0) {
+        addIfAbsent(effect)
+        if (anyInProgress() || flingTracker.pendingFrames > 0) {
             active = true
         }
     }
 
+    internal fun ensureTracked(effect: OverscrollEffect) {
+        addIfAbsent(effect)
+    }
+
     fun clear() {
-        tracked = emptyList()
+        tracked.clear()
         flingTracker.clearPending()
         active = false
     }
@@ -109,7 +124,7 @@ private class VerticalOnlyOverscrollEffect(
         source: NestedScrollSource,
         performScroll: (Offset) -> Offset,
     ): Offset {
-        host.register(this)
+        host.ensureTracked(this)
         var consumedX = 0f
         val consumedY = delegate.applyToScroll(Offset(0f, delta.y), source) { remainingVertical ->
             val inner = performScroll(Offset(delta.x, remainingVertical.y))

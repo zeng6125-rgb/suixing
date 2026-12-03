@@ -92,46 +92,24 @@ internal fun BoxScope.ChatTurnNavigation(
         TurnScrubber(
             conversationId = state.conversationId,
             totalTurns = page.turns,
-            // 已加载的轮数用 `page.drawn`（窗口的**定义**）：条数、窗口起点、
-            // 「已加载到第几轮」全按它算，与 `firstDrawnTurn` 同一口径。
             drawnTurns = page.drawn,
             current = { pendingTurn ?: currentReadingTurn.value },
-            // 恢复位置及会话入场完成前不做补间，避免高亮从临时轮次向真实轮次下扫。
             settling = scrubberSettling,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .then(entranceModifier)
-                // 键盘抬起时导航条跟着上移（用户：「抬起时为什么导航条不动」）。
-                // 整页不再按 IME 缩高之后，CenterEnd 的居中点是满高的 H/2，而旧结构里
-                // 居中在 (H − I) 的框内 ⇒ 等价于往上挪 I/2。只在**放置阶段**读 IME，
-                // 不触发重组、不重测列表。
+                // Shift by -ime/2 in placement so the rail stays centered above the keyboard without relayout.
                 .offset { androidx.compose.ui.unit.IntOffset(0, -(imePxState.value / 2)) }
-                // **离右边缘 4dp**（用户要求在 4dp 上「稍微收一点」的同时定了这个数）。
-                // 观感/位置只按你说的数字动。
                 .padding(end = 4.dp),
             labelOf = { turn ->
-                // `turn` 是**全局轮号**（1 基），标签直接用它。
-                // 找这一轮的开头文字要换算成**窗口内**下标（0 基）：`turnIndices` 里装的是
-                // 窗口内各轮的开头行，窗口第一轮 = 全局 `firstDrawnTurn`。
                 val inWindow = turn - firstDrawnTurn
-                val opening = visible.getOrNull(
+                val raw = visible.getOrNull(
                     turnIndices.getOrElse(inWindow) { -1 } - rowOffset,
-                )
-                    ?.message
-                    ?.text
-                    ?.lineSequence()
-                    ?.firstOrNull { it.isNotBlank() }
-                    ?.trim()
-                    .orEmpty()
-                if (opening.isEmpty()) {
-                    "第 $turn 轮"
-                } else {
-                    "第 $turn 轮 · ${opening.take(8)}"
-                }
+                )?.message?.text.orEmpty()
+                val opening = firstTurnHeadline(raw)
+                if (opening.isEmpty()) "第 $turn 轮" else "第 $turn 轮 · $opening"
             },
             onJumpTo = jump@{ turn ->
-                // Convert the global turn to a stable target identity. Only the
-                // actual live newest turn may fall back to the trailing live card.
                 val inWindow = turn - firstDrawnTurn
                 val index = turnIndices.getOrNull(inWindow)
                 val targetKey = index?.let { rowKeys.getOrNull(it - rowOffset) }
@@ -146,11 +124,6 @@ internal fun BoxScope.ChatTurnNavigation(
                 navigationJob[0] = scope.launch {
                     try {
                         previousNavigation?.join()
-                        // **等呈现要有上限**（审计 5.28）：`presented` 由恢复协程在
-                        // 「定位 + 补读更早页」之后置位，那次恢复若早退或被取消，这个
-                        // `first{}` 永不返回；而 `pendingTurn` 只在 token 匹配的 finally
-                        // 里清除 ⇒ 导航条高亮会一直钉在被点的那一轮。超时只是让这次跳转
-                        // 作废（用户再点一下），不会动滚动几何与命中逻辑。
                         if (withTimeoutOrNull(NAVIGATION_PRESENT_TIMEOUT_MS) {
                                 snapshotFlow { viewport.presented }.first { it }
                             } == null) return@launch
@@ -158,18 +131,13 @@ internal fun BoxScope.ChatTurnNavigation(
                         scroll.allowBottomResume = false
                         scroll.stickToBottom = false
                         scroll.restoring = true
-                        // Suspend eager capture until the final child placement. LazyList
-                        // may publish layoutInfo before text LayoutCoordinates have moved.
                         transcriptPosition.rebaseAfterNavigation()
                         var target = navigationTargetNow.value(targetKey) ?: return@launch
                         target.second?.let { prepareForNavigation.value(listOf(it)) }
                         if (token != navigationToken[0] || actions.state.value.conversationId != state.conversationId) return@launch
-                        // Preparation suspends; paging/settlement may move the row.
-                        // Re-resolve the identity instead of scrolling a stale index.
                         target = navigationTargetNow.value(targetKey) ?: return@launch
                         if (target.second != null) {
                             val layout = listState.layoutInfo
-                            // Both nearby and distant targets arrive through scrolling.
                             viewport.navigation.navigate(listState, target.first,
                                 TurnMarks.navigationScrollOffset(layout.viewportStartOffset, layout.viewportEndOffset))
                         } else {
@@ -179,8 +147,6 @@ internal fun BoxScope.ChatTurnNavigation(
                         if (token == navigationToken[0]) pendingTurn = null
                         if (token == navigationToken[0] && scroll.conversationId == state.conversationId) {
                             scroll.restoring = false
-                            // Request a placement handoff, not a capture of coordinates
-                            // from the frame before the last scroll delta was placed.
                             transcriptPosition.rebaseAfterNavigation()
                         }
                     }
@@ -190,14 +156,26 @@ internal fun BoxScope.ChatTurnNavigation(
     }
 
 }
-/**
- * 导航条跳转最多等「内容已呈现」多久（审计 5.28）。
- *
- * 恢复协程置 `presented` 之前要定位、必要时补读更早的页；它若早退/被取消，跳转协程会永远
- * 停在 `snapshotFlow { presented }.first { it }` 上，而 `pendingTurn` 只在 token 匹配的
- * finally 里清除 ⇒ 高亮一直钉在被点的那一轮。10s 远长于一次正常恢复，超时只是让这次跳转
- * 作废，用户再点一下即可。
- */
+
+internal fun firstTurnHeadline(text: String, maxChars: Int = 8): String {
+    val len = text.length
+    var i = 0
+    while (i < len) {
+        var lineEnd = i
+        while (lineEnd < len && text[lineEnd] != '\n' && text[lineEnd] != '\r') lineEnd++
+        var start = i
+        while (start < lineEnd && text[start].isWhitespace()) start++
+        if (start < lineEnd) {
+            var end = lineEnd
+            while (end > start && text[end - 1].isWhitespace()) end--
+            return text.substring(start, minOf(end, start + maxChars))
+        }
+        i = lineEnd + 1
+    }
+    return ""
+}
+
+/** Timeout waiting for viewport restoration before cancelling a pending scrubber jump. */
 private const val NAVIGATION_PRESENT_TIMEOUT_MS = 10_000L
 
 internal enum class LatestNavigationMode {

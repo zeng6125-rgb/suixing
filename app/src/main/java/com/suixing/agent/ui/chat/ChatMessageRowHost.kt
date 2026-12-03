@@ -20,10 +20,15 @@ import com.suixing.agent.ui.chat.markdown.LocalPreparedImageSegments
 private val HeavyRowGraphicsLayerModifier = Modifier.graphicsLayer()
 private val TimeLabelSpacerModifier = Modifier.height(12.dp)
 
-internal fun isHeavyTranscriptRow(row: ChatRow): Boolean =
-    row.message.imageCount > 0 || row.parts.any {
-        it is Part.Thinking || it is Part.Tools || it is Part.Compress
+internal fun isHeavyTranscriptRow(row: ChatRow): Boolean {
+    if (row.message.imageCount > 0) return true
+    val parts = row.parts
+    for (index in parts.indices) {
+        val part = parts[index]
+        if (part is Part.Thinking || part is Part.Tools || part is Part.Compress) return true
     }
+    return false
+}
 
 /** Stored message rendering; transcript keys, paging and checkpoints stay with the list. */
 @Composable
@@ -74,8 +79,13 @@ internal fun ChatMessageRowHost(
         modifier = if (heavyRow) HeavyRowGraphicsLayerModifier else Modifier,
     ) {
         // 外观 → 显示时间: off means no labels at all, not fewer.
-        if (settings.showTimestamps && row.showTimeLabel &&
-            reasoningExpansion.stored("time:${row.message.runId}") != false) {
+        val timeVisible = if (settings.showTimestamps && row.showTimeLabel) {
+            val timeKey = remember(row.message.runId) { "time:${row.message.runId}" }
+            reasoningExpansion.stored(timeKey) != false
+        } else {
+            false
+        }
+        if (timeVisible) {
             TimeLabel(row.message.timestamp)
             // 3dp → 6dp 是「太挤，时间像贴在气泡上」那次改的；现在再放到 12dp
             // （用户要求），让时间读作一个完整的抬头行，与正文块之间拉开一档。

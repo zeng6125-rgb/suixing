@@ -100,56 +100,18 @@ import java.util.Locale
 /** Bound child conversations share the renderer, while their parent owns all input. */
 internal val LocalChatReadOnly = compositionLocalOf { false }
 
-/**
- * One bubble of the transcript: the message that owns it, the parts of the reply in the
- * order they arrived, and whether it opens a new time bucket.
- *
- * **@Immutable 是为了让 `MessageRow` 能被跳过**（issue #5）：这个类只装值（`List` 由构建处
- * 重新生成、从不原地改），但编译器把 `List` 判成 unstable，`ChatRow` 于是也 unstable，
- * `MessageRow` 的跳过优化就永远不生效 —— 每个可见项每帧都重组。`visible` 是 `remember` 出来的，
- * 行的**实例身份**在输入没变时保持不变，data class 的 equals 首行是 `this === other`，
- * 所以跳过判定是 O(1)。
- */
 @Immutable
 internal data class ChatRow(
     val message: StoredMessage,
     val showTimeLabel: Boolean,
     val parts: List<Part> = emptyList(),
     val branch: Branch? = null,
-    /**
-     * Every round the reply took, oldest first.
-     *
-     * The engine stores one assistant message per round, so a reply that ran a tool
-     * arrives as two or three of them. They are one answer to the user, so they are
-     * folded into one bubble here; [message] stays the newest round because that is
-     * the one the action row and the time label belong to.
-     */
     val rounds: List<StoredMessage> = listOf(message),
 ) {
-    /**
-     * 这一轮的总用量。**算一次就够**（issue #5）：原来是 `get() = Usage.of(rounds)`，
-     * 每次读都跑 1 次 `none` + 4 次 `sumOf` 全量遍历；`MessageRow` 每次重组都读它，
-     * 120Hz 滚动时每个可见项每帧都在重算。
-     */
     val usage: Usage? by lazy { Usage.of(rounds) }
     val fileActivities: List<FileActivity> by lazy { fileActivitiesFor(parts, rounds) }
 }
 
-/**
- * One piece of a reply, in the order it arrived.
- *
- * A single run can think, call tools, think again, call more tools and finally answer.
- * Each of those is its own part and keeps its own block: merging two rounds of thinking
- * into one hides where the model changed its mind, and starting a second bubble for the
- * next round is what used to make one answer arrive as three.
- */
-/**
- * One tool call, from either side of the run.
- *
- * The live run and the stored transcript draw the same row, so a call that starts while
- * the model is still working and the same call after it lands are the same widget — which
- * is what stops the tool block from flickering into a different shape when the run ends.
- */
 @Immutable
 internal data class ToolLine(
     val name: String,
@@ -392,30 +354,14 @@ internal fun EmptyHero(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SUGGESTIONS.forEach { suggestion ->
-                    val onPickSuggestion = remember(onPick, suggestion) { { onPick(suggestion) } }
-                    val label: @Composable () -> Unit = {
-                        Text(
-                            text = suggestion,
-                            modifier = SuggestionChipPaddingModifier,
-                            style = chipTextStyle,
-                            color = chipTextColor,
-                        )
-                    }
-                    if (useMiuix) {
-                        MiuixSurfaceContainer(
-                            onClick = onPickSuggestion,
-                            shape = CircleShape,
-                            content = label,
-                        )
-                    } else {
-                        Surface(
-                            onClick = onPickSuggestion,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = chipBorder,
-                            content = label,
-                        )
-                    }
+                    EmptySuggestionChip(
+                        suggestion = suggestion,
+                        onPick = onPick,
+                        useMiuix = useMiuix,
+                        chipBorder = chipBorder,
+                        chipTextStyle = chipTextStyle,
+                        chipTextColor = chipTextColor,
+                    )
                 }
             }
         }
@@ -428,6 +374,45 @@ internal fun EmptyHero(
         )
         if (!modelConfigured && onOpenSettings != null) {
             SuixingTextButton(onClick = onOpenSettings) { Text("打开设置") }
+        }
+    }
+}
+
+@Composable
+private fun EmptySuggestionChip(
+    suggestion: String,
+    onPick: (String) -> Unit,
+    useMiuix: Boolean,
+    chipBorder: BorderStroke?,
+    chipTextStyle: androidx.compose.ui.text.TextStyle,
+    chipTextColor: androidx.compose.ui.graphics.Color,
+) {
+    val onPickSuggestion = remember(onPick, suggestion) { { onPick(suggestion) } }
+    if (useMiuix) {
+        MiuixSurfaceContainer(
+            onClick = onPickSuggestion,
+            shape = CircleShape,
+        ) {
+            Text(
+                text = suggestion,
+                modifier = SuggestionChipPaddingModifier,
+                style = chipTextStyle,
+                color = chipTextColor,
+            )
+        }
+    } else {
+        Surface(
+            onClick = onPickSuggestion,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = chipBorder,
+        ) {
+            Text(
+                text = suggestion,
+                modifier = SuggestionChipPaddingModifier,
+                style = chipTextStyle,
+                color = chipTextColor,
+            )
         }
     }
 }
@@ -611,7 +596,7 @@ internal fun UserBubble(message: StoredMessage, onEdit: (StoredMessage) -> Unit)
                 }
             }
             if (message.edited) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(EditedGapSpacerModifier)
                 val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
                 val editedColor = remember(onPrimaryContainer) { onPrimaryContainer.copy(alpha = 0.6f) }
                 Text(
@@ -631,59 +616,48 @@ internal fun MessageActions(message: StoredMessage, onEdit: (StoredMessage) -> U
         ReplyActionsMenu(message, null, onEdit, {}, { _, _ -> })
         return
     }
-    // 复制走 [rememberCopyToClipboard]：写剪贴板 + Toast（用户：「复制后给个提示」）。
     val copy = rememberCopyToClipboard()
+    val onCopy = remember(copy, message.text) { { copy(message.text) } }
+    val onEditClick = remember(onEdit, message) { { onEdit(message) } }
     Row(
-        // **不再自带内边距**：行首/行顶那点内边距由调用方的底部操作行统一给，
-        // 否则它与「重新回答」「回答切换箭头」会错开 2dp。见 [AssistantRow] 里那一行。
-        // 盒间 1dp：图标已贴盒左（盒内右侧余 11dp），所以**图标之间正好 12dp**（用户：「都改成12dp」）。
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(1.dp),
     ) {
-        TinyAction(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_copy), "复制") {
-            copy(message.text)
-        }
+        InlineIconAction(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_copy), "复制", onCopy)
         if (!LocalChatReadOnly.current) {
-            TinyAction(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_square_pen), "修改") { onEdit(message) }
+            InlineIconAction(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_square_pen), "修改", onEditClick)
         }
     }
 }
 
-@Composable
-internal fun TinyAction(icon: ImageVector, label: String, onClick: () -> Unit) =
-    InlineIconAction(icon, label, onClick)
-
-/**
- * The reply's own numbers, in the card's bottom row: two buttons, one for the clock and one
- * for the cost.
- *
- * They are two questions — 「它花了多久」 and 「它用了多少」 — so they are two controls rather
- * than one card with everything in it; each opens its own detail. The numbers come off the
- * stored message, so a reopened conversation shows the same figures it showed when the answer
- * arrived, and a field the endpoint never reported is left out rather than filled with a zero.
- *
- * Both cards open upward: the row sits at the bottom of an answer, and a card opening downward
- * would cover the composer.
- */
-
 /** Which of the two detail cards [TurnMetrics] is showing. */
 internal enum class MetricCard { TIME, USAGE }
 
-/** One icon + value pair of [TurnMetrics], tappable: it opens that number's detail card. */
 private val MetricIconModifier = Modifier.size(15.dp)
 private val ReplyFooterActionsModifier = Modifier.padding(top = 2.dp, start = 2.dp)
+private val EditedGapSpacerModifier = Modifier.height(4.dp)
+private val AvatarNameGapModifier = Modifier.width(12.dp)
+private val PartGapSpacerModifier = Modifier.height(6.dp)
+private val InlineActionGapModifier = Modifier.width(1.dp)
+private val SteerRowModifier = Modifier.fillMaxWidth()
 
 @Composable
-internal fun MetricButton(icon: ImageVector, text: String, label: String, onClick: () -> Unit) {
+internal fun MetricButton(
+    icon: ImageVector,
+    text: String,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val shape = MaterialTheme.shapes.small
     val interactionSource = remember { MutableInteractionSource() }
     val rippleIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         LocalIndication.current
     } else {
-        ripple()
+        remember { ripple() }
     }
-    val buttonModifier = remember(shape, interactionSource, rippleIndication, onClick) {
-        Modifier
+    val buttonModifier = remember(modifier, shape, interactionSource, rippleIndication, onClick) {
+        modifier
             .height(40.dp)
             .clip(shape)
             .clickable(
@@ -702,8 +676,6 @@ internal fun MetricButton(icon: ImageVector, text: String, label: String, onClic
             imageVector = icon,
             contentDescription = label,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            // 15dp, the same as the copy and edit icons beside it: at 14dp these two read as a
-            // size smaller than the controls they sit next to.
             modifier = MetricIconModifier,
         )
         Text(
@@ -715,26 +687,7 @@ internal fun MetricButton(icon: ImageVector, text: String, label: String, onClic
     }
 }
 
-/**
- * 文本选区容器。
- *
- * **曾经做过「按需武装」（长按超时才挂 `SelectionContainer`）—— 已废弃并回退**：
- * 真机反馈长按复制响应变慢、偶尔长按不出菜单、选区出现后滑动卡。原因是挂载时机错了：
- * 武装发生在长按超时**之后**，而选区手势在超时那一刻已经开始，容器在同一手势中途
- * 出现/嵌套重挂会把选区取消掉。选区容器必须在**内容出现时就在**。
- *
- * 滚动成本的账单因此回到「常驻」—— 但这是用户明确选择的取舍：复制是高频手势，
- * 滚动优化不能拿它换。
- */
-/**
- * 是否已经在某个 [SelectionContainer] 里了。
- *
- * 为什么需要：卡片是**两层**包的 —— 外层（本文件的角色分支）包整张卡，内层（ChatBlocks 的
- * 气泡 / 分段）又包一次。两层 `SelectionContainer` = 两个选区管理器，各持一个工具栏状态：
- * 点空白处关掉一个时，另一个会把自己的工具栏**再画一次**（真机：菜单消失后别处又冒出一个
- * 同样的「复制 / 全选」菜单再自动消失）。嵌套对跨块选择也没有帮助 —— 跨块靠的正是**外层**
- * 那一个容器。所以这里只允许最外层真正挂载。
- */
+/** Prevents nested [SelectionContainer] toolbars inside a card that already mounted an outer owner. */
 internal val LocalInSelectable = androidx.compose.runtime.compositionLocalOf { false }
 
 @Composable
@@ -868,32 +821,23 @@ internal fun AssistantRow(
     }
     val cardBody: @Composable () -> Unit = {
         Column(bodyPaddingModifier) {
-            // The avatar sits in the card's header rather than beside it: the reply is one
-            // object, and an avatar floating outside the card made it two.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // One composable for all three faces — the uploaded picture, the persona's
-                // emoji, the brand feather — so this card, the assistant sheet and the editor
-                // cannot disagree about what a persona looks like.
                 AssistantAvatar(
                     face = face,
                     avatarPath = avatarPath,
                     size = 24.dp,
                     running = streaming,
                 )
-                Spacer(Modifier.width(12.dp))
+                Spacer(AvatarNameGapModifier)
                 Text(
                     text = name,
-                    // 与大总结条（ProcessCard）标题同字号：都用 labelMedium（ChatBlocks.kt:292），
-                    // 不再走 metaStyle() 的 12/13 缩放 —— 用户要求两者对齐。
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            // The same fixed-height process header exists on both sides of hand-over.
-            // Completion updates numbers without inserting a new row above the prose.
-            Spacer(Modifier.height(6.dp))
+            Spacer(PartGapSpacerModifier)
             val settled = usage?.takeIf { it.known }
             if (streaming || settled != null || parts.isNotEmpty()) {
                 TurnSummary(
@@ -907,116 +851,79 @@ internal fun AssistantRow(
                     runId = processRun,
                     foldSlots = foldSlots,
                     contextWindow = contextWindow,
-                    // The run's note, when there was one: it lives on the stats for as long as
-                    // the run does, which is exactly the window in which this card is drawn
-                    // for a live turn. A settled turn from an earlier launch has no note to
-                    // show — the compression record is the separator card's job.
                     note = liveStats?.note.orEmpty(),
                     reasoningMaxHeight = reasoningMaxHeight,
                     followReasoning = followReasoning,
-                    // Untouched settled thinks follow the appearance default.
                     expandReasoning = expandReasoning,
-                    // 工具块与运行时同一套默认展开设置（用户：「展开时原样展开」）。
                     expandTools = expandTools,
-                    // The run identity, not this message id, owns each block's state.
                     messageId = message?.id.orEmpty(),
                     reasoningExpansion = reasoningExpansion,
                     onEdit = onEdit,
                 )
-                // Keep the seam outside the animation constant. Toggling it
-                // immediately made prose move backwards before the height changed.
-                Spacer(Modifier.height(6.dp))
+                Spacer(PartGapSpacerModifier)
             }
-            // The last text slot follows the current snapshot; versioned live parts must
-            // never be memoized across actual text changes.
             val tailStart = remember(IdentityKey(parts)) { processTailStart(parts) }
-            // key(index): without it every part's remembered state was allocated by
-            // position, so a new round appearing at the front moved one block's switch onto
-            // its neighbour.
             for (index in tailStart until parts.size) {
-                // Skip the process prefix before entering any key group, while preserving
-                // the source index that owns each part's remembered state.
                 val part = parts[index]
-                // Each part belongs to exactly one side of the process/tail boundary.
                 key(index) {
                     val last = index == parts.lastIndex
                     when (part) {
                         is Part.Thinking -> {
-                            // Only the growing block owns the cursor. Earlier thoughts
-                            // remain open by default until their whole run settles.
                             val thinkingLive = streaming && last
                             ReasoningBlock(
-                                // ReasoningBlock owns its reveal clock, isolating frame updates here.
                                 text = part.text,
-                                // A live block is the one still growing; a settled round's
-                                // thinking is complete even while the run continues.
                                 streaming = thinkingLive,
                                 runStreaming = streaming || deferredCompletion,
                                 preserveLiveExpansion = deferredCompletion && last,
-                                // A live block keeps its slot for the whole run, and the
-                                // stored copy of the same run answers to the same key.
                                 blockId = foldSlots[index]!!,
                                 expansion = reasoningExpansion,
                                 reasoningTokens = part.tokens,
                                 elapsedMs = part.elapsedMs,
-                                // Whether a block nobody has touched is open is the appearance
-                                // setting's business, and the block owns that rule: live ones are
-                                // always open, settled ones follow 历史思考块默认展开. A tap on
-                                // the header is the only thing that closes one, and the expansion
-                                // table remembers it across the hand-over to the stored message.
                                 expandReasoning = expandReasoning,
                                 maxHeight = reasoningMaxHeight,
                                 followReasoning = followReasoning,
                             )
-                            if (!last) Spacer(Modifier.height(0.dp))
                         }
 
                         is Part.Tools -> {
-                            // LivePart and groupRows already group adjacent calls. Drawing
-                            // each part once also preserves the source order at hand-over.
                             ToolBundle(
                                 tools = part.calls,
                                 expansion = reasoningExpansion,
                                 blockId = foldSlots[index]!!,
-                                // Only the newest block can be the one waiting on a tool.
                                 runningTool = runningTool.takeIf { streaming && last },
                                 startExpanded = expandTools,
                             )
-                            if (!last) Spacer(Modifier.height(0.dp))
                         }
 
                         is Part.Text -> {
+                            val textKey = remember(processRun, index) { "$processRun:text:$index" }
+                            val textViewport = remember(reasoningExpansion, textKey) {
+                                reasoningExpansion.viewport(textKey)
+                            }
                             AssistantProse(part, streaming, deferSettlement = deferredCompletion,
-                                readingKey = "$processRun:text:$index",
-                                viewport = reasoningExpansion.viewport("$processRun:text:$index"))
-                            if (!last) Spacer(Modifier.height(6.dp))
+                                readingKey = textKey,
+                                viewport = textViewport)
+                            if (!last) Spacer(PartGapSpacerModifier)
                         }
 
                         is Part.Steer -> {
-                            // Right-aligned, like any user line, but inside the reply: the
-                            // indentation is what says "I said this while it was working".
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = SteerRowModifier,
                                 horizontalArrangement = Arrangement.End,
                             ) {
                                 UserBubble(message = part.message, onEdit = onEdit)
                             }
-                            if (!last) Spacer(Modifier.height(6.dp))
+                            if (!last) Spacer(PartGapSpacerModifier)
                         }
 
-                        // 重试留痕：与思考块/工具块同一套栅格（36dp 行高 + 24dp 图标槽 + 8dp +
-                        // labelMedium），所以图标与标题左边线和它们对齐；间距只用 part 之间
-                        // 那 6dp，不再自己加边距、也不做位移。
                         is Part.Trace -> {
                             TraceBlock(part.note)
-                            if (!last) Spacer(Modifier.height(6.dp))
+                            if (!last) Spacer(PartGapSpacerModifier)
                         }
 
-                        // 压缩块：位置就是它发生的地方。
                         is Part.Compress -> {
-                            CompressionBlock(part.checkpoint, reasoningExpansion,
-                                foldSlots[index]!!)
-                            if (!last) Spacer(Modifier.height(6.dp))
+                            CompressionBlock(part.checkpoint, reasoningExpansion, foldSlots[index]!!)
+                            if (!last) Spacer(PartGapSpacerModifier)
                         }
                     }
                 }
@@ -1026,35 +933,22 @@ internal fun AssistantRow(
                 streaming = streaming,
                 actions = if (message == null) null else { {
                     Row(
-                        // **内边距提到整行**：原来只有 [MessageActions] 那组自带
-                        // `padding(top = 2.dp, start = 2.dp)`，于是「复制/修改」比「重新回答」
-                        // 和「回答切换箭头」低了 2dp、右了 2dp（用户：「重新回答和前面两个没有对齐」）。
-                        // 放到行上，整行四个元素共用同一个基准。
                         modifier = ReplyFooterActionsModifier,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // **动作在左、数据在右**（用户：「复制和修改回复的icon移至左侧，如果是最
-                        // 新一轮会有个重新回答的话则加在其后面，用时和用量贴右」）。
-                        // 顺序：复制 · 修改 · 重新回答（有才画）· 回答切换箭头 —— 箭头放在最后，
-                        // 因为它是「这是第几个回答」的导航，跟在同组动作末尾比夹在中间稳。
                         if (LocalAccessibleChatActions.current || LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.3f) {
                             ReplyActionsMenu(message, branch, onEdit, onRegenerate, onBranch)
                         } else {
-                        MessageActions(message = message, onEdit = onEdit)
-                        // 盒间一律 1dp：图标贴盒左以后，盒右内部那 11dp + 这里 1dp = **图标间距 12dp**。
-                        if (!LocalChatReadOnly.current && branch?.canRegenerate == true) {
-                            Spacer(Modifier.width(1.dp))
-                            RegenerateAction(onRegenerate = onRegenerate)
-                        }
-                        Spacer(Modifier.width(1.dp))
-                        if (!LocalChatReadOnly.current) ActionBar(branch = branch, onBranch = onBranch)
+                            MessageActions(message = message, onEdit = onEdit)
+                            if (!LocalChatReadOnly.current && branch?.canRegenerate == true) {
+                                Spacer(InlineActionGapModifier)
+                                RegenerateAction(onRegenerate = onRegenerate)
+                            }
+                            Spacer(InlineActionGapModifier)
+                            if (!LocalChatReadOnly.current) ActionBar(branch = branch, onBranch = onBranch)
                         }
                         Spacer(Modifier.weight(1f))
-                        // The round's clock and cost, pinned to the right edge: they are two
-                        // questions about the answer, read as one group.
                         TurnMetrics(
-                            // The run's own clock when we have it: one round's call is not what
-                            // the status line counted while the answer was arriving.
                             elapsedMs = if (runElapsedMs > 0) runElapsedMs else message.elapsedMs,
                             firstTokenMs = message.firstTokenMs,
                             promptTokens = message.promptTokens,
@@ -1207,24 +1101,11 @@ private fun ProseWithImages(
 
 internal fun imageSegmentReadingKey(partKey: String, index: Int): String = "$partKey:segment:$index"
 
-/**
- * The row under a reply that says "this answer is one of several". Arrows only
- * appear once a second answer exists; re-answering is offered on the newest
- * question alone, because replacing an older answer would orphan everything the
- * conversation built on top of it.
- */
-
-/**
- * 「重新回答」。从 [ActionBar] 里拆出来的：用户要求它跟在**复制/修改**之后、都在行的左侧
- * （「复制和修改回复的icon移至左侧，如果是最新一轮会有个重新回答的话则加在其后面」），
- * 而 [ActionBar] 剩下的只有「这是第几个回答」那组箭头。
- */
 @Composable
 internal fun RegenerateAction(onRegenerate: () -> Unit) {
-    BranchArrow(
+    InlineIconAction(
         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
         label = "重新回答",
-        enabled = true,
         onClick = onRegenerate,
     )
 }

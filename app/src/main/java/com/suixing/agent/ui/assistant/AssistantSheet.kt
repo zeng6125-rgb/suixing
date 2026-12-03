@@ -25,19 +25,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.vector.ImageVector
 import com.suixing.agent.R
 import com.suixing.agent.ui.components.MiuixSurfaceContainer
 import com.suixing.agent.ui.theme.LocalUseMiuix
@@ -46,6 +42,19 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.Assistant
 import java.util.UUID
+
+private val AssistantSheetListModifier = Modifier
+    .padding(horizontal = 16.dp)
+    .padding(bottom = 22.dp)
+    // 表里没有可滚动的父容器，高度只能在这里封顶（表头 + 列表 ≈ 540dp），
+    // 列表自己的 verticalScroll 才拿得到有界的高度。
+    .heightIn(max = 540.dp)
+private val AssistantCardContentModifier = Modifier.padding(start = 13.dp, end = 6.dp, top = 12.dp, bottom = 13.dp)
+private val AssistantStarModifier = Modifier.size(30.dp)
+private val AssistantEditModifier = Modifier.minimumInteractiveComponentSize().size(30.dp)
+private val AssistantActionIconModifier = Modifier.size(15.dp)
+private val AssistantActiveIconModifier = Modifier.size(14.dp)
+private val AssistantCreateIconModifier = Modifier.size(18.dp)
 
 /**
  * The persona picker as a half-screen sheet.
@@ -69,12 +78,6 @@ fun AssistantSheet(
     onOpenEditor: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val listModifier = Modifier
-        .padding(horizontal = 16.dp)
-        .padding(bottom = 22.dp)
-        // 表里没有可滚动的父容器，高度只能在这里封顶（表头 + 列表 ≈ 540dp），
-        // 列表自己的 verticalScroll 才拿得到有界的高度。
-        .heightIn(max = 540.dp)
     if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         com.suixing.agent.ui.components.MiuixBottomSheetHost(onDismiss = onDismiss) {
             AssistantListContent(
@@ -86,7 +89,7 @@ fun AssistantSheet(
                 onOpenEditor = onOpenEditor,
                 // 选一张卡就是选完了：表要收起来，否则用户看着还开着的半屏列表不知道有没有生效。
                 onPicked = LocalDismissState.current ?: onDismiss,
-                modifier = listModifier,
+                modifier = AssistantSheetListModifier,
             )
         }
         return
@@ -107,7 +110,7 @@ fun AssistantSheet(
             onOpenEditor = onOpenEditor,
             // 选一张卡就是选完了：表要收起来，否则用户看着还开着的半屏列表不知道有没有生效。
             onPicked = onDismiss,
-            modifier = listModifier,
+            modifier = AssistantSheetListModifier,
         )
     }
 }
@@ -147,66 +150,31 @@ fun AssistantListContent(
 ) {
     // 两两一行是布局用的中间结果，不是状态：不 remember 就每次重组都重建一层嵌套 List。
     val rows = remember(assistants) { assistants.chunked(2) }
-    val headerBlock: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                if (title != null) Text(title, style = MaterialTheme.typography.titleLarge)
-                Text(
-                    text = "每个助手有自己的名字、提示词、模型和工具",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            SuixingFilledTonalButton(
-                onClick = { onOpenEditor(UUID.randomUUID().toString()) },
-            ) {
-                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus), contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("新建")
-            }
-        }
-    }
-
-    val cardsBlock: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
-        rows.forEach { pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                pair.forEach { assistant ->
-                    AssistantCard(
-                        assistant = assistant,
-                        active = assistant.id == activeId,
-                        isDefault = assistant.id == settings.activeAssistantId,
-                        modelLabel = modelLabel(settings, assistant),
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            onUse(assistant)
-                            onPicked()
-                        },
-                        onEdit = { onOpenEditor(assistant.id) },
-                        onSetDefault = { onSetDefault(assistant) },
-                    )
-                }
-                // An odd count leaves the last row half empty; a spacer keeps
-                // the single card at half width instead of stretching it.
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-    }
+    val onCreateNew = remember(onOpenEditor) { { onOpenEditor(UUID.randomUUID().toString()) } }
 
     if (scrollHeader) {
         Column(
             modifier = modifier
                 .verticalScroll(scrollState)
                 .padding(top = topPadding, bottom = bottomPadding),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            headerBlock()
+            AssistantListHeader(title = title, onCreateNew = onCreateNew)
             Spacer(Modifier.height(4.dp))
-            cardsBlock()
+            AssistantCardGrid(
+                rows = rows,
+                activeId = activeId,
+                settings = settings,
+                onUse = onUse,
+                onSetDefault = onSetDefault,
+                onOpenEditor = onOpenEditor,
+                onPicked = onPicked,
+            )
         }
     } else {
         Column(modifier) {
-            headerBlock()
-            Spacer(Modifier.height(16.dp))
+            AssistantListHeader(title = title, onCreateNew = onCreateNew)
+            Spacer(Modifier.height(14.dp))
             // weight(fill = false)：宿主给的高度有界时列表占满剩余空间并自己滚动；列表短时
             // 仍按内容收拢，半屏的表不会因此被撑成整屏。这里的 460dp 上限换成了宿主的封顶
             // （表 540dp / 整页整屏），两种宿主都拿得到有界高度。
@@ -216,10 +184,89 @@ fun AssistantListContent(
                     .weight(1f, fill = false)
                     .verticalScroll(scrollState)
                     .padding(top = topPadding, bottom = bottomPadding),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                cardsBlock()
+                AssistantCardGrid(
+                    rows = rows,
+                    activeId = activeId,
+                    settings = settings,
+                    onUse = onUse,
+                    onSetDefault = onSetDefault,
+                    onOpenEditor = onOpenEditor,
+                    onPicked = onPicked,
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun AssistantListHeader(
+    title: String?,
+    onCreateNew: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            if (title != null) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Spacer(com.suixing.agent.ui.components.SettingsStyle.SubtitleSpacerModifier)
+            }
+            Text(
+                text = "每个助手有自己的名字、提示词、模型和工具",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        SuixingFilledTonalButton(onClick = onCreateNew) {
+            Icon(
+                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
+                contentDescription = null,
+                modifier = AssistantCreateIconModifier,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("新建")
+        }
+    }
+}
+
+@Composable
+private fun AssistantCardGrid(
+    rows: List<List<Assistant>>,
+    activeId: String,
+    settings: AppSettings,
+    onUse: (Assistant) -> Unit,
+    onSetDefault: (Assistant) -> Unit,
+    onOpenEditor: (String) -> Unit,
+    onPicked: () -> Unit,
+) {
+    rows.forEach { pair ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            pair.forEach { assistant ->
+                androidx.compose.runtime.key(assistant.id) {
+                    val resolvedModel = remember(settings, assistant) { modelLabel(settings, assistant) }
+                    val onCardClick = remember(assistant, onUse, onPicked) {
+                        {
+                            onUse(assistant)
+                            onPicked()
+                        }
+                    }
+                    val onCardEdit = remember(assistant.id, onOpenEditor) { { onOpenEditor(assistant.id) } }
+                    val onCardSetDefault = remember(assistant, onSetDefault) { { onSetDefault(assistant) } }
+                    AssistantCard(
+                        assistant = assistant,
+                        active = assistant.id == activeId,
+                        isDefault = assistant.id == settings.activeAssistantId,
+                        modelLabel = resolvedModel,
+                        modifier = Modifier.weight(1f),
+                        onClick = onCardClick,
+                        onEdit = onCardEdit,
+                        onSetDefault = onCardSetDefault,
+                    )
+                }
+            }
+            // An odd count leaves the last row half empty; a spacer keeps
+            // the single card at half width instead of stretching it.
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -247,8 +294,11 @@ private fun AssistantCard(
     val border = remember(active, scheme.primary, scheme.outlineVariant) {
         BorderStroke(1.dp, if (active) scheme.primary.copy(alpha = 0.45f) else scheme.outlineVariant)
     }
+    val disabledStarTint = remember(scheme.onSurfaceVariant) { scheme.onSurfaceVariant.copy(alpha = 0.38f) }
+    val starInteraction = remember { MutableInteractionSource() }
+    val editInteraction = remember { MutableInteractionSource() }
     val cardContent: @Composable () -> Unit = {
-        Column(Modifier.padding(start = 13.dp, end = 6.dp, top = 12.dp, bottom = 13.dp)) {
+        Column(AssistantCardContentModifier) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // The persona's picture, its emoji, or the brand feather — one composable for
                 // all three, so this card cannot disagree with the chat bubble about the face.
@@ -272,20 +322,16 @@ private fun AssistantCard(
                 SuixingIconButton(
                     onClick = onSetDefault,
                     enabled = !isDefault,
-                    modifier = Modifier.size(30.dp),
-                    interactionSource = remember { MutableInteractionSource() },
+                    modifier = AssistantStarModifier,
+                    interactionSource = starInteraction,
                 ) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_star),
                         contentDescription = if (isDefault) "默认" else "设为默认",
                         // Spelled out because an explicit tint outlives the disabled colour
                         // IconButton would otherwise apply on its own.
-                        tint = if (isDefault) {
-                            scheme.onSurfaceVariant.copy(alpha = 0.38f)
-                        } else {
-                            scheme.primary
-                        },
-                        modifier = Modifier.size(15.dp),
+                        tint = if (isDefault) disabledStarTint else scheme.primary,
+                        modifier = AssistantActionIconModifier,
                     )
                 }
                 Spacer(Modifier.weight(1f))
@@ -293,14 +339,14 @@ private fun AssistantCard(
                 // card's spacing does not change and the ripple stays on the disc.
                 SuixingIconButton(
                     onClick = onEdit,
-                    modifier = Modifier.minimumInteractiveComponentSize().size(30.dp),
-                    interactionSource = remember { MutableInteractionSource() },
+                    modifier = AssistantEditModifier,
+                    interactionSource = editInteraction,
                 ) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_square_pen),
                         contentDescription = "编辑",
                         tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp),
+                        modifier = AssistantActionIconModifier,
                     )
                 }
             }
@@ -319,11 +365,11 @@ private fun AssistantCard(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_check),
                         contentDescription = "当前",
                         tint = scheme.primary,
-                        modifier = Modifier.size(14.dp),
+                        modifier = AssistantActiveIconModifier,
                     )
                 }
             }
-            Spacer(Modifier.height(2.dp))
+            Spacer(com.suixing.agent.ui.components.SettingsStyle.SubtitleSpacerModifier)
             Row(Modifier.height(modelHeight), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = modelLabel,

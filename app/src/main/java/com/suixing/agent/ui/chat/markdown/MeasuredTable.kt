@@ -32,7 +32,8 @@ internal fun MeasuredTable(
 ) {
     val columns = remember { TableColumnCache() }
     Column(modifier) {
-        rows.forEachIndexed { index, cells ->
+        for (index in 0 until rows.size) {
+            val cells = rows[index]
             key(index) {
                 MeasuredTableRow(index, cells, columns, headerColor, dividerColor, rowContent)
             }
@@ -51,12 +52,12 @@ private fun MeasuredTableRow(
 ) {
     // Geometry changes only with this node's size/column count. Size changes invalidate its
     // drawing, and count changes recompose the draw modifier. No snapshot write in placement.
-    val drawing = remember { arrayOfNulls<TableRowDrawing>(1) }
-    Layout(
-        modifier = Modifier.fillMaxWidth().drawBehind {
-            val plan = drawing[0] ?: return@drawBehind
+    val drawing = remember { TableRowDrawing() }
+    val rowModifier = remember(row, headerColor, dividerColor, cells.size, drawing) {
+        Modifier.fillMaxWidth().drawBehind {
+            val columns = drawing.columns ?: return@drawBehind
             if (row == 0) drawRect(headerColor)
-            if (plan.inset > 0) {
+            if (drawing.inset > 0) {
                 // Match HorizontalDivider's floating-point stroke at fractional densities;
                 // the space reserved by layout is still the same rounded 1dp height.
                 val stroke = 1.dp.toPx()
@@ -64,12 +65,15 @@ private fun MeasuredTableRow(
                     Offset(size.width, stroke / 2f), strokeWidth = stroke)
             }
             val rtl = layoutDirection == LayoutDirection.Rtl
-            for (column in plan.columns.dividers.indices) {
+            for (column in columns.dividers.indices) {
                 drawRect(dividerColor,
-                    Offset(plan.columns.dividerX(column, plan.width, rtl).toFloat(), plan.inset.toFloat()),
-                    Size(plan.columns.dividerWidths[column].toFloat(), size.height - plan.inset))
+                    Offset(columns.dividerX(column, drawing.width, rtl).toFloat(), drawing.inset.toFloat()),
+                    Size(columns.dividerWidths[column].toFloat(), size.height - drawing.inset))
             }
-        },
+        }
+    }
+    Layout(
+        modifier = rowModifier,
         content = { rowContent(row, cells) },
     ) { measurables, constraints ->
         val divider = 1.dp.roundToPx()
@@ -91,11 +95,19 @@ private fun MeasuredTableRow(
             height = maxOf(height, cell.height)
             cell
         }
-        drawing[0] = TableRowDrawing(width, inset, columns)
+        drawing.width = width
+        drawing.inset = inset
+        drawing.columns = columns
         layout(width, constraints.constrainHeight(height + inset)) {
-            placeables.forEachIndexed { index, cell -> cell.placeRelative(columns.starts[index], inset) }
+            for (index in 0 until placeables.size) {
+                placeables[index].placeRelative(columns.starts[index], inset)
+            }
         }
     }
 }
 
-private class TableRowDrawing(val width: Int, val inset: Int, val columns: TableColumns)
+private class TableRowDrawing {
+    var width: Int = 0
+    var inset: Int = 0
+    var columns: TableColumns? = null
+}

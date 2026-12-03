@@ -69,6 +69,7 @@ class ChatFootprintHandoffTest {
         }
         val settings = mockk<SettingsRepository> {
             every { flow } returns MutableStateFlow(AppSettings())
+            every { peekOrDefault() } returns AppSettings()
         }
         val viewports = mockk<ConversationViewports> {
             every { ready } returns MutableStateFlow(false)

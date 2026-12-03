@@ -345,7 +345,6 @@ class ConversationViewportEntranceTest {
                     if (viewport.prepared && layout.value.visibleItemsInfo.singleOrNull()?.key == key) layout.value = measured
                     else pendingLayout.value = measured
                 }
-                Unit
             }
             every { actions.state } returns states
             every { actions.screenState } returns screens

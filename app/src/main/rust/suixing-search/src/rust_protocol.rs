@@ -1,7 +1,8 @@
 //! Safe protocol API for a Rust-owned app/controller. No JNI, Android class or JVM state is used.
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 
 const MAX_FRAME_OPERATIONS: usize = 131_072;
@@ -208,18 +209,27 @@ impl fmt::Display for ProtocolError {
 }
 impl std::error::Error for ProtocolError {}
 fn blank(value: &str) -> bool {
+    if value.is_ascii() {
+        return value
+            .bytes()
+            .all(|b| matches!(b, 0x09..=0x0d | 0x1c..=0x20));
+    }
     value.chars().all(crate::java_whitespace)
 }
 fn trimmed(value: &str) -> &str {
     value.trim_matches(crate::java_whitespace)
 }
-fn primitive(value: Option<&Value>) -> Option<String> {
+fn primitive_ref(value: Option<&Value>) -> Option<Cow<'_, str>> {
     match value? {
-        Value::String(value) => Some(value.clone()),
-        Value::Bool(value) => Some(value.to_string()),
-        Value::Number(value) => Some(value.to_string()),
+        Value::String(value) => Some(Cow::Borrowed(value.as_str())),
+        Value::Bool(true) => Some(Cow::Borrowed("true")),
+        Value::Bool(false) => Some(Cow::Borrowed("false")),
+        Value::Number(value) => Some(Cow::Owned(value.to_string())),
         _ => None,
     }
+}
+fn primitive(value: Option<&Value>) -> Option<String> {
+    primitive_ref(value).map(Cow::into_owned)
 }
 fn strict_primitive(value: Option<&Value>, field: &str) -> Result<Option<String>, ProtocolError> {
     if matches!(value, Some(Value::Array(_) | Value::Object(_))) {
@@ -230,7 +240,17 @@ fn strict_primitive(value: Option<&Value>, field: &str) -> Result<Option<String>
     Ok(primitive(value))
 }
 fn scalar_int(value: Option<&Value>) -> Option<i32> {
-    primitive(value)?.parse().ok()
+    match value? {
+        Value::Number(num) => {
+            if let Some(v) = num.as_i64() {
+                i32::try_from(v).ok()
+            } else {
+                None
+            }
+        }
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
 }
 fn text_of(value: Option<&Value>) -> Option<String> {
     fn append(value: &Value, result: &mut String) {
@@ -251,7 +271,7 @@ fn text_of(value: Option<&Value>) -> Option<String> {
             }
             Value::String(value) => result.push_str(value),
             value => {
-                if let Some(value) = primitive(Some(value)) {
+                if let Some(value) = primitive_ref(Some(value)) {
                     result.push_str(&value);
                 }
             }
@@ -283,6 +303,14 @@ fn normalized_finish(value: String) -> String {
         "end_turn" => "stop".into(),
         "tool_use" => "tool_calls".into(),
         _ => value,
+    }
+}
+
+struct FormatByteCount(usize);
+impl fmt::Write for FormatByteCount {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0 = self.0.saturating_add(s.len());
+        Ok(())
     }
 }
 
@@ -351,7 +379,11 @@ impl DocumentBudget {
                 }
             }
             Value::String(value) => self.string(value)?,
-            Value::Number(number) => self.charge(number.to_string().len())?,
+            Value::Number(number) => {
+                let mut counter = FormatByteCount(0);
+                let _ = write!(counter, "{number}");
+                self.charge(counter.0)?;
+            }
             Value::Bool(_) | Value::Null => (),
         }
         Ok(())
@@ -433,6 +465,15 @@ const CACHED_PATHS: &[&str] = &[
     "cached_tokens",
 ];
 
+#[inline]
+fn usage_f64(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(num) => num.as_f64(),
+        Value::String(s) => s.parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
 /// Reads only complete paths. Unlike the legacy count helper, a primitive parent of a
 /// missing nested field is not mistaken for a reported leaf.
 pub fn parse_usage_report(source: &Value) -> UsageReport {
@@ -441,8 +482,7 @@ pub fn parse_usage_report(source: &Value) -> UsageReport {
             let leaf = path
                 .split('.')
                 .try_fold(source, |cursor, key| cursor.as_object()?.get(key))?;
-            primitive(Some(leaf))
-                .and_then(|text| text.parse::<f64>().ok())
+            usage_f64(leaf)
                 .filter(|number| number.is_finite())
                 .map(|number| number as i32)
         })
@@ -465,8 +505,7 @@ pub fn parse_usage(source: &Value) -> Option<Usage> {
                 };
                 cursor = next;
             }
-            if let Some(value) = primitive(Some(cursor)).and_then(|value| value.parse::<f64>().ok())
-            {
+            if let Some(value) = usage_f64(cursor) {
                 return value as i32;
             }
         }
@@ -491,8 +530,9 @@ pub fn parse_models(source: &Value) -> Result<Vec<Model>, ProtocolError> {
                 .find_map(|key| source.get(key).and_then(Value::as_array))
         })
         .ok_or_else(|| ProtocolError::InvalidDocument("返回里没有 data / models 字段".into()))?;
-    let mut models = Vec::new();
-    let mut seen = HashSet::new();
+    let cap = list.len().min(512);
+    let mut models = Vec::with_capacity(cap);
+    let mut seen: HashSet<Cow<'_, str>> = HashSet::with_capacity(cap);
     for value in list {
         let field = if value.is_object() {
             value
@@ -502,12 +542,14 @@ pub fn parse_models(source: &Value) -> Result<Vec<Model>, ProtocolError> {
         } else {
             Some(value)
         };
-        let Some(id) = primitive(field).filter(|id| !blank(id)) else {
+        let Some(id) = primitive_ref(field).filter(|id| !blank(id)) else {
             continue;
         };
-        if !seen.insert(id.clone()) {
+        if seen.contains(id.as_ref()) {
             continue;
         }
+        let owned = id.as_ref().to_owned();
+        seen.insert(id);
         let context_length = [
             value.get("context_window"),
             value.get("context_length"),
@@ -520,7 +562,10 @@ pub fn parse_models(source: &Value) -> Result<Vec<Model>, ProtocolError> {
         ]
         .into_iter()
         .find_map(|value| scalar_int(value).filter(|&count| count > 0));
-        models.push(Model { id, context_length });
+        models.push(Model {
+            id: owned,
+            context_length,
+        });
     }
     if models.is_empty() {
         return Err(ProtocolError::InvalidDocument(
@@ -531,17 +576,28 @@ pub fn parse_models(source: &Value) -> Result<Vec<Model>, ProtocolError> {
 }
 
 fn normalized_schema(value: &Value) -> Value {
-    let mut result = value.as_object().cloned().unwrap_or_default();
-    if result.get("type").and_then(Value::as_str) == Some("object")
-        && result.get("properties").is_some_and(Value::is_object)
+    let Some(obj) = value.as_object() else {
+        let mut out = Map::with_capacity(2);
+        out.insert("type".into(), json!("object"));
+        out.insert("properties".into(), Value::Object(Map::new()));
+        return Value::Object(out);
+    };
+    if obj.get("type").and_then(Value::as_str) == Some("object")
+        && obj.get("properties").is_some_and(Value::is_object)
     {
-        return Value::Object(result);
+        return Value::Object(obj.clone());
     }
-    let properties = result
-        .remove("properties")
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
-    result.remove("type");
+    let mut result = Map::with_capacity(obj.len() + 2);
+    for (k, v) in obj {
+        if k != "type" && k != "properties" {
+            result.insert(k.clone(), v.clone());
+        }
+    }
+    let properties = obj
+        .get("properties")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Map::new()));
     result.insert("type".into(), json!("object"));
     result.insert("properties".into(), properties);
     Value::Object(result)
@@ -550,10 +606,20 @@ fn safe_arguments(value: &str) -> Value {
     serde_json::from_str::<Value>(if blank(value) { "{}" } else { value })
         .ok()
         .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+        .unwrap_or_else(|| Value::Object(Map::new()))
 }
 fn arguments(value: &str) -> &str {
     if blank(value) { "{}" } else { value }
+}
+#[inline]
+fn data_uri(image: &str) -> String {
+    let mime = image_media::media_type(image).unwrap_or("image/jpeg");
+    let mut url = String::with_capacity(5 + mime.len() + 8 + image.len());
+    url.push_str("data:");
+    url.push_str(mime);
+    url.push_str(";base64,");
+    url.push_str(image);
+    url
 }
 fn chat_message(message: &Message) -> Value {
     let mut result = Map::new();
@@ -561,12 +627,13 @@ fn chat_message(message: &Message) -> Value {
     let content = if message.images_base64.is_empty() || message.role == "tool" {
         json!(message.text)
     } else {
-        let mut content = Vec::new();
+        let mut content =
+            Vec::with_capacity(usize::from(!blank(&message.text)) + message.images_base64.len());
         if !blank(&message.text) {
             content.push(json!({"type":"text", "text":message.text}));
         }
         for image in &message.images_base64 {
-            content.push(json!({"type":"image_url", "image_url":{"url":format!("data:{};base64,{image}",image_media::media_type(image).unwrap_or("image/jpeg"))}}));
+            content.push(json!({"type":"image_url", "image_url":{"url":data_uri(image)}}));
         }
         Value::Array(content)
     };
@@ -584,7 +651,8 @@ fn anthropic_message(message: &Message) -> (String, Vec<Value>) {
         let content = if message.images_base64.is_empty() {
             json!(message.text)
         } else {
-            let mut content = vec![json!({"type":"text","text":message.text})];
+            let mut content = Vec::with_capacity(1 + message.images_base64.len());
+            content.push(json!({"type":"text","text":message.text}));
             for image in &message.images_base64 {
                 content.push(json!({"type":"image","source":{"type":"base64","media_type":image_media::media_type(image).unwrap_or("image/jpeg"),"data":image}}));
             }
@@ -628,14 +696,13 @@ fn response_items(message: &Message) -> Vec<Value> {
     }
     let mut result = Vec::new();
     if !message.images_base64.is_empty() {
-        let mut content = Vec::new();
+        let mut content =
+            Vec::with_capacity(usize::from(!blank(&message.text)) + message.images_base64.len());
         if !blank(&message.text) {
             content.push(json!({"type":"input_text","text":message.text}));
         }
         for image in &message.images_base64 {
-            content.push(
-                json!({"type":"input_image","image_url":format!("data:{};base64,{image}",image_media::media_type(image).unwrap_or("image/jpeg"))}),
-            );
+            content.push(json!({"type":"input_image","image_url":data_uri(image)}));
         }
         result.push(json!({"role":message.role,"content":content}));
     } else if !message.text.is_empty() || message.tool_calls.is_empty() {
@@ -645,6 +712,39 @@ fn response_items(message: &Message) -> Vec<Value> {
         result.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":arguments(&call.arguments)}));
     }
     result
+}
+
+fn joined_system_text(messages: &[Message]) -> Option<String> {
+    let mut cap = 0usize;
+    let mut count = 0usize;
+    for m in messages {
+        if m.role == "system" {
+            cap = cap.saturating_add(m.text.len());
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let mut combined = String::with_capacity(cap + (count - 1) * 2);
+    let mut first = true;
+    for m in messages {
+        if m.role == "system" {
+            if !first {
+                combined.push_str("\n\n");
+            }
+            first = false;
+            combined.push_str(&m.text);
+        }
+    }
+    let slice = trimmed(&combined);
+    if slice.is_empty() {
+        return None;
+    }
+    if slice.len() == combined.len() {
+        return Some(combined);
+    }
+    Some(slice.to_owned())
 }
 
 pub fn build_request(
@@ -697,14 +797,8 @@ pub fn build_request(
                     4096
                 }),
             );
-            let system = messages
-                .iter()
-                .filter(|message| message.role == "system")
-                .map(|message| message.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            if !trimmed(&system).is_empty() {
-                result.insert("system".into(), json!(trimmed(&system)));
+            if let Some(system) = joined_system_text(messages) {
+                result.insert("system".into(), Value::String(system));
             }
             let mut merged = Vec::<(String, Vec<Value>)>::new();
             for message in messages.iter().filter(|message| message.role != "system") {
@@ -743,14 +837,8 @@ pub fn build_request(
                     json!({"effort":settings.reasoning_effort}),
                 );
             }
-            let instructions = messages
-                .iter()
-                .filter(|message| message.role == "system")
-                .map(|message| message.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            if !trimmed(&instructions).is_empty() {
-                result.insert("instructions".into(), json!(trimmed(&instructions)));
+            if let Some(instructions) = joined_system_text(messages) {
+                result.insert("instructions".into(), Value::String(instructions));
             }
             result.insert("input".into(), Value::Array(response_batch_items(messages)));
             if !tools.is_empty() {
@@ -989,7 +1077,7 @@ pub fn normalize_frame(protocol: Protocol, source: &Value) -> FrameBatch {
                     }
                 }
             }
-            Protocol::Anthropic => match primitive(source.get("type")).as_deref() {
+            Protocol::Anthropic => match primitive_ref(source.get("type")).as_deref() {
                 Some("message_start") => {
                     if let Some(block) = source
                         .get("message")
@@ -1009,7 +1097,7 @@ pub fn normalize_frame(protocol: Protocol, source: &Value) -> FrameBatch {
                     let Some(block) = object(source.get("content_block")) else {
                         return Ok(());
                     };
-                    if primitive(block.get("type")).as_deref() == Some("tool_use") {
+                    if primitive_ref(block.get("type")).as_deref() == Some("tool_use") {
                         push(
                             &mut operations,
                             Operation::Call {
@@ -1030,7 +1118,7 @@ pub fn normalize_frame(protocol: Protocol, source: &Value) -> FrameBatch {
                     let Some(delta) = object(source.get("delta")) else {
                         return Ok(());
                     };
-                    match primitive(delta.get("type")).as_deref() {
+                    match primitive_ref(delta.get("type")).as_deref() {
                         Some("text_delta") => {
                             push_text(&mut operations, primitive(delta.get("text")), false)?
                         }
@@ -1066,12 +1154,12 @@ pub fn normalize_frame(protocol: Protocol, source: &Value) -> FrameBatch {
                 Some("message_stop") => push(&mut operations, Operation::StopIfUnset)?,
                 _ => (),
             },
-            Protocol::Responses => match primitive(source.get("type")).as_deref() {
+            Protocol::Responses => match primitive_ref(source.get("type")).as_deref() {
                 Some("response.output_item.added") => {
                     let Some(item) = object(source.get("item")) else {
                         return Ok(());
                     };
-                    if primitive(item.get("type")).as_deref() != Some("function_call") {
+                    if primitive_ref(item.get("type")).as_deref() != Some("function_call") {
                         return Ok(());
                     }
                     let Some(item_id) =
@@ -1333,14 +1421,17 @@ impl TurnAccumulator {
         Ok(())
     }
     pub fn snapshot(&self) -> Turn {
-        let mut calls = Vec::new();
+        let mut calls = Vec::with_capacity(self.calls.len());
         for call in self.calls.values().filter(|call| !blank(&call.name)) {
+            let id = if blank(&call.id) {
+                let mut generated = String::with_capacity(12);
+                let _ = write!(generated, "call_{}", calls.len());
+                generated
+            } else {
+                call.id.clone()
+            };
             calls.push(ToolCall {
-                id: if blank(&call.id) {
-                    format!("call_{}", calls.len())
-                } else {
-                    call.id.clone()
-                },
+                id,
                 name: call.name.clone(),
                 arguments: if blank(&call.arguments) {
                     "{}".into()
@@ -1362,13 +1453,15 @@ impl TurnAccumulator {
 
 fn take_units(value: &str, max: usize) -> String {
     let mut units = 0;
-    value
-        .chars()
-        .take_while(|value| {
-            units += value.len_utf16();
-            units <= max
-        })
-        .collect()
+    let mut cut = 0;
+    for (idx, ch) in value.char_indices() {
+        units += ch.len_utf16();
+        if units > max {
+            break;
+        }
+        cut = idx + ch.len_utf8();
+    }
+    value[..cut].to_owned()
 }
 pub fn extract_api_error(body: &str) -> String {
     let body = trimmed(body);
@@ -1380,20 +1473,25 @@ pub fn extract_api_error(body: &str) -> String {
     {
         let detail = match parsed.get("error") {
             Some(Value::Object(error)) => {
-                primitive(error.get("message")).filter(|value| !blank(value))
+                primitive_ref(error.get("message")).filter(|value| !blank(value))
             }
-            value => primitive(value),
+            value => primitive_ref(value),
         }
-        .or_else(|| primitive(parsed.get("message")).filter(|value| !blank(value)))
-        .or_else(|| primitive(parsed.get("detail")).filter(|value| !blank(value)))
-        .or_else(|| primitive(parsed.get("msg")).filter(|value| !blank(value)));
+        .or_else(|| primitive_ref(parsed.get("message")).filter(|value| !blank(value)))
+        .or_else(|| primitive_ref(parsed.get("detail")).filter(|value| !blank(value)))
+        .or_else(|| primitive_ref(parsed.get("msg")).filter(|value| !blank(value)));
         if let Some(detail) = detail.filter(|value| !blank(value)) {
             return take_units(&detail, 300);
         }
     }
-    let mut result = String::new();
+    let mut result = String::with_capacity(body.len().min(200));
+    let mut units = 0usize;
     let mut space = false;
-    for character in take_units(body, 200).chars() {
+    for character in body.chars() {
+        units += character.len_utf16();
+        if units > 200 {
+            break;
+        }
         if matches!(
             character,
             ' ' | '\t' | '\n' | '\r' | '\u{000b}' | '\u{000c}'
@@ -1422,14 +1520,13 @@ pub fn friendly_http(code: u16, body: &str) -> String {
         _ => "请求失败",
     };
     let detail = extract_api_error(body);
-    format!(
-        "{hint}（HTTP {code}）{}",
-        if blank(&detail) {
-            String::new()
-        } else {
-            format!("：{detail}")
-        }
-    )
+    let mut out = String::with_capacity(hint.len() + 24 + detail.len());
+    let _ = write!(out, "{hint}（HTTP {code}）");
+    if !blank(&detail) {
+        out.push('：');
+        out.push_str(&detail);
+    }
+    out
 }
 pub fn retry_after(header: Option<&str>) -> Option<u64> {
     trimmed(header?)
@@ -1535,10 +1632,11 @@ impl EventDecoder {
         if self.pending.is_empty() {
             return Ok(None);
         }
-        let payload = std::mem::take(&mut self.pending);
+        let parsed = serde_json::from_str::<Value>(&self.pending);
+        self.pending.clear();
         self.pending_units = 0;
         self.frame = JsonFrame::default();
-        let value: Value = serde_json::from_str(&payload).map_err(|failure| {
+        let value = parsed.map_err(|failure| {
             ProtocolError::InvalidDocument(format!("SSE 返回的不是完整 JSON：{failure}"))
         })?;
         if !value.is_object() {
@@ -1614,54 +1712,63 @@ impl EventDecoder {
             return batch;
         }
         let mut event_bytes = 0usize;
-        for &byte in bytes {
+        let mut pos = 0usize;
+        while pos < bytes.len() {
             if self.skip_lf {
                 self.skip_lf = false;
-                if byte == b'\n' {
+                if bytes[pos] == b'\n' {
+                    pos += 1;
                     continue;
                 }
             }
-            if matches!(byte, b'\r' | b'\n') {
-                self.skip_lf = byte == b'\r';
-                match self.accept_line() {
-                    Ok(Some(event)) => {
-                        let mut budget =
-                            DocumentBudget::new(MAX_OPERATION_BYTES.saturating_sub(event_bytes));
-                        if batch.events.len() >= MAX_FRAME_OPERATIONS {
-                            self.stop_with(
-                                &mut batch,
-                                ProtocolError::InvalidDocument(
-                                    "单次 SSE 输入超过事件数量上限".into(),
-                                ),
-                            );
-                            break;
-                        }
-                        if let Err(failure) = budget.value(&event, 0) {
-                            self.stop_with(&mut batch, failure);
-                            break;
-                        }
-                        event_bytes += budget.bytes;
-                        batch.events.push(event);
-                    }
-                    Ok(None) => (),
-                    Err(failure) => {
-                        self.stop_with(&mut batch, failure);
-                        break;
-                    }
-                }
-                if self.done {
-                    break;
-                }
-            } else {
-                if self.line.len() >= MAX_SSE_LINE_BYTES {
+            let rel = memchr::memchr2(b'\r', b'\n', &bytes[pos..]);
+            let chunk_end = rel.map_or(bytes.len(), |r| pos + r);
+            if chunk_end > pos {
+                let segment = &bytes[pos..chunk_end];
+                let remaining = MAX_SSE_LINE_BYTES.saturating_sub(self.line.len());
+                if segment.len() > remaining {
+                    self.line.extend_from_slice(&segment[..remaining]);
                     self.stop_with(
                         &mut batch,
                         ProtocolError::InvalidDocument("SSE 物理行超过字节上限".into()),
                     );
                     break;
                 }
-                self.line.push(byte);
+                self.line.extend_from_slice(segment);
             }
+            if chunk_end == bytes.len() {
+                break;
+            }
+            let byte = bytes[chunk_end];
+            self.skip_lf = byte == b'\r';
+            match self.accept_line() {
+                Ok(Some(event)) => {
+                    let mut budget =
+                        DocumentBudget::new(MAX_OPERATION_BYTES.saturating_sub(event_bytes));
+                    if batch.events.len() >= MAX_FRAME_OPERATIONS {
+                        self.stop_with(
+                            &mut batch,
+                            ProtocolError::InvalidDocument("单次 SSE 输入超过事件数量上限".into()),
+                        );
+                        break;
+                    }
+                    if let Err(failure) = budget.value(&event, 0) {
+                        self.stop_with(&mut batch, failure);
+                        break;
+                    }
+                    event_bytes += budget.bytes;
+                    batch.events.push(event);
+                }
+                Ok(None) => (),
+                Err(failure) => {
+                    self.stop_with(&mut batch, failure);
+                    break;
+                }
+            }
+            if self.done {
+                break;
+            }
+            pos = chunk_end + 1;
         }
         batch.done = self.done;
         batch
@@ -1706,13 +1813,11 @@ impl EventDecoder {
 // reuses the existing user image encoders, without inventing persisted user turns.
 mod image_media;
 fn tool_image_note(message: &Message, responses: bool) -> Value {
-    let mut content = vec![json!({"type":if responses {"input_text"} else {"text"},
-        "text":format!("Image returned by tool call {}.",message.tool_call_id.as_deref().unwrap_or(""))})];
+    let mut content = Vec::with_capacity(1 + message.images_base64.len());
+    content.push(json!({"type":if responses {"input_text"} else {"text"},
+        "text":format!("Image returned by tool call {}.",message.tool_call_id.as_deref().unwrap_or(""))}));
     for image in &message.images_base64 {
-        let url = format!(
-            "data:{};base64,{image}",
-            image_media::media_type(image).unwrap_or("image/jpeg")
-        );
+        let url = data_uri(image);
         content.push(if responses {
             json!({"type":"input_image","image_url":url})
         } else {
@@ -1722,7 +1827,7 @@ fn tool_image_note(message: &Message, responses: bool) -> Value {
     json!({"role":"user","content":content})
 }
 fn chat_items(messages: &[Message]) -> Vec<Value> {
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(messages.len());
     let mut notes = Vec::new();
     for message in messages {
         if message.role != "tool" {
@@ -1737,7 +1842,7 @@ fn chat_items(messages: &[Message]) -> Vec<Value> {
     result
 }
 fn response_batch_items(messages: &[Message]) -> Vec<Value> {
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(messages.len());
     let mut notes = Vec::new();
     for message in messages.iter().filter(|message| message.role != "system") {
         if message.role != "tool" {
@@ -1750,4 +1855,101 @@ fn response_batch_items(messages: &[Message]) -> Vec<Value> {
     }
     result.append(&mut notes);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optimized_protocol_paths_preserve_exact_semantics() {
+        // normalized_schema preserves custom keys and repairs missing object/properties
+        let raw_schema = json!({"description": "x", "properties": "bad", "type": "string"});
+        let norm = normalized_schema(&raw_schema);
+        assert_eq!(norm["description"], "x");
+        assert_eq!(norm["type"], "object");
+        assert_eq!(norm["properties"], json!({}));
+
+        // parse_usage & parse_usage_report handle string & numeric fields cleanly
+        let usage_json = json!({
+            "prompt_tokens": 120,
+            "output_tokens": "45",
+            "completion_tokens_details": {"reasoning_tokens": 12},
+            "prompt_cache_hit_tokens": 30
+        });
+        assert_eq!(
+            parse_usage(&usage_json),
+            Some(Usage {
+                prompt_tokens: 120,
+                completion_tokens: 45,
+                reasoning_tokens: 12,
+                cached_tokens: 30,
+            })
+        );
+        assert_eq!(parse_usage_report(&usage_json).completion_tokens, Some(45));
+
+        // parse_models preserves first-seen order and deduplicates using borrowed keys
+        let models_json = json!({
+            "data": [
+                {"id": "m1", "context_window": 32768},
+                {"id": "m1", "context_window": 16384},
+                {"name": "m2", "top_provider": {"context_length": "131072"}},
+                "m3"
+            ]
+        });
+        let parsed = parse_models(&models_json).unwrap();
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].context_length, Some(32768));
+        assert_eq!(parsed[1].context_length, Some(131072));
+        assert_eq!(parsed[2].id, "m3");
+
+        // extract_api_error & friendly_http preserve envelope & plain whitespace folding
+        assert_eq!(
+            friendly_http(429, "  hello\t\n  world   "),
+            "请求太频繁或额度用完，稍后再试（HTTP 429）：hello world"
+        );
+        assert_eq!(
+            extract_api_error(r#"{"error":{"message":"bad token"}}"#),
+            "bad token"
+        );
+
+        // EventDecoder keeps warm pending capacity across flushes & handles multiline JSON
+        let mut decoder = EventDecoder::new();
+        let batch1 =
+            decoder.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}\ndata: ]}\n\n");
+        assert_eq!(batch1.events.len(), 1);
+        assert!(decoder.pending.capacity() > 0);
+        let batch2 = decoder.feed(b"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\ndata: [DONE]\n");
+        assert_eq!(batch2.events.len(), 1);
+        assert!(batch2.done && decoder.saw_done());
+
+        // TurnAccumulator::snapshot & DocumentBudget
+        let mut acc = TurnAccumulator::new();
+        let ev = json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"","name":"read_file","input":{"path":"a.txt"}}});
+        acc.accept(Protocol::Anthropic, &ev, |_| Ok(())).unwrap();
+        let snap = acc.snapshot();
+        assert_eq!(snap.tool_calls.len(), 1);
+        assert_eq!(snap.tool_calls[0].id, "call_0");
+        assert_eq!(snap.tool_calls[0].name, "read_file");
+
+        let req = build_request(
+            Protocol::Anthropic,
+            &RequestSettings {
+                model: "claude".into(),
+                ..Default::default()
+            },
+            &[
+                Message::system(" sys1 "),
+                Message::system("sys2 "),
+                Message::user("hi"),
+            ],
+            &[ToolDefinition {
+                name: "t".into(),
+                description: "d".into(),
+                parameters: raw_schema,
+            }],
+        )
+        .unwrap();
+        assert_eq!(req["system"], "sys1 \n\nsys2");
+    }
 }

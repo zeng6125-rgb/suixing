@@ -23,6 +23,8 @@ internal object TranscriptRedaction {
     internal const val PLACEHOLDER =
         "〔敏感内容：仅本轮提供给模型，未写入会话记录〕"
 
+    private const val REDACTED_ARGUMENTS = """{"redacted":"$PLACEHOLDER"}"""
+
     /** 参数含敏感内容的工具。 */
     private val sensitiveArguments = setOf("ui_type", "ui_type_into", "clipboard_write")
 
@@ -30,21 +32,38 @@ internal object TranscriptRedaction {
     private val sensitiveResults = setOf("clipboard_read")
 
     /** 落盘前要替换的工具参数（原始 JSON）。当轮发给模型的仍然是原文。 */
-    internal fun argumentsForTranscript(toolName: String, arguments: String): String =
-        if (toolName in sensitiveArguments) """{"redacted":"$PLACEHOLDER"}""" else arguments
+    internal fun argumentsForTranscript(toolName: String, arguments: String): String {
+        val nativeKind = NativeDomainRules.redactionKind(toolName)
+        if (nativeKind != null) {
+            return if (nativeKind == NativeDomainRules.REDACT_ARGUMENTS) REDACTED_ARGUMENTS else arguments
+        }
+        return if (toolName in sensitiveArguments) REDACTED_ARGUMENTS else arguments
+    }
 
     /** A user-issued tool command must not duplicate its sensitive arguments in user text. */
     internal fun commandForTranscript(text: String, toolName: String, arguments: String): String {
+        NativeDomainRules.commandPlan(text, toolName)?.let { plan ->
+            if (plan.kind != NativeDomainRules.REDACT_ARGUMENTS) return text
+            return text.take(plan.prefixEnd) + " " + REDACTED_ARGUMENTS
+        }
         if (toolName !in sensitiveArguments) return text
         val end = text.indexOfFirst { it.isWhitespace() }.let { if (it < 0) text.length else it }
-        return text.take(end) + " " + argumentsForTranscript(toolName, arguments)
+        return text.take(end) + " " + REDACTED_ARGUMENTS
     }
 
     /** 落盘前要替换的工具输出。当轮发给模型的仍然是原文。 */
-    internal fun outputForTranscript(toolName: String, output: String): String =
-        if (toolName in sensitiveResults) PLACEHOLDER else output
+    internal fun outputForTranscript(toolName: String, output: String): String {
+        val nativeKind = NativeDomainRules.redactionKind(toolName)
+        if (nativeKind != null) {
+            return if (nativeKind == NativeDomainRules.REDACT_OUTPUT) PLACEHOLDER else output
+        }
+        return if (toolName in sensitiveResults) PLACEHOLDER else output
+    }
 
     /** 这条工具调用落盘时是否需要屏蔽（供调用方决定要不要打点/测试断言）。 */
-    internal fun isRedacted(toolName: String): Boolean =
-        toolName in sensitiveArguments || toolName in sensitiveResults
+    internal fun isRedacted(toolName: String): Boolean {
+        val nativeKind = NativeDomainRules.redactionKind(toolName)
+        if (nativeKind != null) return nativeKind != NativeDomainRules.REDACT_NONE
+        return toolName in sensitiveArguments || toolName in sensitiveResults
+    }
 }

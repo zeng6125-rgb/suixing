@@ -102,12 +102,21 @@ internal fun BoxScope.ChatComposerPanel(
                 }
             },
     ) {
+        val onShowSubagent = remember(subagentUi) { { id: String -> subagentUi.show(id) } }
+        val subagentQueue: @Composable () -> Unit = remember(
+            state.conversationId,
+            state.liveRunId,
+            state.runningHere,
+            onShowSubagent,
+        ) {
+            {
+                SubagentInlineQueue(state.conversationId, state.liveRunId, state.runningHere, onShowSubagent)
+            }
+        }
         ComposerDraftText(actions, state.conversationId) { input ->
         val goal by actions.goal.collectAsStateWithLifecycle()
         Composer(
-            subagentQueue = {
-                SubagentInlineQueue(state.conversationId, state.liveRunId, state.runningHere) { subagentUi.show(it) }
-            },
+            subagentQueue = subagentQueue,
             input = input,
             slashTools = slashTools,
             goal = goal?.takeIf { it.showInComposer(state.conversationId, latestUserAt) },

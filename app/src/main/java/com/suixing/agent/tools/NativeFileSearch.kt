@@ -1,5 +1,6 @@
 package com.suixing.agent.tools
 
+import com.suixing.agent.core.NativeCore
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -17,6 +18,7 @@ internal object NativeFileSearchJni {
     external fun nativeCancel(handle: Long)
     external fun nativeRelease(handle: Long)
     external fun nativeScan(handle: Long, request: ByteArray): ByteArray
+    external fun nativeLineMatches(line: String, query: String, caseSensitive: Boolean): Int
 }
 
 internal data class NativeSearchRow(val fileIndex: Int, val number: Int, val marker: Int, val snippet: String)
@@ -164,5 +166,23 @@ internal object NativeFileSearch {
         }
         valid(!input.hasRemaining())
         return NativeSearchBatch(processed, compatibility, rows)
+    }
+
+    private const val MAX_LINE_MATCH_UNITS = 4 * 1024 * 1024
+
+    fun lineMatches(line: String, query: String, caseSensitive: Boolean): Boolean? {
+        if (!NativeCore.available || line.length > MAX_LINE_MATCH_UNITS || query.length > MAX_LINE_MATCH_UNITS) {
+            return null
+        }
+        val status = try {
+            NativeFileSearchJni.nativeLineMatches(line, query, caseSensitive)
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        return when (status) {
+            0 -> false
+            1 -> true
+            else -> null
+        }
     }
 }

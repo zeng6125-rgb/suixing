@@ -2,8 +2,8 @@ package com.suixing.agent.ui.chat
 
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.DisposableEffect
@@ -512,7 +512,7 @@ class ScrubberHighlightTest {
                 compositions++
                 val visibility = remember(conversationId) { MutableTransitionState(false) }
                 labelVisibility = visibility
-                val labelTransition = updateTransition(visibility, label = "scrubber_label_test")
+                val labelTransition = rememberTransition(visibility, label = "scrubber_label_test")
                 labelTransition.animateFloat(
                     transitionSpec = {
                         tween(if (targetState) SCRUBBER_LABEL_IN_MS else SCRUBBER_LABEL_OUT_MS)

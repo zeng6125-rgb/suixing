@@ -430,7 +430,10 @@ private const val MCP_SERVER_SLICE = 24
  * own name — which is what used to push the total past the API limit — and a four-hex suffix of
  * the full name keeps two long server names from colliding after the slice.
  */
-internal fun mcpToolName(server: String, tool: String): String {
+internal fun mcpToolName(server: String, tool: String): String =
+    NativeMcpOps.toolName(server, tool) ?: mcpToolNameKotlin(server, tool)
+
+internal fun mcpToolNameKotlin(server: String, tool: String): String {
     val clean = sanitizeMcpName(server)
     val serverPart = if (clean.length <= MCP_SERVER_SLICE) {
         clean

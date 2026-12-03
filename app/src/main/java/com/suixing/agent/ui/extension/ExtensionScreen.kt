@@ -1,6 +1,5 @@
 package com.suixing.agent.ui.extension
 
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.SnackbarHost
@@ -16,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
 import com.suixing.agent.ui.components.PageBackdropScaffold
 import com.suixing.agent.ui.components.PageTopBarAction
+import com.suixing.agent.ui.components.navBarPaddingExcludingIme
 import kotlinx.coroutines.launch
 
 /**
@@ -33,10 +33,17 @@ fun ExtensionScreen(onBack: () -> Unit) {
     var memoryRefresh by remember { mutableIntStateOf(0) }
     var memoryNew by remember { mutableIntStateOf(0) }
 
+    val onNotify = remember(scope, snackbar) {
+        { text: String ->
+            scope.launch { snackbar.showSnackbar(text) }
+            Unit
+        }
+    }
+
     PageBackdropScaffold(
         title = "记忆",
         onBack = onBack,
-        isContentScrolled = listState.canScrollBackward,
+        isContentScrolledProvider = { listState.canScrollBackward },
         actions = {
             PageTopBarAction(
                 icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
@@ -53,7 +60,7 @@ fun ExtensionScreen(onBack: () -> Unit) {
             SnackbarHost(
                 hostState = snackbar,
                 modifier = Modifier
-                    .navigationBarsPadding()
+                    .navBarPaddingExcludingIme()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             )
         },
@@ -61,7 +68,7 @@ fun ExtensionScreen(onBack: () -> Unit) {
         MemorySection(
             refresh = memoryRefresh,
             newRequest = memoryNew,
-            onNotify = { text -> scope.launch { snackbar.showSnackbar(text) } },
+            onNotify = onNotify,
             listModifier = contentModifier,
             topPadding = topPadding,
             listState = listState,

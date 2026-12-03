@@ -196,8 +196,8 @@ class UsageStore(private val context: Context) {
                 ?: if (!directory.exists()) emptyArray() else throw IOException("无法读取会话目录，请重试。")
             val onDisk = metaFiles.mapTo(mutableSetOf()) { it.name.removeSuffix(META_SUFFIX) }
             val slices = loadSlices(cache, metaFiles, issues).toMutableList()
-            val children = SubagentRecords.usageSources(context.filesDir, onDisk,
-                cache.chats.mapValues { it.value.sourceStamp })
+            val stamps = if (cache.chats.isEmpty()) emptyMap() else cache.chats.mapValues { it.value.sourceStamp }
+            val children = SubagentRecords.usageSources(context.filesDir, onDisk, stamps)
             issues += children.issues
             children.sources.forEach { child ->
                 onDisk += child.key
@@ -214,10 +214,13 @@ class UsageStore(private val context: Context) {
             }
             // 显式打上当前版本：cache 若刚被版本校验丢弃，这里就是"重建一次"的落点。
             val live = accumulateSlices(cache, slices, zone, onDiskIds = onDisk)
-            val combined = live.chats.mapValues { (_, usage) ->
-                if (usage.deletedAt > 0L) usage.copy(deletedAt = 0) else usage
-            }.toMutableMap()
-            historical.forEach { (id, usage) -> if (id !in onDisk) combined[id] = usage }
+            val combined = LinkedHashMap<String, ChatUsage>(live.chats.size + historical.size)
+            for ((id, usage) in live.chats) {
+                combined[id] = if (usage.deletedAt > 0L) usage.copy(deletedAt = 0) else usage
+            }
+            for ((id, usage) in historical) {
+                if (id !in onDisk) combined[id] = usage
+            }
             val next = live.copy(chats = combined,
                 schemaVersion = UsageSnapshot.SCHEMA_VERSION, zoneId = zone.id, issues = issues)
             // **没有变化就不重写缓存**（优化清单 data-P2）：`writeCache` 会把整份快照
@@ -294,8 +297,13 @@ class UsageStore(private val context: Context) {
                             // Unknown schema/Unicode candidates keep the old complete decoder.
                             // Reuse the pinned descriptor so a rewrite cannot change the source.
                             val sliced = read.slicedFrom(offset)
-                            out += UsageSlice(id, sliced.map { it.message }, base,
-                                sliced.map { it.endOffset }, meta.gen)
+                            val messages = ArrayList<StoredMessage>(sliced.size)
+                            val offsets = ArrayList<Long>(sliced.size)
+                            for (entry in sliced) {
+                                messages += entry.message
+                                offsets += entry.endOffset
+                            }
+                            out += UsageSlice(id, messages, base, offsets, meta.gen)
                         }
                     }
                 }.onFailure {
@@ -409,7 +417,10 @@ internal fun accumulateSlices(
     // chats still on disk, or the header keeps counting conversations that are gone.
     // **「在盘上」以 meta 文件为准，不以本次扫描为准**（issue #41 真问题 3）：
     // 只按 slices 清会把「meta 在、这次扫描失败/被跳过」的会话用量也抹掉。
-    chats.keys.retainAll((slices.mapTo(mutableSetOf<String>()) { it.id }) + onDiskIds)
+    val retainedIds = HashSet<String>(slices.size + onDiskIds.size)
+    for (slice in slices) retainedIds.add(slice.id)
+    retainedIds.addAll(onDiskIds)
+    chats.keys.retainAll(retainedIds)
 
     for (slice in slices) {
         val cached = chats[slice.id] ?: ChatUsage()
@@ -434,6 +445,7 @@ internal fun accumulateSlices(
         val days = previous.days.toMutableMap()
         val models = previous.models.toMutableMap()
         val dailyModels = previous.dailyModels.toMutableMap()
+        var mutableDates: HashMap<String, LinkedHashMap<String, UsageBucket>>? = null
         var newest = previous.scannedUpTo
         for (message in slice.assistantUsage(start - slice.baseIndex)) {
             val date = dayKey(message.timestamp, zone)
@@ -441,9 +453,12 @@ internal fun accumulateSlices(
             val known = message.usageKnown
             val bucket = UsageBucket(if (known) message.tokens() else TokenTally(),
                 reported = if (known) 1 else 0, unreported = if (known) 0 else 1)
-            val byModel = dailyModels[date].orEmpty().toMutableMap()
+            val mutable = mutableDates ?: HashMap<String, LinkedHashMap<String, UsageBucket>>().also { mutableDates = it }
+            val byModel = mutable[date] ?: (dailyModels[date]?.let { LinkedHashMap(it) } ?: LinkedHashMap()).also {
+                mutable[date] = it
+                dailyModels[date] = it
+            }
             byModel[model] = (byModel[model] ?: UsageBucket()) + bucket
-            dailyModels[date] = byModel
             if (known) {
                 days[date] = (days[date] ?: TokenTally()) + bucket.tokens
                 models[model] = (models[model] ?: TokenTally()) + bucket.tokens
@@ -559,7 +574,7 @@ internal fun usageWindows(snapshot: UsageSnapshot, counts: List<Int>, end: Local
             val ranked = models.entries.sortedWith(
                 compareByDescending<Map.Entry<String, UsageWindowCounter>> { it.value.total }.thenBy { it.key },
             ).map { (model, value) -> ModelUsage(model, value.tokens(), value.reported, value.unreported) }
-            windows[count] = UsageWindow(newestFirst.asReversed().toList(), ranked, total.snapshot())
+            windows[count] = UsageWindow(List(count) { newestFirst[count - 1 - it] }, ranked, total.snapshot())
         }
     }
     return counts.associateWith(windows::getValue)

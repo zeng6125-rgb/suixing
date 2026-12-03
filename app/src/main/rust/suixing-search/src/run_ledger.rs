@@ -1,8 +1,10 @@
 //! Bounded run-local repetition and progress state. Only tool tokens and SHA-256 bytes enter.
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, OnceLock};
+
+const NONE_SLOT: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -17,11 +19,13 @@ struct Entry {
     at: i64,
 }
 type Key = (u64, [u8; 32]);
-struct Repeated {
+struct RepeatedNode {
+    key: Key,
     result: [u8; 32],
     count: i32,
     notified: i32,
-    order: u128,
+    prev: u32,
+    next: u32,
 }
 #[derive(Clone, Copy)]
 struct Reminder {
@@ -33,8 +37,10 @@ struct Ledger {
     limit: usize,
     threshold: i32,
     entries: VecDeque<Entry>,
-    repeated: HashMap<Key, Repeated>,
-    order: BTreeMap<u128, Key>,
+    nodes: Vec<RepeatedNode>,
+    node_index: HashMap<Key, u32>,
+    head: u32,
+    tail: u32,
     polls: HashMap<u64, [u8; 32]>,
     poll_order: VecDeque<u64>,
     reminders: VecDeque<Reminder>,
@@ -48,8 +54,10 @@ impl Ledger {
             limit,
             threshold,
             entries: VecDeque::new(),
-            repeated: HashMap::new(),
-            order: BTreeMap::new(),
+            nodes: Vec::new(),
+            node_index: HashMap::new(),
+            head: NONE_SLOT,
+            tail: NONE_SLOT,
             polls: HashMap::new(),
             poll_order: VecDeque::new(),
             reminders: VecDeque::new(),
@@ -58,10 +66,43 @@ impl Ledger {
             failed: 0,
         }
     }
+    #[inline]
+    fn detach(&mut self, slot: u32) {
+        let (prev, next) = {
+            let node = &self.nodes[slot as usize];
+            (node.prev, node.next)
+        };
+        if prev != NONE_SLOT {
+            self.nodes[prev as usize].next = next;
+        } else {
+            self.head = next;
+        }
+        if next != NONE_SLOT {
+            self.nodes[next as usize].prev = prev;
+        } else {
+            self.tail = prev;
+        }
+        let node = &mut self.nodes[slot as usize];
+        node.prev = NONE_SLOT;
+        node.next = NONE_SLOT;
+    }
+    #[inline]
+    fn push_tail(&mut self, slot: u32) {
+        let tail = self.tail;
+        let node = &mut self.nodes[slot as usize];
+        node.prev = tail;
+        node.next = NONE_SLOT;
+        if tail != NONE_SLOT {
+            self.nodes[tail as usize].next = slot;
+        } else {
+            self.head = slot;
+        }
+        self.tail = slot;
+    }
     fn progress(&mut self) {
-        for entry in self.repeated.values_mut() {
-            entry.count = 0;
-            entry.notified = 0;
+        for node in &mut self.nodes {
+            node.count = 0;
+            node.notified = 0;
         }
         self.reminders.clear();
     }
@@ -92,62 +133,98 @@ impl Ledger {
             return Ok(());
         }
         self.sequence = sequence;
-        let key = (entry.tool, entry.args);
-        let previous = self.repeated.remove(&key);
-        if let Some(ref previous) = previous {
-            self.order.remove(&previous.order);
+        if self.limit == 0 {
+            self.progress();
+            return Ok(());
         }
-        let mut value = match previous {
-            Some(previous) if previous.result == entry.result => Repeated {
-                count: previous.count.wrapping_add(1),
-                order: sequence,
-                ..previous
-            },
-            _ => {
+        let key = (entry.tool, entry.args);
+        let slot = if let Some(&slot) = self.node_index.get(&key) {
+            let same_result = self.nodes[slot as usize].result == entry.result;
+            if !same_result {
                 self.progress();
-                Repeated {
+            }
+            if slot != self.tail {
+                self.detach(slot);
+                self.push_tail(slot);
+            }
+            let node = &mut self.nodes[slot as usize];
+            if same_result {
+                node.count = node.count.wrapping_add(1);
+            } else {
+                node.result = entry.result;
+                node.count = 1;
+                node.notified = 0;
+            }
+            slot
+        } else {
+            self.progress();
+            if self.nodes.len() < self.limit {
+                let slot = self.nodes.len() as u32;
+                self.nodes.push(RepeatedNode {
+                    key,
                     result: entry.result,
                     count: 1,
                     notified: 0,
-                    order: sequence,
-                }
+                    prev: NONE_SLOT,
+                    next: NONE_SLOT,
+                });
+                self.push_tail(slot);
+                self.node_index.insert(key, slot);
+                slot
+            } else {
+                let slot = self.head;
+                let old_key = self.nodes[slot as usize].key;
+                self.node_index.remove(&old_key);
+                self.detach(slot);
+                self.nodes[slot as usize] = RepeatedNode {
+                    key,
+                    result: entry.result,
+                    count: 1,
+                    notified: 0,
+                    prev: NONE_SLOT,
+                    next: NONE_SLOT,
+                };
+                self.push_tail(slot);
+                self.node_index.insert(key, slot);
+                slot
             }
         };
-        let level = if i64::from(value.count) >= i64::from(self.threshold) * 2 {
+        let node = &mut self.nodes[slot as usize];
+        let level = if i64::from(node.count) >= i64::from(self.threshold) * 2 {
             2
-        } else if value.count >= self.threshold {
+        } else if node.count >= self.threshold {
             1
         } else {
             0
         };
-        if level > value.notified {
-            value.notified = level;
+        if level > node.notified {
+            node.notified = level;
             self.reminders.push_back(Reminder {
                 tool: entry.tool,
                 level,
-                count: value.count,
+                count: node.count,
             });
             while self.reminders.len() > 2 {
                 self.reminders.pop_front();
             }
         }
-        self.repeated.insert(key, value);
-        self.order.insert(sequence, key);
-        while self.repeated.len() > self.limit {
-            if let Some((_, oldest)) = self.order.pop_first() {
-                self.repeated.remove(&oldest);
-            }
-        }
         Ok(())
     }
     fn retained(&self) -> BTreeSet<u64> {
-        self.entries
-            .iter()
-            .map(|e| e.tool)
-            .chain(self.repeated.keys().map(|k| k.0))
-            .chain(self.polls.keys().copied())
-            .chain(self.reminders.iter().map(|r| r.tool))
-            .collect()
+        let mut retained = BTreeSet::new();
+        for entry in &self.entries {
+            retained.insert(entry.tool);
+        }
+        for node in &self.nodes {
+            retained.insert(node.key.0);
+        }
+        for &tool in self.polls.keys() {
+            retained.insert(tool);
+        }
+        for reminder in &self.reminders {
+            retained.insert(reminder.tool);
+        }
+        retained
     }
 }
 
@@ -433,5 +510,137 @@ mod tests {
         assert_eq!(totals, [11, 1, 4]);
         assert_eq!(recent, [8, 2, 0, 9, 1, 1, 10, 1, 1, 11, 1, 1]);
         sx_run_ledger_release(id);
+    }
+
+    #[test]
+    fn intrusive_lru_matches_btree_reference_on_bounded_evictions() {
+        use std::collections::BTreeMap;
+
+        struct RefLedger {
+            limit: usize,
+            threshold: i32,
+            entries: VecDeque<Entry>,
+            repeated: HashMap<Key, (i32, i32, [u8; 32], u128)>,
+            order: BTreeMap<u128, Key>,
+            polls: HashMap<u64, [u8; 32]>,
+            poll_order: VecDeque<u64>,
+            reminders: VecDeque<(u64, i32, i32)>,
+            sequence: u128,
+        }
+        impl RefLedger {
+            fn progress(&mut self) {
+                for v in self.repeated.values_mut() {
+                    v.0 = 0;
+                    v.1 = 0;
+                }
+                self.reminders.clear();
+            }
+            fn record(&mut self, entry: Entry, polling: bool) {
+                self.sequence += 1;
+                let seq = self.sequence;
+                self.entries.push_back(entry);
+                while self.entries.len() > self.limit {
+                    self.entries.pop_front();
+                }
+                if polling {
+                    let prev = self.polls.insert(entry.tool, entry.result);
+                    if prev.is_none() {
+                        self.poll_order.push_back(entry.tool);
+                    }
+                    if prev.is_some_and(|p| p != entry.result) {
+                        self.progress();
+                    }
+                    while self.polls.len() > self.limit {
+                        if let Some(t) = self.poll_order.pop_front() {
+                            self.polls.remove(&t);
+                        }
+                    }
+                    return;
+                }
+                let key = (entry.tool, entry.args);
+                let prev = self.repeated.remove(&key);
+                if let Some(ref p) = prev {
+                    self.order.remove(&p.3);
+                }
+                let (count, mut notified, res) = match prev {
+                    Some((c, n, r, _)) if r == entry.result => (c.wrapping_add(1), n, r),
+                    _ => {
+                        self.progress();
+                        (1, 0, entry.result)
+                    }
+                };
+                let level = if i64::from(count) >= i64::from(self.threshold) * 2 {
+                    2
+                } else if count >= self.threshold {
+                    1
+                } else {
+                    0
+                };
+                if level > notified {
+                    notified = level;
+                    self.reminders.push_back((entry.tool, level, count));
+                    while self.reminders.len() > 2 {
+                        self.reminders.pop_front();
+                    }
+                }
+                self.repeated.insert(key, (count, notified, res, seq));
+                self.order.insert(seq, key);
+                while self.repeated.len() > self.limit {
+                    if let Some((_, oldest)) = self.order.pop_first() {
+                        self.repeated.remove(&oldest);
+                    }
+                }
+            }
+            fn retained(&self) -> BTreeSet<u64> {
+                self.entries
+                    .iter()
+                    .map(|e| e.tool)
+                    .chain(self.repeated.keys().map(|k| k.0))
+                    .chain(self.polls.keys().copied())
+                    .chain(self.reminders.iter().map(|r| r.0))
+                    .collect()
+            }
+        }
+
+        let mut actual = Ledger::new(3, 5);
+        let mut expected = RefLedger {
+            limit: 5,
+            threshold: 3,
+            entries: VecDeque::new(),
+            repeated: HashMap::new(),
+            order: BTreeMap::new(),
+            polls: HashMap::new(),
+            poll_order: VecDeque::new(),
+            reminders: VecDeque::new(),
+            sequence: 0,
+        };
+        let mut rng = 0xCAFE_BABE_1234_5678u64;
+        for step in 1..=300i32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let tool = (rng % 9) + 1;
+            let arg_tag = ((rng >> 8) % 3) as u8;
+            let res_tag = ((rng >> 12) % 2) as u8;
+            let polling = (rng >> 16) % 7 == 0;
+            let e = Entry {
+                step,
+                tool,
+                ok: (rng >> 20) % 4 != 0,
+                args: [arg_tag; 32],
+                result: [res_tag; 32],
+                at: i64::from(step),
+            };
+            actual.record(e, polling).unwrap();
+            expected.record(e, polling);
+            assert_eq!(actual.retained(), expected.retained());
+            assert_eq!(
+                actual
+                    .reminders
+                    .pop_front()
+                    .map(|r| (r.tool, r.level, r.count)),
+                expected.reminders.pop_front()
+            );
+        }
     }
 }

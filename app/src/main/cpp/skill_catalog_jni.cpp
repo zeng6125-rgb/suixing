@@ -12,6 +12,16 @@ int sx_skill_document(const std::uint16_t* text, std::size_t length, SearchBuffe
 int sx_skill_one_line(const std::uint16_t* text, std::size_t length,
                       std::int32_t limit, SearchBuffer* output);
 int sx_skill_catalog(const std::uint8_t* request, std::size_t length, SearchBuffer* output);
+std::int64_t sx_skill_header_end_offset(const std::uint16_t* text, std::size_t length, bool eof);
+int sx_skill_compose(const std::uint16_t* id, std::size_t id_len,
+                     const std::uint16_t* description, std::size_t description_len,
+                     const std::uint16_t* body, std::size_t body_len,
+                     SearchBuffer* output);
+int sx_skill_source_of(const std::uint16_t* raw, std::size_t length);
+int sx_skill_admission_policy(bool external, std::int32_t source_code);
+int sx_skill_prune_state(const std::uint8_t* request, std::size_t length, SearchBuffer* output);
+int sx_skill_sanitize_id(const std::uint16_t* id, std::size_t length, SearchBuffer* output);
+int sx_skill_id_from_url(const std::uint8_t* request, std::size_t length, SearchBuffer* output);
 void sx_search_free(std::uint8_t* data, std::size_t len);
 }
 
@@ -159,5 +169,180 @@ Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativeCatalog(
     } catch (const std::bad_alloc&) { allocationFailure(env); }
       catch (const std::exception&) { throwJava(env, "java/io/IOException", "Skill catalogue bridge failed."); }
       catch (...) { throwJava(env, "java/io/IOException", "Unexpected skill catalogue bridge failure."); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativeHeaderEndOffset(
+        JNIEnv* env, jobject, jstring text, jboolean eof) {
+    if (text == nullptr) {
+        throwJava(env, "java/lang/IllegalArgumentException", "Null skill header.");
+        return -1;
+    }
+    const jsize length = env->GetStringLength(text);
+    if (env->ExceptionCheck() || length > kMaxUnits) return -1;
+    StringChars chars(env, text, length);
+    if (env->ExceptionCheck() || (length > 0 && chars.chars == nullptr)) return -1;
+    const std::int64_t packed = sx_skill_header_end_offset(
+        reinterpret_cast<const std::uint16_t*>(chars.chars),
+        static_cast<std::size_t>(length),
+        eof == JNI_TRUE);
+    if (packed == -4) return -1;
+    if (packed < 0) {
+        throwJava(env, "java/io/IOException", "Native skill header scan failed.");
+        return -1;
+    }
+    return static_cast<jlong>(packed);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativeComposeSkill(
+        JNIEnv* env, jobject, jstring id, jstring description, jstring body) {
+    if (id == nullptr || description == nullptr || body == nullptr) {
+        throwJava(env, "java/lang/IllegalArgumentException", "Null skill compose input.");
+        return nullptr;
+    }
+    const jsize idLen = env->GetStringLength(id);
+    const jsize descLen = env->GetStringLength(description);
+    const jsize bodyLen = env->GetStringLength(body);
+    if (env->ExceptionCheck() || idLen > kMaxUnits || descLen > kMaxUnits || bodyLen > kMaxUnits) {
+        return nullptr;
+    }
+    try {
+        StringChars idChars(env, id, idLen);
+        if (env->ExceptionCheck() || (idLen > 0 && idChars.chars == nullptr)) return nullptr;
+        StringChars descChars(env, description, descLen);
+        if (env->ExceptionCheck() || (descLen > 0 && descChars.chars == nullptr)) return nullptr;
+        StringChars bodyChars(env, body, bodyLen);
+        if (env->ExceptionCheck() || (bodyLen > 0 && bodyChars.chars == nullptr)) return nullptr;
+        RustResponse response;
+        const int status = sx_skill_compose(
+            reinterpret_cast<const std::uint16_t*>(idChars.chars), static_cast<std::size_t>(idLen),
+            reinterpret_cast<const std::uint16_t*>(descChars.chars), static_cast<std::size_t>(descLen),
+            reinterpret_cast<const std::uint16_t*>(bodyChars.chars), static_cast<std::size_t>(bodyLen),
+            &response.value);
+        if (!statusOk(env, status)) return nullptr;
+        return stringResult(env, response.value);
+    } catch (const std::bad_alloc&) { allocationFailure(env); }
+      catch (const std::exception&) { throwJava(env, "java/io/IOException", "Skill compose bridge failed."); }
+      catch (...) { throwJava(env, "java/io/IOException", "Unexpected skill compose bridge failure."); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativeSkillSourceOf(
+        JNIEnv* env, jobject, jstring raw) {
+    if (raw == nullptr) return -1;
+    const jsize length = env->GetStringLength(raw);
+    if (env->ExceptionCheck() || length > kMaxUnits) return -1;
+    StringChars chars(env, raw, length);
+    if (env->ExceptionCheck() || (length > 0 && chars.chars == nullptr)) return -2;
+    const int code = sx_skill_source_of(
+        reinterpret_cast<const std::uint16_t*>(chars.chars),
+        static_cast<std::size_t>(length));
+    if (code == -4) return -1;
+    if (code < 0) {
+        throwJava(env, "java/io/IOException", "Native skill source parse failed.");
+        return -2;
+    }
+    return static_cast<jint>(code);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativeSkillAdmissionPolicy(
+        JNIEnv* env, jobject, jboolean external, jint sourceCode) {
+    const int bits = sx_skill_admission_policy(external == JNI_TRUE, static_cast<std::int32_t>(sourceCode));
+    if (bits < 0) {
+        throwJava(env, "java/lang/IllegalArgumentException", "Invalid skill admission policy input.");
+        return -1;
+    }
+    return static_cast<jint>(bits);
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativePruneSkillState(
+        JNIEnv* env, jobject, jbyteArray request) {
+    if (request == nullptr) {
+        throwJava(env, "java/lang/IllegalArgumentException", "Null skill prune request.");
+        return nullptr;
+    }
+    const jsize length = env->GetArrayLength(request);
+    if (env->ExceptionCheck() || length > kMaxMetadataBytes) return nullptr;
+    if (length < 16) {
+        throwJava(env, "java/io/IOException", "Incomplete skill prune request.");
+        return nullptr;
+    }
+    try {
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        if (env->ExceptionCheck()) return nullptr;
+        RustResponse response;
+        const int status = sx_skill_prune_state(bytes.data(), bytes.size(), &response.value);
+        if (!statusOk(env, status)) return nullptr;
+        if (response.value.data == nullptr || response.value.len < 8 ||
+                response.value.len % 4 != 0 || response.value.len > kMaxMetadataBytes) {
+            throwJava(env, "java/io/IOException", "Invalid native skill prune buffer.");
+            return nullptr;
+        }
+        const std::size_t count = response.value.len / 4;
+        std::vector<jint> words(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::uint32_t rawWord =
+                static_cast<std::uint32_t>(response.value.data[i * 4]) |
+                (static_cast<std::uint32_t>(response.value.data[i * 4 + 1]) << 8) |
+                (static_cast<std::uint32_t>(response.value.data[i * 4 + 2]) << 16) |
+                (static_cast<std::uint32_t>(response.value.data[i * 4 + 3]) << 24);
+            words[i] = static_cast<jint>(static_cast<std::int32_t>(rawWord));
+        }
+        jintArray result = env->NewIntArray(static_cast<jsize>(count));
+        if (result == nullptr || env->ExceptionCheck()) return nullptr;
+        env->SetIntArrayRegion(result, 0, static_cast<jsize>(count), words.data());
+        if (env->ExceptionCheck()) { env->DeleteLocalRef(result); return nullptr; }
+        return result;
+    } catch (const std::bad_alloc&) { allocationFailure(env); }
+      catch (const std::exception&) { throwJava(env, "java/io/IOException", "Skill prune bridge failed."); }
+      catch (...) { throwJava(env, "java/io/IOException", "Unexpected skill prune bridge failure."); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativeSanitizeSkillId(
+        JNIEnv* env, jobject, jstring id) {
+    if (id == nullptr) return nullptr;
+    const jsize length = env->GetStringLength(id);
+    if (env->ExceptionCheck() || length > kMaxUnits) return nullptr;
+    try {
+        StringChars chars(env, id, length);
+        if (env->ExceptionCheck() || (length > 0 && chars.chars == nullptr)) return nullptr;
+        RustResponse response;
+        const int status = sx_skill_sanitize_id(
+            reinterpret_cast<const std::uint16_t*>(chars.chars),
+            static_cast<std::size_t>(length),
+            &response.value);
+        if (!statusOk(env, status)) return nullptr;
+        return stringResult(env, response.value);
+    } catch (const std::bad_alloc&) { allocationFailure(env); }
+      catch (const std::exception&) { throwJava(env, "java/io/IOException", "Skill id sanitize bridge failed."); }
+      catch (...) { throwJava(env, "java/io/IOException", "Unexpected skill id sanitize bridge failure."); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativeSkillIdFromUrl(
+        JNIEnv* env, jobject, jbyteArray request) {
+    if (request == nullptr) return nullptr;
+    const jsize length = env->GetArrayLength(request);
+    if (env->ExceptionCheck() || length < 12 || length > kMaxMetadataBytes) return nullptr;
+    try {
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        if (env->ExceptionCheck()) return nullptr;
+        RustResponse response;
+        const int status = sx_skill_id_from_url(bytes.data(), bytes.size(), &response.value);
+        if (!statusOk(env, status)) return nullptr;
+        return stringResult(env, response.value);
+    } catch (const std::bad_alloc&) { allocationFailure(env); }
+      catch (const std::exception&) { throwJava(env, "java/io/IOException", "Skill URL id bridge failed."); }
+      catch (...) { throwJava(env, "java/io/IOException", "Unexpected skill URL id bridge failure."); }
     return nullptr;
 }

@@ -27,7 +27,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.agent.SubagentRecords
 import com.suixing.agent.agent.SubagentStatus
 import com.suixing.agent.core.Core
-import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.ApprovalMode
 import com.suixing.agent.data.ChildRunConfig
 import com.suixing.agent.data.Roles
@@ -46,6 +45,9 @@ private val ExpansionSaver = mapSaver<androidx.compose.runtime.snapshots.Snapsho
     } },
 )
 
+@OptIn(ExperimentalFoundationApi::class)
+private val SubagentCacheWindow = LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f)
+
 /** Only the selected child subscribes to token updates; reading state belongs to that child. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -55,16 +57,14 @@ internal fun SubagentConversation(
     details: Boolean,
     onDismissDetails: () -> Unit,
     modifier: Modifier = Modifier,
-    listState: LazyListState = rememberLazyListState(
-        cacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f) },
-    ),
+    listState: LazyListState = rememberLazyListState(),
     topPadding: Dp = 0.dp,
 ) {
     val record by remember(id) { SubagentRecords.record(id) }.collectAsStateWithLifecycle()
     val approval by remember(id) { Core.gate.pending.map { it[id] }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(initialValue = remember(id) { Core.gate.pending.value[id] })
     val settings by remember { Core.settings.flow.distinctUntilChanged { a, b -> a.sameForChat(b) } }
-        .collectAsStateWithLifecycle(initialValue = AppSettings())
+        .collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
     val value = record
     if (value == null) {
         Text("正在读取对话…", modifier.padding(top = topPadding).padding(SettingsStyle.PageMargin))
@@ -124,6 +124,7 @@ internal fun SubagentConversation(
                             } finally { pressed = false }
                         }
                     }, state = listState,
+                cacheWindow = SubagentCacheWindow,
                 contentPadding = PaddingValues(start = 16.dp, top = topPadding + 16.dp, end = 16.dp, bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {

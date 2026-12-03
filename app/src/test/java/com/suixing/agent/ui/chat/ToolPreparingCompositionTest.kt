@@ -18,8 +18,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -137,7 +137,7 @@ class ToolPreparingCompositionTest {
         private val choreographer = mockk<Choreographer>(relaxed = true)
         private val configuration = Configuration().apply { screenWidthDp = 400; screenHeightDp = 800 }
         private val viewConfiguration = mockk<ViewConfiguration>(relaxed = true)
-        private val clipboard = mockk<ClipboardManager>(relaxed = true)
+        private val clipboard = mockk<Clipboard>(relaxed = true)
         private val graphics = mockk<GraphicsContext>(relaxed = true)
         private val lifecycle = ChatUiLifecycleOwner(true, LifecycleRegistry::createUnsafe)
         private val clock = BroadcastFrameClock()
@@ -238,7 +238,7 @@ class ToolPreparingCompositionTest {
                     LocalGraphicsContext provides graphics,
                     LocalLayoutDirection provides LayoutDirection.Ltr,
                     LocalViewConfiguration provides viewConfiguration,
-                    LocalClipboardManager provides clipboard,
+                    LocalClipboard provides clipboard,
                     detachedGraphicsResourceCache(),
                     LocalInSelectable provides true,
                     LocalChatReadOnly provides true,

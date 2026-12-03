@@ -109,7 +109,7 @@ internal fun LazyListScope.chatTranscriptItems(
                 text = "正在压缩上下文",
                 startedAt = state.compressingSince,
                 timed = true,
-                modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 12.dp),
+                modifier = CompressStatusLineModifier,
             )
         }
     }
@@ -132,14 +132,14 @@ private fun LoadEarlierRow(
     presented: Boolean,
     onLoad: () -> Unit,
 ) {
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    Box(LoadEarlierContainerModifier, contentAlignment = Alignment.Center) {
         SuixingTextButton(enabled = !loading && presented, onClick = onLoad) {
             val style = MaterialTheme.typography.labelLarge
             Box(contentAlignment = Alignment.Center) {
                 // Keep the same footprint when the resting label wraps at large font scales.
                 Text(
                     text = "加载更早的 $PAGE_TURNS 轮 · 上面还有 $earlierCount 轮",
-                    modifier = if (loading) Modifier.clearAndSetSemantics {} else Modifier,
+                    modifier = if (loading) ClearSemanticsModifier else Modifier,
                     color = if (loading) Color.Transparent else Color.Unspecified,
                     style = style,
                 )
@@ -182,15 +182,15 @@ private fun TranscriptMessageWithCheckpoints(
             row, readingKey, settings, assistant, bubbleMaxWidth, contextWindow,
             runElapsedMs, providerOfModel, reasoningExpansion, rowDocuments, actions, onEdit,
         )
-    } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    } else Column(verticalArrangement = CheckpointsVerticalArrangement) {
         ChatMessageRowHost(
             row, readingKey, settings, assistant, bubbleMaxWidth, contextWindow,
             runElapsedMs, providerOfModel, reasoningExpansion, rowDocuments, actions, onEdit,
         )
         // Keep the checkpoint directly under the last message it folded away.
-        checkpoints.forEach { checkpoint ->
+        for (index in checkpoints.indices) {
             CheckpointUnderRow(
-                checkpoint, messages, revision, messagePositions, bubbleMaxWidth,
+                checkpoints[index], messages, revision, messagePositions, bubbleMaxWidth,
                 settings.assistantCard, settings.flatPaddingDp.dp,
             )
         }
@@ -214,9 +214,10 @@ private fun LiveTranscriptRow(
     startedAt: Long,
     elapsed: State<Long>,
 ) {
-    CompositionLocalProvider(LocalReadingRowKey provides liveRowKey(chatId, runId)) {
-        Column(Modifier.fillMaxWidth()) {
-            Box(Modifier.fillMaxWidth().clipToBounds()) {
+    val rowKey = remember(chatId, runId) { liveRowKey(chatId, runId) }
+    CompositionLocalProvider(LocalReadingRowKey provides rowKey) {
+        Column(LiveColumnModifier) {
+            Box(LivePartsClipModifier) {
                 LiveMessageParts(actions, chatId, runId, settings.showReasoning) { parts ->
                     AssistantRow(
                         parts = parts,
@@ -247,12 +248,20 @@ private fun LiveTranscriptRow(
                     startedAt = startedAt,
                     elapsed = elapsed,
                     timed = true,
-                    modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 0.dp),
+                    modifier = LiveStatusLineModifier,
                 )
             }
         }
     }
 }
+
+private val LoadEarlierContainerModifier = Modifier.fillMaxWidth()
+private val ClearSemanticsModifier = Modifier.clearAndSetSemantics {}
+private val CheckpointsVerticalArrangement = Arrangement.spacedBy(12.dp)
+private val LiveColumnModifier = Modifier.fillMaxWidth()
+private val LivePartsClipModifier = Modifier.fillMaxWidth().clipToBounds()
+private val LiveStatusLineModifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 0.dp)
+private val CompressStatusLineModifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 12.dp)
 
 /**
  * 一条压缩记录画在它折掉的那条消息下面。
@@ -285,6 +294,12 @@ private fun CheckpointUnderRow(
     // A checkpoint whose span is not in this transcript (a branch switch, a trimmed
     // conversation) is not drawn: half a record would read as data loss.
     if (originals != null) {
+        val cardModifier = remember(maxWidth, cardMode, flatPad) {
+            Modifier
+                .widthIn(max = maxWidth)
+                .fillMaxWidth()
+                .padding(horizontal = checkpointInsetDp(cardMode, flatPad.value).dp)
+        }
         CheckpointCard(
             checkpoint = checkpoint,
             originals = originals,
@@ -293,10 +308,7 @@ private fun CheckpointUnderRow(
             // 压缩卡没有上限 ⇒ 宽屏上比气泡宽出一截。这里补上同一个约束。
             // 与 `AssistantRow` 完全同一套：卡片模式 16dp 卡内边距、扁平模式用设置里的留白，
             // 再叠同一个气泡宽度上限。列表自己已经给了 16dp，这里只补卡内那一层。
-            modifier = Modifier
-                .widthIn(max = maxWidth)
-                .fillMaxWidth()
-                .padding(horizontal = checkpointInsetDp(cardMode, flatPad.value).dp),
+            modifier = cardModifier,
         )
     }
 }

@@ -61,6 +61,15 @@ import kotlinx.coroutines.launch
  * 思考强度用 [REASONING_LEVELS]（设置页与聊天页读的是同一张表），所以这一页显示的档位名
  * 和别处不可能对不上。
  */
+private val OnboardingModelPageModifier = Modifier
+    .fillMaxSize()
+    .padding(horizontal = 16.dp)
+private val OnboardingModelChipRowModifier = Modifier.fillMaxWidth()
+private val OnboardingModelDividerModifier = Modifier
+    .fillMaxWidth()
+    .height(1.dp)
+private val OnboardingModelChipSpacing = Arrangement.spacedBy(8.dp)
+
 @Composable
 fun ModelPage(
     draft: OnboardingDraft,
@@ -76,10 +85,7 @@ fun ModelPage(
     var notice by remember { mutableStateOf<String?>(null) }
 
     Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .padding(horizontal = 16.dp),
+        OnboardingModelPageModifier.verticalScroll(scroll),
     ) {
         Spacer(Modifier.height(8.dp))
         Text("选一个模型", style = MaterialTheme.typography.headlineSmall)
@@ -95,6 +101,7 @@ fun ModelPage(
             value = draft.model,
             onValueChange = { onChange(draft.copy(model = it, touched = true)) },
             label = { Text("模型名") },
+            placeholder = { Text("例如：deepseek-chat / gpt-4o") },
             supportingText = {
                 Text(
                     if (draft.model.isBlank()) {
@@ -106,7 +113,7 @@ fun ModelPage(
             },
             singleLine = true,
             shape = MaterialTheme.shapes.small,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = OnboardingModelChipRowModifier,
         )
         Spacer(Modifier.height(10.dp))
 
@@ -160,10 +167,8 @@ fun ModelPage(
         )
         Spacer(Modifier.height(10.dp))
         Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            OnboardingModelChipRowModifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = OnboardingModelChipSpacing,
         ) {
             REASONING_LEVELS.forEach { (wire, label) ->
                 SuixingFilterChip(
@@ -279,9 +284,7 @@ private fun ModelPickerDialog(
                             )
                             Spacer(Modifier.height(1.dp))
                             Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
+                                OnboardingModelDividerModifier
                                     .background(MaterialTheme.colorScheme.outlineVariant),
                             )
                         }

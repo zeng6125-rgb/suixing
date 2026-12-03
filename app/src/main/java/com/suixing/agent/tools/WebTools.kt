@@ -154,7 +154,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                     if (!response.isSuccessful) {
                         return@readCancellable ToolResult.failure("Download failed: HTTP ${response.code} ${response.message}")
                     }
-                    val body = response.body ?: return@readCancellable ToolResult.failure("Download failed: empty response")
+                    val body = response.body
                     val declared = body.contentLength()
                     if (declared > MAX_DOWNLOAD_BYTES) {
                         return@readCancellable ToolResult.failure(
@@ -228,7 +228,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                     .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
                 if (apiKey.isNotEmpty()) builder.header("Authorization", "Bearer $apiKey")
                 client.newCall(builder.build()).readCancellable { response ->
-                    val body = response.body?.string().orEmpty()
+                    val body = response.body.string()
                     if (!response.isSuccessful) {
                         return@readCancellable ToolResult.failure("Search failed: HTTP ${response.code} ${body.take(200)}")
                     }
@@ -338,7 +338,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
      * turned out to be a video — can OOM the app; this stops reading at the cap instead.
      */
     private fun readCapped(response: Response): Pair<ByteArray, Boolean> {
-        val body = response.body ?: return ByteArray(0) to false
+        val body = response.body
         val declared = body.contentLength()
         body.byteStream().use { input ->
             // 预分配（优化清单 tools-P2）：contentLength 已知时按它开，上限仍由 MAX_FETCH_BYTES 夹住。

@@ -165,6 +165,43 @@ class DrawerGestureInteractionTest {
     }
 
     @Test
+    fun `home card SDF shadow bounds and stops stay C2 continuous across the entire slide`() {
+        val (linearColors, linearStops) = buildLinearShadowStops()
+        assertEquals(0f, linearStops.first(), 0f)
+        assertEquals(1f, linearStops.last(), 0f)
+        assertEquals(255, linearColors.first() ushr 24)
+        assertEquals(0, linearColors.last() ushr 24)
+        assertTrue(linearColors.map { it ushr 24 }.zipWithNext().all { (a, b) -> a >= b })
+        // Strictly convex exponential decay diffuses softly without any inflection shelf.
+        assertTrue(drawerHomeShadowFalloff(0.20f) in 0.20f..0.32f)
+        assertTrue(drawerHomeShadowFalloff(0.80f) < 0.005f)
+        val steps = 20
+        val h = 1f / steps
+        for (i in 1 until steps) {
+            val t = i * h
+            val secondDiff = drawerHomeShadowFalloff(t - h) - 2f * drawerHomeShadowFalloff(t) + drawerHomeShadowFalloff(t + h)
+            assertTrue("Expected convex falloff at t=$t but secondDiff=$secondDiff", secondDiff >= -1e-6f)
+        }
+
+        val (_, radialStops) = buildRadialShadowStops(innerRatio = 0.65f, baseColors = linearColors)
+        assertEquals(0f, radialStops[0], 0f)
+        assertEquals(0.65f, radialStops[1], 0.0001f)
+        assertEquals(1f, radialStops.last(), 0.0001f)
+        assertTrue(radialStops.toList().zipWithNext().all { (a, b) -> a <= b })
+
+        val closed = drawerHomeCardBounds(1080f, 2400f, 900f, 172f, 90f, progress = 0f)
+        assertEquals(0f, closed.left, 0.001f)
+        assertEquals(0f, closed.top, 0.001f)
+        assertEquals(0f, closed.cornerRadiusPx, 0.001f)
+
+        val open = drawerHomeCardBounds(1080f, 2400f, 900f, 172f, 90f, progress = 1f)
+        assertEquals(900f + 1080f * 0.025f, open.left, 0.01f)
+        assertEquals(2400f * 0.025f, open.top, 0.01f)
+        assertEquals(172f * 0.95f, open.cornerRadiusPx, 0.01f)
+        assertEquals(90f * 0.95f, open.spreadPx, 0.01f)
+    }
+
+    @Test
     fun `chat stays frozen through drag and close but lets a conversation switch prepare`() = withHarness {
         assertFalse(state.freezesChat(switchingConversation = false))
         val drag = state.beginGesture()

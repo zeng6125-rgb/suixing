@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -39,11 +37,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -340,7 +336,6 @@ internal fun LevelSlider(levelIndex: Int, levels: Int, onChange: (Int) -> Unit) 
     }
     val scheme = MaterialTheme.colorScheme
     val last = (levels - 1).coerceAtLeast(1)
-    var width by remember { mutableIntStateOf(0) }
     val fraction = (levelIndex.toFloat() / last).coerceIn(0f, 1f)
     // **手势闭包里的等级必须是"最新值"**（用户实测：从 max 滑到别的档之后滑不回 max，
     // 得重开弹窗）。原因：`pointerInput(levels)` 只在 `levels` 变时重启，它捕获的 `pick`
@@ -352,7 +347,7 @@ internal fun LevelSlider(levelIndex: Int, levels: Int, onChange: (Int) -> Unit) 
     val currentLevel by rememberUpdatedState(levelIndex)
     val currentOnChange by rememberUpdatedState(onChange)
     val pick = remember(last) {
-        { x: Float ->
+        { x: Float, width: Int ->
             if (width > 0) {
                 val index = (x / width * last).roundToInt().coerceIn(0, last)
                 if (index != currentLevel) currentOnChange(index)
@@ -363,10 +358,9 @@ internal fun LevelSlider(levelIndex: Int, levels: Int, onChange: (Int) -> Unit) 
         modifier = Modifier
             .fillMaxWidth()
             .height(32.dp)
-            .onSizeChanged { width = it.width }
-            .pointerInput(levels) { detectTapGestures { spot -> pick(spot.x) } }
+            .pointerInput(levels) { detectTapGestures { spot -> pick(spot.x, size.width) } }
             .pointerInput(levels) {
-                detectHorizontalDragGestures { change, _ -> pick(change.position.x) }
+                detectHorizontalDragGestures { change, _ -> pick(change.position.x, size.width) }
             },
         contentAlignment = Alignment.CenterStart,
     ) {

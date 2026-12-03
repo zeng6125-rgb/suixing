@@ -202,13 +202,29 @@ impl Output {
         Ok(())
     }
     fn units(&mut self, units: &[u16]) -> Result<(), i32> {
-        self.space(units.len().checked_mul(2).ok_or(COMPATIBILITY)?)?;
+        let byte_len = units.len().checked_mul(2).ok_or(COMPATIBILITY)?;
+        self.space(byte_len)?;
+        #[cfg(target_endian = "little")]
+        self.bytes.extend_from_slice(unsafe {
+            slice::from_raw_parts(units.as_ptr().cast::<u8>(), byte_len)
+        });
+        #[cfg(target_endian = "big")]
         for &unit in units {
             self.bytes.extend_from_slice(&unit.to_le_bytes());
         }
         Ok(())
     }
     fn literal(&mut self, text: &str) -> Result<(), i32> {
+        if text.is_ascii() {
+            let byte_len = text.len().checked_mul(2).ok_or(COMPATIBILITY)?;
+            self.space(byte_len)?;
+            let start = self.bytes.len();
+            self.bytes.resize(start + byte_len, 0);
+            for (dst, &b) in self.bytes[start..].chunks_exact_mut(2).zip(text.as_bytes()) {
+                dst[0] = b;
+            }
+            return Ok(());
+        }
         self.space(
             text.encode_utf16()
                 .count()

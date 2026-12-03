@@ -57,7 +57,7 @@ internal object NativeMarkdown {
     }
     fun parseInline(source: String): List<NativeInlineRun>? {
         val reader = runtime(2, source) ?: return null
-        val runs = List(reader.count()) { NativeInlineRun(reader.string(), reader.integer(), reader.string().takeIf { it.isNotEmpty() }) }
+        val runs = List(reader.count()) { NativeInlineRun(reader.string(), reader.integer(), reader.optionalString()) }
         rememberInline(source, runs)
         return runs
     }
@@ -98,8 +98,9 @@ internal object NativeMarkdown {
     }
     fun imageSegments(source: String, streaming: Boolean): List<MessageSegment>? {
         val reader = runtime(3, source, flag = streaming) ?: return null
-        val result = ArrayList<MessageSegment>(); var plain = 0
-        repeat(reader.count()) {
+        val imageCount = reader.count()
+        val result = ArrayList<MessageSegment>(imageCount * 2 + 1); var plain = 0
+        repeat(imageCount) {
             val start = reader.integer(); val end = reader.integer(); val alt = reader.integer(); val altLength = reader.integer(); val url = reader.integer(); val urlLength = reader.integer()
             if (plain < start) result += MessageSegment.Text(source.substring(plain, start))
             result += MessageSegment.Image(source.substring(alt, alt + altLength), source.substring(url, url + urlLength)); plain = end
@@ -149,30 +150,54 @@ internal object NativeMarkdown {
         }
     }
 
+    private fun hasUnpairedSurrogate(text: String): Boolean {
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val c = text[i]
+            if (c.code in 0xD800..0xDFFF) {
+                if (c.isHighSurrogate() && i + 1 < len && text[i + 1].isLowSurrogate()) {
+                    i += 2
+                    continue
+                }
+                return true
+            }
+            i++
+        }
+        return false
+    }
+
     /** Omitted keys request the existing Kotlin parser for that complete document. */
     suspend fun parseBatch(texts: List<String>): Map<String, List<MdBlock>> {
         if (!available || texts.isEmpty()) return emptyMap()
         val result = LinkedHashMap<String, List<MdBlock>>()
         for (batch in texts.chunked(BATCH_SIZE)) {
-            val encoded = batch.mapNotNull { text ->
-                if (text.length > MAX_DOCUMENT_BYTES) return@mapNotNull null
+            val candidateTexts = ArrayList<String>(batch.size)
+            val candidateBytes = ArrayList<ByteArray>(batch.size)
+            for (text in batch) {
+                if (text.length > MAX_DOCUMENT_BYTES || hasUnpairedSurrogate(text)) continue
                 val bytes = text.toByteArray(Charsets.UTF_8)
-                if (bytes.size <= MAX_DOCUMENT_BYTES && bytes.toString(Charsets.UTF_8) == text) text to bytes else null
+                if (bytes.size <= MAX_DOCUMENT_BYTES) {
+                    candidateTexts += text
+                    candidateBytes += bytes
+                }
             }
             // Split by bytes as well as count, so sixteen large documents cannot exceed JNI bounds.
             var from = 0
-            while (from < encoded.size) {
+            while (from < candidateTexts.size) {
                 var to = from
                 var weight = 8L
-                while (to < encoded.size && weight + 4 + encoded[to].second.size <= MAX_REQUEST_BYTES) {
-                    weight += 4 + encoded[to].second.size
+                while (to < candidateTexts.size && weight + 4 + candidateBytes[to].size <= MAX_REQUEST_BYTES) {
+                    weight += 4 + candidateBytes[to].size
                     to++
                 }
-                val candidates = encoded.subList(from, to)
                 val request = ByteBuffer.allocate(weight.toInt()).order(ByteOrder.LITTLE_ENDIAN)
-                request.putInt(MAGIC).putInt(candidates.size)
-                candidates.forEach { (_, bytes) -> request.putInt(bytes.size).put(bytes) }
-                result.putAll(call(request.array(), candidates.map { it.first }))
+                request.putInt(MAGIC).putInt(to - from)
+                for (i in from until to) {
+                    val bytes = candidateBytes[i]
+                    request.putInt(bytes.size).put(bytes)
+                }
+                result.putAll(call(request.array(), candidateTexts.subList(from, to)))
                 from = to
             }
         }
@@ -219,7 +244,7 @@ internal object NativeMarkdown {
                     val display = parsed.string()
                     val style = parsed.integer()
                     parsed.valid(style in 0..63 && !(style and 4 != 0 && style and 16 != 0))
-                    val link = parsed.string().takeIf { it.isNotEmpty() }
+                    val link = parsed.optionalString()
                     NativeInlineRun(display, style, link)
                 }
                 preparedInline += text to runs
@@ -241,12 +266,26 @@ internal object NativeMarkdown {
         fun string(): String {
             val size = integer()
             valid(size >= 0 && size <= input.remaining())
+            if (size == 0) return ""
             val start = input.position()
             val text = String(input.array(), input.arrayOffset() + start, size, Charsets.UTF_8)
             input.position(start + size)
             return text
         }
-        fun blocks(depth: Int): List<MdBlock> { valid(depth <= 8); return List(count()) { block(depth) } }
+        fun optionalString(): String? {
+            val size = integer()
+            valid(size >= 0 && size <= input.remaining())
+            if (size == 0) return null
+            val start = input.position()
+            val text = String(input.array(), input.arrayOffset() + start, size, Charsets.UTF_8)
+            input.position(start + size)
+            return text
+        }
+        fun blocks(depth: Int): List<MdBlock> {
+            valid(depth <= 8)
+            val n = count()
+            return if (n == 0) emptyList() else List(n) { block(depth) }
+        }
         private fun block(depth: Int): MdBlock {
             nodes++
             valid(nodes <= MAX_NODES)
@@ -257,11 +296,14 @@ internal object NativeMarkdown {
                     val ordered = integer().also { valid(it in 0..1) } == 1
                     val nesting = integer().also { valid(it in 0..MAX_LIST_DEPTH) }
                     val start = integer().also { valid(it in 0..MAX_LIST_START) }
-                    val items = List(count()) { string() }
-                    val children = LinkedHashMap<Int, List<MdBlock.Bullet>>()
-                    repeat(count()) {
-                        val index = integer().also { valid(it in items.indices && it !in children) }
-                        children[index] = blocks(depth + 1).map { valid(it is MdBlock.Bullet); it as MdBlock.Bullet }
+                    val itemCount = count()
+                    val items = if (itemCount == 0) emptyList() else List(itemCount) { string() }
+                    val childCount = count()
+                    val children = if (childCount == 0) emptyMap() else LinkedHashMap<Int, List<MdBlock.Bullet>>(childCount + (childCount + 2) / 3).apply {
+                        repeat(childCount) {
+                            val index = integer().also { valid(it in items.indices && it !in this) }
+                            this[index] = blocks(depth + 1).map { valid(it is MdBlock.Bullet); it as MdBlock.Bullet }
+                        }
                     }
                     MdBlock.Bullet(items, ordered, nesting, start, children)
                 }

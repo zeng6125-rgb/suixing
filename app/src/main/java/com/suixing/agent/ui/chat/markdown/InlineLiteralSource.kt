@@ -1,10 +1,13 @@
 package com.suixing.agent.ui.chat.markdown
 
-/** Every supported inline construct requires one of these characters (URLs/paths include '/'). */
-private const val INLINE_OPENERS = "\\`*_~[/"
-
+/** Every supported inline construct requires one of these ASCII characters (URLs/paths include '/'). */
 internal fun literalInlineSource(text: String, from: Int = 0): Boolean {
-    for (index in from until text.length) if (text[index] in INLINE_OPENERS) return false
+    for (index in from until text.length) {
+        val c = text[index]
+        if (c <= '~' && (c == '\\' || c == '`' || c == '*' || c == '_' || c == '~' || c == '[' || c == '/')) {
+            return false
+        }
+    }
     return true
 }
 

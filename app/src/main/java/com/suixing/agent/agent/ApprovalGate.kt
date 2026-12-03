@@ -189,7 +189,9 @@ class ApprovalGate(
         val allowed = alwaysAllowed.sorted()
         val denied = alwaysDenied.sorted()
         (scope ?: return).launch {
-            runCatching { repository.update { it.copy(alwaysAllowedTools = allowed, alwaysDeniedTools = denied) } }
+            try {
+                repository.update { it.copy(alwaysAllowedTools = allowed, alwaysDeniedTools = denied) }
+            } catch (_: Throwable) {}
         }
     }
 }

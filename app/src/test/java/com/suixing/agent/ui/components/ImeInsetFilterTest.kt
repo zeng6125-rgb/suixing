@@ -44,4 +44,13 @@ class ImeInsetFilterTest {
         // Aborted or settled dismiss with stale non-zero target snaps cleanly when animating=false.
         assertEquals(0, filter.update(0, 900, frozen = false, animating = false))
     }
+
+    @Test fun `navBarExcludingImePx subtracts ime overlap and clamps at zero`() {
+        assertEquals(72, navBarExcludingImePx(72, 0))
+        assertEquals(42, navBarExcludingImePx(72, 30))
+        assertEquals(0, navBarExcludingImePx(72, 72))
+        assertEquals(0, navBarExcludingImePx(72, 900))
+        assertEquals(0, navBarExcludingImePx(-10, 0))
+        assertEquals(72, navBarExcludingImePx(72, -5))
+    }
 }

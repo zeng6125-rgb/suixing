@@ -479,17 +479,28 @@ object PluginRuntime {
         if (path.isNullOrBlank()) {
             return ToolResult.success(prefix + truncate(if (raw.isBlank()) "(无响应体)" else raw, limit))
         }
-        val element = runCatching { Json.parseCoreValue(raw) }.getOrNull()
         // 「解析成功」不等于「是 JSON」：kotlinx 会把 `<html>boom</html>` 这种裸文本也读成一个
         // 字面量 JsonPrimitive（实测），于是它会落到下面「路径落空」那一支，报成「响应里没有
         // pick=items.0 这条路径」—— 模型读到的是「接口结构变了」，而真相是接口压根没返回 JSON。
         // 所以容器类型才算可 pick，两种失败必须分开说。
-        if (element !is JsonObject && element !is JsonArray) {
+        val nativePicked = NativePluginOps.shapePick(raw, path, limit)
+        when (nativePicked) {
+            is NativePluginOps.ShapePickOutcome.Ok -> return ToolResult.success(prefix + nativePicked.text)
+            NativePluginOps.ShapePickOutcome.NotJsonContainer -> return ToolResult.failure(
+                prefix + "响应不是 JSON，没法按 pick=「$path」取值。开头 200 字：${raw.take(200)}",
+            )
+            NativePluginOps.ShapePickOutcome.PathMissing -> return ToolResult.failure(
+                prefix + "响应里没有 pick=「$path」这条路径。开头 200 字：${raw.take(200)}",
+            )
+            null -> Unit
+        }
+        val parsedElement = runCatching { Json.parseCoreValue(raw) }.getOrNull()
+        if (parsedElement !is JsonObject && parsedElement !is JsonArray) {
             return ToolResult.failure(
                 prefix + "响应不是 JSON，没法按 pick=「$path」取值。开头 200 字：${raw.take(200)}",
             )
         }
-        val picked = pickPath(element, path)
+        val picked = pickPath(parsedElement, path)
             ?: return ToolResult.failure(
                 prefix + "响应里没有 pick=「$path」这条路径。开头 200 字：${raw.take(200)}",
             )
@@ -536,6 +547,10 @@ object PluginRuntime {
      * 与 [contextsFor] 同一个纪律：宁可不发，也不把 `{{env.TOKEN}}` 这种字面量发出去。
      */
     private val identityTransform: (String) -> String = { it }
+    private val headerSafeRef: (String) -> String = ::headerSafe
+    private val shellQuoteRef: (String) -> String = ::shellQuote
+    private val urlEncodeRef: (String) -> String = ::urlEncode
+    private val jsonEscapeRef: (String, Boolean) -> String = ::jsonEscapeIfInString
 
     private fun renderMode(
         template: String,
@@ -559,8 +574,16 @@ object PluginRuntime {
         jsonAware: ((value: String, inString: Boolean) -> String)? = null,
     ): String {
         if (!template.contains("{{")) return template
-        if (jsonAware == null && transform === identityTransform) {
-            NativePluginOps.renderTemplate(template, vars, missing, NativePluginOps.MODE_RAW)?.let { return it }
+        val nativeMode = when {
+            jsonAware == null && transform === identityTransform -> NativePluginOps.MODE_RAW
+            jsonAware == null && transform == urlEncodeRef -> NativePluginOps.MODE_URL_ENCODE
+            jsonAware == null && transform == shellQuoteRef -> NativePluginOps.MODE_SHELL_QUOTE
+            jsonAware == null && transform == headerSafeRef -> NativePluginOps.MODE_HEADER_SAFE
+            jsonAware == jsonEscapeRef && transform === identityTransform -> NativePluginOps.MODE_JSON_AWARE
+            else -> null
+        }
+        if (nativeMode != null) {
+            NativePluginOps.renderTemplate(template, vars, missing, nativeMode)?.let { return it }
         }
         var cursor = 0
         var inString = false
@@ -592,6 +615,7 @@ object PluginRuntime {
      * 用字符码判断（13 = CR，10 = LF），不写转义字面量。
      */
     internal fun headerSafe(value: String): String {
+        NativePluginOps.transformText(value, NativePluginOps.MODE_HEADER_SAFE)?.let { return it }
         if (value.none { it.code == 13 || it.code == 10 }) return value
         val out = StringBuilder(value.length)
         for (ch in value) {
@@ -612,6 +636,7 @@ object PluginRuntime {
      * 所以只能按**位置**决定。
      */
     internal fun isInsideJsonString(template: String, index: Int): Boolean {
+        NativePluginOps.isInsideJsonString(template, index)?.let { return it }
         var quotes = 0
         var i = 0
         while (i < index && i < template.length) {
@@ -631,6 +656,7 @@ object PluginRuntime {
      */
     internal fun jsonEscapeIfInString(value: String, inString: Boolean): String {
         if (!inString) return value
+        NativePluginOps.transformText(value, NativePluginOps.MODE_JSON_ESCAPE)?.let { return it }
         val out = StringBuilder(value.length + 8)
         for (ch in value) {
             when {
@@ -673,10 +699,14 @@ object PluginRuntime {
         else -> element.toString()
     }
 
-    private fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
+    private fun urlEncode(value: String): String =
+        NativePluginOps.transformText(value, NativePluginOps.MODE_URL_ENCODE)
+            ?: URLEncoder.encode(value, "UTF-8")
 
     /** 单引号包住；唯一不能被单引号容纳的字符闭引号、转义、再开引号。 */
-    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+    private fun shellQuote(value: String): String =
+        NativePluginOps.transformText(value, NativePluginOps.MODE_SHELL_QUOTE)
+            ?: ("'" + value.replace("'", "'\\''") + "'")
 
     /**
      * 最多读进内存多少字节。`body.string()` 会先把整份响应拉进来再谈截断，一个指向大文件的
@@ -752,12 +782,12 @@ private object PluginLog {
         android.util.Log.w("SuixingPlugins", "跳过 $name：$why")
         // 这台真机 logcat 读不出来（adb logcat 报 read failure），兜底的 cause 链只写 logcat
         // 就等于没写 —— 同 fx-trace/scroll-diag 一样落文件，复现一次就能拉出来点名真凶。
-        runCatching { appendPluginTrace("跳过 $name：$why") }
+        try { appendPluginTrace("跳过 $name：$why") } catch (_: Throwable) {}
     }
 
     fun hook(pluginId: String, message: String) {
         android.util.Log.i("SuixingPlugins", "hook（$pluginId）：$message")
-        runCatching { appendPluginTrace("hook（$pluginId）：$message") }
+        try { appendPluginTrace("hook（$pluginId）：$message") } catch (_: Throwable) {}
     }
 }
 
@@ -799,7 +829,7 @@ private fun writePluginTrace(line: String) {
     val app = Core.appContext
     val file = java.io.File(app.filesDir, "plugin-trace.log")
     val stamp = TRACE_STAMP.get()?.format(java.util.Date()).orEmpty()
-    runCatching {
+    try {
         // 只 stat 不读内容：超过上限才轮转。
         if (file.length() > TRACE_MAX_BYTES) {
             val old = java.io.File(app.filesDir, "plugin-trace.log.1")
@@ -807,5 +837,5 @@ private fun writePluginTrace(line: String) {
             file.renameTo(old)
         }
         file.appendText("$stamp $line" + NL_CHAR)
-    }
+    } catch (_: Throwable) {}
 }

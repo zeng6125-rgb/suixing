@@ -685,6 +685,26 @@ class SettingsRepository internal constructor(private val dataStore: DataStore<P
     private val key = stringPreferencesKey("settings_json")
 
     private val snapshots = SnapshotDecoder(::decodeUncached)
+    @Volatile
+    private var decryptedCache: Pair<AppSettings, AppSettings>? = null
+
+    internal fun peekStoredOrNull(): AppSettings? = snapshots.peekOrNull()
+
+    internal fun peekOrDefault(): AppSettings = peekStoredOrNull() ?: AppSettings()
+
+    internal fun peekDecryptedPairOrNull(): Pair<AppSettings, AppSettings>? = decryptedCache
+
+    internal fun cacheDecrypted(stored: AppSettings, decrypted: AppSettings) {
+        decryptedCache = stored to decrypted
+    }
+
+    internal suspend fun warmDecryptedCache() {
+        val raw = peekStoredOrNull() ?: current()
+        val cached = decryptedCache
+        if (cached != null && cached.first == raw) return
+        val decrypted = kotlinx.coroutines.withContext(Dispatchers.IO) { raw.decrypted() }
+        decryptedCache = raw to decrypted
+    }
 
     val flow: Flow<AppSettings> = dataStore.data
         .map { prefs -> prefs[key] }

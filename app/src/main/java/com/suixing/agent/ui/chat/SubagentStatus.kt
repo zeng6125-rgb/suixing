@@ -31,53 +31,83 @@ internal fun subagentQueueFor(tasks: List<ChildRunSummary>, runId: String, runni
     if (!running || runId.isBlank()) emptyList() else tasks.filter { it.parentRunId == runId }
 
 private val SubagentQueueChipShape = RoundedCornerShape(14.dp)
+private val SubagentChipModifier = Modifier.height(36.dp).widthIn(max = 220.dp)
+private val SubagentChipRowModifier = Modifier.padding(horizontal = 10.dp)
+private val SubagentChipNameModifier = Modifier.widthIn(max = 136.dp)
+private val SubagentChipArrangement = Arrangement.spacedBy(8.dp)
+private val SubagentQueueOuterModifier = Modifier.fillMaxWidth().padding(horizontal = STEER_QUEUE_INSET)
+private val SubagentQueueGapModifier = Modifier.height(3.dp)
+
+@Composable
+private fun SubagentQueueChipContent(
+    task: ChildRunSummary,
+    activeColor: androidx.compose.ui.graphics.Color,
+    idleColor: androidx.compose.ui.graphics.Color,
+) {
+    Row(
+        SubagentChipRowModifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = SubagentChipArrangement,
+    ) {
+        Text(
+            task.name,
+            modifier = SubagentChipNameModifier,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            subagentStatusLabel(task.status),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (task.status.isActive()) activeColor else idleColor,
+        )
+    }
+}
 
 /** Same 36dp capsule language as the existing queue above the input field. */
 @Composable
 internal fun SubagentInlineQueue(chatId: String, runId: String, running: Boolean, onSelect: (String) -> Unit) {
-    val queue by remember(chatId, runId, running) {
-        SubagentRecords.summaries(chatId).map { subagentQueueFor(it, runId, running) }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val summaryFlow = remember(chatId) { SubagentRecords.summaries(chatId) }
+    val queue by remember(summaryFlow, runId, running) {
+        summaryFlow.map { subagentQueueFor(it, runId, running) }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(summaryFlow, runId, running) {
+            val initial = (summaryFlow as? kotlinx.coroutines.flow.StateFlow<List<ChildRunSummary>>)?.value.orEmpty()
+            subagentQueueFor(initial, runId, running)
+        },
+    )
     if (queue.isEmpty()) return
     val queueScroll = rememberLazyListState()
     val scheme = MaterialTheme.colorScheme
     val useMiuix = LocalUseMiuix.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = STEER_QUEUE_INSET)) {
+    Column(SubagentQueueOuterModifier) {
         LazyRow(state = queueScroll, modifier = Modifier.drawerScrollPriority { delta ->
             if (delta < 0f) queueScroll.canScrollForward else queueScroll.canScrollBackward
         },
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             items(queue, key = { it.id }, contentType = { "subagent-queue" }) { task ->
                 val click = remember(task.id, onSelect) { { onSelect(task.id) } }
-                val chipModifier = Modifier.height(36.dp).widthIn(max = 220.dp)
-                val chipContent: @Composable () -> Unit = {
-                    Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(task.name, modifier = Modifier.widthIn(max = 136.dp),
-                            style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(subagentStatusLabel(task.status), style = MaterialTheme.typography.labelSmall,
-                            color = if (task.status.isActive()) scheme.primary else scheme.onSurfaceVariant)
-                    }
-                }
                 if (useMiuix) {
                     MiuixSurfaceContainer(
                         onClick = click,
                         shape = SubagentQueueChipShape,
                         color = scheme.surfaceContainerHigh,
-                        modifier = chipModifier,
-                        content = chipContent,
-                    )
+                        modifier = SubagentChipModifier,
+                    ) {
+                        SubagentQueueChipContent(task, scheme.primary, scheme.onSurfaceVariant)
+                    }
                 } else {
                     Surface(
                         onClick = click,
                         shape = SubagentQueueChipShape,
                         color = scheme.surfaceContainerHigh,
-                        modifier = chipModifier,
-                        content = chipContent,
-                    )
+                        modifier = SubagentChipModifier,
+                    ) {
+                        SubagentQueueChipContent(task, scheme.primary, scheme.onSurfaceVariant)
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(SubagentQueueGapModifier)
     }
 }

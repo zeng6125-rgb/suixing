@@ -82,7 +82,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_suixing_agent_core_NativeCoreJni_
 }
 extern "C" JNIEXPORT jintArray JNICALL Java_com_suixing_agent_core_NativeCoreJni_nativeTrimChunk(JNIEnv* env, jobject, jintArray costs, jbyteArray users, jint count, jint budget, jint used, jint kept) {
     if (!costs || !users || budget <= 0 || kept < 0) { fail(env, "java/lang/IllegalArgumentException", "Invalid history budget batch."); return nullptr; }
-    constexpr jsize maxBatch = 32;
+    constexpr jsize maxBatch = 64;
     if (count < 1 || count > maxBatch || count > env->GetArrayLength(costs) ||
         count > env->GetArrayLength(users)) { fail(env, "java/lang/IllegalArgumentException", "Invalid history budget batch size."); return nullptr; }
     jint costData[maxBatch];

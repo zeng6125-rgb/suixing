@@ -192,23 +192,35 @@ internal fun ContextRing(
     val percent = (fraction * 100).roundToInt()
     val ringCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val ringAnchorProvider = remember { { ringCoords[0] } }
-    Box(
-        modifier = Modifier
-            .size(26.dp)
+    val openPanel = remember(onPanelOpen) {
+        {
+            open = true
+            // 打开即按当前上下文算一次三行（不依赖 run）：空闲时也有得显示。
+            onPanelOpen()
+        }
+    }
+    val closePanel = remember { { open = false } }
+    val ringIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        LocalIndication.current
+    } else {
+        remember { ripple() }
+    }
+    val ringInteraction = remember { MutableInteractionSource() }
+    val ringButtonModifier = remember(ringInteraction, ringIndication, openPanel) {
+        ContextRingTouchModifier
             .onPlaced { ringCoords[0] = it }
             .clip(CircleShape)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
-                onClick = {
-                    open = true
-                    // 打开即按当前上下文算一次三行（不依赖 run）：空闲时也有得显示。
-                    onPanelOpen()
-                },
-            ),
+                interactionSource = ringInteraction,
+                indication = ringIndication,
+                onClick = openPanel,
+            )
+    }
+    Box(
+        modifier = ringButtonModifier,
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(22.dp)) {
+        Canvas(ContextRingCanvasModifier) {
             val stroke = trackStroke.width
             val ringSize = Size(size.width - stroke, size.height - stroke)
             val topLeft = Offset(stroke / 2f, stroke / 2f)
@@ -269,35 +281,36 @@ internal fun ContextRing(
             // 仍留在组合里：遮罩和卡片都挂在它上面，否则退场的第一帧窗口就被销毁、动画看不到。
             // 遮罩层保持原样（用户明确：不需要改小浮层的阴影/遮罩）。只有卡片本身有动效。
             // **直接复用 MenuCard**（与模型选择同一个组件）；需要显式定位，故传 popupPositionProvider。
-            val belowGlyphPx = with(density) { 8.dp.roundToPx() }
-            // 卡片离屏幕边至少 12dp（用户：单轮统计卡不要碰屏幕边缘）。
-            val edgePxForPopup = ringPopupMarginPx.toInt().coerceAtLeast(with(density) { 12.dp.roundToPx() })
             val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+            val ringPopupProvider = remember(density, ringPopupMarginPx) {
+                val belowGlyphPx = with(density) { 8.dp.roundToPx() }
+                // 卡片离屏幕边至少 12dp（用户：单轮统计卡不要碰屏幕边缘）。
+                val edgePxForPopup = ringPopupMarginPx.toInt().coerceAtLeast(with(density) { 12.dp.roundToPx() })
+                object : PopupPositionProvider {
+                    override fun calculatePosition(
+                        anchorBounds: IntRect,
+                        windowSize: IntSize,
+                        layoutDirection: LayoutDirection,
+                        popupContentSize: IntSize,
+                    ): IntOffset {
+                        // 恢复成**原来那一版**的算法（用户：改布局之前位置是对的）。
+                        // 只额外保证不贴屏幕边：横纵各留 edgePxForPopup。
+                        val margin = edgePxForPopup
+                        val x = (windowSize.width - margin - popupContentSize.width)
+                            .coerceAtLeast(margin)
+                        val y = (anchorBounds.top - popupContentSize.height - belowGlyphPx)
+                            .coerceAtLeast(margin)
+                        return IntOffset(x, y)
+                    }
+                }
+            }
             MenuCard(
                 visible = open,
-                onDismiss = { open = false },
+                onDismiss = closePanel,
                 alignment = Alignment.TopCenter,
                 offset = IntOffset.Zero,
                 focusable = false,
-                popupPositionProvider = remember(ringPopupMarginPx) {
-                    object : PopupPositionProvider {
-                        override fun calculatePosition(
-                            anchorBounds: IntRect,
-                            windowSize: IntSize,
-                            layoutDirection: LayoutDirection,
-                            popupContentSize: IntSize,
-                        ): IntOffset {
-                            // 恢复成**原来那一版**的算法（用户：改布局之前位置是对的）。
-                            // 只额外保证不贴屏幕边：横纵各留 edgePxForPopup。
-                            val margin = edgePxForPopup
-                            val x = (windowSize.width - margin - popupContentSize.width)
-                                .coerceAtLeast(margin)
-                            val y = (anchorBounds.top - popupContentSize.height - belowGlyphPx)
-                                .coerceAtLeast(margin)
-                            return IntOffset(x, y)
-                        }
-                    }
-                },
+                popupPositionProvider = ringPopupProvider,
                 glassMinWidth = 244.dp,
                 glassMaxWidth = popupCap(300.dp, windowWidth),
                 glassPreferAbove = true,
@@ -490,29 +503,30 @@ internal fun ContextPanelCard(used: Int?, estimated: Boolean, window: Int, split
     // **三条归一到顶部的总数**（用户：「三条的对应 token 数字对不上总 token 数」）：顶部是端点
     // 实测的 prompt tokens，三条是本地字符估算（÷4），两个口径不同。按比例缩放到实测总数上，
     // 最后一条吸收舍入误差 ⇒ 三条相加精确等于顶部那个数。
-    val parts = if (used == null) null else split?.let { (system, tools, history) ->
-        val (s2, t2, h2) = normaliseContextSplit(system, tools, history, used)
-        listOf(
-            Triple("系统提示词", s2, scheme.primary),
-            Triple("工具定义", t2, scheme.secondary),
-            Triple("对话消息", h2, scheme.tertiary),
-        )
+    val normalisedSplit = if (used == null || split == null) null else {
+        normaliseContextSplit(split.first, split.second, split.third, used)
     }
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val panelModifier = remember(screenWidthDp) {
+        Modifier.widthIn(max = popupCap(264.dp, screenWidthDp.dp))
+    }
+    val captionStyle = MaterialTheme.typography.labelMedium
+    val numberStyle = MaterialTheme.typography.labelSmall
+    val bodyStyle = MaterialTheme.typography.bodySmall
     Column(
-        modifier = Modifier
-            .widthIn(max = popupCap(264.dp, LocalConfiguration.current.screenWidthDp.dp))
-                // 卡片外框由 MenuCard 提供，这里只画内容。
+        modifier = panelModifier,
+        // 卡片外框由 MenuCard 提供，这里只画内容。
         // 与 MenuCard（那七处）一致：**不设 verticalArrangement**（用户：和那几处一样）。
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = if (known && used != null) "上下文已用 $percent%" else "上下文用量",
-                style = MaterialTheme.typography.labelMedium,
+                style = captionStyle,
                 // 与数字同一个颜色（用户：「这几个字的颜色都改为和数字一样的颜色」）。
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(PanelTitleGapModifier)
             Text(
                 text = when {
                     used == null -> "计算中…"
@@ -522,7 +536,7 @@ internal fun ContextPanelCard(used: Int?, estimated: Boolean, window: Int, split
                         if (known) append(" / ${panelTokens(window)}")
                     }
                 },
-                style = MaterialTheme.typography.labelSmall,
+                style = numberStyle,
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
                 softWrap = false,
@@ -530,66 +544,93 @@ internal fun ContextPanelCard(used: Int?, estimated: Boolean, window: Int, split
         }
         if (known && used != null) {
             // 标题与进度条之间留大一点的空（用户：「离下面那个进度条间距再大一点点」）。
-            Spacer(Modifier.height(6.dp))
+            Spacer(PanelProgressGapModifier)
             SuixingLinearProgressIndicator(
                 progress = { (percent / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = PanelProgressModifier,
             )
         }
         // 三行始终是估算分项，加起来等于顶部的总用量。
-        parts?.let {
-            Spacer(Modifier.height(4.dp))
-            val denominator = if (window > 0) window else parts.sumOf { it.second }
-            parts.forEach { (label, value, tone) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(tone))
-                    Spacer(Modifier.width(9.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.bodySmall,
-                        // 与数字同一个颜色（用户：「这几个字的颜色都改为和数字一样的颜色」）。
-                        color = scheme.onSurfaceVariant,
-                        // *fill = true**（用户：「进度条没有对齐」）：fill=false 时标签列只占自己
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "~${panelTokens(value)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        // **统一固定宽度**（用户：「数字左侧没对齐，三行的进度条长度和两侧也没对齐」）：
-                        // 上一步用 IntrinsicSize.Max 让每行各按自身内容取宽 —— 于是「~22.1K」与
-                        // 「~568.3K」左缘不齐、后面小条起点也随之错位。给三行同一个宽度，
-                        // 值右对齐 + 小条同起点同长度。
-                        // 56dp 是按最长可能值（「~999.9K」，7 字符 @ labelSmall）定的，
-                        // 原来的 44dp 放不下「568.3K」才被切掉。
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.width(56.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    val fraction = if (denominator > 0) {
-                        (value.toFloat() / denominator).coerceIn(0f, 1f)
-                    } else 0f
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(scheme.surfaceContainerHighest)
-                            .drawBehind {
-                                drawRect(tone, size = Size((size.width * fraction).roundToInt().toFloat(), size.height))
-                            },
-                    )
-                }
-            }
+        normalisedSplit?.let { (systemTokens, toolTokens, historyTokens) ->
+            Spacer(PanelBreakdownTopGapModifier)
+            val denominator = if (window > 0) window else systemTokens + toolTokens + historyTokens
+            val barTrack = scheme.surfaceContainerHighest
+            ContextSplitRow("系统提示词", systemTokens, denominator, scheme.primary, barTrack, scheme.onSurfaceVariant, bodyStyle, numberStyle)
+            ContextSplitRow("工具定义", toolTokens, denominator, scheme.secondary, barTrack, scheme.onSurfaceVariant, bodyStyle, numberStyle)
+            ContextSplitRow("对话消息", historyTokens, denominator, scheme.tertiary, barTrack, scheme.onSurfaceVariant, bodyStyle, numberStyle)
         }
     }
 }
+
+@Composable
+private fun ContextSplitRow(
+    label: String,
+    value: Int,
+    denominator: Int,
+    tone: Color,
+    barTrack: Color,
+    labelColor: Color,
+    labelStyle: TextStyle,
+    valueStyle: TextStyle,
+) {
+    val dotModifier = remember(tone) { BreakdownDotBaseModifier.background(tone) }
+    val fraction = if (denominator > 0) (value.toFloat() / denominator).coerceIn(0f, 1f) else 0f
+    val barFillModifier = remember(barTrack, tone, fraction) {
+        BreakdownBarBaseModifier
+            .background(barTrack)
+            .drawBehind {
+                drawRect(tone, size = Size((size.width * fraction).roundToInt().toFloat(), size.height))
+            }
+    }
+    Row(
+        modifier = BreakdownRowModifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(dotModifier)
+        Spacer(BreakdownDotGapModifier)
+        Text(
+            text = label,
+            style = labelStyle,
+            // 与数字同一个颜色（用户：「这几个字的颜色都改为和数字一样的颜色」）。
+            color = labelColor,
+            // *fill = true**（用户：「进度条没有对齐」）：fill=false 时标签列只占自己
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(BreakdownLabelGapModifier)
+        Text(
+            text = "~${panelTokens(value)}",
+            style = valueStyle,
+            color = labelColor,
+            maxLines = 1,
+            softWrap = false,
+            // **统一固定宽度**（用户：「数字左侧没对齐，三行的进度条长度和两侧也没对齐」）：
+            // 上一步用 IntrinsicSize.Max 让每行各按自身内容取宽 —— 于是「~22.1K」与
+            // 「~568.3K」左缘不齐、后面小条起点也随之错位。给三行同一个宽度，
+            // 值右对齐 + 小条同起点同长度。
+            // 56dp 是按最长可能值（「~999.9K」，7 字符 @ labelSmall）定的，
+            // 原来的 44dp 放不下「568.3K」才被切掉。
+            textAlign = TextAlign.End,
+            modifier = BreakdownValueWidthModifier,
+        )
+        Spacer(BreakdownValueGapModifier)
+        Box(Modifier.weight(1f).then(barFillModifier))
+    }
+}
+
+private val ContextRingTouchModifier = Modifier.size(26.dp)
+private val ContextRingCanvasModifier = Modifier.size(22.dp)
+private val PanelTitleGapModifier = Modifier.width(8.dp)
+private val PanelProgressGapModifier = Modifier.height(6.dp)
+private val PanelBreakdownTopGapModifier = Modifier.height(4.dp)
+private val PanelProgressModifier = Modifier.fillMaxWidth()
+private val BreakdownRowModifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+private val BreakdownDotBaseModifier = Modifier.size(8.dp).clip(CircleShape)
+private val BreakdownDotGapModifier = Modifier.width(9.dp)
+private val BreakdownLabelGapModifier = Modifier.width(8.dp)
+private val BreakdownBarShape = RoundedCornerShape(3.dp)
+private val BreakdownBarBaseModifier = Modifier.height(6.dp).clip(BreakdownBarShape)
+private val BreakdownValueWidthModifier = Modifier.width(56.dp)
+private val BreakdownValueGapModifier = Modifier.width(10.dp)
 
 /** 「6.9K / 23.9K / 150K / 1M」: one decimal under 100 of a unit, whole above, unit letter capped. */
 internal fun panelTokens(v: Int): String {

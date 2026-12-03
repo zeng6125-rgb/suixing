@@ -2,7 +2,8 @@ package com.suixing.agent.llm
 
 /** Full HTTP dumps require a fresh, explicitly created marker; a marker never lasts forever. */
 internal fun fullDiagnosticAllowed(markerModifiedAt: Long, now: Long): Boolean =
-    markerModifiedAt > 0L && now >= markerModifiedAt && now - markerModifiedAt <= 15 * 60_000L
+    com.suixing.agent.data.NativeDomainRules.fullDiagnosticAllowed(markerModifiedAt, now)
+        ?: (markerModifiedAt > 0L && now >= markerModifiedAt && now - markerModifiedAt <= 15 * 60_000L)
 
 /** 诊断文件（`files/last-http-error.json`）的最长保留时间：与完整转储开关同一个窗口。 */
 internal const val DIAGNOSTIC_FILE_TTL_MS = 15 * 60_000L
@@ -18,7 +19,8 @@ internal const val DIAGNOSTIC_FILE_TTL_MS = 15 * 60_000L
  * 时钟回拨（`now < modifiedAt`）按"未过期"处理 —— 宁可多留一会儿，也不要因时钟问题误删证据。
  */
 internal fun staleDiagnosticFile(modifiedAt: Long, now: Long): Boolean =
-    modifiedAt > 0L && now >= modifiedAt && now - modifiedAt > DIAGNOSTIC_FILE_TTL_MS
+    com.suixing.agent.data.NativeDomainRules.staleDiagnosticFile(modifiedAt, now)
+        ?: (modifiedAt > 0L && now >= modifiedAt && now - modifiedAt > DIAGNOSTIC_FILE_TTL_MS)
 
 /**
  * 启动时清掉过期的诊断残留。

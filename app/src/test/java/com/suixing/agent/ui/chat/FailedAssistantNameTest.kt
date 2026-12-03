@@ -12,8 +12,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -139,7 +139,7 @@ class FailedAssistantNameTest {
                         LocalDensity provides Density(1f),
                         LocalLayoutDirection provides LayoutDirection.Ltr,
                         LocalViewConfiguration provides mockk<ViewConfiguration>(relaxed = true),
-                        LocalClipboardManager provides mockk<ClipboardManager>(relaxed = true),
+                        LocalClipboard provides mockk<Clipboard>(relaxed = true),
                         detachedGraphicsResourceCache(),
                         LocalInSelectable provides true,
                         LocalChatReadOnly provides true,

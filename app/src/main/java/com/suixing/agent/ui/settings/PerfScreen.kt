@@ -1,8 +1,5 @@
 package com.suixing.agent.ui.settings
 
-import com.suixing.agent.ui.components.SettingSectionTitle
-
-import com.suixing.agent.ui.components.SettingsStyle
 import android.view.Choreographer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,10 +8,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -40,6 +36,10 @@ import com.suixing.agent.data.LiveSampler
 import com.suixing.agent.data.PerfHealth
 import com.suixing.agent.data.PerfRecord
 import com.suixing.agent.data.PerfSummary
+import com.suixing.agent.ui.components.SettingsStyle
+import com.suixing.agent.ui.components.SuixingCard
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -57,6 +57,15 @@ import kotlin.coroutines.resume
  * 所以它显示为「—」而不是 0 —— 0 会被读成"测得是零"，那是另一种撒谎。
  */
 
+private val PerfListSpacing = Arrangement.spacedBy(10.dp)
+private val PerfCardColumnModifier = Modifier.fillMaxWidth()
+private val PerfCardSpacing = Arrangement.spacedBy(8.dp)
+private val PerfMetricRowModifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+private val PerfRecordSpacerModifier = Modifier.height(6.dp)
+private val PerfRecordMetricsSpacing = Arrangement.spacedBy(8.dp)
+private val PerfPssLabel = "内存（PSS · ${LiveSampler.PSS_INTERVAL_SECONDS} 秒一采）"
+private val PerfSlowRunsLabel = "慢轮（>${PerfHealth.SLOW_MS / 1000}s）"
+
 @Composable
 internal fun PerfScreen(onBack: () -> Unit) {
     // 进页面读一次，退出再进就是最新数据 —— 但**读盘与算分位数都不在主线程**：那是几十 KB 的
@@ -69,7 +78,11 @@ internal fun PerfScreen(onBack: () -> Unit) {
         }
     }
     val (records, summary, health) = snapshot
-
+    val infoCardColor = if (LocalUseMiuix.current) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
 
     SettingsListScaffold(
         title = "性能",
@@ -79,50 +92,45 @@ internal fun PerfScreen(onBack: () -> Unit) {
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
+            verticalArrangement = PerfListSpacing,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
-            item(key = "summary") {
-                Column(Modifier.padding(bottom = SettingsStyle.SectionGap)) {
-                    SettingSectionTitle("最近 ${summary.count} 轮")
-                    MetricRow("首字延迟（均值）", dashIfZero(summary.avgTtftMs))
-                    MetricRow("整轮耗时（均值）", dashIfZero(summary.avgTotalMs))
-                    MetricRow("缓存命中（均值）", cacheText(summary.avgCachePercent))
-                    MetricRow(
-                        "输出速度（均值）",
-                        if (summary.avgTokensPerSecond <= 0.0) "—" else formatFixed1(summary.avgTokensPerSecond, java.util.Locale.getDefault(), " tok/s"),
-                    )
-                }
+            item(key = "summary-header", contentType = "section-header") {
+                SectionHeader("最近 ${summary.count} 轮", first = true)
             }
-            item(key = "live") { DeviceMetrics() }
-            item(key = "health") {
-                Column(Modifier.padding(bottom = SettingsStyle.SectionGap)) {
-                    SettingSectionTitle("会话健康（最近 ${health.runs} 轮）")
-                    MetricRow("首字延迟 p50 / p90", pairText(health.ttftP50, health.ttftP90))
-                    MetricRow("整轮耗时 p50 / p90", pairText(health.totalP50, health.totalP90))
-                    MetricRow("抖动（p90/p50）", if (health.jitter <= 0.0) "—" else formatFixed2(health.jitter, java.util.Locale.getDefault(), "×"))
-                    MetricRow("缓存命中（均值）", cacheText(health.cachePercent))
-                    MetricRow(
-                        "输出速度（均值）",
-                        if (health.tokensPerSecond <= 0.0) "—" else formatFixed1(health.tokensPerSecond, java.util.Locale.getDefault(), " tok/s"),
-                    )
-                    MetricRow("无 usage 回报", "${health.noUsageRuns} 轮")
-                    MetricRow("慢轮（>${PerfHealth.SLOW_MS / 1000}s）", "${health.slowRuns} 轮")
-                }
+            item(key = "summary", contentType = "card") {
+                PerfSummaryCard(summary)
+            }
+            item(key = "live-header", contentType = "section-header") {
+                SectionHeader("设备实时")
+            }
+            item(key = "live", contentType = "card") {
+                DeviceMetrics()
+            }
+            item(key = "health-header", contentType = "section-header") {
+                SectionHeader("会话健康（最近 ${health.runs} 轮）")
+            }
+            item(key = "health", contentType = "card") {
+                PerfHealthCard(health)
+            }
+            item(key = "records-header", contentType = "section-header") {
+                SectionHeader(if (records.isEmpty()) "每轮明细" else "每轮明细（${records.size} 轮）")
             }
             if (records.isEmpty()) {
-                item(key = "empty") {
-                    Text(
-                        "还没有记录。跑一轮对话后再回来，这里会出现那一轮的实测数字。",
-                        style = SettingsStyle.body,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 24.dp),
-                    )
+                item(key = "empty", contentType = "empty-state") {
+                    SuixingCard(containerColor = infoCardColor) {
+                        Text(
+                            "还没有记录。跑一轮对话后再回来，这里会出现那一轮的实测数字。",
+                            style = SettingsStyle.body,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             } else {
                 // **不加 key**：`PerfRecord` 没有唯一字段（只有毫秒时间戳 `at`，同毫秒可能重复），
                 // 而 LazyColumn 遇到重复 key 会直接崩。没有唯一键时，不给 key 比给一个可能撞的 key 安全。
                 items(records, contentType = { "perf-record" }) { record ->
                     RecordRow(record)
-                    SuixingHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
         }
@@ -134,6 +142,59 @@ private data class PerfScreenSnapshot(
     val summary: PerfSummary = PerfSummary(),
     val health: PerfHealth = PerfHealth(),
 )
+
+@Composable
+private fun PerfSummaryCard(summary: PerfSummary) {
+    val speedText = remember(summary.avgTokensPerSecond) {
+        if (summary.avgTokensPerSecond <= 0.0) "—" else formatFixed1(summary.avgTokensPerSecond, java.util.Locale.getDefault(), " tok/s")
+    }
+    val cacheAvgText = remember(summary.avgCachePercent) { cacheText(summary.avgCachePercent) }
+    SuixingCard {
+        Column(
+            modifier = PerfCardColumnModifier,
+            verticalArrangement = PerfCardSpacing,
+        ) {
+            MetricRow("首字延迟（均值）", dashIfZero(summary.avgTtftMs))
+            SuixingHorizontalDivider()
+            MetricRow("整轮耗时（均值）", dashIfZero(summary.avgTotalMs))
+            SuixingHorizontalDivider()
+            MetricRow("缓存命中（均值）", cacheAvgText)
+            SuixingHorizontalDivider()
+            MetricRow("输出速度（均值）", speedText)
+        }
+    }
+}
+
+@Composable
+private fun PerfHealthCard(health: PerfHealth) {
+    val jitterText = remember(health.jitter) {
+        if (health.jitter <= 0.0) "—" else formatFixed2(health.jitter, java.util.Locale.getDefault(), "×")
+    }
+    val cacheAvgText = remember(health.cachePercent) { cacheText(health.cachePercent) }
+    val speedText = remember(health.tokensPerSecond) {
+        if (health.tokensPerSecond <= 0.0) "—" else formatFixed1(health.tokensPerSecond, java.util.Locale.getDefault(), " tok/s")
+    }
+    SuixingCard {
+        Column(
+            modifier = PerfCardColumnModifier,
+            verticalArrangement = PerfCardSpacing,
+        ) {
+            MetricRow("首字延迟 p50 / p90", pairText(health.ttftP50, health.ttftP90))
+            SuixingHorizontalDivider()
+            MetricRow("整轮耗时 p50 / p90", pairText(health.totalP50, health.totalP90))
+            SuixingHorizontalDivider()
+            MetricRow("抖动（p90/p50）", jitterText)
+            SuixingHorizontalDivider()
+            MetricRow("缓存命中（均值）", cacheAvgText)
+            SuixingHorizontalDivider()
+            MetricRow("输出速度（均值）", speedText)
+            SuixingHorizontalDivider()
+            MetricRow("无 usage 回报", "${health.noUsageRuns} 轮")
+            SuixingHorizontalDivider()
+            MetricRow(PerfSlowRunsLabel, "${health.slowRuns} 轮")
+        }
+    }
+}
 
 /** Sampling invalidates only this visible item; scrolling record rows does not sample the device. */
 @Composable
@@ -154,23 +215,35 @@ private fun DeviceMetrics() {
     val frame = rememberFrameStat(visible)
     // 委派属性（by remember）不能智能转换，先落到局部变量；顺带保证这一帧读的是同一份采样。
     val metrics = live
-    Column(Modifier.onVisibilityChanged(minFractionVisible = 0f) { visible = it }
-        .padding(bottom = SettingsStyle.SectionGap)) {
-        SettingSectionTitle("设备实时")
-        MetricRow("CPU（本进程）", percentText(metrics?.processCpuPercent))
-        MetricRow("CPU（整机）", percentText(metrics?.systemCpuPercent))
-        MetricRow("GPU", gpuText(metrics))
-        MetricRow("帧率", frame?.let { "${it.fps} fps · p90 ${it.p90Ms} ms" } ?: "采样中…")
-        // PSS 的间隔读常量（见 LiveSampler.PSS_INTERVAL_SECONDS）：标签写死"5 秒"，
-        // 而间隔以后一改就变成一句假话。
-        MetricRow(
-            "内存（PSS · ${LiveSampler.PSS_INTERVAL_SECONDS} 秒一采）",
-            metrics?.pssMb?.let { "$it MB" } ?: "—",
-        )
-        val heap = metrics?.javaHeapMb
-        val heapMax = metrics?.javaHeapMaxMb
-        MetricRow("Java 堆", if (heap != null && heapMax != null) "$heap / $heapMax MB" else "—")
-        MetricRow("线程", metrics?.threads?.toString() ?: "—")
+    val heap = metrics?.javaHeapMb
+    val heapMax = metrics?.javaHeapMaxMb
+    val visibilityModifier = remember {
+        Modifier.onVisibilityChanged(minFractionVisible = 0f) { visible = it }
+    }
+    SuixingCard(modifier = visibilityModifier) {
+        Column(
+            modifier = PerfCardColumnModifier,
+            verticalArrangement = PerfCardSpacing,
+        ) {
+            MetricRow("CPU（本进程）", percentText(metrics?.processCpuPercent))
+            SuixingHorizontalDivider()
+            MetricRow("CPU（整机）", percentText(metrics?.systemCpuPercent))
+            SuixingHorizontalDivider()
+            MetricRow("GPU", gpuText(metrics))
+            SuixingHorizontalDivider()
+            MetricRow("帧率", frame?.let { "${it.fps} fps · p90 ${it.p90Ms} ms" } ?: "采样中…")
+            SuixingHorizontalDivider()
+            // PSS 的间隔读常量（见 LiveSampler.PSS_INTERVAL_SECONDS）：标签写死"5 秒"，
+            // 而间隔以后一改就变成一句假话。
+            MetricRow(
+                PerfPssLabel,
+                metrics?.pssMb?.let { "$it MB" } ?: "—",
+            )
+            SuixingHorizontalDivider()
+            MetricRow("Java 堆", if (heap != null && heapMax != null) "$heap / $heapMax MB" else "—")
+            SuixingHorizontalDivider()
+            MetricRow("线程", metrics?.threads?.toString() ?: "—")
+        }
     }
 }
 
@@ -206,14 +279,25 @@ private fun gpuText(live: LiveMetrics?): String {
 
 @Composable
 private fun MetricRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+    val baseBody = SettingsStyle.body
+    val monoValueStyle = remember(baseBody) {
+        baseBody.copy(fontFamily = FontFamily.Monospace, textAlign = TextAlign.End)
+    }
+    Row(
+        modifier = PerfMetricRowModifier,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
-            label,
-            style = SettingsStyle.body,
+            text = label,
+            style = baseBody,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(150.dp),
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
         )
-        Text(value, style = SettingsStyle.body, fontFamily = FontFamily.Monospace)
+        Text(
+            text = value,
+            style = monoValueStyle,
+        )
     }
 }
 
@@ -262,27 +346,37 @@ private fun RecordRow(record: PerfRecord) {
     }
     val summaryText = remember(record) { buildRecordSummary(record) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val baseMeta = SettingsStyle.metadata
+    val monoMetaStyle = remember(baseMeta) { baseMeta.copy(fontFamily = FontFamily.Monospace) }
+    SuixingCard {
+        Row(
+            modifier = PerfCardColumnModifier,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = atText,
-                style = SettingsStyle.metadata,
-                fontFamily = FontFamily.Monospace,
+                style = monoMetaStyle,
+                modifier = Modifier.weight(1f),
             )
-            Text(
-                text = durationText,
-                style = SettingsStyle.metadata,
-                color = muted,
-            )
-            if (tpsText.isNotEmpty()) {
+            Row(
+                horizontalArrangement = PerfRecordMetricsSpacing,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    tpsText,
-                    style = SettingsStyle.metadata,
+                    text = durationText,
+                    style = monoMetaStyle,
                     color = muted,
                 )
+                if (tpsText.isNotEmpty()) {
+                    Text(
+                        text = tpsText,
+                        style = monoMetaStyle,
+                        color = muted,
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(2.dp))
+        Spacer(PerfRecordSpacerModifier)
         Text(
             text = summaryText,
             style = SettingsStyle.description,
@@ -308,10 +402,15 @@ private val CLOCK_FORMAT = object : ThreadLocal<java.text.SimpleDateFormat>() {
     override fun initialValue() =
         java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
 }
+private val CLOCK_DATE = object : ThreadLocal<java.util.Date>() {
+    override fun initialValue() = java.util.Date(0L)
+}
 
 private fun clock(at: Long): String {
     if (at <= 0) return "—"
-    return CLOCK_FORMAT.get()!!.format(java.util.Date(at))
+    val date = CLOCK_DATE.get()!!
+    date.time = at
+    return CLOCK_FORMAT.get()!!.format(date)
 }
 
 /** 供页面之外（例如诊断日志）复用同一份摘要形状。 */

@@ -27,16 +27,19 @@ internal class SharedToolExecution {
  * 判据是**名字**而不是运行时能力：能力（root/Shizuku/无障碍）随时可能变，而"这个工具动了什么"
  * 是它的定义决定的，与当下有没有权限无关。
  */
-internal fun isParallelizable(toolName: String): Boolean = when (toolName) {
-    // 会话式 shell：同一会话里并发提交两条命令，stdout 会互相插队。
-    "run_shell", "bash", "open_app" -> false
-    "browser_open", ASK_USER_TOOL -> false
-    // 特权写操作：安装/卸载/强停/权限授予，彼此之间有过渡状态。
-    "app_action" -> false
-    // 屏幕快照是读，但它读的是"当下的屏幕"，与手势并发时结果取决于时序 —— 允许并行。
-    "ui_dump", "ui_screenshot" -> true
-    // 其余 GUI 手势一律串行。
-    else -> !toolName.startsWith("ui_")
+internal fun isParallelizable(toolName: String): Boolean {
+    NativeToolBatching.isParallelizable(toolName)?.let { return it }
+    return when (toolName) {
+        // 会话式 shell：同一会话里并发提交两条命令，stdout 会互相插队。
+        "run_shell", "bash", "open_app" -> false
+        "browser_open", ASK_USER_TOOL -> false
+        // 特权写操作：安装/卸载/强停/权限授予，彼此之间有过渡状态。
+        "app_action" -> false
+        // 屏幕快照是读，但它读的是"当下的屏幕"，与手势并发时结果取决于时序 —— 允许并行。
+        "ui_dump", "ui_screenshot" -> true
+        // 其余 GUI 手势一律串行。
+        else -> !toolName.startsWith("ui_")
+    }
 }
 
 /**
@@ -49,6 +52,7 @@ internal fun isParallelizable(toolName: String): Boolean = when (toolName) {
  * 顺序回写结果」这条硬约束不被重新排序破坏。
  */
 internal fun batchGroups(names: List<String>, parallel: Int): List<List<Int>> {
+    NativeToolBatching.batchGroups(names, parallel)?.let { return it }
     val groups = mutableListOf<List<Int>>()
     val width = parallel.coerceAtLeast(1)
     var run = mutableListOf<Int>()

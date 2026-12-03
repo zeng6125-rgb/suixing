@@ -37,7 +37,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -67,18 +66,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
 private val NoOpDrawerClick: () -> Unit = {}
-/**
- * 抽屉的返回键处理：**单独成一个组合单元**，把 `drawerState.homeShieldActive` 的读取关在小作用域里。
- *
- * 若把 `drawerState.isOpen` 直接写进 `SuixingApp` 的函数体（原来是 `BackHandler(enabled =
- * drawerState.isOpen && …)`），那么抽屉动画**结束那一帧**状态翻转会连带重组整个外壳 ——
- * 包括常驻的 `ChatScreen`（参数含每次重组新建的 lambda，跳不过去）⇒ 聊天页整段重跑，
- * 主线程卡住，这一瞬间落在页面上的点击反应就会被推迟。用户实测的现象正是
- * 「动画期间点遮罩立刻能关、动画刚播完那一下反而要等一会」
- * （**当时的抽屉还带遮罩**；现在已改成推挤式、没有遮罩，但「别把 isOpen 读进外壳组合域」
- * 这条结论不变）。
- * 挪到本函数后，只有这一个只含 BackHandler 的作用域跟着翻转重组。
- */
+
+/** Isolates [SuixingDrawerState.homeShieldActive] read so settle never recomposes the app shell. */
 @Composable
 internal fun DrawerBackHandler(
     drawerState: SuixingDrawerState,
@@ -96,16 +85,8 @@ internal fun drawerRowLongPressMillis(systemMillis: Long): Long =
     if (systemMillis <= 500L) minOf(systemMillis, 400L) else systemMillis
 
 /**
- * 抽屉里那一行的点击：**不因节点移动而丢**。
- *
- * 为什么不用 `combinedClickable`：它（和 `detectTapGestures`）在抬手时用
- * `waitForUpOrCancellation` 判定"抬起点是否还在**节点当前**边界内"。抽屉面板在开/合动画里
- * 每帧都在位移（`ModalDrawerSheet` 的 `offset{}`），而手指是静止的 ⇒ 在**节点本地坐标**里
- * 手指一直往边界外跑 ⇒ 这一指被判成取消，`onClick` 根本不触发。
- * 这就是「进入抽屉后元素无法第一时间点击」：不是被谁挡住，是**点击被判定为取消**。
- *
- * 这里自己跟指针：只按"位移距离"判点按，不看节点边界；超过 `touchSlop` 就交还给列表/抽屉拖动
- * （不消费事件），长按到点先出菜单。涟漪复用 `LocalIndication` + 手工发 Press/Release。
+ * Travel-based tap/long-press detector so taps on a still-sliding drawer row are not cancelled
+ * by local-bounds drift (unlike `combinedClickable`).
  */
 @Composable
 private fun Modifier.drawerRowTap(
@@ -189,6 +170,7 @@ private fun Modifier.drawerRowTap(
 }
 
 private val ConversationSpinnerModifier = Modifier.size(14.dp)
+private val ConversationRowOuterPadding = Modifier.padding(vertical = 2.dp)
 private val ConversationRowSurfaceBaseModifier = Modifier.fillMaxWidth()
 private val ConversationRowInnerModifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).padding(start = 14.dp, end = 2.dp)
 private val DrawerStatusGapModifier = Modifier.width(2.dp)
@@ -196,6 +178,8 @@ private val ConversationPinIconModifier = Modifier.size(14.dp)
 private val DrawerPinGapModifier = Modifier.width(4.dp)
 private val ConversationTrailingSlotModifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).size(36.dp)
 private val ConversationGripModifier = Modifier.size(18.dp)
+private val ConversationMoreIconModifier = Modifier.size(18.dp)
+private val ConversationMiuixMoreClipModifier = Modifier.size(36.dp).clip(CircleShape)
 private data class ConversationMenuAnchor(val bounds: Rect, val alignToEnd: Boolean = false)
 
 @Composable
@@ -232,14 +216,17 @@ internal fun ConversationRow(
     val density = LocalDensity.current
     val coordinates = remember { arrayOfNulls<LayoutCoordinates>(2) }
     var menuAnchor by remember { mutableStateOf<ConversationMenuAnchor?>(null) }
-    fun openMenuAt(point: Offset?) {
-        val row = coordinates[0]
-        val position = point ?: row?.size?.let { Offset(it.width * 0.5f, it.height * 0.5f) } ?: Offset.Zero
-        menuAnchor = ConversationMenuAnchor(Rect(position.x, position.y, position.x + 1f, position.y + 1f))
-        onLongClick()
+    val openMenuAt = remember(onLongClick) {
+        { point: Offset? ->
+            val row = coordinates[0]
+            val position = point ?: row?.size?.let { Offset(it.width * 0.5f, it.height * 0.5f) } ?: Offset.Zero
+            menuAnchor = ConversationMenuAnchor(Rect(position.x, position.y, position.x + 1f, position.y + 1f))
+            onLongClick()
+        }
     }
+    val selectedBg = remember(scheme.primary) { scheme.primary.copy(alpha = 0.16f) }
     Box(
-        modifier = modifier.padding(vertical = 2.dp).onPlaced { coordinates[0] = it },
+        modifier = modifier.then(ConversationRowOuterPadding).onPlaced { coordinates[0] = it },
     ) {
         Surface(
             modifier = ConversationRowSurfaceBaseModifier
@@ -250,7 +237,7 @@ internal fun ConversationRow(
                 // 把这一指判成取消，抽屉动画期间的第一指就是这么丢的）。
                 .drawerRowTap(
                     onClick = onClick,
-                    onLongClick = if (sortMode) null else ::openMenuAt,
+                    onLongClick = if (sortMode) null else openMenuAt,
                 )
                 .let { row ->
                     if (!sortMode && !selected) row.clearAndSetSemantics { contentDescription = conversation.title }
@@ -259,7 +246,7 @@ internal fun ConversationRow(
             shape = MaterialTheme.shapes.medium,
             // 拖动中被拎起来的那一行给一层浅底：否则「行在跟手」只能靠相邻行换位去猜。
             color = when {
-                selected -> remember(scheme.primary) { scheme.primary.copy(alpha = 0.16f) }
+                selected -> selectedBg
                 dragging -> scheme.surfaceContainerHighest
                 else -> Color.Transparent
             },
@@ -320,35 +307,35 @@ internal fun ConversationRow(
                         )
                     }
                 } else if (selected) {
-                    // 只有**高亮选中的那一条**行尾放三点：常驻删除图标已按用户要求去掉，
-                    // 删除走长按菜单；选中行点三点直接开那张菜单。
                     val interaction = remember { MutableInteractionSource() }
+                    val onMoreClick = remember(onLongClick) {
+                        {
+                            val row = coordinates[0]?.takeIf { it.isAttached }
+                            val button = coordinates[1]?.takeIf { it.isAttached }
+                            if (row != null && button != null) {
+                                menuAnchor = ConversationMenuAnchor(
+                                    row.localBoundingBoxOf(button, clipBounds = false), alignToEnd = true,
+                                )
+                                onLongClick()
+                            } else openMenuAt(null)
+                        }
+                    }
                     Box(
                         modifier = ConversationTrailingSlotModifier
                             .onPlaced { coordinates[1] = it }
                             .clickable(
                                 interactionSource = interaction,
                                 indication = null,
-                                onClick = {
-                                    val row = coordinates[0]?.takeIf { it.isAttached }
-                                    val button = coordinates[1]?.takeIf { it.isAttached }
-                                    if (row != null && button != null) {
-                                        menuAnchor = ConversationMenuAnchor(
-                                            row.localBoundingBoxOf(button, clipBounds = false), alignToEnd = true,
-                                        )
-                                        onLongClick()
-                                    } else openMenuAt(null)
-                                },
+                                onClick = onMoreClick,
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
                         val iconModifier = if (useMiuix) {
-                            Modifier.size(36.dp)
-                                .clip(CircleShape)
+                            ConversationMiuixMoreClipModifier
                                 .indication(interaction, LocalIndication.current)
                                 .padding(9.dp)
                         } else {
-                            Modifier.size(18.dp)
+                            ConversationMoreIconModifier
                         }
                         DrawerMoreIcon(tint = scheme.onSurfaceVariant, modifier = iconModifier)
                     }

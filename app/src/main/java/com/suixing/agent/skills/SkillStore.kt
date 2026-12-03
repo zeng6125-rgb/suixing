@@ -73,10 +73,14 @@ internal val SkillSource.key: String
  * hand-edited build — degrades to [SkillSource.USER], which is the safe answer: it only
  * decides which heading the card sits under, never whether it runs.
  */
-internal fun skillSourceOf(raw: String?): SkillSource = when (raw?.trim()?.lowercase()) {
-    SkillSource.DOWNLOADED.key -> SkillSource.DOWNLOADED
-    SkillSource.BUILTIN.key -> SkillSource.BUILTIN
-    else -> SkillSource.USER
+internal fun skillSourceOf(raw: String?): SkillSource {
+    if (raw == null) return SkillSource.USER
+    NativeSkillCatalog.skillSourceOf(raw)?.let { return it }
+    return when (raw.trim().lowercase()) {
+        SkillSource.DOWNLOADED.key -> SkillSource.DOWNLOADED
+        SkillSource.BUILTIN.key -> SkillSource.BUILTIN
+        else -> SkillSource.USER
+    }
 }
 
 /** The persisted record of where one skill came from. */
@@ -123,10 +127,15 @@ internal data class SkillState(
         source: SkillSource,
         url: String = "",
         at: Long = System.currentTimeMillis(),
-    ): SkillState = copy(
-        disabled = disabled + id,
-        origins = origins + (id to SkillOrigin(source = source.key, url = url, at = at)),
-    )
+    ): SkillState {
+        val policy = NativeSkillCatalog.admissionPolicy(external = true, source)
+        val nextDisabled = if (policy?.first != false) disabled + id else disabled - id
+        val effectiveSource = policy?.second ?: source
+        return copy(
+            disabled = nextDisabled,
+            origins = origins + (id to SkillOrigin(source = effectiveSource.key, url = url, at = at)),
+        )
+    }
 
     /**
      * A skill written here, by the model, in the conversation the user is already having.
@@ -137,10 +146,15 @@ internal data class SkillState(
      * ceremony that teaches people to ignore the switch. Everything that came from outside still
      * goes through [admitting].
      */
-    fun createdByModel(id: String, at: Long = System.currentTimeMillis()): SkillState = copy(
-        disabled = disabled - id,
-        origins = origins + (id to SkillOrigin(source = SkillSource.USER.key, at = at)),
-    )
+    fun createdByModel(id: String, at: Long = System.currentTimeMillis()): SkillState {
+        val policy = NativeSkillCatalog.admissionPolicy(external = false, SkillSource.USER)
+        val nextDisabled = if (policy?.first == true) disabled + id else disabled - id
+        val effectiveSource = policy?.second ?: SkillSource.USER
+        return copy(
+            disabled = nextDisabled,
+            origins = origins + (id to SkillOrigin(source = effectiveSource.key, at = at)),
+        )
+    }
 
     /** Forgets one skill entirely: used when its folder is deleted. */
     fun forgetting(id: String): SkillState = SkillState(disabled - id, origins - id)
@@ -149,10 +163,14 @@ internal data class SkillState(
      * Drops the entries of skills whose folder is gone. This is what keeps a re-imported
      * skill from coming back switched off because of an old entry.
      */
-    fun pruning(live: Set<String>): SkillState = SkillState(
-        disabled = disabled.intersect(live),
-        origins = origins.filterKeys { it in live },
-    )
+    fun pruning(live: Set<String>): SkillState {
+        if (disabled.isEmpty() && origins.isEmpty()) return this
+        NativeSkillCatalog.pruneState(disabled, origins, live)?.let { return it }
+        return SkillState(
+            disabled = disabled.intersect(live),
+            origins = origins.filterKeys { it in live },
+        )
+    }
 }
 
 /**
@@ -600,21 +618,55 @@ private fun findSkillEntryFile(dir: File): File? {
     return null
 }
 
+private const val SKILL_HEADER_MAX_CHARS = 32_768
+
 /** Frontmatter and the first body line are sufficient for metadata fallbacks. */
-private fun skillHeaderText(file: File): String = file.bufferedReader().use { reader ->
-    val text = StringBuilder(1024)
+internal fun skillHeaderText(file: File): String = file.bufferedReader().use { reader ->
+    var buffer = CharArray(4096)
+    var total = 0
+    var eof = false
+    while (true) {
+        while (total < buffer.size) {
+            val read = reader.read(buffer, total, buffer.size - total)
+            if (read < 0) {
+                eof = true
+                break
+            }
+            total += read
+        }
+        val chunk = String(buffer, 0, total)
+        val probe = NativeSkillCatalog.headerEndOffset(chunk, eof)
+            ?: skillHeaderEndOffsetFallback(chunk, eof)
+        val endOffset = (probe and 0xffff_ffffL).toInt()
+        val done = (probe ushr 32) != 0L
+        if (done || eof || total >= SKILL_HEADER_MAX_CHARS) {
+            return@use if (endOffset == total) chunk else chunk.substring(0, endOffset)
+        }
+        val nextCap = minOf(SKILL_HEADER_MAX_CHARS, buffer.size * 2)
+        if (nextCap <= buffer.size) {
+            return@use if (endOffset == total) chunk else chunk.substring(0, endOffset)
+        }
+        buffer = buffer.copyOf(nextCap)
+    }
+    ""
+}
+
+internal fun skillHeaderEndOffsetFallback(text: CharSequence, eof: Boolean): Long {
+    val limit = minOf(text.length, SKILL_HEADER_MAX_CHARS)
+    var cursor = 0
     var first = true
     var frontmatter = false
     var headerEnded = false
-    while (text.length < 32_768) {
-        val lineStart = text.length
-        while (text.length < 32_768) {
-            val next = reader.read()
-            if (next < 0) break
-            text.append(next.toChar())
-            if (next == '\n'.code) break
+    var broke = false
+    while (cursor < limit) {
+        val lineStart = cursor
+        while (cursor < limit && text[cursor] != '\n') cursor++
+        if (cursor < limit) {
+            cursor++
+        } else if (!eof && limit < SKILL_HEADER_MAX_CHARS) {
+            return limit.toLong()
         }
-        val lineEnd = text.length
+        val lineEnd = cursor
         if (lineEnd == lineStart) break
         var trimmedEnd = lineEnd
         while (trimmedEnd > lineStart && (text[trimmedEnd - 1] == '\n' || text[trimmedEnd - 1] == '\r')) {
@@ -626,7 +678,10 @@ private fun skillHeaderText(file: File): String = file.bufferedReader().use { re
             val nonWs = firstNonWs(text, lineStart, trimmedEnd)
             frontmatter = nonWs + 3 <= trimmedEnd &&
                 text[nonWs] == '-' && text[nonWs + 1] == '-' && text[nonWs + 2] == '-'
-            if (!frontmatter && !isRangeBlank(text, lineStart, trimmedEnd)) break
+            if (!frontmatter && !isRangeBlank(text, lineStart, trimmedEnd)) {
+                broke = true
+                break
+            }
         } else if (frontmatter && !headerEnded) {
             if (lineStart + 3 <= trimmedEnd &&
                 text[lineStart] == '-' && text[lineStart + 1] == '-' && text[lineStart + 2] == '-'
@@ -634,10 +689,12 @@ private fun skillHeaderText(file: File): String = file.bufferedReader().use { re
                 headerEnded = true
             }
         } else if (!isRangeBlank(text, lineStart, trimmedEnd)) {
+            broke = true
             break
         }
     }
-    text.toString()
+    val done = broke || eof || limit >= SKILL_HEADER_MAX_CHARS
+    return ((if (done) 1L else 0L) shl 32) or cursor.toLong()
 }
 
 private fun firstNonWs(text: CharSequence, start: Int, end: Int): Int {
@@ -676,14 +733,17 @@ private fun splitFrontmatterFallback(text: String): Pair<Map<String, String>, St
     return meta to body
 }
 
-internal fun composeSkill(id: String, description: String, body: String): String = buildString {
-    appendLine("---")
-    appendLine("name: ${id.lineSequence().first().trim()}")
-    appendLine("description: ${description.lineSequence().first().trim()}")
-    appendLine("---")
-    appendLine()
-    append(body.trim())
-    appendLine()
+internal fun composeSkill(id: String, description: String, body: String): String {
+    NativeSkillCatalog.composeSkill(id, description, body)?.let { return it }
+    return buildString {
+        appendLine("---")
+        appendLine("name: ${id.lineSequence().first().trim()}")
+        appendLine("description: ${description.lineSequence().first().trim()}")
+        appendLine("---")
+        appendLine()
+        append(body.trim())
+        appendLine()
+    }
 }
 
 /**
@@ -817,7 +877,10 @@ internal fun groupSkills(skills: List<Skill>): List<SkillGroup> = listOf(
  * URL falls back to its host — the only name it carries. Anything else unnamed becomes
  * `skill`, then `skill-2`, `skill-3`…
  */
-internal fun skillIdFromUrl(url: String, taken: Set<String> = emptySet()): String {
+internal fun skillIdFromUrl(url: String, taken: Set<String> = emptySet()): String =
+    NativeSkillCatalog.skillIdFromUrl(url, taken) ?: skillIdFromUrlKotlin(url, taken)
+
+internal fun skillIdFromUrlKotlin(url: String, taken: Set<String> = emptySet()): String {
     val path = url.substringBefore('#').substringBefore('?')
     val host = path.substringAfter("://", "").substringBefore('/').substringBefore(':')
     // Path segments only: on the raw URL the slashes of `https://` look like one, so the host
@@ -831,7 +894,7 @@ internal fun skillIdFromUrl(url: String, taken: Set<String> = emptySet()): Strin
     } else {
         last.substringBeforeLast('.')
     }
-    val base = sanitizeSkillId(named)
+    val base = sanitizeSkillIdKotlin(named)
     if (base !in taken) return base
     var suffix = 2
     while ("$base-$suffix" in taken) suffix++
@@ -839,7 +902,10 @@ internal fun skillIdFromUrl(url: String, taken: Set<String> = emptySet()): Strin
 }
 
 /** Skill ids become directory names, so separators and dot-only names are refused. */
-internal fun sanitizeSkillId(id: String): String {
+internal fun sanitizeSkillId(id: String): String =
+    NativeSkillCatalog.sanitizeSkillId(id) ?: sanitizeSkillIdKotlin(id)
+
+internal fun sanitizeSkillIdKotlin(id: String): String {
     val cleaned = buildString {
         for (ch in id.trim()) {
             append(if (ch.isLetterOrDigit() || ch == '-' || ch == '_' || ch == '.') ch else '-')

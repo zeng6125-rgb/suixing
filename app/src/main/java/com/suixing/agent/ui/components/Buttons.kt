@@ -217,7 +217,7 @@ val INLINE_ICON_RIPPLE = 16.dp
  * 这种紧凑布局并不是 48dp 无障碍热区：相邻操作会重叠，应通过
  * 独立的大尺寸操作菜单处理（issue #60 后续 PR），不能冒充全部解决。
  *
- * 禁用态：字形降到 35% 透明度（与 [com.suixing.agent.ui.chat.BranchArrow] 原行为一致）。
+ * 禁用态：字形降到 35% 透明度。
  *
  * [boxWidth] 默认 26dp；传 [INLINE_ICON_GLYPH]（15dp）可让盒宽 **等于字形宽**——
  * 此时盒右沿就是字形右沿，盒内那 11dp 白空消失。数字两侧要等距时用它
@@ -501,8 +501,8 @@ fun FlatPainterButton(
                     // 所以没跟着动 —— 要一起抬说一声。）
                     elevation = if (pressed) 10.dp else 8.dp,
                     shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = 0.12f),
-                    spotColor = Color.Black.copy(alpha = 0.12f),
+                    ambientColor = DiscShadowTint,
+                    spotColor = DiscShadowTint,
                 )
                 .clip(CircleShape)
                 .background(handleDisc())
@@ -678,7 +678,7 @@ fun CircleActionButton(
      */
     shadowElevation: Dp = 2.dp,
     /** 阴影色：浮层卡片同一套（Black 18% 同色 ambient/spot）。 */
-    shadowColor: Color = Color.Black.copy(alpha = 0.12f),
+    shadowColor: Color = DiscShadowTint,
 ) = CircleActionButton(
     painter = rememberVectorPainter(icon),
     contentDescription = contentDescription,
@@ -711,7 +711,7 @@ internal fun CircleActionButton(
     iconSize: Dp = 20.dp,
     shadowElevation: Dp = 2.dp,
     /** 阴影颜色：浮层卡片用 Black 18% 同色 ambient/spot（无方向性），见 PopupStyle.kt。 */
-    shadowColor: Color = Color.Black.copy(alpha = 0.12f),
+    shadowColor: Color = DiscShadowTint,
 ) = CircleActionContentButton(
     contentDescription = contentDescription,
     onClick = onClick,
@@ -741,7 +741,7 @@ internal fun CircleActionContentButton(
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     enabled: Boolean = true,
     shadowElevation: Dp = 2.dp,
-    shadowColor: Color = Color.Black.copy(alpha = 0.12f),
+    shadowColor: Color = DiscShadowTint,
     content: @Composable (resolvedContentColor: Color) -> Unit,
 ) {
     val animatedBgState = animateColorAsState(containerColor, SuixingMotion.ColorTween, label = "circleActionBg")

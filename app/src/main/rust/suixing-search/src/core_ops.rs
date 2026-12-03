@@ -24,6 +24,13 @@ pub unsafe extern "C" fn sx_core_tokens(text: *const u16, len: usize, result: *m
         let mut cjk = 0i32;
         let mut other = 0i32;
         for &unit in text {
+            if unit < 0x80 {
+                if matches!(unit, 0x09..=0x0d | 0x1c..=0x20) {
+                    continue;
+                }
+                other = other.wrapping_add(1);
+                continue;
+            }
             if char::from_u32(unit as u32).is_some_and(java_whitespace) {
                 continue;
             }
@@ -76,7 +83,7 @@ pub unsafe extern "C" fn sx_core_trim_chunk(
 ) -> i32 {
     if output.is_null()
         || len == 0
-        || len > 32
+        || len > 64
         || costs.is_null()
         || users.is_null()
         || budget <= 0
@@ -146,10 +153,15 @@ pub unsafe extern "C" fn sx_core_json(
         let tree = crate::sse_stream::decode_value(&payload, &cancelled, false)?.ok_or(4)?;
         check_cancelled(&cancelled)?;
         // The existing pure Kotlin decoder consumes this envelope without creating stream state.
-        let mut bytes = Vec::with_capacity(20 + tree.len());
-        for value in [0x3153_5853u32, 0, 0, 1, tree.len() as u32] {
-            bytes.extend_from_slice(&value.to_le_bytes());
+        let mut header = [0u8; 20];
+        for (idx, value) in [0x3153_5853u32, 0, 0, 1, tree.len() as u32]
+            .into_iter()
+            .enumerate()
+        {
+            header[idx * 4..idx * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
+        let mut bytes = Vec::with_capacity(20 + tree.len());
+        bytes.extend_from_slice(&header);
         bytes.extend_from_slice(&tree);
         let owned = bytes.into_boxed_slice();
         let len = owned.len();
@@ -185,5 +197,75 @@ pub unsafe extern "C" fn sx_core_sha256(data: *const u8, len: usize, out: *mut u
     })) {
         Ok(()) => STATUS_OK,
         Err(_) => STATUS_PANIC,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_chunk_accepts_up_to_64_items_and_rejects_65() {
+        let costs = [10i32; 65];
+        let mut users = [0u8; 65];
+        users[0] = 1;
+        users[63] = 1;
+        let mut out = [0i32; 4];
+
+        let status_64 = unsafe {
+            sx_core_trim_chunk(
+                costs.as_ptr(),
+                users.as_ptr(),
+                64,
+                1000,
+                100,
+                56,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status_64, STATUS_OK);
+        assert_eq!(out, [740, 64, 0, 63]);
+
+        // Stops mid-batch cleanly on a 64-item chunk when budget is exceeded.
+        let mut out_cut = [0i32; 4];
+        let status_cut = unsafe {
+            sx_core_trim_chunk(
+                costs.as_ptr(),
+                users.as_ptr(),
+                64,
+                250,
+                100,
+                56,
+                out_cut.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status_cut, STATUS_OK);
+        assert_eq!(out_cut, [250, 15, 1, 0]);
+
+        let status_65 = unsafe {
+            sx_core_trim_chunk(
+                costs.as_ptr(),
+                users.as_ptr(),
+                65,
+                1000,
+                100,
+                56,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status_65, STATUS_REQUEST_ERROR);
+
+        let status_0 = unsafe {
+            sx_core_trim_chunk(
+                costs.as_ptr(),
+                users.as_ptr(),
+                0,
+                1000,
+                100,
+                56,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status_0, STATUS_REQUEST_ERROR);
     }
 }

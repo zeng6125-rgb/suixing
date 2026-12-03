@@ -266,8 +266,17 @@ private fun isUsableObservedPath(word: String): Boolean =
 
 /** Literals select observation scope only; they never count as evidence that a file changed. */
 internal fun fileObservationRoots(workspace: File?, command: String, explicit: List<File> = emptyList(), cwd: File? = null): List<File> {
+    val literalPaths = NativeFilePathOps.extractObservedLiterals(command)
+        ?: extractObservedLiteralsKotlin(command)
+    val literals = literalPaths.map(::File)
+    val actualCwd = cwd ?: runCatching { File(".").canonicalFile }.getOrNull()
+    val targets = (explicit.take(8) + literals).sortedByDescending { it.path.length }
+    return targets + listOfNotNull(workspace, actualCwd?.takeUnless { it.absolutePath == "/" })
+}
+
+internal fun extractObservedLiteralsKotlin(command: String): List<String> {
     val limit = minOf(command.length, 64_000)
-    val literals = ArrayList<File>(8)
+    val literals = ArrayList<String>(8)
     var i = 0
     while (i < limit && literals.size < 8) {
         val ch = command[i]
@@ -281,7 +290,7 @@ internal fun fileObservationRoots(workspace: File?, command: String, explicit: L
             if (close < limit && close > i + 1) {
                 if (command[i + 1] == '/') {
                     val word = command.substring(i + 1, close)
-                    if (isUsableObservedPath(word)) literals += File(word)
+                    if (isUsableObservedPath(word)) literals += word
                 }
                 i = close + 1
                 continue
@@ -294,10 +303,8 @@ internal fun fileObservationRoots(workspace: File?, command: String, explicit: L
         while (i < limit && !isShellDelimiterOrSpace(command[i])) i++
         if (command[start] == '/') {
             val word = command.substring(start, i)
-            if (isUsableObservedPath(word)) literals += File(word)
+            if (isUsableObservedPath(word)) literals += word
         }
     }
-    val actualCwd = cwd ?: runCatching { File(".").canonicalFile }.getOrNull()
-    val targets = (explicit.take(8) + literals).sortedByDescending { it.path.length }
-    return targets + listOfNotNull(workspace, actualCwd?.takeUnless { it.absolutePath == "/" })
+    return literals
 }

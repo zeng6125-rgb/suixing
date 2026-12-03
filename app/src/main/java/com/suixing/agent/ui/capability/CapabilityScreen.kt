@@ -3,9 +3,10 @@ package com.suixing.agent.ui.capability
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.suixing.agent.ui.components.SegmentedPill
+import com.suixing.agent.ui.components.SettingRow
+import com.suixing.agent.ui.components.SettingSectionTitle
 import com.suixing.agent.ui.components.SettingsSwitch
 import com.suixing.agent.ui.components.SettingsStyle
-import com.suixing.agent.ui.components.settingsPagePadding
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -41,7 +41,6 @@ import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +53,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
@@ -69,7 +67,6 @@ import com.suixing.agent.tools.TIER_NONE
 import com.suixing.agent.tools.TIER_ROOT
 import com.suixing.agent.tools.TIER_SHELL
 import com.suixing.agent.ui.components.SuixingCard
-import com.suixing.agent.ui.components.suixingClickable
 import com.suixing.agent.ui.components.PageListBackdropScaffold
 import com.suixing.agent.ui.components.SectionCard
 import com.suixing.agent.ui.components.SoftIcon
@@ -91,7 +88,7 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
         Core.settings.flow
             .map { capabilityUiSettings(it) }
             .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = remember { capabilityUiSettings(AppSettings()) })
+    }.collectAsStateWithLifecycle(initialValue = remember { capabilityUiSettings(Core.settings.peekOrDefault()) })
     val scope = rememberCoroutineScope()
     var probing by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -130,13 +127,13 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item(key = "capability-0", contentType = "capability-card") {
+            item(key = "capability-0", contentType = "capability-hero") {
                 CapabilityHero(state)
             }
 
-            if (notice != null) item(key = "capability-1", contentType = "capability-card") {
+            if (notice != null) item(key = "capability-1", contentType = "capability-notice") {
                 notice?.let { text ->
                     Surface(
                         shape = MaterialTheme.shapes.medium,
@@ -155,262 +152,301 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
                             Spacer(Modifier.width(10.dp))
                             Text(text, style = SettingsStyle.description)
                         }
-                        }
-            }
+                    }
+                }
             }
 
             // 自选档位：Hero 说的是「机器现在给到了哪一档」，这一块说的是「用户想要哪一档」。
             // 想要的档还没开出来时照样记下来，等它可用就生效。放在提示条之后，是为了让
             // 下面那些卡片触发的提示条留在原来的位置上。
-            item(key = "capability-2", contentType = "capability-card") {
+            item(key = "capability-2", contentType = "capability-tier-picker") {
                 CapabilityTierPicker(
-                preferred = settings.preferredCapability,
-                state = state,
-                rootCheckedAt = settings.rootCheckedAt,
-                onPick = { key ->
-                    scope.launch { Core.settings.update { it.copy(preferredCapability = key) } }
-                },
-            )
+                    preferred = settings.preferredCapability,
+                    state = state,
+                    rootCheckedAt = settings.rootCheckedAt,
+                    onPick = { key ->
+                        scope.launch { Core.settings.update { it.copy(preferredCapability = key) } }
+                    },
+                )
+            }
+
+            item(key = "section-tiers", contentType = "capability-section") {
+                val sectionTitlePadding = if (LocalUseMiuix.current) MiuixCapabilitySectionTitlePadding else CapabilitySectionTitlePadding
+                SettingSectionTitle("权限档位", contentPadding = sectionTitlePadding)
             }
 
             // 第一档不是「还没开的权限」，而是这个应用本身：装上就有，其余三档都是它的叠加。
             item(key = "capability-3", contentType = "capability-card") {
                 CapabilityCard(
-                title = "标准档（默认）",
-                icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_bot),
-                summary = "装上就有，不需要任何授权",
-                granted = true,
-                lines = tierLines(TIER_NONE, state, settings.rootCheckedAt),
-                actionLabel = "无需开启",
-                actionEnabled = false,
-                onAction = {},
-            )
+                    title = "标准档（默认）",
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_bot),
+                    summary = "装上就有，不需要任何授权",
+                    granted = true,
+                    lines = tierLines(TIER_NONE, state, settings.rootCheckedAt),
+                    actionLabel = "无需开启",
+                    actionEnabled = false,
+                    onAction = {},
+                )
             }
 
             item(key = "capability-4", contentType = "capability-card") {
                 CapabilityCard(
-                title = "无障碍",
-                icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_pointer),
-                summary = "读屏、点击、滑动、输入文字、截图",
-                granted = state.accessibility,
-                lines = tierLines(TIER_ACCESSIBILITY, state, settings.rootCheckedAt),
-                actionLabel = if (state.accessibility) "打开设置" else "去开启",
-                onAction = { Core.capabilities.openAccessibilitySettings() },
-            )
+                    title = "无障碍",
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_pointer),
+                    summary = "读屏、点击、滑动、输入文字、截图",
+                    granted = state.accessibility,
+                    lines = tierLines(TIER_ACCESSIBILITY, state, settings.rootCheckedAt),
+                    actionLabel = if (state.accessibility) "打开设置" else "去开启",
+                    onAction = { Core.capabilities.openAccessibilitySettings() },
+                )
             }
 
             item(key = "capability-5", contentType = "capability-card") {
                 CapabilityCard(
-                title = "Shizuku（ADB 级）",
-                icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_terminal),
-                summary = "am / pm / input / dumpsys，读写 /sdcard 与 Android/data",
-                granted = state.shellReady,
-                lines = tierLines(TIER_SHELL, state, settings.rootCheckedAt),
-                actionLabel = shizukuActionLabel(state),
-                onAction = {
-                    when {
-                        !state.shizukuInstalled -> {
-                            val opened = openShizukuStore(context)
-                            notice = if (opened) {
-                                null
-                            } else {
-                                "本机没有能打开商店页的应用，请手动搜索安装 Shizuku" +
-                                    "（包名 moe.shizuku.privileged.api）。"
+                    title = "Shizuku（ADB 级）",
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_terminal),
+                    summary = "am / pm / input / dumpsys，读写 /sdcard 与 Android/data",
+                    granted = state.shellReady,
+                    lines = tierLines(TIER_SHELL, state, settings.rootCheckedAt),
+                    actionLabel = shizukuActionLabel(state),
+                    onAction = {
+                        when {
+                            !state.shizukuInstalled -> {
+                                val opened = openShizukuStore(context)
+                                notice = if (opened) {
+                                    null
+                                } else {
+                                    "本机没有能打开商店页的应用，请手动搜索安装 Shizuku" +
+                                        "（包名 moe.shizuku.privileged.api）。"
+                                }
+                            }
+
+                            Core.capabilities.requestShizuku() -> notice = null
+                            else -> {
+                                // 服务没起来时，用户下一步只有一件事可做：去 Shizuku 应用里把它启动。
+                                Core.capabilities.openShizukuApp()
+                                notice = "Shizuku 服务未运行，已为你打开 Shizuku 应用：" +
+                                    "在里面启动服务，再回来点「请求授权」。"
                             }
                         }
-
-                        Core.capabilities.requestShizuku() -> notice = null
-                        else -> {
-                            // 服务没起来时，用户下一步只有一件事可做：去 Shizuku 应用里把它启动。
-                            Core.capabilities.openShizukuApp()
-                            notice = "Shizuku 服务未运行，已为你打开 Shizuku 应用：" +
-                                "在里面启动服务，再回来点「请求授权」。"
-                        }
-                    }
-                },
-            )
+                    },
+                )
             }
 
             item(key = "capability-6", contentType = "capability-card") {
                 CapabilityCard(
-                title = "Root",
-                icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_shield_user),
-                summary = "最高权限，可直接读写系统文件",
-                granted = state.rootReady,
-                lines = tierLines(TIER_ROOT, state, settings.rootCheckedAt),
-                actionLabel = if (probing) "检测中…" else "检测",
-                // 探测要跑几秒，期间按钮必须点不动：否则连点会叠起多次 probeRoot()。
-                actionEnabled = !probing,
-                onAction = {
-                    scope.launch {
-                        probing = true
-                        Core.capabilities.probeRoot()
-                        probing = false
-                    }
-                },
-            )
+                    title = "Root",
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_shield_user),
+                    summary = "最高权限，可直接读写系统文件",
+                    granted = state.rootReady,
+                    lines = tierLines(TIER_ROOT, state, settings.rootCheckedAt),
+                    actionLabel = if (probing) "检测中…" else "检测",
+                    // 探测要跑几秒，期间按钮必须点不动：否则连点会叠起多次 probeRoot()。
+                    actionEnabled = !probing,
+                    onAction = {
+                        scope.launch {
+                            probing = true
+                            Core.capabilities.probeRoot()
+                            probing = false
+                        }
+                    },
+                )
+            }
+
+            item(key = "section-runtime", contentType = "capability-section") {
+                val sectionTitlePadding = if (LocalUseMiuix.current) MiuixCapabilitySectionTitlePadding else CapabilitySectionTitlePadding
+                SettingSectionTitle("运行与文件权限", contentPadding = sectionTitlePadding)
             }
 
             item(key = "capability-7", contentType = "capability-card") {
                 CapabilityCard(
-                title = "悬浮窗控制台",
-                icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_picture_in_picture_2),
-                summary = "agent 跑起来时，屏幕上有个能停止、能插话的悬浮球",
-                granted = overlayGranted,
-                lines = if (overlayGranted) {
-                    listOf(
-                        "已授权：系统权限已就绪",
-                        if (settings.floatingConsole) {
-                            "抽屉开关（常驻）：已打开，不在前台时球一直在"
-                        } else {
-                            "抽屉开关（常驻）：已关闭，去左侧抽屉底部的「悬浮窗控制台」那一行打开"
-                        },
-                    )
-                } else {
-                    listOf(
-                        "未授权：任务跑起来后，屏幕上不会有悬浮球和停止按钮",
-                        "这个开关在系统设置里，只有你能打开",
-                    )
-                },
-                actionLabel = if (overlayGranted) "打开系统设置" else "去授权",
-                onAction = {
-                    overlayLauncher.launch(FloatConsoleService.overlayPermissionIntent(context))
-                },
-                footer = {
-                    ConsoleRunningSwitch(
-                        checked = settings.consoleWhileRunning,
-                        onChange = { on ->
-                            scope.launch { Core.settings.update { it.copy(consoleWhileRunning = on) } }
-                        },
-                    )
-                },
-            )
+                    title = "悬浮窗控制台",
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_picture_in_picture_2),
+                    summary = "agent 跑起来时，屏幕上有个能停止、能插话的悬浮球",
+                    granted = overlayGranted,
+                    lines = if (overlayGranted) {
+                        listOf(
+                            "已授权：系统权限已就绪",
+                            if (settings.floatingConsole) {
+                                "抽屉开关（常驻）：已打开，不在前台时球一直在"
+                            } else {
+                                "抽屉开关（常驻）：已关闭，去左侧抽屉底部的「悬浮窗控制台」那一行打开"
+                            },
+                        )
+                    } else {
+                        listOf(
+                            "未授权：任务跑起来后，屏幕上不会有悬浮球和停止按钮",
+                            "这个开关在系统设置里，只有你能打开",
+                        )
+                    },
+                    actionLabel = if (overlayGranted) "打开系统设置" else "去授权",
+                    onAction = {
+                        overlayLauncher.launch(FloatConsoleService.overlayPermissionIntent(context))
+                    },
+                    footer = {
+                        ConsoleRunningSwitch(
+                            checked = settings.consoleWhileRunning,
+                            onChange = { on ->
+                                scope.launch { Core.settings.update { it.copy(consoleWhileRunning = on) } }
+                            },
+                        )
+                    },
+                )
             }
 
             item(key = "capability-8", contentType = "capability-card") {
                 CapabilityCard(
-                title = "后台运行",
-                icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_shield_user),
-                summary = "息屏或切到别的应用时，长任务与流式回答继续跑",
-                granted = batteryExempt,
-                lines = if (batteryExempt) {
-                    listOf(
-                        "已豁免电池优化：息屏后也能继续接收回答",
-                        "run 期间持有唤醒锁，任务结束即释放",
-                    )
-                } else {
-                    listOf(
-                        "未豁免：系统可能在息屏后冻结本应用，回答会卡住直到你点亮屏幕",
-                        "点右侧「允许后台运行」，在系统弹框里选允许",
-                    )
-                },
-                actionLabel = if (batteryExempt) "去系统设置确认" else "允许后台运行",
-                onAction = {
-                    val launched = requestIgnoreBatteryOptimizations(context)
-                    batteryExempt = isIgnoringBatteryOptimizations(context)
-                    if (!launched) {
-                        notice = "本机无法打开电池优化设置，请到系统设置里手动允许JAgent自启动。"
-                    }
-                },
-                footer = {
-                    KeepScreenOnSwitch(
-                        checked = settings.keepScreenOn,
-                        onChange = { on ->
-                            scope.launch { Core.settings.update { it.copy(keepScreenOn = on) } }
-                        },
-                    )
-                },
-            )
+                    title = "后台运行",
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_shield_user),
+                    summary = "息屏或切到别的应用时，长任务与流式回答继续跑",
+                    granted = batteryExempt,
+                    lines = if (batteryExempt) {
+                        listOf(
+                            "已豁免电池优化：息屏后也能继续接收回答",
+                            "run 期间持有唤醒锁，任务结束即释放",
+                        )
+                    } else {
+                        listOf(
+                            "未豁免：系统可能在息屏后冻结本应用，回答会卡住直到你点亮屏幕",
+                            "点右侧「允许后台运行」，在系统弹框里选允许",
+                        )
+                    },
+                    actionLabel = if (batteryExempt) "去系统设置确认" else "允许后台运行",
+                    onAction = {
+                        val launched = requestIgnoreBatteryOptimizations(context)
+                        batteryExempt = isIgnoringBatteryOptimizations(context)
+                        if (!launched) {
+                            notice = "本机无法打开电池优化设置，请到系统设置里手动允许JAgent自启动。"
+                        }
+                    },
+                    footer = {
+                        KeepScreenOnSwitch(
+                            checked = settings.keepScreenOn,
+                            onChange = { on ->
+                                scope.launch { Core.settings.update { it.copy(keepScreenOn = on) } }
+                            },
+                        )
+                    },
+                )
             }
 
-
-            item(key = "capability-9", contentType = "capability-card") {
+            item(key = "capability-9", contentType = "capability-files-card") {
                 SuixingCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SoftIcon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_cog), tint = MaterialTheme.colorScheme.tertiary)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("所有文件访问权限", style = SettingsStyle.cardTitle)
-                        Text(
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SoftIcon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_cog), tint = MaterialTheme.colorScheme.tertiary)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("所有文件访问权限", style = SettingsStyle.cardTitle)
+                            Text(
+                                text = when {
+                                    !supportsAllFiles ->
+                                        "安卓 10 及以下没有这个开关，改用 Shizuku 或 root 访问 /sdcard"
+                                    allFiles -> "已授予，文件工具可直接读写 /sdcard"
+                                    else -> "未授予，文件工具只能访问应用私有目录"
+                                },
+                                style = SettingsStyle.description,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        StatusPill(
                             text = when {
-                                !supportsAllFiles ->
-                                    "安卓 10 及以下没有这个开关，改用 Shizuku 或 root 访问 /sdcard"
-                                allFiles -> "已授予，文件工具可直接读写 /sdcard"
-                                else -> "未授予，文件工具只能访问应用私有目录"
+                                !supportsAllFiles -> "不支持"
+                                allFiles -> "已授予"
+                                else -> "未授予"
                             },
+                            tone = when {
+                                !supportsAllFiles -> Tone.OFF
+                                allFiles -> Tone.OK
+                                else -> Tone.WARN
+                            },
+                            icon = if (allFiles) com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_check) else null,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SuixingOutlinedButton(
+                            onClick = {
+                                // Started through the launcher, not through the hub: the launcher
+                                // is what reports that the user came back. The global list is the
+                                // fallback for ROMs that only ship that one.
+                                val opened = allFilesAccessIntents(context).any { intent ->
+                                    runCatching { allFilesLauncher.launch(intent) }.isSuccess
+                                }
+                                notice = if (opened) {
+                                    null
+                                } else {
+                                    "本机无法打开「所有文件访问权限」设置，请改用 Shizuku 或 root 获取全盘访问。"
+                                }
+                            },
+                            modifier = Modifier.height(CapabilityButtonHeight),
+                            contentPadding = CapabilityCardButtonPadding,
+                        ) { Text("打开设置") }
+                        SuixingTextButton(
+                            onClick = { scope.launch { withContext(Dispatchers.IO) { Core.capabilities.refresh() } } },
+                        ) {
+                            Icon(
+                                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("刷新状态")
+                        }
+                    }
+                }
+            }
+
+            item(key = "capability-10", contentType = "capability-explainer") {
+                SectionCard(
+                    title = "这四档权限分别能做什么",
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_question_mark),
+                    subtitle = if (explainerOpen) "点右侧按钮收起" else "点右侧按钮展开",
+                    trailing = {
+                        SuixingTextButton(onClick = { explainerOpen = !explainerOpen }) {
+                            Text(if (explainerOpen) "收起" else "展开")
+                        }
+                    },
+                ) {
+                    if (explainerOpen) {
+                        ExplainerRow("标准档", "默认就在这一档：聊天、记忆与文件工具，只能碰应用私有目录。")
+                        SuixingHorizontalDivider()
+                        ExplainerRow("无障碍", "看得见屏幕、点得动按钮，但碰不到命令与系统目录。")
+                        SuixingHorizontalDivider()
+                        ExplainerRow("Shizuku", "相当于把手机连上电脑用 adb：能执行 shell、装卸应用、读写 Android/data，重启后要重新启动服务。")
+                        SuixingHorizontalDivider()
+                        ExplainerRow("Root", "最稳也最危险，系统分区可写。不开也能正常用。")
+                    } else {
+                        Text(
+                            text = "四档权限是叠加的：标准档人人都有，拿到 Shizuku 就自动拥有无障碍的能力，root 又覆盖前两档。",
                             style = SettingsStyle.description,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SuixingOutlinedButton(
-                        onClick = {
-                            // Started through the launcher, not through the hub: the launcher
-                            // is what reports that the user came back. The global list is the
-                            // fallback for ROMs that only ship that one.
-                            val opened = allFilesAccessIntents(context).any { intent ->
-                                runCatching { allFilesLauncher.launch(intent) }.isSuccess
-                            }
-                            notice = if (opened) {
-                                null
-                            } else {
-                                "本机无法打开「所有文件访问权限」设置，请改用 Shizuku 或 root 获取全盘访问。"
-                            }
-                        },
-                    ) { Text("打开设置") }
-                    SuixingTextButton(
-                        onClick = { scope.launch { withContext(Dispatchers.IO) { Core.capabilities.refresh() } } },
-                    ) {
-                        Icon(
-                            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("刷新状态")
-                    }
-                }
-            }
             }
 
-            item(key = "capability-10", contentType = "capability-card") {
-                SectionCard(
-                title = "这四档权限分别能做什么",
-                icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_question_mark),
-                subtitle = if (explainerOpen) "点右侧按钮收起" else "点右侧按钮展开",
-                trailing = {
-                    SuixingTextButton(onClick = { explainerOpen = !explainerOpen }) {
-                        Text(if (explainerOpen) "收起" else "展开")
-                    }
-                },
-            ) {
-                if (explainerOpen) {
-                    ExplainerRow("标准档", "默认就在这一档：聊天、记忆与文件工具，只能碰应用私有目录。")
-                    SuixingHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ExplainerRow("无障碍", "看得见屏幕、点得动按钮，但碰不到命令与系统目录。")
-                    SuixingHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ExplainerRow("Shizuku", "相当于把手机连上电脑用 adb：能执行 shell、装卸应用、读写 Android/data，重启后要重新启动服务。")
-                    SuixingHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ExplainerRow("Root", "最稳也最危险，系统分区可写。不开也能正常用。")
-                } else {
-                    Text(
-                        text = "四档权限是叠加的：标准档人人都有，拿到 Shizuku 就自动拥有无障碍的能力，root 又覆盖前两档。",
-                        style = SettingsStyle.description,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            }
-
-            item(key = "capability-11", contentType = "capability-card") {
+            item(key = "capability-11", contentType = "spacer") {
                 Spacer(Modifier.height(10.dp))
             }
         }
     }
 }
 
+private val CapabilitySectionTitlePadding = PaddingValues(
+    start = SettingsStyle.SectionIndent,
+    top = SettingsStyle.SectionTop,
+    bottom = 0.dp,
+)
+private val MiuixCapabilitySectionTitlePadding = PaddingValues(
+    start = SettingsStyle.MiuixSectionIndent,
+    top = SettingsStyle.MiuixSectionVertical,
+    end = SettingsStyle.MiuixSectionIndent,
+    bottom = 0.dp,
+)
 private val CapabilityHeroIconShape = RoundedCornerShape(14.dp)
 private val CapabilityBarShape = RoundedCornerShape(3.dp)
 private val CapabilityButtonHeight = 36.dp
@@ -431,11 +467,11 @@ private fun CapabilityHero(state: CapabilityState) {
         Modifier.background(heroBrush)
     }
     val heroInk = miuixScheme?.onPrimaryContainer ?: scheme.onPrimary
-    val iconSurfaceBg = heroInk.copy(alpha = 0.18f)
-    val captionColor = heroInk.copy(alpha = 0.75f)
-    val stepColor = heroInk.copy(alpha = 0.85f)
-    val inactiveBarColor = heroInk.copy(alpha = 0.25f)
-    val detailColor = heroInk.copy(alpha = 0.9f)
+    val iconSurfaceBg = remember(heroInk) { heroInk.copy(alpha = 0.18f) }
+    val captionColor = remember(heroInk) { heroInk.copy(alpha = 0.75f) }
+    val stepColor = remember(heroInk) { heroInk.copy(alpha = 0.85f) }
+    val inactiveBarColor = remember(heroInk) { heroInk.copy(alpha = 0.25f) }
+    val detailColor = remember(heroInk) { heroInk.copy(alpha = 0.9f) }
     val level = when {
         state.rootReady -> 3
         state.shellReady -> 2
@@ -460,7 +496,7 @@ private fun CapabilityHero(state: CapabilityState) {
         color = Color.Transparent,
     ) {
         Box(heroBackground) {
-            Column(Modifier.padding(14.dp)) {
+            Column(Modifier.padding(SettingsStyle.CardPadding)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         modifier = Modifier.size(42.dp),
@@ -519,6 +555,8 @@ private fun CapabilityHero(state: CapabilityState) {
     }
 }
 
+private val CapabilityTierLabels = listOf("标准档", "无障碍", "Shizuku", "Root")
+
 /** 自选档位的一格：[key] 存进 [AppSettings.preferredCapability]，[ready] 决定它是否置灰。 */
 private data class TierOption(val key: String, val label: String, val ready: Boolean)
 
@@ -536,13 +574,15 @@ private fun CapabilityTierPicker(
     rootCheckedAt: Long,
     onPick: (String) -> Unit,
 ) {
-    val options = listOf(
-        // 标准档装上就有，永远可用；另外三档的判定与下面三张卡片的 granted 一一对应。
-        TierOption(TIER_NONE, "标准档", true),
-        TierOption(TIER_ACCESSIBILITY, "无障碍", state.accessibility),
-        TierOption(TIER_SHELL, "Shizuku", state.shellReady),
-        TierOption(TIER_ROOT, "Root", state.rootReady),
-    )
+    val options = remember(state.accessibility, state.shellReady, state.rootReady) {
+        listOf(
+            // 标准档装上就有，永远可用；另外三档的判定与下面三张卡片的 granted 一一对应。
+            TierOption(TIER_NONE, "标准档", true),
+            TierOption(TIER_ACCESSIBILITY, "无障碍", state.accessibility),
+            TierOption(TIER_SHELL, "Shizuku", state.shellReady),
+            TierOption(TIER_ROOT, "Root", state.rootReady),
+        )
+    }
     // Preserve legacy unfixed routing without a fifth slot or an unsolicited settings write.
     val shown = options.firstOrNull { it.key == preferred }?.key ?: when {
         state.rootReady -> TIER_ROOT
@@ -552,6 +592,7 @@ private fun CapabilityTierPicker(
     }
     val fixed = options.any { it.key == preferred }
     val missing = options.any { it.key == preferred && !it.ready }
+    val lines = remember(shown, state, rootCheckedAt) { tierLines(shown, state, rootCheckedAt) }
     SuixingCard {
         Text("执行档次", style = SettingsStyle.cardTitle)
         Text(
@@ -563,7 +604,7 @@ private fun CapabilityTierPicker(
         // 统一用共享的 SegmentedPill（与设置页同一形状/配色/拖动反馈）：
         // 未开启档位仍可选；点击当前显示档也会固定旧版未指定的设置。
         SegmentedPill(
-            options = options.map { it.label },
+            options = CapabilityTierLabels,
             selectedIndex = options.indexOfFirst { it.key == shown },
             onSelect = { index -> onPick(options[index].key) },
             optionEnabled = { index -> options[index].ready },
@@ -586,12 +627,12 @@ private fun CapabilityTierPicker(
         // 「选一档看这一档解锁了什么」：条目和下面四张卡片读同一份 tierLines，不另写一套文案。
         // 条目、选中态与摘要使用同一档。
         Spacer(Modifier.height(6.dp))
-        tierLines(shown, state, rootCheckedAt).forEach { line ->
+        lines.forEach { line ->
             Row(Modifier.padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
                         .size(5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(CapabilityBarShape)
                         .background(MaterialTheme.colorScheme.outline),
                 )
                 Spacer(Modifier.width(9.dp))
@@ -765,7 +806,9 @@ private fun CapabilityCard(
             ) { Text(actionLabel) }
         }
         footer?.let {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
+            SuixingHorizontalDivider()
+            Spacer(Modifier.height(4.dp))
             it()
         }
     }
@@ -780,37 +823,25 @@ private fun CapabilityCard(
  */
 @Composable
 private fun ConsoleRunningSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("运行时显示", style = SettingsStyle.sectionTitle)
-            Text(
-                text = "不在前台时，只有正在跑任务才显示悬浮球，跑完自动收起。" +
-                    "常驻打开时球一直都在，不看这个开关；两个都关，后台完全不显示。前台一律不显示。",
-                style = SettingsStyle.description,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        SettingsSwitch(checked = checked, onCheckedChange = onChange)
-    }
+    SettingRow(
+        title = "运行时显示",
+        subtitle = "不在前台时，只有正在跑任务才显示悬浮球，跑完自动收起。" +
+            "常驻打开时球一直都在，不看这个开关；两个都关，后台完全不显示。前台一律不显示。",
+        verticalPadding = 4.dp,
+        control = { SettingsSwitch(checked = checked, onCheckedChange = onChange) },
+    )
 }
 
 /** 屏幕常亮：只在 JAgent 前台时生效，切到后台由 MainActivity 清掉窗口标志。 */
 @Composable
 private fun KeepScreenOnSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("使用时保持屏幕常亮", style = SettingsStyle.sectionTitle)
-            Text(
-                text = "在 JAgent 里操作时屏幕不自动熄灭；切到后台恢复系统息屏，回来按这个选择生效。" +
-                    "不改系统息屏时间，也不会阻止你主动锁屏。",
-                style = SettingsStyle.description,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        SettingsSwitch(checked = checked, onCheckedChange = onChange)
-    }
+    SettingRow(
+        title = "使用时保持屏幕常亮",
+        subtitle = "在 JAgent 里操作时屏幕不自动熄灭；切到后台恢复系统息屏，回来按这个选择生效。" +
+            "不改系统息屏时间，也不会阻止你主动锁屏。",
+        verticalPadding = 4.dp,
+        control = { SettingsSwitch(checked = checked, onCheckedChange = onChange) },
+    )
 }
 
 /**

@@ -134,7 +134,7 @@ class Speaker(context: Context) {
     fun stop() = synchronized(lock) {
         pending.clear()
         inFlight.clear()
-        runCatching { engine?.stop() }
+        try { engine?.stop() } catch (_: Throwable) {}
         _speaking.value = false
         scheduleIdleLocked()
     }
@@ -148,8 +148,8 @@ class Speaker(context: Context) {
         handler.removeCallbacks(idleRelease)
         generation++
         inFlight.clear()
-        runCatching { engine?.stop() }
-        runCatching { engine?.shutdown() }
+        try { engine?.stop() } catch (_: Throwable) {}
+        try { engine?.shutdown() } catch (_: Throwable) {}
         engine = null
         ready = false
         _speaking.value = false

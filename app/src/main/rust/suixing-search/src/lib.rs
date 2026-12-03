@@ -275,16 +275,39 @@ impl Response {
         cancelled: &AtomicBool,
     ) -> Result<(), i32> {
         let trimmed = trim_java_whitespace(snippet, cancelled)?;
+        let header = |bytes: &mut Vec<u8>, count: usize| {
+            bytes.extend_from_slice(&(path as u32).to_le_bytes());
+            bytes.extend_from_slice(&line.to_le_bytes());
+            bytes.extend_from_slice(&marker.to_le_bytes());
+            bytes.extend_from_slice(&(count as u32).to_le_bytes());
+        };
+        let raw = trimmed.as_bytes();
+        let ascii_prefix = &raw[..raw.len().min(MAX_SNIPPET_UNITS)];
+        if ascii_prefix.is_ascii() {
+            let count = ascii_prefix.len();
+            self.bytes.reserve(16 + count * 2);
+            header(&mut self.bytes, count);
+            let start = self.bytes.len();
+            self.bytes.resize(start + count * 2, 0);
+            for (dst, &b) in self.bytes[start..].chunks_exact_mut(2).zip(ascii_prefix) {
+                dst[0] = b;
+            }
+            self.rows += 1;
+            return Ok(());
+        }
         let mut units = [0u16; MAX_SNIPPET_UNITS];
         let mut count = 0;
         for unit in trimmed.encode_utf16().take(MAX_SNIPPET_UNITS) {
             units[count] = unit;
             count += 1;
         }
-        self.bytes.extend_from_slice(&(path as u32).to_le_bytes());
-        self.bytes.extend_from_slice(&line.to_le_bytes());
-        self.bytes.extend_from_slice(&marker.to_le_bytes());
-        self.bytes.extend_from_slice(&(count as u32).to_le_bytes());
+        self.bytes.reserve(16 + count * 2);
+        header(&mut self.bytes, count);
+        #[cfg(target_endian = "little")]
+        self.bytes.extend_from_slice(unsafe {
+            slice::from_raw_parts(units.as_ptr().cast::<u8>(), count * 2)
+        });
+        #[cfg(target_endian = "big")]
         for unit in &units[..count] {
             self.bytes.extend_from_slice(&unit.to_le_bytes());
         }
@@ -359,35 +382,54 @@ impl<'a> LiteralNeedle<'a> {
     }
 
     fn matches(&self, line: &str, cancelled: &AtomicBool) -> Result<bool, i32> {
+        self.find_from(line.as_bytes(), 0, cancelled)
+            .map(|found| found.is_some())
+    }
+
+    #[inline]
+    fn needle_bytes(&self) -> &[u8] {
+        match self {
+            Self::Sensitive { bytes, .. } | Self::AsciiCaseFold { bytes, .. } => bytes,
+        }
+    }
+
+    #[inline]
+    fn has_line_break(&self) -> bool {
+        memchr::memchr2(b'\n', b'\r', self.needle_bytes()).is_some()
+    }
+
+    fn find_from(
+        &self,
+        hay: &[u8],
+        from: usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<usize>, i32> {
         check_cancelled(cancelled)?;
-        let hay = line.as_bytes();
-        let needle_len = match self {
-            Self::Sensitive { bytes, .. } | Self::AsciiCaseFold { bytes, .. } => bytes.len(),
-        };
-        if hay.len() < needle_len {
-            return Ok(false);
+        let needle_len = self.needle_bytes().len();
+        if hay.len().saturating_sub(from) < needle_len {
+            return Ok(None);
         }
         let overlap = needle_len.saturating_sub(1);
-        let mut start = 0usize;
+        let mut start = from;
         loop {
             let end = (start + READ_CHUNK_BYTES).min(hay.len());
-            if start > 0 {
+            if start > from {
                 check_cancelled(cancelled)?;
             }
             let window = &hay[start..end];
-            let matched = match self {
-                Self::Sensitive { finder, .. } => finder.find(window).is_some(),
+            let found = match self {
+                Self::Sensitive { finder, .. } => finder.find(window),
                 Self::AsciiCaseFold {
                     bytes,
                     first_lo,
                     first_hi,
-                } => find_ascii_case_fold(window, bytes, *first_lo, *first_hi),
+                } => find_ascii_case_fold_at(window, bytes, *first_lo, *first_hi),
             };
-            if matched {
-                return Ok(true);
+            if let Some(rel) = found {
+                return Ok(Some(start + rel));
             }
             if end == hay.len() {
-                return Ok(false);
+                return Ok(None);
             }
             start = end - overlap;
         }
@@ -445,7 +487,12 @@ pub(crate) fn all_ascii_or_caseless_non_ascii(text: &str) -> bool {
 }
 
 #[inline]
-fn find_ascii_case_fold(window: &[u8], needle: &[u8], first_lo: u8, first_hi: u8) -> bool {
+fn find_ascii_case_fold_at(
+    window: &[u8],
+    needle: &[u8],
+    first_lo: u8,
+    first_hi: u8,
+) -> Option<usize> {
     let find_first = |slice: &[u8]| {
         if first_lo == first_hi {
             memchr::memchr(first_lo, slice)
@@ -454,21 +501,19 @@ fn find_ascii_case_fold(window: &[u8], needle: &[u8], first_lo: u8, first_hi: u8
         }
     };
     if needle.len() == 1 {
-        return find_first(window).is_some();
+        return find_first(window);
     }
     let limit = window.len() - needle.len() + 1;
     let mut pos = 0usize;
     while pos < limit {
-        let Some(rel) = find_first(&window[pos..limit]) else {
-            return false;
-        };
+        let rel = find_first(&window[pos..limit])?;
         let at = pos + rel;
         if window[at + 1..at + needle.len()].eq_ignore_ascii_case(&needle[1..]) {
-            return true;
+            return Some(at);
         }
         pos = at + 1;
     }
-    false
+    None
 }
 
 #[inline]
@@ -480,6 +525,50 @@ fn trim_java_whitespace<'a>(text: &'a str, cancelled: &AtomicBool) -> Result<&'a
     check_cancelled(cancelled)?;
     let bytes = text.as_bytes();
     let len = bytes.len();
+    if len < READ_CHUNK_BYTES {
+        let mut start = 0;
+        while start < len {
+            let byte = bytes[start];
+            if byte < 0x80 {
+                if !is_java_ascii_whitespace(byte) {
+                    break;
+                }
+                start += 1;
+            } else {
+                let Some(ch) = text[start..].chars().next() else {
+                    break;
+                };
+                if !java_whitespace(ch) {
+                    break;
+                }
+                start += ch.len_utf8();
+            }
+        }
+        if start == len {
+            check_cancelled(cancelled)?;
+            return Ok("");
+        }
+        let mut end = len;
+        while end > start {
+            let byte = bytes[end - 1];
+            if byte < 0x80 {
+                if !is_java_ascii_whitespace(byte) {
+                    break;
+                }
+                end -= 1;
+            } else {
+                let Some(ch) = text[start..end].chars().next_back() else {
+                    break;
+                };
+                if !java_whitespace(ch) {
+                    break;
+                }
+                end -= ch.len_utf8();
+            }
+        }
+        check_cancelled(cancelled)?;
+        return Ok(&text[start..end]);
+    }
     let mut start = 0;
     let mut next_poll = READ_CHUNK_BYTES;
     while start < len {
@@ -574,7 +663,7 @@ fn read_file(path: &str, cancelled: &AtomicBool) -> Result<FileBytes, i32> {
             Err(_) => return Ok(FileBytes::Compatibility),
         };
         let prefix_remaining = BINARY_PROBE_BYTES.saturating_sub(bytes.len());
-        if buffer[..count.min(prefix_remaining)].contains(&0) {
+        if memchr::memchr(0, &buffer[..count.min(prefix_remaining)]).is_some() {
             return Ok(FileBytes::Skip);
         }
         bytes.extend_from_slice(&buffer[..count]);
@@ -641,6 +730,35 @@ fn scan(request: &Request<'_>, cancelled: &AtomicBool) -> Result<Vec<u8>, i32> {
     Ok(response.finish(processed, compatibility))
 }
 
+fn find_line_end(bytes: &[u8], from: usize, cancelled: &AtomicBool) -> Result<usize, i32> {
+    let mut scan = from;
+    loop {
+        let end = (scan + READ_CHUNK_BYTES).min(bytes.len());
+        if let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[scan..end]) {
+            return Ok(scan + rel);
+        }
+        if end == bytes.len() {
+            return Ok(bytes.len());
+        }
+        check_cancelled(cancelled)?;
+        scan = end;
+    }
+}
+
+fn count_lines_between(bytes: &[u8], from: usize, to: usize) -> u32 {
+    let mut count = 0u32;
+    let mut pos = from;
+    while let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[pos..to]) {
+        let delim = pos + rel;
+        count += 1;
+        pos = delim + 1;
+        if bytes[delim] == b'\r' && pos < to && bytes[pos] == b'\n' {
+            pos += 1;
+        }
+    }
+    count
+}
+
 fn scan_lines(
     request: &Request<'_>,
     needle: &LiteralNeedle<'_>,
@@ -649,23 +767,51 @@ fn scan_lines(
     cancelled: &AtomicBool,
     response: &mut Response,
 ) -> Result<(), i32> {
+    let single_line = !needle.has_line_break();
+    if request.files_only && single_line {
+        if needle.find_from(text.as_bytes(), 0, cancelled)?.is_some() {
+            response.row(path, 0, 2, "", cancelled)?;
+        }
+        return Ok(());
+    }
+    let bytes = text.as_bytes();
+    if request.context == 0 && single_line {
+        let needle_len = needle.needle_bytes().len();
+        let mut cursor = 0usize;
+        let mut number = 1u32;
+        while response.rows < request.max_results {
+            let Some(match_at) = needle.find_from(bytes, cursor, cancelled)? else {
+                return Ok(());
+            };
+            let line_start = memchr::memrchr2(b'\n', b'\r', &bytes[cursor..match_at])
+                .map_or(cursor, |rel| cursor + rel + 1);
+            number += count_lines_between(bytes, cursor, line_start);
+            let line_end = find_line_end(bytes, match_at + needle_len, cancelled)?;
+            let line = &text[line_start..line_end];
+            response.row(path, number, 0, line, cancelled)?;
+            if line_end == bytes.len() {
+                return Ok(());
+            }
+            let mut next = line_end + 1;
+            if bytes[line_end] == b'\r' && next < bytes.len() && bytes[next] == b'\n' {
+                next += 1;
+            }
+            cursor = next;
+            number += 1;
+        }
+        return Ok(());
+    }
+
     let mut previous: VecDeque<(u32, &str)> = VecDeque::with_capacity(request.context);
     let mut number = 0u32;
     let mut after = 0usize;
     let mut last_emitted = 0u32;
     let mut start = 0usize;
-    let mut at = 0usize;
-    let bytes = text.as_bytes();
     loop {
         if cancelled.load(Ordering::Acquire) {
             return Err(STATUS_CANCELLED);
         }
-        while at < bytes.len() && bytes[at] != b'\n' && bytes[at] != b'\r' {
-            at += 1;
-            if at % READ_CHUNK_BYTES == 0 && cancelled.load(Ordering::Acquire) {
-                return Err(STATUS_CANCELLED);
-            }
-        }
+        let mut at = find_line_end(bytes, start, cancelled)?;
         number += 1;
         let line = &text[start..at];
         let matched = needle.matches(line, cancelled)?;
@@ -750,17 +896,22 @@ fn emit(
 // Feature modules share the parent buffer/cancellation ABI; JNI is a thin byte bridge.
 mod chat_log;
 mod core_ops;
+mod domain_rules;
 pub mod drawer_gesture;
 mod drawer_order;
 mod edit_ops;
 mod file_find;
 mod file_observe;
+mod file_path_ops;
+mod glob_match;
 mod json_document;
 mod json_encode;
 mod llm_ops;
 mod loop_policy;
 pub mod markdown_native;
+mod mcp_ops;
 mod memory_prompt;
+mod perf_stats;
 mod plugin_ops;
 mod profile_ops;
 #[cfg(target_os = "android")]
@@ -783,7 +934,6 @@ mod usage_aggregation;
 mod usage_projection;
 mod web_html;
 
-#[cfg(feature = "rust-app")]
 pub mod data_plan;
 #[cfg(feature = "rust-app")]
 pub mod rust_protocol;
@@ -791,9 +941,115 @@ pub mod rust_protocol;
 pub mod rust_terminal;
 #[cfg(feature = "rust-app")]
 pub mod text_parsers;
-#[cfg(feature = "rust-app")]
 pub mod tool_plan;
+mod wire_sanitize;
 mod wire_text;
+
+const MAX_LINE_MATCH_UNITS: usize = 4 * 1024 * 1024;
+const LINE_MATCH_COMPATIBILITY: i32 = 4;
+
+#[inline]
+fn is_caseless_or_ascii_u16(unit: u16) -> bool {
+    unit < 0x80 || char::from_u32(u32::from(unit)).is_some_and(is_caseless_non_ascii)
+}
+
+#[inline]
+fn ascii_icase_eq_u16(a: u16, b: u16) -> bool {
+    a == b || (a < 0x80 && b < 0x80 && (a as u8).eq_ignore_ascii_case(&(b as u8)))
+}
+
+pub(crate) fn line_matches_u16(
+    line: &[u16],
+    query: &[u16],
+    case_sensitive: bool,
+) -> Result<bool, i32> {
+    if query.is_empty() {
+        return Ok(true);
+    }
+    if query.len() > line.len() {
+        return Ok(false);
+    }
+    if case_sensitive {
+        if query.len() == 1 {
+            return Ok(line.contains(&query[0]));
+        }
+        let first = query[0];
+        let limit = line.len() - query.len();
+        let mut pos = 0usize;
+        while pos <= limit {
+            let Some(rel) = line[pos..=limit].iter().position(|&unit| unit == first) else {
+                return Ok(false);
+            };
+            let at = pos + rel;
+            if &line[at..at + query.len()] == query {
+                return Ok(true);
+            }
+            pos = at + 1;
+        }
+        return Ok(false);
+    }
+
+    if !query.iter().copied().all(is_caseless_or_ascii_u16)
+        || !line.iter().copied().all(is_caseless_or_ascii_u16)
+    {
+        return Err(LINE_MATCH_COMPATIBILITY);
+    }
+    if !query
+        .iter()
+        .any(|&u| u < 0x80 && (u as u8).is_ascii_alphabetic())
+    {
+        return line_matches_u16(line, query, true);
+    }
+    let first = query[0];
+    let limit = line.len() - query.len();
+    for start in 0..=limit {
+        if ascii_icase_eq_u16(line[start], first)
+            && line[start + 1..start + query.len()]
+                .iter()
+                .zip(&query[1..])
+                .all(|(&a, &b)| ascii_icase_eq_u16(a, b))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// # Safety
+/// `line` (`line_len` UTF-16 units) and `query` (`query_len` UTF-16 units) remain readable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_search_line_matches(
+    line: *const u16,
+    line_len: usize,
+    query: *const u16,
+    query_len: usize,
+    case_sensitive: bool,
+) -> i32 {
+    if (line_len != 0 && line.is_null()) || (query_len != 0 && query.is_null()) {
+        return -STATUS_REQUEST_ERROR;
+    }
+    if line_len > MAX_LINE_MATCH_UNITS || query_len > MAX_LINE_MATCH_UNITS {
+        return -LINE_MATCH_COMPATIBILITY;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let line_slice = if line_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(line, line_len) }
+        };
+        let query_slice = if query_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(query, query_len) }
+        };
+        line_matches_u16(line_slice, query_slice, case_sensitive).map(i32::from)
+    }));
+    match result {
+        Ok(Ok(flag)) => flag,
+        Ok(Err(status)) => -status,
+        Err(_) => -STATUS_PANIC,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -907,5 +1163,99 @@ mod tests {
         assert_eq!((processed, rows, compatibility), (2, 0, 1));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fast_scan_lines_and_snippets_match_line_by_line_semantics() {
+        let dir = temp_test_dir("lines");
+        let target = dir.join("sample.txt");
+        let long_tail = "x".repeat(220);
+        let content = format!(
+            "hit one and hit two\r\nno match\r\rmid\thit\n  \u{3000}中文hit {long_tail}  \r\n"
+        );
+        std::fs::write(&target, &content).unwrap();
+
+        let cancelled = AtomicBool::new(false);
+        let req = build_request("HIT", 2, &[&target]);
+        let parsed = Request::parse(&req).unwrap();
+        let res = scan(&parsed, &cancelled).unwrap();
+        let (processed, rows, compatibility) = decode_header(&res);
+        assert_eq!(
+            (processed, rows, compatibility),
+            (1, 3, NO_COMPATIBILITY_FILE)
+        );
+
+        let mut at = 16usize;
+        let read_u32 = |pos: &mut usize| -> u32 {
+            let v = u32::from_le_bytes(res[*pos..*pos + 4].try_into().unwrap());
+            *pos += 4;
+            v
+        };
+        let mut decoded = Vec::new();
+        for _ in 0..rows {
+            let p = read_u32(&mut at);
+            let line_no = read_u32(&mut at);
+            let marker = read_u32(&mut at);
+            let units_len = read_u32(&mut at) as usize;
+            let units: Vec<u16> = (0..units_len)
+                .map(|i| u16::from_le_bytes(res[at + i * 2..at + i * 2 + 2].try_into().unwrap()))
+                .collect();
+            at += units_len * 2;
+            decoded.push((p, line_no, marker, String::from_utf16(&units).unwrap()));
+        }
+        assert_eq!(at, res.len());
+        assert_eq!(decoded[0], (0, 1, 0, "hit one and hit two".to_string()));
+        assert_eq!(decoded[1], (0, 4, 0, "mid\thit".to_string()));
+        assert_eq!(decoded[2].0, 0);
+        assert_eq!(decoded[2].1, 5);
+        assert_eq!(decoded[2].2, 0);
+        assert_eq!(decoded[2].3.encode_utf16().count(), MAX_SNIPPET_UNITS);
+        assert!(decoded[2].3.starts_with("中文hit "));
+
+        // Query containing LF never matches across lines.
+        let req_nl = build_request("no match\r\n", 0, &[&target]);
+        let parsed_nl = Request::parse(&req_nl).unwrap();
+        let res_nl = scan(&parsed_nl, &cancelled).unwrap();
+        assert_eq!(decode_header(&res_nl), (1, 0, NO_COMPATIBILITY_FILE));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn line_matches_u16_parity_and_cased_non_ascii_compatibility() {
+        let to_u16 = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(
+            line_matches_u16(&to_u16("Hello WORLD"), &to_u16("world"), false),
+            Ok(true)
+        );
+        assert_eq!(
+            line_matches_u16(&to_u16("WORLD"), &to_u16("world"), true),
+            Ok(false)
+        );
+        assert_eq!(
+            line_matches_u16(&to_u16("中文配置Key"), &to_u16("配置key"), false),
+            Ok(true)
+        );
+        assert_eq!(
+            line_matches_u16(&to_u16("abc"), &to_u16("a.c"), false),
+            Ok(false)
+        );
+        assert_eq!(
+            line_matches_u16(&to_u16("Äudit"), &to_u16("audit"), false),
+            Err(LINE_MATCH_COMPATIBILITY)
+        );
+        assert_eq!(
+            line_matches_u16(&to_u16("Kelvin \u{212A}"), &to_u16("k"), false),
+            Err(LINE_MATCH_COMPATIBILITY)
+        );
+        // Case-sensitive mode matches exact UTF-16 even with cased non-ASCII or unpaired surrogates.
+        assert_eq!(
+            line_matches_u16(&to_u16("Äudit"), &to_u16("Äudit"), true),
+            Ok(true)
+        );
+        assert_eq!(
+            line_matches_u16(&[0xd800, 0x0041], &[0xd800], true),
+            Ok(true)
+        );
     }
 }

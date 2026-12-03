@@ -67,50 +67,57 @@ internal class NativeSseStream private constructor(id: Long) : Closeable {
         val id = handle.get()
         if (id <= 0L) throw LlmException("原生流式解析任务已释放")
         val response = decode(NativeSseStreamJni.nativeFeed(id, bytes, offset, length, if (eof) 1 else 0), length)
-        if (response.rawLine == null) return response.event
+        if (response is NativeSseEvent) return response
+        val raw = response as RawLineRetry
         // readSseLine used the platform's UTF-8 replacement rules. An invalid byte sequence is
         // normalized once here, preserving that behavior without moving ordinary JSON parsing back
         // to Kotlin or replaying any frames already delivered by this native stream.
-        val normalized = response.rawLine.toString(Charsets.UTF_8).toByteArray(Charsets.UTF_8)
+        val normalized = raw.rawLine.toString(Charsets.UTF_8).toByteArray(Charsets.UTF_8)
         val resumed = decode(NativeSseStreamJni.nativeFeed(id, normalized, 0, normalized.size, 2), normalized.size)
-        valid(resumed.rawLine == null && resumed.event.consumed == normalized.size)
-        return resumed.event.copy(consumed = response.event.consumed)
+        valid(resumed is NativeSseEvent && resumed.consumed == normalized.size)
+        return (resumed as NativeSseEvent).copy(consumed = raw.consumed)
     }
 
-    private data class Decoded(val event: NativeSseEvent, val rawLine: ByteArray? = null)
+    private class RawLineRetry(val consumed: Int, val rawLine: ByteArray)
 
     companion object {
         private fun valid(ok: Boolean) = NativeJsonTree.valid(ok)
-        private fun decode(bytes: ByteArray, inputLength: Int): Decoded {
+        private fun decode(bytes: ByteArray, inputLength: Int): Any {
             valid(bytes.size in HEADER_BYTES..MAX_RESPONSE_BYTES)
             val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            fun integer(): Int = NativeJsonTree.integer(input)
-            valid(integer() == MAGIC)
-            val consumed = integer()
-            val flags = integer()
-            val kind = integer()
-            val length = integer()
+            valid(NativeJsonTree.integer(input) == MAGIC)
+            val consumed = NativeJsonTree.integer(input)
+            val flags = NativeJsonTree.integer(input)
+            val kind = NativeJsonTree.integer(input)
+            val length = NativeJsonTree.integer(input)
             valid(consumed in 0..inputLength && flags in 0..2 && length == input.remaining())
-            val base = NativeSseEvent(consumed, sawDone = flags == 1, eof = flags == 2)
-            val decoded = when (kind) {
-                0 -> Decoded(base)
+            val sawDone = flags == 1
+            val eof = flags == 2
+            val decoded: Any = when (kind) {
+                0 -> NativeSseEvent(consumed, sawDone = sawDone, eof = eof)
                 1 -> {
                     val chunk = NativeJsonTree.element(input) as? JsonObject
                         ?: throw LlmException("原生流式响应不是 JSON 对象")
-                    Decoded(base.copy(chunk = chunk))
+                    NativeSseEvent(consumed, chunk = chunk, sawDone = sawDone, eof = eof)
                 }
-                2 -> Decoded(base.copy(compatibilityPayload = NativeJsonTree.string(input)))
-                3 -> when (integer()) {
+                2 -> NativeSseEvent(consumed, compatibilityPayload = NativeJsonTree.string(input), sawDone = sawDone, eof = eof)
+                3 -> when (NativeJsonTree.integer(input)) {
                     1 -> throw LlmException("流式响应无法解析：单行 SSE 数据过大，端点格式可能不兼容")
                     2 -> throw LlmException("流式响应无法解析：单个 SSE 事件超过 1 MiB 字符上限，端点格式可能不兼容")
                     else -> throw LlmException("原生流式响应错误类型无效")
                 }
                 4 -> {
                     valid(flags == 0 && length <= MAX_SSE_LINE_BYTES)
-                    Decoded(base, ByteArray(length).also { input.get(it) })
+                    RawLineRetry(consumed, ByteArray(length).also { input.get(it) })
                 }
-                5 -> Decoded(base.copy(text = NativeJsonTree.string(input), reasoning = NativeJsonTree.string(input)))
-                6 -> Decoded(base.copy(turnEvent = turnEvent(input)))
+                5 -> NativeSseEvent(
+                    consumed,
+                    sawDone = sawDone,
+                    eof = eof,
+                    text = NativeJsonTree.string(input),
+                    reasoning = NativeJsonTree.string(input),
+                )
+                6 -> NativeSseEvent(consumed, sawDone = sawDone, eof = eof, turnEvent = turnEvent(input))
                 else -> throw LlmException("原生流式响应事件类型无效")
             }
             valid(!input.hasRemaining())
@@ -120,8 +127,9 @@ internal class NativeSseStream private constructor(id: Long) : Closeable {
         private fun optString(input: ByteBuffer): String? {
             val length = NativeJsonTree.integer(input)
             if (length == -1) return null
+            if (length == 0) return ""
             valid(length in 0..MAX_FRAME_UNITS && input.remaining() >= length * 2L)
-            return CharArray(length) { input.short.toInt().and(0xffff).toChar() }.concatToString()
+            return NativeJsonTree.readUtf16String(input, length)
         }
 
         private fun turnEvent(input: ByteBuffer): NativeTurnEvent {
@@ -151,7 +159,7 @@ internal class NativeSseStream private constructor(id: Long) : Closeable {
             )
         }
         internal fun decodeObject(bytes: ByteArray): JsonObject =
-            decode(bytes, 0).event.chunk ?: throw LlmException("原生 JSON 响应不是对象")
+            (decode(bytes, 0) as? NativeSseEvent)?.chunk ?: throw LlmException("原生 JSON 响应不是对象")
 
         const val READ_BYTES = 8192
         private const val MAGIC = 0x31535853

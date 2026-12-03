@@ -8,7 +8,10 @@ import java.nio.ByteOrder
 
 internal object NativeProfileOpsJni {
     external fun nativeExecute(request: ByteArray): ByteArray?
+    external fun nativeBulletLoss(oldText: String, nextText: String): Long
 }
+
+internal data class ProfileBulletLoss(val total: Int, val lost: Int)
 
 /**
  * Bounded UTF-16LE native executor for profile delta parsing and section application.
@@ -107,6 +110,25 @@ internal object NativeProfileOps {
         val payload = reader.string()
         reader.done()
         return if (ok) ProfileApply.Ok(payload) else ProfileApply.Rejected(payload)
+    }
+
+    fun bulletLoss(old: String, next: String): ProfileBulletLoss? {
+        val packed = bulletLossPacked(old, next)
+        if (packed < 0L) return null
+        return ProfileBulletLoss(total = (packed ushr 32).toInt(), lost = packed.toInt())
+    }
+
+    fun bulletLossPacked(old: String, next: String): Long {
+        if (!NativeCore.available) return -1L
+        val packed = try {
+            NativeProfileOpsJni.nativeBulletLoss(old, next)
+        } catch (_: UnsatisfiedLinkError) {
+            return -1L
+        }
+        if (packed < 0L) return -1L
+        val total = (packed ushr 32).toInt()
+        val lost = packed.toInt()
+        return if (total >= 0 && lost in 0..total) packed else -1L
     }
 
     private fun writeString(out: Buffer, text: String) {

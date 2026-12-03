@@ -166,4 +166,16 @@ class MiuixControlRoutingTest {
             ),
         )
     }
+
+    @Test
+    fun `miuix settings margins match native SmallTitle and BasicComponent proportions`() {
+        assertEquals(12.dp, SettingsStyle.MiuixPageMargin)
+        assertEquals(16.dp, SettingsStyle.MiuixSectionIndent)
+        assertEquals(28.dp, SettingsStyle.MiuixPageMargin + SettingsStyle.MiuixSectionIndent)
+        assertEquals(8.dp, SettingsStyle.MiuixSectionVertical)
+        assertEquals(16.dp, SettingsStyle.MiuixRowPadding)
+        assertEquals(16.dp, SettingsStyle.PageMargin)
+        assertEquals(0.dp, SettingsStyle.SectionIndent)
+        assertEquals(12.dp, SettingsStyle.RowPadding)
+    }
 }

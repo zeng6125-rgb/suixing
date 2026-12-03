@@ -35,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.suixing.agent.core.Core
-import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.ui.browser.LocalOpenBrowser
@@ -77,7 +76,7 @@ fun ChatScreen(
     // Floating-console geometry is excluded; voice/model settings still reach their consumers.
     val settings by remember {
         Core.settings.flow.distinctUntilChanged { a, b -> a.sameForChat(b) }
-    }.collectAsStateWithLifecycle(initialValue = AppSettings())
+    }.collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
     val positionStorageReady by Core.conversationViewports.ready.collectAsStateWithLifecycle()
     val openingBookmark = remember(state.conversationId, positionStorageReady) {
         if (positionStorageReady) Core.conversationViewports.get(state.conversationId) else null
@@ -104,52 +103,19 @@ fun ChatScreen(
 
     val dialogs = rememberChatDialogState(state)
     val inputBindings = rememberChatInputBindings(state, actions, scope, snackbarHostState, dialogs)
-    // **按会话重置**（评审 S4）：它持有的是某条消息对象，切会话后若还能被读到，
-    // `editMessage(id, …)` 会把 A 的编辑改到 B 上。目前靠"编辑弹窗是模态"侥幸挡住，
-    // 但任何非模态切换路径（通知/deep link/分屏）都会踩。
     var editing by dialogs.editingState
     val editMessage = rememberStableCallback1<StoredMessage> { editing = it }
-    // The composer stack's own measured height: the node inside all of its paddings, so the
-    // gesture bar's strip and its own 12dp of air are not in it (they are added back below).
     var composerH by remember { mutableStateOf(0.dp) }
-    // The composer is placed above the larger of the keyboard and gesture-bar insets.
-    // 键盘高度通过 State 引用下传，在底部避让的布局节点读；动画不逐帧订阅整页组合。
+    // Pass IME height as State so bottom-avoiding layout/draw nodes read it without recomposing ChatScreen.
     val imePxState = LocalHeldImePx.current
-    // 手势条高度在组合期算一次：它是 @Composable 调用（`WindowInsets.navigationBars`），
-    // 而且它在键盘动画期间不变。
     val navBarPx = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this) }
-    // 让位＝**只用一个来源**：输入框自己的高度 + 它的下内边距 + 手势条。键盘动画中唯一在变的量是
-    // heldIme，而它正是输入框自身位置的同一个驱动量 ⇒ 两者同步移动，可见空隙在任何一帧都一样
-    // （用户要恒定）。原来用「列表底 − 输入框顶」两个节点的测量值相减，两个 onGloballyPositioned
-    // 不同帧到位 ⇒ 动画中间态抖动。
-    // 读历史期间沿用的底边距（见 LazyColumn 的 `bottom`）。
-    // **null = 还没种过**，不是 0.dp（评审确证）：用 0.dp 当哨兵时，恢复位置进会话会先以
-    // 0 当作底边距、等 `composerH` 量到才补成真实值 ⇒ 底边距 0 → ~一个输入框高，
-    // 而 `scrollToItem` 已经执行过 ⇒ 整段恢复位置被推移一次。
-    // **按会话 key**（评审）：底边距是"读历史期间冻结的那一个"，不同会话的输入框/让位不同，
-    // 不 key 的话切到另一个会话会沿用上一个会话冻结值。
+    // Freeze bottom padding while reading history (null sentinel until first seeded, keyed per conversation).
     val heldFootprintState = remember(state.conversationId) { mutableStateOf<Dp?>(null) }
     var heldFootprint by heldFootprintState
     val heldFootprintProvider = remember(heldFootprintState) { { heldFootprintState.value } }
-    // **不含手势条那一截**：它在布局期由列表/空状态自己让出来（[keyboardAwareImePad]），
-    // 这样这一项不随键盘逐帧变 —— 否则它就是上面说过的「每帧整页重组」。
-    // 几何上与旧写法等价：列表视口少了 navBarPad、正文底边距也少了 navBarPad，
-    // 最后一张卡与输入框之间的距离一分不差（键盘全程恒定）。
     val stackFootprint = with(LocalDensity.current) {
-        // `composerH` 是**内边距以内**的高度：`onSizeChanged` 挂在
-        // `.padding(bottom = COMPOSER_BOTTOM_PAD)` **之后**（TurnScrubber.kt:757-758），
-        // Compose 的修饰符顺序让 padding 先吃掉空间，所以测到的不含这 12dp。
-        // 这里把它加回来才是输入框真实的占位 —— **不要删**（我删过一次，是错的）。
-        composerH + COMPOSER_BOTTOM_PAD +
-            // **恒定 12dp**（用户定案：所有垂直间距统一 12dp —— 静态项间距、状态行上下、
-            // 底部让位全一致；顺带保持「run 结束时几何完全不变」）。
-            12.dp +
-            // **手势条那一截改由 contentPadding 让**（用户：「手势条有背景颜色会挡到内容」）。
-            // 原来它写在列表的布局修饰符里（[keyboardAwareFullPad]），那是**裁剪视口**：
-            // 内容到条子上沿就被切掉，条子下面只剩一底色 —— 正是「不沉浸」。
-            // 设置页一直是 contentPadding 写法（只让最后一行避开条子，滚动中内容从条下穿过），
-            // 这里对齐它；键盘那一截仍在布局期让（见 keyboardAwareImePad），不引入逐帧重组。
-            with(LocalDensity.current) { navBarPx.toDp() }
+        // composerH excludes COMPOSER_BOTTOM_PAD; add 12dp transcript air plus navBar inset as contentPadding.
+        composerH + COMPOSER_BOTTOM_PAD + 12.dp + navBarPx.toDp()
     }
 
     val latestUserAt = remember(state.conversationId, state.messagesRevision) {
@@ -180,19 +146,10 @@ fun ChatScreen(
     // A swipe disables following, so neither streaming nor settlement seeks the list.
 
     val gesture = remember { ChatReadingGesture() }
-    // **长按才 arm**（跟手性）：400ms 的守护窗口是给「长按选文字」用的（选区建立期间不许列表
-    // 自己动），但原来每次按下都 arm ⇒ 每个拖动手势之后 400ms 都有一个逐帧协程 + 冻结 IME clamp，
-    // 正好落在惯性滚动期，观感就是「滑完发涩」。
-    // 长按阈值：composable 作用域里没有 `PointerInputScope.viewConfiguration`，要取 Local。
     val viewConfig = LocalViewConfiguration.current
     val selectionFocus = LocalFocusManager.current
     val selectionTracker = remember(state.conversationId) { SelectionFocusTracker() }
-    // **组合期不订阅 `pressed`**（审计 1§3）：原来 `LaunchedEffect(pressed)` 的 key
-    // 是状态读 —— 每次按下/抬起都把整个 ChatScreen（58 个子组合）重组一遍，反向手势
-    // 100ms 内 3~4 次。改成在协程里 snapshotFlow 订阅：读发生在协程，组合期零订阅。
-    // composition local 只能在组合里读：先在组合层捕获，守护协程里用这个引用。
     val setSelectionActive = LocalSetSelectionActive.current
-    // **分批填充**（打开/切换会话时 12 轮一次性组合 = 100~150ms，frame.log 实测：
     val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
     val overscrollHost = rememberVerticalMiuixOverscrollHost(enabled = useMiuix)
     val overscrollActiveNow: () -> Boolean = remember(overscrollHost) {
@@ -230,35 +187,16 @@ fun ChatScreen(
             visible.isNotEmpty() || live || state.runningHere,
         )
     }
-    // 正常按合并和放置解除 restoring；异常准备等待有上限，异步失败由 onComplete 解锁。
-    // 贴底时持续记住当前占位；离开底部（开始读历史）就冻住它 ——
-    // 输入框高度在流式期间会变（状态行出现/消失），不冻住就会把整列内容推几 dp。
-    // **key 里不要放 `stickToBottom`**（性能静态审查①）：那是 SnapshotStateMap 里的值，
-    // 放在 key 位等于组合期订阅 —— 它每变一次就整屏重组，而拖动过程中它会被反复写。
-    // 改成协程内订阅：语义等价（footprint 变或 stick 变都重算），但组合期零订阅。
+    // Observe stickToBottom inside snapshotFlow so scroll flips never recompose ChatScreen.
     val latestStackFootprint = rememberUpdatedState(stackFootprint)
     LaunchedEffect(scroll) {
-        // 贴底时持续跟随；**另外**只要还没种过（null）就种一次 —— 恢复位置进会话时
-        // `stickToBottom` 一开始就是 false，否则整个阅读期间都取不到值。
-        // 读放在协程里（snapshotFlow），composerH 变化或 stick 翻转都不会重启协程/重组整页。
         snapshotFlow { scroll.stickToBottom to latestStackFootprint.value }.collect { (stick, footprint) ->
             if (stick || heldFootprint == null) heldFootprint = footprint
         }
     }
 
     val revealGuardSpec = rememberChatSelectionGuard(gesture, listState, scroll, viewConfig, setSelectionActive)
-    // The target's entrance starts only after its first valid viewport is ready.
-    // **按 item key 锚定阅读位置**（issue #11，取代 #10 的「钉住高度」）。
     PruneChatPresentation(actions, scroll, transcript, runPresentation)
-    // 流式行长高时的位置稳定由 **TranscriptPosition 在布局期锚定**实现（issue #17 已验收）；
-    // 早先那套「高度推迟一帧 + dispatchRawDelta 同帧补偿」的方案已经不存在了，
-    // 注释留着会把人引向一个不存在的实现。
-    // **不是移出列表**：流式行仍在 LazyColumn 里。
-    // 只在「用户上翻读历史」时启用；贴底时高度直接跟自然值，行为与以前完全一致。
-    // 外观 → 气泡宽度. Measured against the screen, which is what the setting promises
-    // in its own words: 标准 (0.94) stays wider than the transcript's own 16dp margins,
-    // so the default leaves every card exactly as wide as it has always been, and only
-    // 窄 pulls the reply in.
     val bubbleMaxWidth = with(LocalConfiguration.current) { screenWidthDp.dp } *
         settings.bubbleWidthFraction
 
@@ -319,7 +257,9 @@ fun ChatScreen(
             }
         }
     }
-    val onComposerHeightChanged: (Dp) -> Unit = remember { { composerH = it } }
+    val onComposerHeightChanged: (Dp) -> Unit = remember {
+        { if (composerH != it) composerH = it }
+    }
     val jumpToLatestState = rememberUpdatedState(::jumpToLatest)
     val onJumpToLatest: () -> Unit = remember { { jumpToLatestState.value() } }
 

@@ -99,6 +99,11 @@ internal fun reasoningWire(
     ?: provider?.takeIf { it.ownSampling }?.reasoningEffort
     ?: settings.reasoningEffort
 
+private val ReasoningBadgeShape = RoundedCornerShape(4.dp)
+private val EmptyModelsButtonShape = RoundedCornerShape(12.dp)
+private val ReasoningBadgePaddingModifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+private val SelectorChevronModifier = Modifier.size(16.dp)
+
 /** A flat text dropdown: label plus a caret, no container of its own. */
 @Composable
 internal fun UnifiedSelector(
@@ -109,17 +114,30 @@ internal fun UnifiedSelector(
     conversationReasoningEffort: String?,
     onClick: () -> Unit,
 ) {
-    val choice = settings.choiceFor(conversationProviderId, conversationModel)
-    val provider = settings.providers.firstOrNull { it.id == choice.providerId }
-        ?: settings.providers.firstOrNull {
-            it.baseUrl.trimEnd('/') == choice.baseUrl.trimEnd('/')
-        }
-    val wire = reasoningWire(settings, provider, conversationReasoningEffort)
-    val level = REASONING_LEVELS.firstOrNull { it.first == wire }?.second ?: "默认"
-    val model = provider?.displayModel(choice.model)
-        ?.takeIf { it != choice.model }
-        ?: choice.model.substringAfter('/').ifBlank { "选模型" }
+    val (model, level) = remember(
+        IdentityKey(settings),
+        conversationProviderId,
+        conversationModel,
+        conversationReasoningEffort,
+    ) {
+        val choice = settings.choiceFor(conversationProviderId, conversationModel)
+        val provider = settings.providers.firstOrNull { it.id == choice.providerId }
+            ?: settings.providers.firstOrNull {
+                it.baseUrl.trimEnd('/') == choice.baseUrl.trimEnd('/')
+            }
+        val wire = reasoningWire(settings, provider, conversationReasoningEffort)
+        val resolvedLevel = REASONING_LEVELS.firstOrNull { it.first == wire }?.second ?: "默认"
+        val resolvedModel = provider?.displayModel(choice.model)
+            ?.takeIf { it != choice.model }
+            ?: choice.model.substringAfter('/').ifBlank { "选模型" }
+        resolvedModel to resolvedLevel
+    }
     val interaction = remember { MutableInteractionSource() }
+    val selectorIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        LocalIndication.current
+    } else {
+        remember { ripple() }
+    }
     Row(
         modifier = Modifier
             // No cap on the row: the composer's own Spacer(weight) absorbs whatever is
@@ -130,7 +148,7 @@ internal fun UnifiedSelector(
             .clip(MaterialTheme.shapes.small)
             .clickable(
                 interactionSource = interaction,
-                indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) LocalIndication.current else ripple(),
+                indication = selectorIndication,
                 onClick = onClick,
             )
             .padding(vertical = 8.dp, horizontal = 4.dp),
@@ -154,7 +172,7 @@ internal fun UnifiedSelector(
                 .weight(1f, fill = false)
                 .widthIn(max = 160.dp),
         )
-        Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+        Surface(shape = ReasoningBadgeShape, color = MaterialTheme.colorScheme.primaryContainer) {
             Text(
                 text = level,
                 style = MaterialTheme.typography.labelSmall,
@@ -162,14 +180,14 @@ internal fun UnifiedSelector(
                 // Never ellipsized: the level is a fixed short word, and a "xh…" badge is
                 // both unreadable and pointless — the name beside it is what gets cut.
                 maxLines = 1,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                modifier = ReasoningBadgePaddingModifier,
             )
         }
         Icon(
             imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
+            modifier = SelectorChevronModifier,
         )
     }
 }
@@ -441,7 +459,7 @@ private fun GenerationModelPage(
                 SuixingButton(
                     onClick = onOpenSettings,
                     enabled = interactive,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = EmptyModelsButtonShape,
                 ) {
                     Text("去设置里拉取")
                 }

@@ -1,10 +1,7 @@
 package com.suixing.agent.core
 
 import androidx.annotation.Keep
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.IdentityHashMap
 import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.json.*
@@ -48,9 +45,7 @@ internal class NativeJsonDocument private constructor(
             if (!NativeCore.available) return null
             val builder = Builder(parts, context)
             if (!builder.node(document, 0)) return null
-            val protocol = builder.output.toByteArray()
-            ByteBuffer.wrap(protocol).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(MAGIC).putInt(builder.pool.size).putInt(builder.nodes)
+            val protocol = builder.finish(MAGIC)
             val strings = NativeJsonStrings(builder.pool.toTypedArray(), context)
             val measured = try {
                 NativeJsonDocumentJni.nativeMeasure(protocol, strings, builder.pool.size)
@@ -65,20 +60,46 @@ internal class NativeJsonDocument private constructor(
         }
 
         private class Builder(private val parts: WireStringParts, private val context: CoroutineContext) {
-            val output = ByteArrayOutputStream()
-            val pool = ArrayList<String>()
+            private var output = ByteArray(1024)
+            private var size = 12
+            val pool = ArrayList<String>(64)
             private val identities = IdentityHashMap<String, Int>()
             var nodes = 0
-            init { repeat(12) { output.write(0) } }
+
+            private fun ensureCapacity(extra: Int): Boolean {
+                val needed = size + extra
+                if (needed > MAX_PROTOCOL_BYTES) return false
+                if (needed > output.size) {
+                    var nextCap = output.size shl 1
+                    while (nextCap < needed) nextCap = nextCap shl 1
+                    output = output.copyOf(nextCap.coerceAtMost(MAX_PROTOCOL_BYTES))
+                }
+                return true
+            }
+
+            private fun putIntAt(at: Int, value: Int) {
+                output[at] = (value and 0xff).toByte()
+                output[at + 1] = ((value ushr 8) and 0xff).toByte()
+                output[at + 2] = ((value ushr 16) and 0xff).toByte()
+                output[at + 3] = ((value ushr 24) and 0xff).toByte()
+            }
+
+            fun finish(magic: Int): ByteArray {
+                putIntAt(0, magic)
+                putIntAt(4, pool.size)
+                putIntAt(8, nodes)
+                return if (size == output.size) output else output.copyOf(size)
+            }
 
             private fun integer(value: Int): Boolean {
-                if (output.size() > MAX_PROTOCOL_BYTES - 4) return false
-                repeat(4) { output.write(value ushr (it * 8) and 0xff) }
+                if (!ensureCapacity(4)) return false
+                putIntAt(size, value)
+                size += 4
                 return true
             }
             private fun opcode(value: Int): Boolean {
-                if (output.size() >= MAX_PROTOCOL_BYTES) return false
-                output.write(value)
+                if (!ensureCapacity(1)) return false
+                output[size++] = value.toByte()
                 return true
             }
             private fun string(value: String): Boolean {
@@ -99,12 +120,29 @@ internal class NativeJsonDocument private constructor(
                         if (!value.isString) opcode(1) && string(value.toString()) else {
                             val fragments = parts.get(value)
                             if (fragments == null) opcode(2) && string(value.content)
-                            else opcode(3) && integer(fragments.size) && fragments.all { string(it) }
+                            else {
+                                if (!opcode(3) || !integer(fragments.size)) return false
+                                for (i in fragments.indices) {
+                                    if (!string(fragments[i])) return false
+                                }
+                                true
+                            }
                         }
                     }
-                    is JsonArray -> opcode(4) && integer(value.size) && value.all { node(it, depth + 1) }
-                    is JsonObject -> opcode(5) && integer(value.size) &&
-                        value.entries.all { (key, child) -> string(key) && node(child, depth + 1) }
+                    is JsonArray -> {
+                        if (!opcode(4) || !integer(value.size)) return false
+                        for (i in value.indices) {
+                            if (!node(value[i], depth + 1)) return false
+                        }
+                        true
+                    }
+                    is JsonObject -> {
+                        if (!opcode(5) || !integer(value.size)) return false
+                        for ((key, child) in value) {
+                            if (!string(key) || !node(child, depth + 1)) return false
+                        }
+                        true
+                    }
                 }
             }
         }

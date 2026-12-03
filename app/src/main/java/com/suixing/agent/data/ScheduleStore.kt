@@ -99,9 +99,21 @@ private fun parseHmsStrict(trimmed: String): LocalTime? {
 
 /** Parses a local time the user wrote, in `"HH:mm"` or `"HH:mm:ss"`, or against [formats]. */
 internal fun parseTime(text: String, formats: List<DateTimeFormatter>? = null): LocalTime? {
+    if (formats == null) {
+        val packed = NativeDomainRules.parseScheduleHms(text)
+        if (packed != NativeDomainRules.TIME_FALLBACK) {
+            if (packed < 0) return null
+            val hour = (packed ushr 16) and 0xFF
+            val minute = (packed ushr 8) and 0xFF
+            val second = packed and 0xFF
+            return LocalTime.of(hour, minute, second)
+        }
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return null
+        return parseHmsStrict(trimmed)
+    }
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return null
-    if (formats == null) return parseHmsStrict(trimmed)
     for (format in formats) {
         val parsed = runCatching { LocalTime.parse(trimmed, format) }.getOrNull()
         if (parsed != null) return parsed
@@ -111,6 +123,18 @@ internal fun parseTime(text: String, formats: List<DateTimeFormatter>? = null): 
 
 /** Parses "yyyy-MM-dd HH:mm[:ss]" as a local moment without exception-driven formatter misses. */
 internal fun parseLocalMoment(text: String, zone: ZoneId): Long? {
+    val packed = NativeDomainRules.parseLocalMoment(text)
+    if (packed != NativeDomainRules.MOMENT_FALLBACK) {
+        if (packed < 0L) return null
+        val year = (packed ushr 26).toInt()
+        val month = ((packed ushr 22) and 0xF).toInt()
+        val day = ((packed ushr 17) and 0x1F).toInt()
+        val hour = ((packed ushr 12) and 0x1F).toInt()
+        val minute = ((packed ushr 6) and 0x3F).toInt()
+        val second = (packed and 0x3F).toInt()
+        return LocalDateTime.of(year, month, day, hour, minute, second)
+            .atZone(zone).toInstant().toEpochMilli()
+    }
     val trimmed = text.trim()
     val len = trimmed.length
     if ((len != 16 && len != 19) || trimmed[4] != '-' || trimmed[7] != '-' ||

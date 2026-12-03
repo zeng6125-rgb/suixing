@@ -223,7 +223,8 @@ fn shell_drives_ui(u: &[u16]) -> bool {
         b"tap",
     ];
     let mut i = 0;
-    while i < u.len() {
+    while let Some(rel) = u[i..].iter().position(|&c| matches!(c, 0x69 | 0x61 | 0x6d)) {
+        i += rel;
         if !is_word_boundary(u, i) {
             i += 1;
             continue;
@@ -471,7 +472,8 @@ fn inspect_input_fx(u: &[u16], words: &mut [u32]) {
 
 fn scan_handoff_cmd(u: &[u16]) -> bool {
     let mut i = 0;
-    while i < u.len() {
+    while let Some(rel) = u[i..].iter().position(|&c| matches!(c, 0x61 | 0x6d)) {
+        i += rel;
         if !is_word_boundary(u, i) {
             i += 1;
             continue;

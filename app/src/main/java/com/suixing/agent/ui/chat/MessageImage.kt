@@ -38,6 +38,9 @@ import com.suixing.agent.ui.chat.markdown.base64PayloadOf
  *
  * 高度上限与 [ImageBlock] 保持一致（240dp + Fit），同一段正文里文字与图混排时行高不会忽大忽小。
  */
+private val MessageImageShape = RoundedCornerShape(12.dp)
+private val MessageImageSpacerModifier = Modifier.height(6.dp)
+
 @Composable
 internal fun MessageImage(url: String, alt: String) {
     val base64 = remember(url) { base64PayloadOf(url) }
@@ -52,16 +55,24 @@ internal fun MessageImage(url: String, alt: String) {
     val description = alt.ifBlank { "图片" }
     var loaded by remember(request) { mutableStateOf<Boolean?>(null) }
     var preview by remember(request) { mutableStateOf(false) }
-    Spacer(Modifier.height(6.dp))
+    val onOpenPreview = remember(request) { { preview = true } }
+    val onClosePreview = remember(request) { { preview = false } }
+    val onLoading = remember(request) { { _: coil3.compose.AsyncImagePainter.State.Loading -> loaded = null } }
+    val onSuccess = remember(request) { { _: coil3.compose.AsyncImagePainter.State.Success -> loaded = true } }
+    val onError = remember(request) { { _: coil3.compose.AsyncImagePainter.State.Error -> loaded = false } }
+    Spacer(MessageImageSpacerModifier)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 240.dp, max = 240.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(MessageImageShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(enabled = loaded == true, role = Role.Button, onClickLabel = "预览图片") {
-                preview = true
-            },
+            .clickable(
+                enabled = loaded == true,
+                role = Role.Button,
+                onClickLabel = "预览图片",
+                onClick = onOpenPreview,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
@@ -69,9 +80,9 @@ internal fun MessageImage(url: String, alt: String) {
             contentDescription = if (loaded == false) null else description,
             contentScale = ContentScale.Fit,
             modifier = Modifier.matchParentSize(),
-            onLoading = { loaded = null },
-            onSuccess = { loaded = true },
-            onError = { loaded = false },
+            onLoading = onLoading,
+            onSuccess = onSuccess,
+            onError = onError,
         )
         if (loaded == false) {
             Text(
@@ -83,7 +94,7 @@ internal fun MessageImage(url: String, alt: String) {
     }
     if (preview) {
         var failed by remember { mutableStateOf(false) }
-        ImagePreviewFrame(onDismiss = { preview = false }) { modifier ->
+        ImagePreviewFrame(onDismiss = onClosePreview) { modifier ->
             AsyncImage(
                 model = request,
                 contentDescription = description,

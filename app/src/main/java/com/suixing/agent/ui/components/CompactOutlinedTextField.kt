@@ -23,6 +23,13 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
+private val CompactFieldContentPadding = androidx.compose.foundation.layout.PaddingValues(
+    start = 12.dp,
+    top = 10.dp,
+    end = 12.dp,
+    bottom = 10.dp,
+)
+
 /** Shared form field: native editing and M3 decoration, with less unused vertical space.
  * Minimum constraints allow large fonts and multiline editors to grow instead of clipping.
  */
@@ -87,6 +94,12 @@ fun CompactOutlinedTextField(
         focused -> colors.focusedTextColor
         else -> colors.unfocusedTextColor
     }
+    val resolvedTextColor = if (textStyle.color == androidx.compose.ui.graphics.Color.Unspecified) textColor else textStyle.color
+    val mergedTextStyle = remember(textStyle, resolvedTextColor) {
+        textStyle.merge(TextStyle(color = resolvedTextColor))
+    }
+    val cursorColor = if (isError) colors.errorCursorColor else colors.cursorColor
+    val cursorBrush = remember(cursorColor) { SolidColor(cursorColor) }
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -96,7 +109,7 @@ fun CompactOutlinedTextField(
             .heightIn(min = SettingsStyle.ControlHeight),
         enabled = enabled,
         readOnly = readOnly,
-        textStyle = textStyle.merge(TextStyle(color = if (textStyle.color == androidx.compose.ui.graphics.Color.Unspecified) textColor else textStyle.color)),
+        textStyle = mergedTextStyle,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         singleLine = singleLine,
@@ -104,7 +117,7 @@ fun CompactOutlinedTextField(
         minLines = minLines,
         visualTransformation = visualTransformation,
         interactionSource = interactions,
-        cursorBrush = SolidColor(if (isError) colors.errorCursorColor else colors.cursorColor),
+        cursorBrush = cursorBrush,
         decorationBox = { inner ->
             OutlinedTextFieldDefaults.DecorationBox(
                 value = value,
@@ -122,9 +135,7 @@ fun CompactOutlinedTextField(
                 suffix = suffix,
                 supportingText = supportingText,
                 colors = colors,
-                contentPadding = OutlinedTextFieldDefaults.contentPadding(
-                    start = 12.dp, top = 10.dp, end = 12.dp, bottom = 10.dp,
-                ),
+                contentPadding = CompactFieldContentPadding,
                 container = {
                     OutlinedTextFieldDefaults.Container(
                         enabled = enabled,

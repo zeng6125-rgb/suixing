@@ -157,20 +157,14 @@ internal fun ChatTranscriptViewport(
             val statusBarTop = with(LocalDensity.current) {
                 WindowInsets.statusBars.getTop(this).toDp()
             }
-            val listContentPadding = remember(statusBarTop, stackFootprint, heldFootprint) {
+            // Key by resolved bottomPadding so stackFootprint updates while heldFootprint is frozen never reallocate PaddingValues.
+            val bottomPadding = heldFootprint() ?: stackFootprint
+            val listContentPadding = remember(statusBarTop, bottomPadding) {
                 PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    // 顶边：悬浮顶栏占着状态栏那一条。
                     top = statusBarTop + 76.dp,
-                    // Composer space belongs below the chronological transcript.
-                    // **始终用冻住的值**：原来贴底时用实时 stackFootprint、离底时用
-                    // heldFootprint，run 完成时 stickToBottom 一翻，afterContentPadding
-                    // 跟着变 ⇒ 阅读锚点的 Y 被推移一段，叠加 live→settled 的高度差
-                    // 就是「对话完成后位置跳变」。heldFootprint 在贴底时也会被种下
-                    // （见上面的 LaunchedEffect），所以贴底行为不变，只是不再切换。
-                    // 没种过就退回当前值（**不要退回 0.dp**，那会让恢复位置被推移一次）。
-                    bottom = heldFootprint() ?: stackFootprint,
+                    bottom = bottomPadding,
                 )
             }
             val transcriptOverscroll = rememberOverscrollEffect()
@@ -178,14 +172,12 @@ internal fun ChatTranscriptViewport(
                 LazyColumn(
                     state = listState,
                     overscrollEffect = transcriptOverscroll,
+                    cacheWindow = TranscriptCacheWindow,
                     userScrollEnabled = viewport.presented,
-                // Top-relative native anchoring keeps text already read inside a growing
-                // message in place. Follow-to-end is explicit and pauses on user scrolling.
                 reverseLayout = false,
                 modifier = Modifier
                     .transcriptPosition(transcriptPosition)
-                    // 键盘动画中仅用 imeLayoutPxState 保持单一视口约束（开场零重测、收起只展一次）；
-                    // 逐帧偏移由下方 graphicsLayer 在绘制阶段完成，彻底避免 LazyColumn 逐帧重测与 Subcompose。
+                    // Constrain viewport height only at settled IME endpoints; frame-by-frame IME translation happens in graphicsLayer.
                     .keyboardAwareImePad(navBarPx, imeLayoutPxState)
                     .fillMaxSize()
                     .drawWithContent {
@@ -198,19 +190,7 @@ internal fun ChatTranscriptViewport(
                             }
                         }
                     }
-                    // 常驻入场层（0.8.284 回退）：条件挂载会导致本列表的布局修饰符链在
-                    // `switching` 翻转时重建，展开/收起折叠块时出现残影（用户实测）。
-                    //
-                    // **所以这里不摘层，只在恒等状态时让它不干活**（#27）：
-                    // `graphicsLayer` 的 lambda 是**绘制阶段**才读快照的，动画结束
-                    // （p == 1f）后把 alpha 等写回默认值即可 —— 层还在（不会重建修饰符链、
-                    // 不会有残影），但不再改变任何像素，合成器可以直接跳过它。
-                    // **常驻，不按 switchRunning 条件挂载**（0.8.284 的定案；此前注释写
-                    // "常驻"、代码却挂在 `if (switchRunning)` 里，两者矛盾 —— 以注释为准）。
-                    // 条件挂载会让整条修饰符链在开关翻转时**重建** ⇒ 重新测量 + 重新挂
-                    // 离屏层，那一下正是切换会话掉帧的来源之一。
-                    // 常驻的代价是一个 RenderNode 参与合成；省掉它的做法是让层在恒等
-                    // 状态不改变任何像素（alpha 回到 1f），而不是摘掉它。
+                    // Keep graphicsLayer permanently mounted so switch/fold transitions never rebuild the LazyColumn modifier chain.
                     .graphicsLayer {
                         val progress = switchEntrance.value
                         alpha = ConversationEntrance.alpha(progress)

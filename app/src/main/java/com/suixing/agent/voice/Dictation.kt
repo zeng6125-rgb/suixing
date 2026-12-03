@@ -92,7 +92,7 @@ class DictationRecorder(private val context: Context) {
             return false
         }
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { recorder.release() }
+            try { recorder.release() } catch (_: Throwable) {}
             return false
         }
         val output = java.io.ByteArrayOutputStream()
@@ -147,7 +147,7 @@ class DictationRecorder(private val context: Context) {
                 releaseRecorder(recorder)
                 level = 0f
                 // Keep PCM available for stop(), but release the microphone before notifying UI.
-                if (autoStop) runCatching { onAutoStop?.invoke() }
+                if (autoStop) try { onAutoStop?.invoke() } catch (_: Throwable) {}
             }
         }, "dictation-recorder").apply { isDaemon = true; start() }
         return true
@@ -194,8 +194,8 @@ class DictationRecorder(private val context: Context) {
     private fun releaseRecorder(recorder: AudioRecord) = synchronized(releaseLock) {
         if (record !== recorder) return@synchronized
         record = null
-        runCatching { recorder.stop() }
-        runCatching { recorder.release() }
+        try { recorder.stop() } catch (_: Throwable) {}
+        try { recorder.release() } catch (_: Throwable) {}
     }
 
     private fun wavHeader(dataBytes: Int): ByteArray {
@@ -286,7 +286,7 @@ object Dictation {
                 .post(body)
                 .build()
             client.newCall(request).execute().use { response ->
-                val text = response.body?.string().orEmpty()
+                val text = response.body.string()
                 if (!response.isSuccessful) {
                     error("服务商返回 ${response.code}：${text.take(120)}")
                 }

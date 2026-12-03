@@ -170,9 +170,9 @@ class CapabilityHub(
     }, check = {
         val available = Shell.rootAvailable()
         _state.update { it.copy(root = available, rootProbed = true) }
-        runCatching {
+        try {
             settings.update { it.copy(rootAvailable = available, rootCheckedAt = System.currentTimeMillis()) }
-        }
+        } catch (_: Throwable) {}
         available
     })
 
@@ -262,13 +262,13 @@ class CapabilityHub(
                 data = android.net.Uri.parse("package:${ShizukuManager.SHIZUKU_PACKAGE}")
             }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }
+        try { context.startActivity(intent) } catch (_: Throwable) {}
     }
 
     fun openAccessibilitySettings() {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }
+        try { context.startActivity(intent) } catch (_: Throwable) {}
     }
 
     /**
@@ -284,7 +284,7 @@ class CapabilityHub(
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
             .setData(android.net.Uri.parse("package:${context.packageName}"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }
+        try { context.startActivity(intent) } catch (_: Throwable) {}
     }
 
     fun accessibilityComponent(): ComponentName =

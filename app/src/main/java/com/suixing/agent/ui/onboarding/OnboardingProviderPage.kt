@@ -104,7 +104,6 @@ import com.suixing.agent.llm.describeError
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import androidx.compose.ui.res.painterResource
 
 
 
@@ -302,6 +301,8 @@ fun ProviderPage(
 
             label = { Text("接口地址") },
 
+            placeholder = { Text("https://api.deepseek.com/v1") },
+
             supportingText = {
 
                 Text(
@@ -339,6 +340,8 @@ fun ProviderPage(
             onValueChange = { onChange(draft.copy(apiKey = it, touched = true)) },
 
             label = { Text("API Key") },
+
+            placeholder = { Text("输入 API Key，如 sk-...") },
 
             supportingText = {
 
@@ -643,7 +646,7 @@ private fun PresetCard(
 
                 Text(preset.name, style = MaterialTheme.typography.titleSmall)
 
-                Spacer(Modifier.height(2.dp))
+                Spacer(com.suixing.agent.ui.components.SettingsStyle.SubtitleSpacerModifier)
 
                 Text(
 

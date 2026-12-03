@@ -210,3 +210,105 @@ fn toolbar_clear_erases_visible_text_and_history_without_disabling_bracketed_pas
     emulator.paste(&"one\ntwo".encode_utf16().collect::<Vec<_>>());
     assert_eq!("\x1b[200~one\rtwo\x1b[201~", writes(&emulator));
 }
+
+#[test]
+fn row_fill_fast_path_matches_column_set_char_across_plain_styled_and_complex_rows() {
+    use super::row::Row;
+
+    let columns = 16;
+    for initial_complex in [false, true] {
+        for initial_uniform in [true, false] {
+            for (x, len, cp, style) in [
+                (0, columns, 32, 0),
+                (0, columns, 69, 42),
+                (2, 6, b'X' as i32, 99),
+                (0, 0, 32, 77),
+                (3, 5, 0x4e2d, 13),
+            ] {
+                let mut fast = Row::new(columns, 1);
+                let mut ref_row = Row::new(columns, 1);
+                if !initial_uniform {
+                    for (target, c) in [(&mut fast, 0..columns), (&mut ref_row, 0..columns)] {
+                        for col in c {
+                            target.set_char(col, b'a' as i32, col as i64);
+                        }
+                    }
+                }
+                if initial_complex {
+                    fast.set_char(4, 0x4e2d, 5);
+                    ref_row.set_char(4, 0x4e2d, 5);
+                }
+                fast.fill_row(x, len, cp, style);
+                for col in x..x + len {
+                    ref_row.set_char(col, cp, style);
+                }
+                if x == 0 && len == columns {
+                    ref_row.compress_style();
+                }
+                assert!(
+                    fast.same_rendering(&ref_row),
+                    "mismatch complex={initial_complex} uniform={initial_uniform} range={x}+{len} cp={cp} style={style}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn split_utf8_and_ascii_chunks_render_identically() {
+    let mut whole = emulator();
+    let mut chunked = emulator();
+    let payload =
+        "ascii prefix\r\n中文与😀Emoji混合\r\nmore ascii\x1b[2J\x1b[Hafter clear".as_bytes();
+    whole.append(payload);
+    for chunk in payload.chunks(3) {
+        chunked.append(chunk);
+    }
+    assert_eq!(text(&whole), text(&chunked));
+}
+
+#[test]
+fn row_clear_compress_and_fill_reuse_style_capacity_and_responses_match() {
+    use super::row::Row;
+
+    let mut row = Row::new(80, 1);
+    row.set_style(5, 99);
+    let cap = row.styles.capacity();
+    assert!(cap >= 80);
+
+    row.clear(2);
+    assert!(row.styles.is_empty());
+    assert_eq!(row.styles.capacity(), cap);
+    row.set_style(10, 7);
+    assert_eq!(row.styles.capacity(), cap);
+
+    row.fill_row(0, 80, b'A' as i32, 42);
+    assert!(row.styles.is_empty());
+    assert_eq!(row.styles.capacity(), cap);
+    row.set_style(0, 55);
+    assert_eq!(row.styles.capacity(), cap);
+
+    for col in 0..80 {
+        row.set_style(col, 88);
+    }
+    row.compress_style();
+    assert!(row.styles.is_empty());
+    assert_eq!(row.uniform_style, 88);
+    assert_eq!(row.styles.capacity(), cap);
+
+    // Verify stack-formatted CSI / DSR / DECRQM / window / mouse / OSC color responses.
+    let mut em = emulator();
+    em.append(b"\x1b[?1006h");
+    em.mouse(0, 12, 5, true);
+    em.mouse(0, 12, 5, false);
+    em.append(b"\x1b[3;7H\x1b[6n\x1b[?6n\x1b[?2004$p\x1b[18t\x1b[19t\x1b[14t\x1b[16t");
+    assert_eq!(
+        writes(&em),
+        "\x1b[<0;12;5M\x1b[<0;12;5m\x1b[3;7R\x1b[?3;7;1R\x1b[?2004;2$y\x1b[8;24;80t\x1b[9;24;80t\x1b[4;24;80t\x1b[6;1;1t"
+    );
+
+    em.events.clear();
+    em.colors.current[super::colors::FOREGROUND] = 0x00112233;
+    em.append(b"\x1b]10;?\x07");
+    assert_eq!(writes(&em), "\x1b]10;rgb:1111/2222/3333\x07");
+}

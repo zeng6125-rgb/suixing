@@ -1,6 +1,7 @@
 //! Native depth-first file enumeration. ASCII predicates stay native; Java-compatible Unicode
 //! or unusual glob predicates return synchronously to Kotlin on this same calling thread.
 
+use crate::glob_match::{GlobToken, match_tokens};
 use crate::{
     Input, LiteralNeedle, STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer,
     all_ascii_or_caseless_non_ascii, check_cancelled, is_native_case_fold_query, task,
@@ -169,8 +170,6 @@ struct Find<'a> {
     reason: u32,
     hits: Vec<String>,
     glob_chars: Vec<char>,
-    glob_curr: Vec<bool>,
-    glob_next: Vec<bool>,
 }
 
 impl<'a> Find<'a> {
@@ -227,8 +226,6 @@ impl<'a> Find<'a> {
             reason: 0,
             hits: Vec::with_capacity(request.limit),
             glob_chars: Vec::with_capacity(256),
-            glob_curr: Vec::with_capacity(256),
-            glob_next: Vec::with_capacity(256),
         })
     }
 
@@ -273,32 +270,46 @@ impl<'a> Find<'a> {
         // Snapshot this directory's enumeration order before descending, like File.listFiles().
         // More than the remaining visit budget plus one cannot be reached by the old walker.
         let remaining = (self.request.max_visited - self.visited) as usize + 1;
-        let mut children: Vec<PathBuf> = Vec::new();
+        let mut children: Vec<(PathBuf, Option<fs::FileType>)> = Vec::new();
         for entry in entries.take(remaining) {
             self.clock.check()?;
             if let Ok(entry) = entry {
-                children.push(entry.path());
+                let file_type = entry.file_type().ok();
+                children.push((entry.path(), file_type));
             }
         }
-        for child in children {
+        for (child, file_type) in children {
             if self.stopped()? {
                 return Ok(());
             }
             let path = child.to_str().ok_or(KOTLIN_COMPATIBILITY)?;
-            let metadata = fs::metadata(&child).ok(); // Follow symlinks, as File.isDirectory/isFile do.
-            let is_dir = metadata.as_ref().is_some_and(|metadata| metadata.is_dir());
-            let is_file = metadata.as_ref().is_some_and(|metadata| metadata.is_file());
             self.visited += 1;
             let excluded = !self.request.exclude.is_empty() && path.contains(self.request.exclude);
+            if excluded {
+                continue;
+            }
+            let (is_dir, is_file) = match file_type {
+                Some(ft) if ft.is_dir() => (true, false),
+                Some(ft) if ft.is_file() => (false, true),
+                Some(ft) if !ft.is_symlink() => (false, false),
+                _ => {
+                    // Follow symlinks, as File.isDirectory/isFile do.
+                    let metadata = fs::metadata(&child).ok();
+                    (
+                        metadata.as_ref().is_some_and(|metadata| metadata.is_dir()),
+                        metadata.as_ref().is_some_and(|metadata| metadata.is_file()),
+                    )
+                }
+            };
             let kind_ok = match self.request.kind {
                 1 => is_dir,
                 2 => true,
                 _ => is_file,
             };
-            if kind_ok && !excluded && self.matches(path, &child)? {
+            if kind_ok && self.matches(path, &child)? {
                 self.hits.push(path.to_owned());
             }
-            if is_dir && !excluded && self.descend(path)? {
+            if is_dir && self.descend(path)? {
                 self.walk(&child, depth + 1)?;
             }
         }
@@ -339,13 +350,7 @@ impl<'a> Find<'a> {
         if let Some(glob) = &self.glob
             && (value.is_ascii() || all_ascii_or_caseless_non_ascii(value))
         {
-            return glob.matches(
-                value,
-                &self.clock,
-                &mut self.glob_chars,
-                &mut self.glob_curr,
-                &mut self.glob_next,
-            );
+            return glob.matches(value, &self.clock, &mut self.glob_chars);
         }
         self.callback(path, 0)
     }
@@ -404,17 +409,10 @@ fn encode_response(visited: u32, reason: u32, hits: Vec<String>) -> Result<Vec<u
     Ok(bytes)
 }
 
-#[derive(Clone, Copy)]
-enum Token {
-    Literal(u8),
-    LiteralChar(char),
-    One(bool),
-    Star(bool),
-} // bool means regex dot: excludes CR/LF in ASCII/BMP.
-
 struct Glob {
     ascii_only: bool,
-    tokens: Vec<Token>,
+    path_mode: bool,
+    tokens: Vec<GlobToken>,
 }
 
 impl Glob {
@@ -442,161 +440,41 @@ impl Glob {
             match ch {
                 '*' if path && iter.peek() == Some(&'*') => {
                     iter.next();
-                    if !matches!(tokens.last(), Some(Token::Star(true))) {
-                        tokens.push(Token::Star(true));
+                    if !matches!(tokens.last(), Some(GlobToken::Star(true))) {
+                        tokens.push(GlobToken::Star(true));
                     }
                 }
                 '*' => {
                     let dot = !path;
-                    if !matches!(tokens.last(), Some(Token::Star(prev)) if *prev == dot) {
-                        tokens.push(Token::Star(dot));
+                    if !matches!(tokens.last(), Some(GlobToken::Star(prev)) if *prev == dot) {
+                        tokens.push(GlobToken::Star(dot));
                     }
                 }
-                '?' => tokens.push(Token::One(!path)),
-                _ if ch.is_ascii() => tokens.push(Token::Literal((ch as u8).to_ascii_lowercase())),
-                _ => tokens.push(Token::LiteralChar(ch)),
+                '?' => tokens.push(GlobToken::One(!path)),
+                _ if ch.is_ascii() => {
+                    tokens.push(GlobToken::Literal((ch as u8).to_ascii_lowercase()))
+                }
+                _ => tokens.push(GlobToken::LiteralChar(ch)),
             }
         }
-        Some(Self { ascii_only, tokens })
+        Some(Self {
+            ascii_only,
+            path_mode: path,
+            tokens,
+        })
     }
 
-    fn matches(
-        &self,
-        value: &str,
-        clock: &Clock<'_>,
-        chars: &mut Vec<char>,
-        current: &mut Vec<bool>,
-        next: &mut Vec<bool>,
-    ) -> Result<bool, i32> {
-        if self.ascii_only && value.is_ascii() {
-            return self.matches_bytes(value.as_bytes(), clock, current, next);
-        }
-        chars.clear();
-        chars.extend(value.chars());
-        self.matches_chars(chars, clock, current, next)
-    }
-
-    fn matches_bytes(
-        &self,
-        bytes: &[u8],
-        clock: &Clock<'_>,
-        current: &mut Vec<bool>,
-        next: &mut Vec<bool>,
-    ) -> Result<bool, i32> {
-        let needed = bytes.len() + 1;
-        current.clear();
-        current.resize(needed, false);
-        next.clear();
-        next.resize(needed, false);
-        current[0] = true;
-        let mut work = 0usize;
-        for token in &self.tokens {
-            work += needed;
-            if work >= 8192 {
-                work = 0;
-                clock.check()?;
-            }
-            next.fill(false);
-            match *token {
-                Token::Literal(lower) => {
-                    for (at, &byte) in bytes.iter().enumerate() {
-                        if current[at] && byte.to_ascii_lowercase() == lower {
-                            next[at + 1] = true;
-                        }
-                    }
-                }
-                Token::LiteralChar(_) => {}
-                Token::One(dot) => {
-                    for (at, &byte) in bytes.iter().enumerate() {
-                        if current[at] && allowed(byte, dot) {
-                            next[at + 1] = true;
-                        }
-                    }
-                }
-                Token::Star(dot) => {
-                    let mut active = false;
-                    for at in 0..needed {
-                        if current[at] {
-                            active = true;
-                        }
-                        if active {
-                            next[at] = true;
-                            if at < bytes.len() && !allowed(bytes[at], dot) {
-                                active = false;
-                            }
-                        }
-                    }
-                }
-            }
-            std::mem::swap(current, next);
-        }
+    fn matches(&self, value: &str, clock: &Clock<'_>, chars: &mut Vec<char>) -> Result<bool, i32> {
         clock.check()?;
-        Ok(current[bytes.len()])
-    }
-
-    fn matches_chars(
-        &self,
-        chars: &[char],
-        clock: &Clock<'_>,
-        current: &mut Vec<bool>,
-        next: &mut Vec<bool>,
-    ) -> Result<bool, i32> {
-        let needed = chars.len() + 1;
-        current.clear();
-        current.resize(needed, false);
-        next.clear();
-        next.resize(needed, false);
-        current[0] = true;
-        let mut work = 0usize;
-        for token in &self.tokens {
-            work += needed;
-            if work >= 8192 {
-                work = 0;
-                clock.check()?;
-            }
-            next.fill(false);
-            match *token {
-                Token::Literal(lower) => {
-                    for (at, &ch) in chars.iter().enumerate() {
-                        if current[at] && ch.is_ascii() && (ch as u8).to_ascii_lowercase() == lower
-                        {
-                            next[at + 1] = true;
-                        }
-                    }
-                }
-                Token::LiteralChar(expected) => {
-                    for (at, &ch) in chars.iter().enumerate() {
-                        if current[at] && ch == expected {
-                            next[at + 1] = true;
-                        }
-                    }
-                }
-                Token::One(dot) => {
-                    for (at, &ch) in chars.iter().enumerate() {
-                        if current[at] && allowed_char(ch, dot) {
-                            next[at + 1] = true;
-                        }
-                    }
-                }
-                Token::Star(dot) => {
-                    let mut active = false;
-                    for at in 0..needed {
-                        if current[at] {
-                            active = true;
-                        }
-                        if active {
-                            next[at] = true;
-                            if at < chars.len() && !allowed_char(chars[at], dot) {
-                                active = false;
-                            }
-                        }
-                    }
-                }
-            }
-            std::mem::swap(current, next);
-        }
+        let matched = if self.ascii_only && value.is_ascii() {
+            match_tokens(&self.tokens, value.as_bytes(), self.path_mode, false)
+        } else {
+            chars.clear();
+            chars.extend(value.chars());
+            match_tokens(&self.tokens, chars, self.path_mode, false)
+        };
         clock.check()?;
-        Ok(current[chars.len()])
+        Ok(matched)
     }
 }
 
@@ -605,22 +483,6 @@ fn normalize_slashes(path: &str) -> Cow<'_, str> {
         Cow::Owned(path.replace('\\', "/"))
     } else {
         Cow::Borrowed(path)
-    }
-}
-
-fn allowed(byte: u8, dot: bool) -> bool {
-    if dot {
-        byte != b'\n' && byte != b'\r'
-    } else {
-        byte != b'/'
-    }
-}
-
-fn allowed_char(ch: char, dot: bool) -> bool {
-    if dot {
-        ch != '\n' && ch != '\r'
-    } else {
-        ch != '/'
     }
 }
 
@@ -720,6 +582,133 @@ mod tests {
         state.walk(&dir, 0).unwrap();
         assert_eq!(callbacks.load(std::sync::atomic::Ordering::SeqCst), 1);
 
+        // 4. Exclude pattern skips both matching and recursive directory descent.
+        let ignored_dir = dir.join("ignored_sub");
+        std::fs::create_dir_all(&ignored_dir).unwrap();
+        std::fs::write(ignored_dir.join("笔记Key.md"), "ignored").unwrap();
+        std::fs::write(ignored_dir.join("ÜbungIgnored.md"), "ignored").unwrap();
+        let mut excl_req = Vec::new();
+        excl_req.extend_from_slice(&MAGIC.to_le_bytes());
+        excl_req.extend_from_slice(&0u32.to_le_bytes());
+        excl_req.extend_from_slice(&10u32.to_le_bytes());
+        excl_req.extend_from_slice(&50u32.to_le_bytes());
+        excl_req.extend_from_slice(&500u32.to_le_bytes());
+        excl_req.extend_from_slice(&5_000u32.to_le_bytes());
+        for s in [dir.to_str().unwrap(), "笔记key", "", "ignored_sub"] {
+            let b = s.as_bytes();
+            excl_req.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            excl_req.extend_from_slice(b);
+        }
+        let req = Request::parse(&excl_req).unwrap();
+        let mut state = Find::new(&req, &cancelled, Some(counting_reject_callback), ctx).unwrap();
+        state.walk(&dir, 0).unwrap();
+        let hits = decode_hits(&state.response().unwrap());
+        assert_eq!(hits.len(), 2);
+        assert_eq!(callbacks.load(std::sync::atomic::Ordering::SeqCst), 2);
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn dp_match_tokens_reference(tokens: &[GlobToken], text: &str) -> bool {
+        let chars: Vec<char> = text.chars().collect();
+        let mut curr = vec![false; chars.len() + 1];
+        let mut next = vec![false; chars.len() + 1];
+        curr[0] = true;
+        for &token in tokens {
+            next.fill(false);
+            match token {
+                GlobToken::Literal(byte) => {
+                    for i in 0..chars.len() {
+                        if curr[i]
+                            && chars[i].is_ascii()
+                            && (chars[i] as u8).to_ascii_lowercase() == byte
+                        {
+                            next[i + 1] = true;
+                        }
+                    }
+                }
+                GlobToken::LiteralChar(ch) => {
+                    for i in 0..chars.len() {
+                        if curr[i] && chars[i] == ch {
+                            next[i + 1] = true;
+                        }
+                    }
+                }
+                GlobToken::One(allow_slash) => {
+                    for i in 0..chars.len() {
+                        if curr[i] && (allow_slash || chars[i] != '/') {
+                            next[i + 1] = true;
+                        }
+                    }
+                }
+                GlobToken::Star(allow_slash) => {
+                    for i in 0..=chars.len() {
+                        if !curr[i] {
+                            continue;
+                        }
+                        next[i] = true;
+                        for j in (i + 1)..=chars.len() {
+                            if !allow_slash && chars[j - 1] == '/' {
+                                break;
+                            }
+                            next[j] = true;
+                        }
+                    }
+                }
+            }
+            std::mem::swap(&mut curr, &mut next);
+        }
+        curr[chars.len()]
+    }
+
+    #[test]
+    fn glob_matches_dp_reference_across_wildcard_shapes() {
+        let patterns = [
+            "*",
+            "**",
+            "**/*",
+            "**/src/**/a?b/*.kt",
+            "src/**/*test*.rs",
+            "**/a/**/b/**/c",
+            "??/*.md",
+            "a/**/b/**/c.txt",
+            "src/**/x*y*z.kt",
+            "*foo*bar?",
+            "中文/*.kt",
+        ];
+        let paths = [
+            "a.kt",
+            "src/a/b.kt",
+            "src/a1b/foo.kt",
+            "src/nested/a_b/c.kt",
+            "src/test_one.rs",
+            "src/sub/mytest2.rs",
+            "a/x/b/y/c",
+            "ab/md.md",
+            "xy/file.md",
+            "a/b/c.txt",
+            "a/1/2/b/3/4/c.txt",
+            "src/deep/x11y22z.kt",
+            "src/deep/x11/y22z.kt",
+            "xxFOOyyBARz",
+            "中文/Main.KT",
+        ];
+        let never = AtomicBool::new(false);
+        let clock = Clock {
+            cancelled: &never,
+            started: Instant::now(),
+            budget: Duration::from_secs(60),
+        };
+        let mut chars = Vec::new();
+        for pat in patterns {
+            let glob = Glob::compile(pat).expect(pat);
+            for path in paths {
+                assert_eq!(
+                    glob.matches(path, &clock, &mut chars).unwrap(),
+                    dp_match_tokens_reference(&glob.tokens, path),
+                    "pat={pat} path={path}"
+                );
+            }
+        }
     }
 }

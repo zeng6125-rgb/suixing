@@ -1,117 +1,41 @@
 package com.suixing.agent.ui.settings
 
-import com.suixing.agent.data.SecretBox
-import com.suixing.agent.ui.components.SettingsStyle
-import com.suixing.agent.ui.components.CompletionDot
-import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.MaterialTheme
-import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import kotlin.math.roundToInt
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.suixing.agent.R
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.core.Core
-import com.suixing.agent.data.AppSettings
-import com.suixing.agent.data.SubagentModelSelection
-import com.suixing.agent.data.resolve
 import com.suixing.agent.data.ChatRepository
-import com.suixing.agent.data.decrypted
-import com.suixing.agent.data.ApprovalMode
 import com.suixing.agent.data.Conversation
-import com.suixing.agent.data.label
-import com.suixing.agent.data.COMPRESS_MAX_PERCENT
-import com.suixing.agent.data.COMPRESS_MIN_PERCENT
-import com.suixing.agent.data.COMPRESS_STEP_PERCENT
-import com.suixing.agent.llm.MAX_RETRY_ATTEMPTS
-import com.suixing.agent.llm.MAX_RETRY_DELAY_SECONDS
-import com.suixing.agent.llm.MIN_RETRY_DELAY_SECONDS
-import com.suixing.agent.data.ProviderConfig
-import com.suixing.agent.data.PROTOCOL_ANTHROPIC
-import com.suixing.agent.llm.ChatMessage
-import com.suixing.agent.llm.LocalNetworkAccess
-import com.suixing.agent.llm.describeError
+import com.suixing.agent.ui.components.EmptyState
+import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingTextButton
+import com.suixing.agent.ui.components.navBarPaddingExcludingIme
 import com.suixing.agent.ui.drawer.DrawerOrder
 import com.suixing.agent.ui.drawer.DrawerOrderStore
 import com.suixing.agent.ui.drawer.drawerSections
-import com.suixing.agent.ui.components.EmptyState
-import com.suixing.agent.ui.components.REASONING_LEVELS
-import com.suixing.agent.ui.components.RowChevron
-import com.suixing.agent.ui.components.SegmentedPill
-import com.suixing.agent.ui.components.SettingRow
-import com.suixing.agent.ui.components.SoftIcon
-import com.suixing.agent.ui.components.StatusPill
-import com.suixing.agent.ui.components.SuixingTextButton
-import com.suixing.agent.ui.components.SuixingCard
-import com.suixing.agent.ui.components.suixingClickable
-import com.suixing.agent.ui.components.SuixingDialog
-import com.suixing.agent.ui.theme.AppearancePalette
-import com.suixing.agent.ui.theme.LocalDarkTheme
-import com.suixing.agent.ui.theme.Tone
-import com.suixing.agent.ui.theme.color
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+
+private val ConversationEmptyModifier = Modifier.padding(top = 56.dp)
 
 @Composable
 internal fun ConversationManagerScreen(
@@ -167,7 +91,9 @@ internal fun ConversationManagerScreen(
     SettingsListScaffold(
         title = SettingsPage.CHATS.title,
         onBack = onBack,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            SnackbarHost(snackbar, modifier = Modifier.navBarPaddingExcludingIme())
+        },
     ) { listModifier, listPadding, listState ->
         // 排序/过滤只依赖这两个输入：算一次，别跟着每次重组重来。
         val sections = remember(conversations, drawerOrder) { drawerSections(conversations, drawerOrder) }
@@ -180,69 +106,70 @@ internal fun ConversationManagerScreen(
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             // 与抽屉共用同一套排序（drawerSections）：置顶在前、置顶区按手动顺序、普通区按
             // updatedAt。这一页原来是纯时间序、也不显示置顶 —— 同一枚置顶两个页面两个样子。
             val archived = archivedList
             if (active.isEmpty() && archived.isEmpty()) {
-                item {
+                item(key = "empty-conversations", contentType = "empty-state") {
                     EmptyState(
                         title = "还没有会话",
                         subtitle = "聊过一次之后，会话会出现在这里，可以打开、导出或删除。",
-                        modifier = Modifier.padding(top = 56.dp),
+                        modifier = ConversationEmptyModifier,
                     )
                 }
             } else {
-                items(
-                    active,
-                    key = { it.id },
-                    contentType = { "conversation-row" },
-                ) { conversation ->
-                    val bytes = conversation.committedLogBytes
-                    // 副标题是一次相对时间格式化（DateUtils）+ 一次字节数格式化。按真正影响输出
-                    // 的三个字段记住它：别跟着每次重组重来。文案、分隔符与原来逐字相同。
-                    val subtitle = remember(
-                        conversation.id,
-                        conversation.updatedAt,
-                        conversation.messageCount,
-                        bytes,
-                    ) {
-                        "${lastUpdated(conversation.updatedAt)} · " +
-                            "${conversation.messageCount} 条消息" +
-                            (bytes?.let { " · ${humanBytes(it)}" }).orEmpty()
+                if (active.isNotEmpty()) {
+                    item(key = "active-header", contentType = "section-header") {
+                        SectionHeader("会话（${active.size}）", first = true)
                     }
-                    val onOpen = remember(conversation.id, onOpenConversation) { { onOpenConversation(conversation.id) } }
-                    val onInfo = remember(conversation) { { pendingInfo = conversation } }
-                    val onExport = remember(conversation, exporter) {
-                        {
-                            pendingExport = conversation
-                            exporter.launch(exportFileName(conversation.title))
+                    items(
+                        active,
+                        key = { it.id },
+                        contentType = { "conversation-row" },
+                    ) { conversation ->
+                        val bytes = conversation.committedLogBytes
+                        // 副标题是一次相对时间格式化（DateUtils）+ 一次字节数格式化。按真正影响输出
+                        // 的三个字段记住它：别跟着每次重组重来。文案、分隔符与原来逐字相同。
+                        val subtitle = remember(
+                            conversation.id,
+                            conversation.updatedAt,
+                            conversation.messageCount,
+                            bytes,
+                        ) {
+                            "${lastUpdated(conversation.updatedAt)} · " +
+                                "${conversation.messageCount} 条消息" +
+                                (bytes?.let { " · ${humanBytes(it)}" }).orEmpty()
                         }
+                        val onOpen = remember(conversation.id, onOpenConversation) { { onOpenConversation(conversation.id) } }
+                        val onInfo = remember(conversation) { { pendingInfo = conversation } }
+                        val onExport = remember(conversation, exporter) {
+                            {
+                                pendingExport = conversation
+                                exporter.launch(exportFileName(conversation.title))
+                            }
+                        }
+                        val onDelete = remember(conversation) { { pendingDelete = conversation } }
+                        ConversationRow(
+                            title = conversation.title,
+                            pinned = conversation.pinned,
+                            completedUnread = conversation.id in unreadCompleted && conversation.id !in runningIds,
+                            subtitle = subtitle,
+                            onOpen = onOpen,
+                            onInfo = onInfo,
+                            onExport = onExport,
+                            onDelete = onDelete,
+                        )
                     }
-                    val onDelete = remember(conversation) { { pendingDelete = conversation } }
-                    ConversationRow(
-                        title = conversation.title,
-                        pinned = conversation.pinned,
-                        completedUnread = conversation.id in unreadCompleted && conversation.id !in runningIds,
-                        subtitle = subtitle,
-                        onOpen = onOpen,
-                        onInfo = onInfo,
-                        onExport = onExport,
-                        onDelete = onDelete,
-                    )
                 }
                 // 已归档：抽屉里看不到它们（归档就是把它从那份列表里收起来），这一页是唯一的
                 // 入口 —— 用户指定「已归档的显示搞到会话管理那里」。分组排在活动会话下面，
                 // 每行多一枚「取消归档」，其余动作（详情/导出/删除）与活动行一致。
                 if (archived.isNotEmpty()) {
-                    item(key = "archived-header", contentType = "header") {
-                        Text(
-                            text = "已归档（${archived.size}）",
-                            style = SettingsStyle.sectionTitle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
-                        )
+                    item(key = "archived-header", contentType = "section-header") {
+                        SectionHeader("已归档（${archived.size}）", first = active.isEmpty())
                     }
                     items(
                         archived,

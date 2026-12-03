@@ -1,12 +1,6 @@
 package com.suixing.agent.ui.chat
 
 import android.content.ActivityNotFoundException
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -49,7 +43,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -78,6 +73,9 @@ import kotlinx.coroutines.launch
 
 private enum class FileCardAction { PREVIEW, OPEN, SHARE }
 private data class FileCardTotals(val title: String, val lineSummary: String?)
+private val FileHeaderGapModifier = Modifier.width(8.dp)
+private val FileActivityListModifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
+private val FileCountNoteModifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
 
 /** Only tool-reported metadata is rendered here. Every file read starts with an explicit click. */
 @Composable
@@ -149,26 +147,36 @@ internal fun ChatFileActivity(activities: List<FileActivity>, modifier: Modifier
                     }
                 }
                 if (collapsible) {
-                    Spacer(Modifier.width(8.dp))
-                    Icon(com.suixing.agent.ui.components.suixingIcon(if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down),
-                        contentDescription = if (expanded) "收起文件" else "展开文件", modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(FileHeaderGapModifier)
+                    ExpandChevron(expanded = expanded)
                 }
             }
         }
-        val headerModifier = Modifier.fillMaxWidth().border(1.dp, outline, shape)
-        if (collapsible) {
-            MenuRippleSurface(onClick = { expanded = !expanded }, shape = shape,
-                color = Color.Transparent, modifier = headerModifier, content = header)
-        } else {
-            Surface(shape = shape, color = Color.Transparent,
-                modifier = headerModifier, content = header)
+        val headerModifier = remember(outline, shape, collapsible, expanded) {
+            val base = Modifier.fillMaxWidth().border(1.dp, outline, shape)
+            if (!collapsible) base else base.semantics {
+                stateDescription = if (expanded) "已展开" else "已收起"
+            }
         }
-        AnimatedVisibility(
-            visible = !collapsible || expanded,
-            enter = expandVertically(tween(180)) + fadeIn(tween(120)),
-            exit = shrinkVertically(tween(140)) + fadeOut(tween(100)),
-        ) {
+        val onToggleExpand = remember { { expanded = !expanded } }
+        if (collapsible) {
+            MenuRippleSurface(
+                onClick = onToggleExpand,
+                shape = shape,
+                color = Color.Transparent,
+                modifier = headerModifier,
+                content = header,
+            )
+        } else {
+            Surface(
+                shape = shape,
+                color = Color.Transparent,
+                modifier = headerModifier,
+                content = header,
+            )
+        }
+        // Coordinate height reveal with TranscriptPosition so toggling file cards never unanchors chat scroll.
+        RevealHeight(visible = !collapsible || expanded, durationMs = 180) {
             val listState = rememberLazyListState()
             val position = LocalTranscriptPosition.current
             val canScroll by remember(listState) {
@@ -187,20 +195,31 @@ internal fun ChatFileActivity(activities: List<FileActivity>, modifier: Modifier
                 state = listState,
                 userScrollEnabled = canScroll,
                 overscrollEffect = null,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                modifier = FileActivityListModifier,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(activities, key = { it.path }, contentType = { "file-activity" }) { file ->
-                    ChatFileActivityEntry(file, busy = busyPath == file.path,
+                    val onPreview = remember(file.path) { { act(file.path, FileCardAction.PREVIEW) } }
+                    val onOpen = remember(file.path) { { act(file.path, FileCardAction.OPEN) } }
+                    val onShare = remember(file.path) { { act(file.path, FileCardAction.SHARE) } }
+                    val onCopy = remember(copyPath, file.path) { { copyPath(file.path) } }
+                    ChatFileActivityEntry(
+                        file = file,
+                        busy = busyPath == file.path,
                         enabled = busyPath == null,
-                        onPreview = { act(file.path, FileCardAction.PREVIEW) },
-                        onOpen = { act(file.path, FileCardAction.OPEN) },
-                        onShare = { act(file.path, FileCardAction.SHARE) },
-                        onCopy = { copyPath(file.path) })
+                        onPreview = onPreview,
+                        onOpen = onOpen,
+                        onShare = onShare,
+                        onCopy = onCopy,
+                    )
                 }
                 if (totals.lineSummary != null) item(key = "line-count-note", contentType = "file-count-note") {
-                    Text("多次编辑的替换行数累计显示", modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "多次编辑的替换行数累计显示",
+                        modifier = FileCountNoteModifier,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -299,20 +318,43 @@ private fun ChatFilePreviewDialog(preview: LocalFilePreview, onDismiss: () -> Un
 }
 
 private fun fileCardTotals(files: List<FileActivity>): FileCardTotals {
-    val changes = files.filter { it.kind == FileActivityKind.CREATED || it.kind == FileActivityKind.MODIFIED || it.kind == FileActivityKind.DELETED || it.kind == FileActivityKind.MOVED }
-    val downloaded = files.count { it.kind == FileActivityKind.DOWNLOADED }
+    var changeCount = 0
+    var downloaded = 0
+    var addedPresent = 0
+    var removedPresent = 0
+    var addedSum = 0L
+    var removedSum = 0L
+    for (i in 0 until files.size) {
+        val file = files[i]
+        when (file.kind) {
+            FileActivityKind.CREATED,
+            FileActivityKind.MODIFIED,
+            FileActivityKind.DELETED,
+            FileActivityKind.MOVED -> {
+                changeCount++
+                file.addedLines?.let {
+                    addedPresent++
+                    addedSum += it.toLong()
+                }
+                file.removedLines?.let {
+                    removedPresent++
+                    removedSum += it.toLong()
+                }
+            }
+            FileActivityKind.DOWNLOADED -> downloaded++
+            else -> Unit
+        }
+    }
     val title = when {
-        changes.size == files.size -> "${files.size} 个文件已更改"
+        changeCount == files.size -> "${files.size} 个文件已更改"
         downloaded == files.size -> "${files.size} 个文件已下载"
-        changes.isNotEmpty() -> "${files.size} 个文件 · ${changes.size} 个已更改"
+        changeCount > 0 -> "${files.size} 个文件 · $changeCount 个已更改"
         else -> "${files.size} 个文件可查看"
     }
-    val added = changes.mapNotNull { it.addedLines }
-    val removed = changes.mapNotNull { it.removedLines }
-    val lineSummary = if (added.isEmpty() && removed.isEmpty()) null else buildString {
-        append(if (added.size < changes.size || removed.size < changes.size) "已知累计替换行" else "累计替换行")
-        if (added.isNotEmpty()) append(" · +").append(added.sumOf { it.toLong() })
-        if (removed.isNotEmpty()) append(" · −").append(removed.sumOf { it.toLong() })
+    val lineSummary = if (addedPresent == 0 && removedPresent == 0) null else buildString {
+        append(if (addedPresent < changeCount || removedPresent < changeCount) "已知累计替换行" else "累计替换行")
+        if (addedPresent > 0) append(" · +").append(addedSum)
+        if (removedPresent > 0) append(" · −").append(removedSum)
     }
     return FileCardTotals(title, lineSummary)
 }

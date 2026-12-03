@@ -3,6 +3,7 @@
 
 use crate::sha256::Sha256;
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer};
+use memchr::memchr2;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
@@ -10,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::ptr;
 use std::slice;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAGIC: u32 = 0x314F_5853; // SX O 1
@@ -31,7 +32,7 @@ const KIND_MODIFIED: u32 = 1;
 const KIND_DELETED: u32 = 2;
 const KIND_MOVED: u32 = 3;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct FileIdentity {
     dev: u64,
     ino: u64,
@@ -78,9 +79,9 @@ struct FileState {
 }
 
 struct Snapshot {
-    order: Vec<String>,
-    files: HashMap<String, FileState>,
-    complete_roots: HashSet<String>,
+    order: Vec<Arc<str>>,
+    files: HashMap<Arc<str>, FileState>,
+    complete_roots: HashSet<Arc<str>>,
     limited: bool,
 }
 
@@ -243,11 +244,15 @@ fn decode_roots(bytes: &[u8]) -> Result<Vec<String>, i32> {
         if at + byte_len > bytes.len() {
             return Err(STATUS_COMPATIBILITY);
         }
-        let units: Vec<u16> = (0..unit_len)
-            .map(|i| u16::from_le_bytes([bytes[at + i * 2], bytes[at + i * 2 + 1]]))
-            .collect();
+        let mut root = String::with_capacity(unit_len);
+        for ch in char::decode_utf16(
+            bytes[at..at + byte_len]
+                .chunks_exact(2)
+                .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]])),
+        ) {
+            root.push(ch.map_err(|_| STATUS_COMPATIBILITY)?);
+        }
         at += byte_len;
-        let root = String::from_utf16(&units).map_err(|_| STATUS_COMPATIBILITY)?;
         roots.push(root);
     }
     if at != bytes.len() {
@@ -272,7 +277,7 @@ fn take_snapshot(roots: &[String], max_entries: usize) -> Snapshot {
     };
     for root in roots {
         if state.scan(root, 0) {
-            state.complete_roots.insert(root.clone());
+            state.complete_roots.insert(Arc::from(root.as_str()));
         }
     }
     Snapshot {
@@ -284,10 +289,10 @@ fn take_snapshot(roots: &[String], max_entries: usize) -> Snapshot {
 }
 
 struct SnapshotBuilder {
-    order: Vec<String>,
-    files: HashMap<String, FileState>,
-    visited: HashMap<String, bool>,
-    complete_roots: HashSet<String>,
+    order: Vec<Arc<str>>,
+    files: HashMap<Arc<str>, FileState>,
+    visited: HashMap<Arc<str>, bool>,
+    complete_roots: HashSet<Arc<str>>,
     entries: usize,
     max_entries: usize,
     remaining_hash: u64,
@@ -307,35 +312,36 @@ impl SnapshotBuilder {
             self.limited = true;
             return false;
         }
-        let scanned = self.scan_uncached(path_str, depth);
-        if let Some(scanned) = scanned {
-            self.visited.insert(path_str.to_owned(), scanned);
-            scanned
-        } else {
-            true
+        match self.scan_uncached(path_str, depth) {
+            Some((scanned, key)) => {
+                let visited_key = key.unwrap_or_else(|| Arc::from(path_str));
+                self.visited.insert(visited_key, scanned);
+                scanned
+            }
+            None => true,
         }
     }
 
     /// Returns `None` for `NotFound` (matching Kotlin's early return before `visited[path]`),
-    /// otherwise `Some(scanned)`.
-    fn scan_uncached(&mut self, path_str: &str, depth: usize) -> Option<bool> {
+    /// otherwise `Some((scanned, optional_shared_key))`.
+    fn scan_uncached(&mut self, path_str: &str, depth: usize) -> Option<(bool, Option<Arc<str>>)> {
         let path = Path::new(path_str);
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == ErrorKind::NotFound => return None,
             Err(_) => {
                 self.limited = true;
-                return Some(false);
+                return Some((false, None));
             }
         };
         if meta.file_type().is_symlink() {
             self.limited = true;
-            return Some(false);
+            return Some((false, None));
         }
         if meta.is_dir() {
             let Ok(read_dir) = fs::read_dir(path) else {
                 self.limited = true;
-                return Some(false);
+                return Some((false, None));
             };
             let mut all = true;
             for entry in read_dir {
@@ -346,18 +352,18 @@ impl SnapshotBuilder {
                 }
                 let Ok(entry) = entry else {
                     self.limited = true;
-                    return Some(false);
+                    return Some((false, None));
                 };
                 let child_path = entry.path();
                 let Some(child_str) = child_path.to_str() else {
                     self.limited = true;
-                    return Some(false);
+                    return Some((false, None));
                 };
                 if !self.scan(child_str, depth + 1) {
                     all = false;
                 }
             }
-            return Some(all);
+            return Some((all, None));
         }
         if meta.is_file() {
             let size = meta.len();
@@ -369,7 +375,7 @@ impl SnapshotBuilder {
             if size <= MAX_HASH_FILE && size <= self.remaining_hash {
                 let Ok(mut file) = File::open(path) else {
                     self.limited = true;
-                    return Some(false);
+                    return Some((false, None));
                 };
                 let mut hasher = Sha256::new();
                 let mut capture =
@@ -386,7 +392,7 @@ impl SnapshotBuilder {
                         Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                         Err(_) => {
                             self.limited = true;
-                            return Some(false);
+                            return Some((false, None));
                         }
                     };
                     read_total += count as u64;
@@ -395,7 +401,7 @@ impl SnapshotBuilder {
                         || Instant::now() > self.deadline
                     {
                         self.limited = true;
-                        return Some(false);
+                        return Some((false, None));
                     }
                     hasher.update(&self.scratch[..count]);
                     if let Some(buf) = capture.as_mut() {
@@ -423,21 +429,22 @@ impl SnapshotBuilder {
                 self.limited = true;
             }
 
-            if !self.files.contains_key(path_str) {
-                self.order.push(path_str.to_owned());
+            let state = FileState {
+                size,
+                digest,
+                text_utf8,
+                identity: start_id,
+            };
+            if let Some(existing) = self.files.get_mut(path_str) {
+                *existing = state;
+                return Some((true, None));
             }
-            self.files.insert(
-                path_str.to_owned(),
-                FileState {
-                    size,
-                    digest,
-                    text_utf8,
-                    identity: start_id,
-                },
-            );
-            return Some(true);
+            let key: Arc<str> = Arc::from(path_str);
+            self.order.push(Arc::clone(&key));
+            self.files.insert(Arc::clone(&key), state);
+            return Some((true, Some(key)));
         }
-        Some(true)
+        Some((true, None))
     }
 }
 
@@ -452,7 +459,7 @@ struct ActivityRecord {
 
 fn is_under_complete_root(roots: &[String], path: &str, snapshot: &Snapshot) -> bool {
     roots.iter().any(|root| {
-        snapshot.complete_roots.contains(root)
+        snapshot.complete_roots.contains(root.as_str())
             && (path == root
                 || (path.len() > root.len()
                     && path.starts_with(root)
@@ -467,15 +474,17 @@ fn compute_changes(
 ) -> (Vec<ActivityRecord>, bool) {
     let mut keys: Vec<&str> = Vec::with_capacity(old.order.len() + new.order.len());
     for k in &old.order {
-        keys.push(k.as_str());
+        keys.push(k.as_ref());
     }
     for k in &new.order {
-        if !old.files.contains_key(k.as_str()) {
-            keys.push(k.as_str());
+        if !old.files.contains_key(k.as_ref()) {
+            keys.push(k.as_ref());
         }
     }
 
-    let mut activities: Vec<Option<ActivityRecord>> = Vec::new();
+    let mut activities: Vec<ActivityRecord> = Vec::new();
+    let mut deleted_indices: Vec<usize> = Vec::new();
+    let mut created_indices: Vec<usize> = Vec::new();
     for path in keys {
         let first = old.files.get(path);
         let last = new.files.get(path);
@@ -499,79 +508,75 @@ fn compute_changes(
             Some(s) => s.text_utf8.as_deref(),
         };
         let counts = activity_line_counts(before_text, after_text);
-        activities.push(Some(ActivityRecord {
+        let idx = activities.len();
+        if kind == KIND_DELETED {
+            deleted_indices.push(idx);
+        } else if kind == KIND_CREATED {
+            created_indices.push(idx);
+        }
+        activities.push(ActivityRecord {
             path: path.to_owned(),
             kind,
             added_lines: counts.map(|(a, _)| a),
             removed_lines: counts.map(|(_, r)| r),
             size_bytes: last.map(|s| s.size),
             previous_path: None,
-        }));
+        });
     }
 
-    let deleted_indices: Vec<usize> = activities
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| item.as_ref().filter(|r| r.kind == KIND_DELETED).map(|_| i))
-        .collect();
-    let created_indices: Vec<usize> = activities
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| item.as_ref().filter(|r| r.kind == KIND_CREATED).map(|_| i))
-        .collect();
-
-    for d_idx in deleted_indices {
-        let Some(source_path) = activities[d_idx].as_ref().map(|r| r.path.clone()) else {
-            continue;
-        };
-        let first = &old.files[&source_path];
-        let (Some(first_id), Some(first_digest)) = (first.identity, first.digest) else {
-            continue;
-        };
-        let mut deleted_same_id = 0usize;
-        for slot in &activities {
-            if let Some(rec) = slot.as_ref()
-                && rec.kind == KIND_DELETED
-                && old.files[&rec.path].identity == Some(first_id)
-            {
-                deleted_same_id += 1;
+    if !deleted_indices.is_empty() && !created_indices.is_empty() {
+        let mut deleted_id_counts: HashMap<FileIdentity, u32> =
+            HashMap::with_capacity(deleted_indices.len());
+        for &d_idx in &deleted_indices {
+            if let Some(id) = old.files[activities[d_idx].path.as_str()].identity {
+                *deleted_id_counts.entry(id).or_insert(0) += 1;
             }
         }
-        if deleted_same_id != 1 {
-            continue;
-        }
-        let mut matched_target: Option<usize> = None;
-        let mut match_count = 0usize;
+        let mut created_by_sig: HashMap<(FileIdentity, [u8; 32]), Option<usize>> =
+            HashMap::with_capacity(created_indices.len());
         for &c_idx in &created_indices {
-            let Some(target) = activities[c_idx].as_ref() else {
+            let state = &new.files[activities[c_idx].path.as_str()];
+            if let (Some(id), Some(digest)) = (state.identity, state.digest) {
+                created_by_sig
+                    .entry((id, digest))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(c_idx));
+            }
+        }
+
+        let mut removed = vec![false; activities.len()];
+        let mut any_moved = false;
+        for &d_idx in &deleted_indices {
+            let first = &old.files[activities[d_idx].path.as_str()];
+            let (Some(first_id), Some(first_digest)) = (first.identity, first.digest) else {
                 continue;
             };
-            let next_state = &new.files[&target.path];
-            if next_state.identity == Some(first_id) && next_state.digest == Some(first_digest) {
-                matched_target = Some(c_idx);
-                match_count += 1;
+            if deleted_id_counts.get(&first_id).copied() != Some(1) {
+                continue;
             }
-        }
-        if match_count != 1 {
-            continue;
-        }
-        let Some(c_idx) = matched_target else {
-            continue;
-        };
-        if activities[d_idx].is_none() || activities[c_idx].is_none() {
-            continue;
-        }
-        activities[d_idx] = None;
-        if let Some(target) = activities[c_idx].as_mut() {
+            let Some(Some(c_idx)) = created_by_sig.get(&(first_id, first_digest)).copied() else {
+                continue;
+            };
+            let source_path = std::mem::take(&mut activities[d_idx].path);
+            removed[d_idx] = true;
+            any_moved = true;
+            let target = &mut activities[c_idx];
             target.kind = KIND_MOVED;
             target.previous_path = Some(source_path);
             target.added_lines = None;
             target.removed_lines = None;
         }
+        if any_moved {
+            let mut idx = 0usize;
+            activities.retain(|_| {
+                let keep = !removed[idx];
+                idx += 1;
+                keep
+            });
+        }
     }
 
-    let final_list: Vec<ActivityRecord> = activities.into_iter().flatten().collect();
-    (final_list, old.limited || new.limited)
+    (activities, old.limited || new.limited)
 }
 
 fn activity_line_counts(before: Option<&[u8]>, after: Option<&[u8]>) -> Option<(i32, i32)> {
@@ -618,22 +623,21 @@ fn activity_line_ends(bytes: &[u8]) -> Option<Vec<usize>> {
     if bytes.is_empty() {
         return Some(Vec::new());
     }
-    let mut ends = Vec::new();
+    let mut ends = Vec::with_capacity((bytes.len() / 48).clamp(8, 256).min(ACTIVITY_LINE_LIMIT));
     let mut index = 0usize;
     let mut last_end = 0usize;
-    while index < bytes.len() {
-        let b = bytes[index];
-        index += 1;
-        if b == b'\r' || b == b'\n' {
-            if b == b'\r' && bytes.get(index) == Some(&b'\n') {
-                index += 1;
-            }
-            if ends.len() >= ACTIVITY_LINE_LIMIT {
-                return None;
-            }
-            ends.push(index);
-            last_end = index;
+    while let Some(rel) = memchr2(b'\r', b'\n', &bytes[index..]) {
+        let hit = index + rel;
+        let b = bytes[hit];
+        index = hit + 1;
+        if b == b'\r' && bytes.get(index) == Some(&b'\n') {
+            index += 1;
         }
+        if ends.len() >= ACTIVITY_LINE_LIMIT {
+            return None;
+        }
+        ends.push(index);
+        last_end = index;
     }
     if last_end < bytes.len() {
         if ends.len() >= ACTIVITY_LINE_LIMIT {
@@ -645,10 +649,33 @@ fn activity_line_ends(bytes: &[u8]) -> Option<Vec<usize>> {
 }
 
 fn put_utf16_str(out: &mut Vec<u8>, s: &str) {
-    let units: Vec<u16> = s.encode_utf16().collect();
-    out.extend_from_slice(&(units.len() as u32).to_le_bytes());
-    for u in units {
-        out.extend_from_slice(&u.to_le_bytes());
+    if s.is_ascii() {
+        let bytes = s.as_bytes();
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        let old = out.len();
+        out.resize(old + bytes.len() * 2, 0);
+        for (pair, &b) in out[old..].chunks_exact_mut(2).zip(bytes.iter()) {
+            pair[0] = b;
+        }
+        return;
+    }
+    let unit_len = s.encode_utf16().count();
+    out.extend_from_slice(&(unit_len as u32).to_le_bytes());
+    out.reserve(unit_len * 2);
+    let mut buf = [0u8; 64];
+    let mut buf_len = 0usize;
+    for u in s.encode_utf16() {
+        let le = u.to_le_bytes();
+        buf[buf_len] = le[0];
+        buf[buf_len + 1] = le[1];
+        buf_len += 2;
+        if buf_len == buf.len() {
+            out.extend_from_slice(&buf);
+            buf_len = 0;
+        }
+    }
+    if buf_len > 0 {
+        out.extend_from_slice(&buf[..buf_len]);
     }
 }
 
@@ -733,5 +760,96 @@ mod tests {
         assert!(bounded_acts.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_and_ambiguous_identity_preserve_exact_semantics() {
+        let dir_str = "/work".to_owned();
+        let digest_a = [0x11u8; 32];
+        let digest_b = [0x22u8; 32];
+        let id1 = FileIdentity { dev: 1, ino: 100 };
+        let id2 = FileIdentity { dev: 1, ino: 200 };
+
+        let old_src: Arc<str> = Arc::from("/work/old.txt");
+        let dup_del_1: Arc<str> = Arc::from("/work/dup_a.txt");
+        let dup_del_2: Arc<str> = Arc::from("/work/dup_b.txt");
+        let new_dst: Arc<str> = Arc::from("/work/moved.txt");
+        let root_arc: Arc<str> = Arc::from("/work");
+
+        let mut old_files = HashMap::new();
+        old_files.insert(
+            Arc::clone(&old_src),
+            FileState {
+                size: 10,
+                digest: Some(digest_a),
+                text_utf8: None,
+                identity: Some(id1),
+            },
+        );
+        old_files.insert(
+            Arc::clone(&dup_del_1),
+            FileState {
+                size: 5,
+                digest: Some(digest_b),
+                text_utf8: None,
+                identity: Some(id2),
+            },
+        );
+        old_files.insert(
+            Arc::clone(&dup_del_2),
+            FileState {
+                size: 5,
+                digest: Some(digest_b),
+                text_utf8: None,
+                identity: Some(id2),
+            },
+        );
+
+        let mut new_files = HashMap::new();
+        new_files.insert(
+            Arc::clone(&new_dst),
+            FileState {
+                size: 10,
+                digest: Some(digest_a),
+                text_utf8: None,
+                identity: Some(id1),
+            },
+        );
+        new_files.insert(
+            Arc::from("/work/dup_created.txt"),
+            FileState {
+                size: 5,
+                digest: Some(digest_b),
+                text_utf8: None,
+                identity: Some(id2),
+            },
+        );
+
+        let mut roots_set = HashSet::new();
+        roots_set.insert(root_arc);
+        let old = Snapshot {
+            order: vec![old_src, dup_del_1, dup_del_2],
+            files: old_files,
+            complete_roots: roots_set.clone(),
+            limited: false,
+        };
+        let new = Snapshot {
+            order: vec![new_dst, Arc::from("/work/dup_created.txt")],
+            files: new_files,
+            complete_roots: roots_set,
+            limited: false,
+        };
+
+        let (acts, limited) = compute_changes(&[dir_str], &old, &new);
+        assert!(!limited);
+        // old.txt -> moved.txt collapsed into KIND_MOVED with previous_path = "/work/old.txt",
+        // while duplicate deleted FileIdentity(id2) stays two KIND_DELETED + one KIND_CREATED.
+        assert_eq!(acts.len(), 4);
+        assert_eq!(acts[0].kind, KIND_DELETED);
+        assert_eq!(acts[1].kind, KIND_DELETED);
+        assert_eq!(acts[2].kind, KIND_MOVED);
+        assert_eq!(acts[2].path, "/work/moved.txt");
+        assert_eq!(acts[2].previous_path.as_deref(), Some("/work/old.txt"));
+        assert_eq!(acts[3].kind, KIND_CREATED);
     }
 }

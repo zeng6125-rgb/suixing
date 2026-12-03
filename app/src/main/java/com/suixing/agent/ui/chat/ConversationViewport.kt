@@ -81,11 +81,10 @@ internal fun bookmarkRow(bookmark: ViewportBookmark?, keys: List<String>, rows: 
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-private val TranscriptCacheWindow = LazyLayoutCacheWindow(aheadFraction = 1f, behindFraction = 0.5f)
+internal val TranscriptCacheWindow = LazyLayoutCacheWindow(aheadFraction = 1f, behindFraction = 0.5f)
 
 internal class ConversationViewport(val conversationId: String, var bookmark: ViewportBookmark?) {
-    @OptIn(ExperimentalFoundationApi::class)
-    val listState = LazyListState(cacheWindow = TranscriptCacheWindow)
+    val listState = LazyListState()
     // The restored transcript and rail share one short, stationary reveal.
     val entrance = Animatable(0f)
     val navigation = NavigationMotion()
@@ -111,7 +110,9 @@ internal class ViewportTranscriptRows(state: ChatUiState, private val from: Int)
 
     val rows = groupRows(messages.subList(from, messages.size), runs, running, liveRun.ifEmpty { null })
     val keys = presentationKeys(chatId, rows)
-    val keyIndices = keys.withIndex().associate { it.value to it.index }
+    val keyIndices = HashMap<String, Int>(maxOf(keys.size * 2, 16)).also { map ->
+        for (i in 0 until keys.size) map[keys[i]] = i
+    }
 
     fun matches(state: ChatUiState, start: Int): Boolean =
         chatId == state.conversationId && messages === state.messages && from == start &&

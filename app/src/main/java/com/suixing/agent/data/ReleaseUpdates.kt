@@ -68,6 +68,7 @@ private fun parseVersionParts(value: String): IntArray {
 
 /** Numeric components, rather than lexicographic comparison (e.g. 545 is newer than 99). */
 internal fun releaseRelation(current: String, published: String): ReleaseRelation {
+    NativeDomainRules.releaseRelation(current, published)?.let { return it }
     val mine = parseVersionParts(current)
     val theirs = parseVersionParts(published)
     for (index in 0 until 4) {
@@ -115,7 +116,7 @@ internal class ReleaseChecker {
                             if (!continuation.isActive) return
                             if (it.code == 404) { continuation.resume(null); return }
                             if (!it.isSuccessful) throw IOException("更新服务返回 HTTP ${it.code}")
-                            val source = (it.body ?: throw IOException("更新服务返回空内容")).source()
+                            val source = it.body.source()
                             source.request(1_048_577L)
                             if (source.buffer.size > 1_048_576L) throw IOException("发布信息过大")
                             continuation.resume(source.readUtf8())

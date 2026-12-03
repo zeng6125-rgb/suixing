@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.chat
 
+import android.content.ClipData
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -8,8 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -110,7 +111,7 @@ internal fun ChatDialogs(
     scope: CoroutineScope,
     snackbarHostState: SnackbarHostState,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
 
     var voiceOpen by dialogs.voiceOpenState
     var assistantsOpen by dialogs.assistantsOpenState
@@ -126,9 +127,11 @@ internal fun ChatDialogs(
             path = path,
             onDismiss = { pathMenuPath = null },
             onCopy = {
-                clipboard.setText(AnnotatedString(path))
                 pathMenuPath = null
-                scope.launch { snackbarHostState.showSnackbar("已复制路径") }
+                scope.launch {
+                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Suixing", path)))
+                    snackbarHostState.showSnackbar("已复制路径")
+                }
             },
             onAskModel = {
                 pathMenuPath = null

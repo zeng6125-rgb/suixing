@@ -16,30 +16,60 @@ package com.suixing.agent.data
 internal object WireSanitize {
 
     fun apply(messages: List<StoredMessage>): List<StoredMessage> {
-        val kept = BooleanArray(messages.size) { true }
+        if (messages.isEmpty()) return messages
+        NativeWireSanitize.sanitize(messages)?.let { return it }
+        var kept: BooleanArray? = null
+        var dropped = 0
         var assistantAt = -1
-        var callIds: Set<String> = emptySet()
-        val results = HashMap<String, Int>()
-        fun finishBatch() {
-            if (assistantAt >= 0 && results.size < messages[assistantAt].toolCalls.size) {
-                kept[assistantAt] = false
-                for (at in results.values) kept[at] = false
+        var callIds: HashSet<String>? = null
+        var results: HashMap<String, Int>? = null
+        fun drop(at: Int) {
+            val mask = kept ?: BooleanArray(messages.size) { true }.also { kept = it }
+            if (mask[at]) {
+                mask[at] = false
+                dropped++
             }
-            results.clear()
         }
-        for ((at, message) in messages.withIndex()) {
+        fun finishBatch() {
+            if (assistantAt >= 0) {
+                val res = results
+                val matched = res?.size ?: 0
+                if (matched < messages[assistantAt].toolCalls.size) {
+                    drop(assistantAt)
+                    if (res != null) {
+                        for (at in res.values) drop(at)
+                    }
+                }
+                res?.clear()
+            }
+        }
+        for (at in messages.indices) {
+            val message = messages[at]
             if (message.role == Roles.ASSISTANT && message.toolCalls.isNotEmpty()) {
                 finishBatch()
                 assistantAt = at
-                callIds = message.toolCalls.mapTo(HashSet()) { it.id }
+                val ids = callIds ?: HashSet<String>(message.toolCalls.size * 2).also { callIds = it }
+                ids.clear()
+                for (call in message.toolCalls) ids.add(call.id)
             } else if (message.role == Roles.TOOL) {
                 val id = message.toolCallId
-                if (id == null || id !in callIds || results.putIfAbsent(id, at) != null) {
-                    kept[at] = false
+                val ids = callIds
+                if (id == null || ids == null || id !in ids) {
+                    drop(at)
+                } else {
+                    val res = results ?: HashMap<String, Int>(ids.size * 2).also { results = it }
+                    if (res.putIfAbsent(id, at) != null) {
+                        drop(at)
+                    }
                 }
             }
         }
         finishBatch()
-        return messages.filterIndexed { at, _ -> kept[at] }
+        val mask = kept ?: return messages
+        val out = ArrayList<StoredMessage>(messages.size - dropped)
+        for (at in messages.indices) {
+            if (mask[at]) out.add(messages[at])
+        }
+        return out
     }
 }

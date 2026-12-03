@@ -13,7 +13,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,15 +34,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.Icon
 import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,16 +55,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -79,8 +75,6 @@ import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.Conversation
-import com.suixing.agent.ui.drawer.DrawerOrder
-import com.suixing.agent.ui.drawer.DrawerOrderStore
 import com.suixing.agent.ui.assistant.AssistantAvatar
 import com.suixing.agent.ui.components.MIUIX_TOP_BAR_ACTION_GLYPH_DP
 import com.suixing.agent.ui.components.PopupListIconOffset
@@ -90,46 +84,21 @@ import com.suixing.agent.ui.components.SuixingMark
 import com.suixing.agent.ui.theme.LocalDrawerSurfaceColor
 import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.ui.components.menuRippleClickable
-import com.suixing.agent.ui.drawer.drawerSections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-/**
- * 抽屉面板宽度 —— **300dp**（原设计，本版恢复）。
- *
- * 上一版为做"挤压式"把它改成屏宽 90% / 屏宽−48dp，用户否掉了：
- * 「48dp太小了，之前那个空位是多少？」——之前的空位就是
- * **屏宽 385dp − 面板 300dp = 85dp**（主页右侧露出的那一条）。
- * 所以面板宽度回到 300dp，主页右移量也用它（= 露出 85dp）。
- *
- * 库上限（保留此说明，防以后又往大调）：`DrawerSheet` 内部两层都写了
- * `sizeIn(minWidth = 240.dp, maxWidth = NavigationDrawerTokens.ContainerWidth = 360.dp)`
- * （`NavigationDrawer.kt:1306` / `tokens/NavigationDrawerTokens.kt:39`）。
- */
+/** Drawer sheet width in dp; home page shifts by the same amount when open. */
 internal val DRAWER_SHEET_WIDTH = 300
 
-/**
- * 抽屉开/合**共用的唯一曲线**（用户：「收起展开的动画的连续性还是要做好」）。
- *
- * 为什么统一成 spring，而不是原来那两条 tween：
- *  · 手势拖动松手后要**带上手指速度**继续走，`tween` 不认初速度 ⇒ 快划松手会"顿一下再起步"，
- *    和拖动过程断开；
- *  · 汉堡键 / 抽屉内动作 / 返回键走的是 `animateTo(spec)`，如果那里用 tween、手势用 spring，
- *    同一个抽屉就有两套手感。
- *  ⇒ 现在**所有入口**都走这一条 spring，`Animatable.animateTo` 会自然吃进初速度。
- *
- * 临界阻尼下用较低刚度减小每帧的主页位移；离手时继续保留初速度。
- */
+/** Shared critically damped spring for swipe release, hamburger open, and close actions. */
 private fun drawerSpring(visibilityThreshold: Float) = spring(
     dampingRatio = 1f,
     stiffness = 515f,
     visibilityThreshold = visibilityThreshold,
 )
-
-private val DrawerSheetShape = RoundedCornerShape(topEnd = 30.dp, bottomEnd = 30.dp)
 
 internal val DRAWER_SPEC = drawerSpring(0.0005f)
 
@@ -169,14 +138,7 @@ internal fun resolvedDrawerContainerColor(customDrawerSurface: Color?, scheme: C
 
 internal fun resolvedDrawerContentColor(scheme: ColorScheme): Color = scheme.onSurface
 
-/**
- * The left drawer: conversations on top, everything else at the bottom.
- *
- * 面板本体是 M3 的 [ModalDrawerSheet]（用户点名「不要自绘」）：拖动跟手、位移都归库。
- * （外壳已换成 `DismissibleNavigationDrawer`，所以**没有遮罩**；宽度也不再是固定 300dp，
- * 宽度固定 [DRAWER_SHEET_WIDTH] = 300dp。）
- * 圆角、底色、宽度、elevation 全部显式覆盖成自绘那版的值——换库不许换设计。
- */
+/** Left navigation drawer: active assistant header, pinned/normal conversation sections, and tool destinations. */
 @Composable
 internal fun Drawer(
     /** Settled state used only to clear drawer interaction modes after closing. */
@@ -199,12 +161,7 @@ internal fun Drawer(
     runningAnimationActive: () -> Boolean = { true },
 ) {
     val unreadCompleted by Core.conversationReads.unread.collectAsStateWithLifecycle(lifecycleOwner = dataLifecycle)
-    // 左上角的标识跟着**当前助手**走：设置过头像就画头像，没头像仍画「JAgent」标。
-    //
-    // **只订阅"当前助手"这一个值**（原来订阅整份 settings 流）：抽屉里只有左上角那枚标识
-    // 需要它，而整份流一旦有任何设置变化（切 provider、改窗口大小…）都会让**整个抽屉重组** ——
-    // 5 个会话行、每行的 `animateItem`、每行的拖动手势全部重跑一遍。抽屉一开就掉帧，
-    // 而抽屉里其实只画了 5 行会话。
+    // Observe only the active assistant rather than the full settings stream to avoid full-drawer recompositions.
     val drawerAssistant by remember {
         Core.settings.flow.map { settings -> settings.activeAssistant() }
     }.collectAsStateWithLifecycle(initialValue = null, lifecycleOwner = dataLifecycle)
@@ -234,10 +191,7 @@ internal fun Drawer(
     // 或被删除/归档时，行位置会变，"上次命中的那一行"不再是同一行 —— 继续沿用会让
     // 预览停在错的位置。这里只清缓存，不动正在进行的拖动本身。
     LaunchedEffect(conversations) { lastDragTarget[0] = null }
-    @OptIn(ExperimentalFoundationApi::class)
-    val listState = rememberLazyListState(
-        cacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f) },
-    )
+    val listState = rememberLazyListState()
     // 每行上次看到的 updatedAt：数值变大 = 那条会话来了新消息 ⇒ 把它从普通表里摘掉，
     // 它就按 updatedAt 冒回普通区顶部（用户：「新会话照常出现在普通会话上面」）。
     val lastSeen = remember { HashMap<String, Long>() }
@@ -300,7 +254,7 @@ internal fun Drawer(
     // 落盘分两个入口：拖动松手、切换置顶是明确操作，立刻写；「新消息回顶」只挪基线，走 debounce。
     val persistOrder: () -> Unit = remember {
         {
-            val snapshot = orderState.value.prunedTo(conversationsNow.value.map { it.id }.toSet())
+            val snapshot = orderState.value.prunedTo(conversationIdSet(conversationsNow.value))
             scope.launch {
                 if (!orderStore.save(snapshot)) orderDirty = true
             }
@@ -343,11 +297,11 @@ internal fun Drawer(
     LaunchedEffect(orderDirty, orderState.value) {
         if (!orderDirty) return@LaunchedEffect
         delay(1500)
-        val snapshot = orderState.value.prunedTo(conversationsNow.value.map { it.id }.toSet())
+        val snapshot = orderState.value.prunedTo(conversationIdSet(conversationsNow.value))
         // Failure keeps the pending marker. A newer order restarts this effect, so an
         // obsolete completion must not clear the latest unsaved state.
         if (orderStore.save(snapshot) &&
-            snapshot == orderState.value.prunedTo(conversationsNow.value.map { it.id }.toSet())) {
+            snapshot == orderState.value.prunedTo(conversationIdSet(conversationsNow.value))) {
             orderDirty = false
         }
     }
@@ -364,39 +318,31 @@ internal fun Drawer(
         }
     }
 
-    // 面板内容使用 ModalDrawerSheet；拖动、回弹和位移由 SuixingDrawer 宿主管理。
-    // 宽度 **300dp**（[DRAWER_SHEET_WIDTH]，本版恢复原值）、圆角只有右侧两角 30dp
-    // （库默认四角 16dp）、底色 surfaceContainerHigh（库默认 surfaceContainerLow）、
-    // elevation 0（库默认 16dp 的 tonal elevation，那会把底色再调亮一档）。
-    // windowInsets 归零：状态栏/导航栏/键盘的内边距一直由下面这层 Column 自己管。
     val drawerColor = resolvedDrawerContainerColor(LocalDrawerSurfaceColor.current, scheme)
     val headerGlyphSize = MIUIX_TOP_BAR_ACTION_GLYPH_DP.dp
     val useMiuix = LocalUseMiuix.current
-    ModalDrawerSheet(
-        modifier = Modifier
-            .fillMaxHeight()
-            // **宽度只有一处定义**（[DRAWER_SHEET_WIDTH]），别再写魔数。
-            .width(DRAWER_SHEET_WIDTH.dp),
-        drawerShape = DrawerSheetShape,
-        drawerContainerColor = drawerColor,
-        drawerContentColor = resolvedDrawerContentColor(scheme),
-        drawerTonalElevation = 0.dp,
-        windowInsets = WindowInsets(0, 0, 0, 0),
+    val toggleSortMode = remember { { sortMode = !sortMode } }
+    val onOpenSchedules = remember(onNavigate) { { onNavigate("schedules") } }
+    val onOpenFiles = remember(onNavigate) { { onNavigate("files") } }
+    val onOpenSettings = remember(onNavigate) { { onNavigate("settings") } }
+    val onConsoleCheckedChange: (Boolean) -> Unit = remember(onToggleConsole) { { onToggleConsole() } }
+    // Flat zero-elevation Surface seamlessly merges into the shell's drawerSurfaceColor backing without
+    // casting a secondary modal shadow or 300dp clip seam inside the exposed gap beside the home card.
+    Surface(
+        modifier = DrawerModalSheetModifier,
+        color = drawerColor,
+        contentColor = resolvedDrawerContentColor(scheme),
     ) {
         Column(
             Modifier
                 .fillMaxHeight()
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
-                // **不要 imePadding()**（issue #1：长按改名弹窗拉起输入法时，背后侧边栏变空）：
-                // manifest 是 adjustNothing（窗口不随键盘缩放），但 IME inset 仍会报给 Activity，
-                // `imePadding()` 于是给这个 fillMaxHeight 的抽屉底部垫上整块键盘高度
-                // （约 1000px）⇒ 内容区被压到接近 0 ⇒ 列表看起来被清空。
-                // 抽屉是整高的侧边面板，键盘盖住底部时列表本身可以滚，不需要让位。
+                // Never apply imePadding() here: under adjustNothing, IME height would collapse the full-height drawer list.
                 .padding(vertical = 18.dp),
         ) {
             Row(
-                modifier = Modifier.padding(start = 20.dp, end = 10.dp),
+                modifier = DrawerHeaderRowModifier,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (drawerAssistant?.avatarPath.isNullOrBlank()) {
@@ -407,12 +353,7 @@ internal fun Drawer(
                 } else {
                     AssistantAvatar(assistant = drawerAssistant, size = 30.dp)
                 }
-                Spacer(Modifier.width(11.dp))
-                // **品牌区改成「当前助手」**（用户：「JAgent改为使用的助手名字，去掉副标题，
-                // 名字和头像垂直居中」）：原来这里是固定「JAgent」+ 副标题两行，现在只留一行名字，
-                // 取当前生效的助手名；助手还没加载出来时退回应用名，避免顶部突然空一块。
-                // 单行 Text 不再套 Column —— 行本身是 `CenterVertically`，头像与这行字自动共中线，
-                // 再包一层 Column 只会让「垂直居中」依赖 Column 的测量高度，多一层没意义。
+                Spacer(DrawerHeaderAvatarGapModifier)
                 Text(
                     text = drawerAssistant?.name?.takeIf { it.isNotBlank() } ?: "JAgent",
                     style = MaterialTheme.typography.titleMedium,
@@ -421,66 +362,45 @@ internal fun Drawer(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                // 排序开关：把手图标 = 「拖」这件事本身。开着时行尾的垃圾桶换把手，
-                // 于是「拖」与「长按菜单」各占一处，不用在同一个手势里二选一。
+                val gripIconModifier = remember(useMiuix, headerGlyphSize) {
+                    Modifier.size(if (useMiuix) headerGlyphSize else 20.dp)
+                }
+                val newIconModifier = remember(useMiuix, headerGlyphSize) {
+                    Modifier.size(if (useMiuix) headerGlyphSize else 18.dp)
+                }
                 SuixingIconButton(
-                    onClick = { sortMode = !sortMode },
-                    modifier = Modifier.size(38.dp),
+                    onClick = toggleSortMode,
+                    modifier = DrawerHeaderButtonModifier,
                 ) {
                     DrawerGripIcon(
                         tint = if (sortMode) scheme.primary else scheme.onSurfaceVariant,
-                        modifier = Modifier.size(if (useMiuix) headerGlyphSize else 20.dp),
+                        modifier = gripIconModifier,
                     )
                 }
-                SuixingIconButton(onClick = onNew, modifier = Modifier.size(38.dp)) {
-                    // Match the chat header's new conversation action.
+                SuixingIconButton(onClick = onNew, modifier = DrawerHeaderButtonModifier) {
                     Icon(
                         painter = com.suixing.agent.ui.components.suixingPainter(
                             R.drawable.ic_square_pen,
                             com.suixing.agent.ui.components.MiuixExtraIcons.Create,
                         ),
                         contentDescription = "新对话",
-                        // **与排序按钮同色**（用户：「新对话的颜色改为和排序一样颜色」）：
-                        // 排序键常态就是 `onSurfaceVariant`，两个并列的图标按钮不该一深一亮。
                         tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(
-                            if (useMiuix) headerGlyphSize else 18.dp,
-                        ),
+                        modifier = newIconModifier,
                     )
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(DrawerTopSpacerModifier)
             SuixingHorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = DrawerDividerModifier,
                 color = scheme.outlineVariant,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(DrawerSmallSpacerModifier)
 
-            // 置顶区在上、普通区在下（用户：「置顶的就是最上面的呀」）。顺序来自两张 id 表：
-            // 置顶区只在置顶表里挪；普通区「新会话/新消息在前 + 手动基线」；跨区拖动在
-            // reorderWithinSection 里被直接拒掉，所以怎么拖都越不过置顶那条线。
-            // 排序要 filter + associateBy + 两次 sortedBy：不该每次重组都重算。
-
-            // 两个区块共用同一行（只差顺序，不差样子）：抽成局部 lambda，免得把二十来行
-            // 回调抄两遍。animateItem 只在 item 作用域里拿得到，所以由调用处传进来。
-            // **只加 remember**（性能审计 #54 C-2）：这个 lambda 捕获了 `runningId: Set<String>`
-            // 这种不稳定类型，强跳过不会替它做记忆 —— 抽屉每重组一次就换一个新实例，`items` 里
-            // 的内容 lambda 跟着换，可见行全部重组。键只放会变的入参；其余捕获项（listState /
-            // draggingState / orderStore / persistOrder…）都是 remember 出来的稳定对象，在体内
-            // 读取不会拿到过期值。
-            // 三个回调是调用方传进来的 **inline lambda**（`SuixingApp` 的 `Drawer(...)` 调用点
-            // 没有 remember），每次重组都是新实例 ⇒ 把它们放进 remember 的键，等于这个 remember
-            // 每次重组都失效，缓存形同虚设（issue #56 R28）。
-            // 改用 rememberUpdatedState 取最新值：键里只留真正会变的入参，回调始终是最新的。
+            // Forward unstable/changing inputs via rememberUpdatedState so drawerRow and its drag pointerInput stay stable.
             val latestOpenConversation = rememberUpdatedState(onOpenConversation)
             val latestTogglePin = rememberUpdatedState(onTogglePin)
             val latestToggleArchive = rememberUpdatedState(onToggleArchive)
-            // 同理转发 activeId / runningId。切会话必然改 activeId，原来它在 remember 的键里
-            // ⇒ 整个 drawerRow lambda 换实例 ⇒ 所有可见会话行连同各自的 pointerInput 拖动手势
-            // 一起重建，正好落在打开抽屉那一帧。改成 State 提供者后 lambda 与手势保持稳定，
-            // 行内读 .value 拿到的仍是原样的选中/运行布尔值（rememberUpdatedState 在组合期
-            // 同步写值，不晚一帧），ConversationRow 的签名与行为都不变。
             val activeIdNow = rememberUpdatedState(activeId)
             val runningIdNow = rememberUpdatedState(runningId)
             val runningAnimationNow = rememberUpdatedState(runningAnimationActive)
@@ -538,7 +458,7 @@ internal fun Drawer(
                                         orderState.value = DrawerOrder(
                                             pinned = preview.pinned.map { it.id },
                                             normal = preview.normal.map { it.id },
-                                        ).prunedTo(conversationsNow.value.map { it.id }.toSet())
+                                        ).prunedTo(conversationIdSet(conversationsNow.value))
                                         persistOrder()
                                     }
                                     dragPreview.value = null
@@ -647,11 +567,11 @@ internal fun Drawer(
                         onExport = onRowExport,
                     )
             } }
-            // 置顶区空着时连标签都不出现：空标签只会让人以为还有东西没加载出来。
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f),
                 contentPadding = DrawerListPadding,
+                cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
             ) {
                 if (sections.pinned.isNotEmpty()) {
                     item(key = "drawer-pinned-label", contentType = "section-label") {
@@ -659,10 +579,10 @@ internal fun Drawer(
                             text = "置顶",
                             style = MaterialTheme.typography.labelMedium,
                             color = scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
+                            modifier = DrawerPinnedLabelModifier,
                         )
                     }
-                    items(sections.pinned, key = { it.id }, contentType = { "conversation" }) { // 只保留位移动画。
+                    items(sections.pinned, key = { it.id }, contentType = { "conversation" }) {
                         val rowAnimModifier = remember(this) {
                             Modifier.animateItem(
                                 fadeInSpec = null,
@@ -675,13 +595,13 @@ internal fun Drawer(
                     if (sections.normal.isNotEmpty()) {
                         item(key = "drawer-section-divider", contentType = "section-divider") {
                             SuixingHorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                                modifier = DrawerSectionDividerModifier,
                                 color = scheme.outlineVariant,
                             )
                         }
                     }
                 }
-                items(sections.normal, key = { it.id }, contentType = { "conversation" }) { // 只保留位移动画。
+                items(sections.normal, key = { it.id }, contentType = { "conversation" }) {
                     val rowAnimModifier = remember(this) {
                         Modifier.animateItem(
                             fadeInSpec = null,
@@ -693,15 +613,12 @@ internal fun Drawer(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(DrawerSmallSpacerModifier)
             SuixingHorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = DrawerDividerModifier,
                 color = scheme.outlineVariant,
             )
-            Spacer(Modifier.height(6.dp))
-            // 助手这一行开的是半屏表，不是整页：在抽屉里挑助手是「挑完接着聊」，
-            // 不该被推到一整页上去。整页仍是设置页「助手」那一行的目的地
-            // （route = "assistants"），两个宿主共用同一份 AssistantListContent。
+            Spacer(DrawerSmallSpacerModifier)
             DrawerAction(
                 label = "助手",
                 icon = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_bot),
@@ -712,34 +629,23 @@ internal fun Drawer(
                 label = "定时任务",
                 icon = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_clock),
                 selected = route == "schedules",
-                onClick = { onNavigate("schedules") },
+                onClick = onOpenSchedules,
             )
             DrawerAction(
                 label = "文件",
                 icon = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_folder_open),
                 selected = route == "files",
-                onClick = { onNavigate("files") },
+                onClick = onOpenFiles,
             )
-            // The console's switch moved out of the chat header into here: on
-            // without the overlay grant would read ON with no ball, so the grant
-            // page comes first and the switch flips when the grant lands.
             DrawerAction(
                 label = "悬浮窗控制台",
                 icon = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_picture_in_picture_2),
                 selected = false,
-                // The whole row toggles, both ways: this row is the app's only
-                // console switch (the settings page is text only), so a row that
-                // could only turn it on left the user tapping a dead row while the
-                // ball was up. The Switch keeps its own handler; a child consumes
-                // the tap, so the two never fire together.
                 onClick = onToggleConsole,
                 trailing = {
-                    // 与设置页同一个开关（尺寸 0.88、实心主色轨道）：悬浮控制台和设置里的
-                    // 「常驻控制台」是同一件事，两处长得不一样会让人以为是两个开关。
                     SettingsSwitch(
                         checked = consoleOn,
-                        onCheckedChange = { onToggleConsole() },
-                        // 抽屉底色比设置页深一档，同样的 0.08 关态在这里几乎看不见（用户定 0.14）。
+                        onCheckedChange = onConsoleCheckedChange,
                         offTrackTint = 0.14f,
                     )
                 },
@@ -748,38 +654,19 @@ internal fun Drawer(
                 label = "设置",
                 icon = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_settings),
                 selected = route == "settings",
-                onClick = { onNavigate("settings") },
+                onClick = onOpenSettings,
             )
         }
     }
     // 改名：空标题或取消 ⇒ 一个字都不改（这里没有「清空标题」这种需求，标题是行的身份）。
     pendingRename?.let { target ->
-        var draft by remember(target.id) { mutableStateOf(target.title) }
-        SuixingDialog(
-            onDismissRequest = { pendingRename = null },
-            title = { Text("重命名会话") },
-            text = {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    label = { Text("标题") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        DrawerRenameDialog(
+            target = target,
+            onDismiss = { pendingRename = null },
+            onRename = { renamed, title ->
+                pendingRename = null
+                onRenameConversation(renamed, title)
             },
-            confirmButton = { scope ->
-                SuixingTextButton(
-                    onClick = {
-                        scope.closeThen {
-                            pendingRename = null
-                            onRenameConversation(target, draft)
-                        }
-                    },
-                    enabled = draft.isNotBlank(),
-                ) { Text("保存") }
-            },
-            dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen { pendingRename = null } }) { Text("取消") } },
         )
     }
     pendingDelete?.let { target ->
@@ -813,6 +700,40 @@ internal fun Drawer(
             },
         )
     }
+}
+
+/** Isolates rename-dialog text draft so keystrokes never recompose the entire Drawer. */
+@Composable
+private fun DrawerRenameDialog(
+    target: Conversation,
+    onDismiss: () -> Unit,
+    onRename: (Conversation, String) -> Unit,
+) {
+    var draft by remember(target.id) { mutableStateOf(target.title) }
+    SuixingDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("重命名会话") },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                label = { Text("标题") },
+                placeholder = { Text("输入新的会话标题") },
+                singleLine = true,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = { scope ->
+            SuixingTextButton(
+                onClick = {
+                    scope.closeThen { onRename(target, draft) }
+                },
+                enabled = draft.isNotBlank(),
+            ) { Text("保存") }
+        },
+        dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("取消") } },
+    )
 }
 
 /**
@@ -850,6 +771,11 @@ private fun exportName(title: String): String {
  * 字色：常规项用 onSurface（就是那个弹层的正文色；用户看过主色那版说「为什么是绿色的字」），
  * 破坏性项仍用 error（用户明确说「删除的红色没毛病」）。
  */
+private val DrawerMenuRowBaseModifier = Modifier.fillMaxWidth()
+private val DrawerMenuRowTailModifier = Modifier.height(40.dp).padding(horizontal = 4.dp)
+private val DrawerMenuIconModifier = Modifier.size(18.dp).then(PopupListIconOffset)
+private val DrawerMenuGapModifier = Modifier.width(10.dp)
+
 @Composable
 internal fun DrawerMenuAction(
     text: String,
@@ -861,11 +787,9 @@ internal fun DrawerMenuAction(
 ) {
     val scheme = MaterialTheme.colorScheme
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = DrawerMenuRowBaseModifier
             .menuRippleClickable(onClick = onClick)
-            .height(40.dp)
-            .padding(horizontal = 4.dp),
+            .then(DrawerMenuRowTailModifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         iconRes?.let { res ->
@@ -877,10 +801,10 @@ internal fun DrawerMenuAction(
             Icon(
                 painter = iconPainter,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp).then(PopupListIconOffset),
+                modifier = DrawerMenuIconModifier,
                 tint = if (destructive) scheme.error else scheme.onSurfaceVariant,
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(DrawerMenuGapModifier)
         }
         Text(
             text = text,
@@ -891,12 +815,13 @@ internal fun DrawerMenuAction(
     }
 }
 
+private val RunningSpinnerSpec = infiniteRepeatable<Float>(
+    animation = tween(durationMillis = 1100, easing = LinearEasing),
+)
+
 /**
- * 会话行左侧的运行标记：一段 270° 的弧在转，而不是一个静止的点。
- *
- * 自绘而不是用 Material 的 Autorenew/Sync：那两个图标画的是「刷新」语义，会被读成
- * 一个可以点的动作，而这里只是状态。只有运行中的行才建这段动画——整抽屉一起转比
- * 没有标记更糟。
+ * 270° running indicator arc. The arc display list is cached once and rotated in [graphicsLayer]
+ * so active background runs never re-record Canvas commands on the UI thread.
  */
 @Composable
 internal fun RunningSpinner(modifier: Modifier = Modifier, animated: Boolean = true) {
@@ -904,31 +829,34 @@ internal fun RunningSpinner(modifier: Modifier = Modifier, animated: Boolean = t
         rememberInfiniteTransition(label = "running").animateFloat(
             initialValue = 0f,
             targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1100, easing = LinearEasing),
-            ),
+            animationSpec = RunningSpinnerSpec,
             label = "angle",
         )
     } else null
     val arc = MaterialTheme.colorScheme.primary
-    val strokeWidth = with(LocalDensity.current) { 1.6.dp.toPx() }
-    val arcStyle = remember(strokeWidth) { Stroke(width = strokeWidth, cap = StrokeCap.Round) }
-    Canvas(
-        modifier = modifier.semantics { contentDescription = "正在运行" },
-    ) {
-        val stroke = strokeWidth
-        val diameter = size.minDimension
-        // 内缩半个线宽，圆头端点才不会在 14dp 的盒子里被切掉。
-        drawArc(
-            color = arc,
-            startAngle = angle?.value ?: 0f,
-            sweepAngle = 270f,
-            useCenter = false,
-            topLeft = Offset(stroke / 2f, stroke / 2f),
-            size = Size(diameter - stroke, diameter - stroke),
-            style = arcStyle,
-        )
-    }
+    Spacer(
+        modifier = modifier
+            .semantics { contentDescription = "正在运行" }
+            .graphicsLayer { rotationZ = angle?.value ?: 0f }
+            .drawWithCache {
+                val stroke = 1.6.dp.toPx()
+                val diameter = size.minDimension
+                val topLeft = Offset(stroke / 2f, stroke / 2f)
+                val arcSize = Size(diameter - stroke, diameter - stroke)
+                val style = Stroke(width = stroke, cap = StrokeCap.Round)
+                onDrawBehind {
+                    drawArc(
+                        color = arc,
+                        startAngle = 0f,
+                        sweepAngle = 270f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = style,
+                    )
+                }
+            },
+    )
 }
 
 @Composable
@@ -986,6 +914,17 @@ private fun DrawerAction(
     }
 }
 
+private val DrawerModalSheetModifier = Modifier
+    .fillMaxHeight()
+    .width(DRAWER_SHEET_WIDTH.dp)
+private val DrawerHeaderRowModifier = Modifier.padding(start = 20.dp, end = 10.dp)
+private val DrawerHeaderAvatarGapModifier = Modifier.width(11.dp)
+private val DrawerHeaderButtonModifier = Modifier.size(38.dp)
+private val DrawerTopSpacerModifier = Modifier.height(14.dp)
+private val DrawerSmallSpacerModifier = Modifier.height(6.dp)
+private val DrawerDividerModifier = Modifier.padding(horizontal = 16.dp)
+private val DrawerPinnedLabelModifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp)
+private val DrawerSectionDividerModifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
 private val DrawerActionOuterModifier = Modifier
     .fillMaxWidth()
     .padding(horizontal = 12.dp, vertical = 1.dp)
@@ -1037,18 +976,27 @@ internal fun DrawerGripIcon(tint: Color, modifier: Modifier = Modifier.size(16.d
         val stroke = size.minDimension * (1.65f / 20f)
         val start = size.width * 0.145f
         val end = size.width - start
-        DrawerGripFractions.forEach { fraction ->
-            val y = size.height * fraction
-            drawLine(
-                color = tint,
-                start = Offset(start, y),
-                end = Offset(end, y),
-                strokeWidth = stroke,
-                cap = StrokeCap.Round,
-            )
+        DrawerGripFractions.indices.let { indices ->
+            for (i in indices) {
+                val y = size.height * DrawerGripFractions[i]
+                drawLine(
+                    color = tint,
+                    start = Offset(start, y),
+                    end = Offset(end, y),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+            }
         }
     }
 }
 
 private val DrawerGripFractions = floatArrayOf(0.23f, 0.5f, 0.77f)
 private val DrawerListPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
+
+private fun conversationIdSet(conversations: List<Conversation>): Set<String> {
+    if (conversations.isEmpty()) return emptySet()
+    val ids = HashSet<String>(conversations.size * 2)
+    for (i in 0 until conversations.size) ids.add(conversations[i].id)
+    return ids
+}

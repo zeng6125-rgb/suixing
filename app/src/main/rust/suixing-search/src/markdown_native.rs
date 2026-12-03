@@ -53,7 +53,7 @@ pub unsafe extern "C" fn sx_markdown_parse(
         if !(1..=MAX_BATCH_DOCUMENTS).contains(&count) {
             return Err(STATUS_REQUEST_ERROR);
         }
-        let mut response = Writer::new(MAX_RESPONSE);
+        let mut response = Writer::with_capacity(MAX_RESPONSE, len + len / 2 + 64);
         response.u32(MAGIC)?;
         response.u32(count as u32)?;
         for index in 0..count {
@@ -117,8 +117,11 @@ struct Writer {
 }
 impl Writer {
     fn new(limit: usize) -> Self {
+        Self::with_capacity(limit, 0)
+    }
+    fn with_capacity(limit: usize, capacity: usize) -> Self {
         Self {
-            bytes: Vec::new(),
+            bytes: Vec::with_capacity(capacity.min(limit)),
             limit,
         }
     }
@@ -304,11 +307,7 @@ fn parse_typed(
             }
         }
     }
-    let normalized = if text.contains('\r') {
-        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(text)
-    };
+    let normalized = normalize_line_endings(text);
     let blocks =
         parse_blocks(&normalized, cancelled).map_err(|status| typed_status(status, cancelled))?;
     let mut budget = TypedBudget {
@@ -517,7 +516,7 @@ fn list_marker(line: &str) -> Option<ListMarker<'_>> {
         start,
     })
 }
-fn table_cells(line: &str) -> Vec<String> {
+fn trimmed_table_span(line: &str) -> (&str, usize, usize) {
     let value = trim(line);
     let mut start = 0;
     let mut end = value.len();
@@ -527,8 +526,60 @@ fn table_cells(line: &str) -> Vec<String> {
     if end > start && value.ends_with('|') && !value.ends_with("\\|") {
         end -= 1;
     }
+    (value, start, end)
+}
+fn count_table_columns(line: &str) -> usize {
+    let (value, start, end) = trimmed_table_span(line);
     let bytes = value.as_bytes();
-    let mut cells = Vec::new();
+    let mut count = 0usize;
+    let mut at = start;
+    loop {
+        if at + 1 < end && bytes[at] == b'\\' && bytes[at + 1] == b'|' {
+            at += 2;
+            continue;
+        }
+        if at == end || bytes[at] == b'|' {
+            count += 1;
+            if at == end {
+                break;
+            }
+        }
+        at += 1;
+    }
+    count
+}
+fn valid_separator_columns(separator: &str) -> Option<usize> {
+    let (value, start, end) = trimmed_table_span(separator);
+    let bytes = value.as_bytes();
+    let mut count = 0usize;
+    let mut cell_start = start;
+    let mut at = start;
+    loop {
+        if at + 1 < end && bytes[at] == b'\\' && bytes[at + 1] == b'|' {
+            return None;
+        }
+        if at == end || bytes[at] == b'|' {
+            let cell = trim(&value[cell_start..at]);
+            let cell = cell.strip_prefix(':').unwrap_or(cell);
+            let cell = cell.strip_suffix(':').unwrap_or(cell);
+            if cell.is_empty() || !cell.bytes().all(|b| b == b'-') {
+                return None;
+            }
+            count += 1;
+            if at == end {
+                break;
+            }
+            cell_start = at + 1;
+        }
+        at += 1;
+    }
+    Some(count)
+}
+fn table_cells(line: &str) -> Vec<String> {
+    let (value, start, end) = trimmed_table_span(line);
+    let bytes = value.as_bytes();
+    let pipe_est = bytes[start..end].iter().filter(|&&b| b == b'|').count() + 1;
+    let mut cells = Vec::with_capacity(pipe_est);
     let mut unescaped = String::new();
     let mut cell_start = start;
     let mut segment_start = start;
@@ -571,13 +622,10 @@ fn table_start(lines: &[&str], index: usize) -> bool {
     if !separator.contains('-') || !separator.contains('|') {
         return false;
     }
-    let cells = table_cells(separator);
-    let valid = cells.iter().all(|cell| {
-        let value = cell.strip_prefix(':').unwrap_or(cell);
-        let value = value.strip_suffix(':').unwrap_or(value);
-        !value.is_empty() && value.bytes().all(|b| b == b'-')
-    });
-    valid && cells.len() == table_cells(lines[index]).len()
+    let Some(cols) = valid_separator_columns(separator) else {
+        return false;
+    };
+    cols == count_table_columns(lines[index])
 }
 fn line_kind<'a>(lines: &[&'a str], index: usize) -> LineKind<'a> {
     let value = trim(lines[index]);
@@ -667,17 +715,19 @@ fn parse_blocks_progress(
     cancelled: &AtomicBool,
     progress: &mut Progress,
 ) -> Result<Vec<Block>, i32> {
-    let lines: Vec<_> = text.split('\n').collect();
-    let mut at = 0;
-    let offsets: Vec<_> = lines
-        .iter()
-        .map(|line| {
-            let start = at;
-            at += line.len() + 1;
-            start
-        })
-        .collect();
-    let mut result = Vec::new();
+    let bytes = text.as_bytes();
+    let nl_count = memchr::memchr_iter(b'\n', bytes).count();
+    let mut lines: Vec<&str> = Vec::with_capacity(nl_count + 1);
+    let mut offsets: Vec<usize> = Vec::with_capacity(nl_count + 1);
+    let mut start_off = 0usize;
+    for nl in memchr::memchr_iter(b'\n', bytes) {
+        lines.push(&text[start_off..nl]);
+        offsets.push(start_off);
+        start_off = nl + 1;
+    }
+    lines.push(&text[start_off..]);
+    offsets.push(start_off);
+    let mut result = Vec::with_capacity((lines.len() / 3).clamp(4, 64));
     let mut index = 0;
     while index < lines.len() {
         check_cancelled(cancelled)?;
@@ -700,12 +750,18 @@ fn parse_blocks_progress(
                     check_cancelled(cancelled)?;
                     index += 1;
                 }
-                let code = lines[start..index].join("\n");
+                let code_slice = if start >= index {
+                    ""
+                } else {
+                    let slice_start = offsets[start];
+                    let slice_end = offsets[index - 1] + lines[index - 1].len();
+                    &text[slice_start..slice_end]
+                };
                 if index < lines.len() {
                     index += 1;
                 }
-                if !trim(&code).is_empty() {
-                    result.push(Block::Code(language.to_owned(), code));
+                if !trim(code_slice).is_empty() {
+                    result.push(Block::Code(language.to_owned(), code_slice.to_owned()));
                     if index == lines.len() && !fence_close(lines[lines.len() - 1]) {
                         progress.tail = Some(Continuation::Code(
                             offsets[opening] + lines[opening].len() + 1,
@@ -724,14 +780,23 @@ fn parse_blocks_progress(
                 index += 1;
             }
             LineKind::Quote => {
-                let mut quoted = Vec::new();
-                while index < lines.len() && trim_start(lines[index]).starts_with('>') {
-                    check_cancelled(cancelled)?;
-                    let value = trim_start(lines[index]).strip_prefix('>').unwrap();
-                    quoted.push(value.strip_prefix(' ').unwrap_or(value));
-                    index += 1;
+                let first_raw = trim_start(lines[index]).strip_prefix('>').unwrap();
+                let first = first_raw.strip_prefix(' ').unwrap_or(first_raw);
+                index += 1;
+                if index >= lines.len() || !trim_start(lines[index]).starts_with('>') {
+                    result.push(Block::Quote(first.to_owned()));
+                } else {
+                    let mut quoted = String::with_capacity(first.len() + 64);
+                    quoted.push_str(first);
+                    while index < lines.len() && trim_start(lines[index]).starts_with('>') {
+                        check_cancelled(cancelled)?;
+                        let value = trim_start(lines[index]).strip_prefix('>').unwrap();
+                        quoted.push('\n');
+                        quoted.push_str(value.strip_prefix(' ').unwrap_or(value));
+                        index += 1;
+                    }
+                    result.push(Block::Quote(quoted));
                 }
-                result.push(Block::Quote(quoted.join("\n")));
             }
             LineKind::Table => {
                 let header = table_cells(lines[index]);
@@ -765,28 +830,48 @@ fn parse_blocks_progress(
                 cancelled,
             )?)),
             LineKind::Paragraph => {
-                let mut paragraph = Vec::new();
+                let first = trim(lines[index]);
+                let start = index;
+                index += 1;
                 while index < lines.len() && matches!(line_kind(&lines, index), LineKind::Paragraph)
                 {
                     check_cancelled(cancelled)?;
-                    paragraph.push(trim(lines[index]));
                     index += 1;
                 }
-                result.push(Block::Paragraph(paragraph.join("\n")));
+                let line_count = index - start;
+                let (joined, last_len) = if line_count == 1 {
+                    (first.to_owned(), first.len())
+                } else {
+                    let mut total = first.len();
+                    for &line in &lines[start + 1..index] {
+                        total += 1 + trim(line).len();
+                    }
+                    let mut buf = String::with_capacity(total);
+                    buf.push_str(first);
+                    let mut last_trimmed_len = first.len();
+                    for &line in &lines[start + 1..index] {
+                        let t = trim(line);
+                        buf.push('\n');
+                        buf.push_str(t);
+                        last_trimmed_len = t.len();
+                    }
+                    (buf, last_trimmed_len)
+                };
                 if index == lines.len()
                     && trim(lines[lines.len() - 1])
                         .chars()
                         .next()
                         .is_some_and(|c| !"#`>-*+_|:".contains(c) && !c.is_ascii_digit())
                 {
-                    let completed = if paragraph.len() <= 1 {
+                    let completed = if line_count <= 1 {
                         String::new()
                     } else {
-                        format!("{}\n", paragraph[..paragraph.len() - 1].join("\n"))
+                        joined[..joined.len() - last_len].to_owned()
                     };
                     progress.tail =
                         Some(Continuation::Paragraph(offsets[lines.len() - 1], completed));
                 }
+                result.push(Block::Paragraph(joined));
             }
         }
     }
@@ -806,7 +891,7 @@ fn write_strings(writer: &mut Writer, values: &[String]) -> Result<(), i32> {
 fn write_bullet<'a>(
     writer: &mut Writer,
     value: &'a Bullet,
-    leaves: &mut Vec<&'a str>,
+    mut leaves: Option<&mut Vec<&'a str>>,
     nodes: &mut usize,
     cancelled: &AtomicBool,
 ) -> Result<(), i32> {
@@ -820,13 +905,15 @@ fn write_bullet<'a>(
     writer.u32(value.depth)?;
     writer.u32(value.start)?;
     write_strings(writer, &value.items)?;
-    leaves.extend(value.items.iter().map(String::as_str));
+    if let Some(ref mut out) = leaves {
+        out.extend(value.items.iter().map(String::as_str));
+    }
     writer.u32(value.children.len() as u32)?;
     for (&index, children) in &value.children {
         writer.u32(index as u32)?;
         writer.u32(children.len() as u32)?;
         for child in children {
-            write_bullet(writer, child, leaves, nodes, cancelled)?;
+            write_bullet(writer, child, leaves.as_deref_mut(), nodes, cancelled)?;
         }
     }
     Ok(())
@@ -834,7 +921,7 @@ fn write_bullet<'a>(
 fn write_blocks<'a>(
     writer: &mut Writer,
     blocks: &'a [Block],
-    leaves: &mut Vec<&'a str>,
+    mut leaves: Option<&mut Vec<&'a str>>,
     cancelled: &AtomicBool,
 ) -> Result<(), i32> {
     writer.u32(blocks.len() as u32)?;
@@ -843,19 +930,23 @@ fn write_blocks<'a>(
         check_cancelled(cancelled)?;
         match block {
             Block::Bullet(value) => {
-                write_bullet(writer, value, leaves, &mut nodes, cancelled)?;
+                write_bullet(writer, value, leaves.as_deref_mut(), &mut nodes, cancelled)?;
                 continue;
             }
             Block::Heading(level, text) => {
                 writer.u32(1)?;
                 writer.u32(*level)?;
                 writer.string(text)?;
-                leaves.push(text);
+                if let Some(ref mut out) = leaves {
+                    out.push(text);
+                }
             }
             Block::Paragraph(text) => {
                 writer.u32(2)?;
                 writer.string(text)?;
-                leaves.push(text);
+                if let Some(ref mut out) = leaves {
+                    out.push(text);
+                }
             }
             Block::Code(language, code) => {
                 writer.u32(4)?;
@@ -865,7 +956,9 @@ fn write_blocks<'a>(
             Block::Quote(text) => {
                 writer.u32(5)?;
                 writer.string(text)?;
-                leaves.push(text);
+                if let Some(ref mut out) = leaves {
+                    out.push(text);
+                }
             }
             Block::Rule => writer.u32(6)?,
             Block::Table(header, rows) => {
@@ -875,11 +968,15 @@ fn write_blocks<'a>(
                 writer.u32(7)?;
                 write_strings(writer, header)?;
                 writer.u32(rows.len() as u32)?;
-                leaves.extend(header.iter().map(String::as_str));
+                if let Some(ref mut out) = leaves {
+                    out.extend(header.iter().map(String::as_str));
+                }
                 for row in rows {
                     check_cancelled(cancelled)?;
                     write_strings(writer, row)?;
-                    leaves.extend(row.iter().map(String::as_str));
+                    if let Some(ref mut out) = leaves {
+                        out.extend(row.iter().map(String::as_str));
+                    }
                 }
             }
         }
@@ -891,28 +988,75 @@ fn write_blocks<'a>(
     Ok(())
 }
 
-fn write_document(writer: &mut Writer, text: &str, cancelled: &AtomicBool) -> Result<(), i32> {
-    for (index, ch) in text.char_indices() {
-        if index % POLL == 0 {
-            check_cancelled(cancelled)?;
+/// Non-ASCII whitespace, digits and line separators keep Java/ICU regex semantics in Kotlin.
+/// CJK Unified Ideographs are neither, so the common case skips the Unicode table lookup.
+#[inline]
+fn platform_sensitive(ch: char) -> bool {
+    !ch.is_ascii()
+        && !('\u{4e00}'..='\u{9fff}').contains(&ch)
+        && (crate::java_whitespace(ch) || ch.is_numeric() || ch == '\u{0085}')
+}
+
+/// Scans POLL-byte chunks; pure ASCII chunks are vector-checked without decoding chars.
+fn ensure_compatible(text: &str, cancelled: &AtomicBool) -> Result<(), i32> {
+    let mut rest = text;
+    while !rest.is_empty() {
+        check_cancelled(cancelled)?;
+        let mut end = rest.len().min(POLL);
+        while !rest.is_char_boundary(end) {
+            end += 1;
         }
-        // Preserve Java/ICU regex behavior via compatibility fallback for platform-sensitive
-        // whitespace/digit classes and line separators. CJK letters and emoji remain supported.
-        if (!ch.is_ascii() && (crate::java_whitespace(ch) || ch.is_numeric()))
-            || matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}')
-        {
+        let (chunk, tail) = rest.split_at(end);
+        if !chunk.is_ascii() && chunk.chars().any(platform_sensitive) {
             return Err(COMPATIBILITY);
         }
+        rest = tail;
     }
-    let normalized = if text.contains('\r') {
-        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(text)
+    Ok(())
+}
+
+fn normalize_line_endings(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let Some(first_cr) = memchr::memchr(b'\r', bytes) else {
+        return Cow::Borrowed(text);
     };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..first_cr]);
+    let mut idx = first_cr;
+    while idx < bytes.len() {
+        // `bytes[idx] == b'\r'` is single-byte ASCII, so slice offsets stay UTF-8 aligned.
+        out.push('\n');
+        idx += 1;
+        if idx < bytes.len() && bytes[idx] == b'\n' {
+            idx += 1;
+        }
+        if idx >= bytes.len() {
+            break;
+        }
+        match memchr::memchr(b'\r', &bytes[idx..]) {
+            Some(rel) => {
+                out.push_str(&text[idx..idx + rel]);
+                idx += rel;
+            }
+            None => {
+                out.push_str(&text[idx..]);
+                break;
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn write_document(writer: &mut Writer, text: &str, cancelled: &AtomicBool) -> Result<(), i32> {
+    ensure_compatible(text, cancelled)?;
+    let normalized = normalize_line_endings(text);
+    writer
+        .bytes
+        .reserve(normalized.len().saturating_mul(2).clamp(256, 64 * 1024));
     let blocks = parse_blocks(&normalized, cancelled)?;
-    let mut leaves = Vec::new();
-    write_blocks(writer, &blocks, &mut leaves, cancelled)?;
-    let mut seen = HashSet::new();
+    let mut leaves = Vec::with_capacity(blocks.len());
+    write_blocks(writer, &blocks, Some(&mut leaves), cancelled)?;
+    let mut seen = HashSet::with_capacity(leaves.len());
     leaves.retain(|leaf| {
         leaf.bytes()
             .any(|b| matches!(b, b'\\' | b'`' | b'*' | b'_' | b'~' | b'[' | b'/'))
@@ -922,12 +1066,21 @@ fn write_document(writer: &mut Writer, text: &str, cancelled: &AtomicBool) -> Re
         return Err(COMPATIBILITY);
     }
     writer.u32(leaves.len() as u32)?;
+    let mut units_buf = Vec::with_capacity(if leaves.is_empty() { 0 } else { 128 });
+    let mut runs_buf = Vec::with_capacity(if leaves.is_empty() { 0 } else { 8 });
+    let mut scratch_buf = Vec::new();
     for text in leaves {
         check_cancelled(cancelled)?;
-        let runs = InlineParser::new(text, cancelled).parse()?;
+        parse_str_inline_reusing(
+            text,
+            cancelled,
+            &mut units_buf,
+            &mut runs_buf,
+            &mut scratch_buf,
+        )?;
         writer.string(text)?;
-        writer.u32(runs.len() as u32)?;
-        for run in runs {
+        writer.u32(runs_buf.len() as u32)?;
+        for run in &runs_buf {
             writer.string(&run.text)?;
             writer.u32(run.style)?;
             writer.string(run.link.as_deref().unwrap_or(""))?;
@@ -1065,26 +1218,26 @@ fn runtime(op: u32, units: &[u16], parameter: usize, flag: bool) -> Result<Vec<u
     }
     if op == 3 {
         let mut writer = Writer::new(MAX_RESPONSE);
+        writer.bytes.reserve((units.len() / 2).clamp(64, 16 * 1024));
         image_segments(units, flag, &mut writer)?;
         return Ok(writer.bytes);
     }
     let cancelled = AtomicBool::new(false);
     let mut writer = Writer::new(MAX_RESPONSE);
+    if matches!(op, 1 | 2) {
+        writer
+            .bytes
+            .reserve(units.len().saturating_mul(2).clamp(128, 32 * 1024));
+    }
     match op {
         1 => {
-            let text = String::from_utf16(units).map_err(|_| COMPATIBILITY)?;
-            for ch in text.chars() {
-                if !ch.is_ascii() && (crate::java_whitespace(ch) || ch.is_numeric())
-                    || matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}')
-                {
-                    return Err(COMPATIBILITY);
-                }
-            }
+            let text = utf16_units_to_string(units)?;
+            ensure_compatible(&text, &cancelled)?;
             let mut progress = Progress::default();
             let blocks = parse_blocks_progress(&text, &cancelled, &mut progress)?;
             writer.u32(text[..progress.end].encode_utf16().count() as u32)?;
             writer.u32(progress.count as u32)?;
-            write_blocks(&mut writer, &blocks, &mut Vec::new(), &cancelled)?;
+            write_blocks(&mut writer, &blocks, None, &cancelled)?;
             let units_at =
                 |offset: usize| text[..offset.min(text.len())].encode_utf16().count() as u32;
             match progress.tail {
@@ -1140,14 +1293,10 @@ fn runtime(op: u32, units: &[u16], parameter: usize, flag: bool) -> Result<Vec<u
                     .map(|n| start + n)
                     .unwrap_or(units.len());
                 let mut line = &units[start..end];
-                while line.first().is_some_and(|&c| {
-                    crate::java_whitespace(char::from_u32(c as u32).unwrap_or('\0'))
-                }) {
+                while line.first().is_some_and(|&c| unit_space(c)) {
                     line = &line[1..];
                 }
-                while line.last().is_some_and(|&c| {
-                    crate::java_whitespace(char::from_u32(c as u32).unwrap_or('\0'))
-                }) {
+                while line.last().is_some_and(|&c| unit_space(c)) {
                     line = &line[..line.len() - 1];
                 }
                 if line.len() >= 3 && line.iter().all(|&c| c == 96) {
@@ -1265,6 +1414,7 @@ fn valid_utf16(units: &[u16]) -> bool {
 struct InlineParser<'a> {
     text: Cow<'a, [u16]>,
     runs: Vec<InlineRun>,
+    scratch: Vec<u16>,
     failed: [Option<(usize, usize)>; 6],
     cancelled: &'a AtomicBool,
 }
@@ -1276,18 +1426,96 @@ const ROOTS: [&str; 6] = [
     "/data/local/tmp/",
     "/data/user/",
 ];
+#[inline]
 fn unit_space(unit: u16) -> bool {
+    if unit < 0x80 {
+        return matches!(unit, 0x09..=0x0d | 0x1c..=0x20);
+    }
     char::from_u32(unit as u32).is_some_and(crate::java_whitespace)
 }
+
+#[inline]
+fn is_inline_trigger(unit: u16, check_autolink: bool) -> bool {
+    matches!(unit, 92 | 96 | 42 | 95 | 126 | 91) || (check_autolink && (unit == 104 || unit == 47))
+}
+
+#[inline]
+fn utf16_units_to_string(units: &[u16]) -> Result<String, i32> {
+    if units.iter().all(|&u| u < 0x80) {
+        let mut s = String::with_capacity(units.len());
+        // SAFETY: all units are verified `< 0x80` (pure 1-byte ASCII UTF-8).
+        let bytes = unsafe { s.as_mut_vec() };
+        bytes.extend(units.iter().map(|&u| u as u8));
+        return Ok(s);
+    }
+    String::from_utf16(units).map_err(|_| COMPATIBILITY)
+}
+
 fn unit_ascii_word(unit: u16) -> bool {
     matches!(unit, 0x41..=0x5a | 0x61..=0x7a | 0x30..=0x39 | 0x5f)
 }
 
+fn push_inline_units(
+    runs: &mut Vec<InlineRun>,
+    units: &[u16],
+    style: u32,
+    link: Option<&str>,
+) -> Result<(), i32> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    if runs.len() >= MAX_NODES {
+        return Err(COMPATIBILITY);
+    }
+    let text = utf16_units_to_string(units)?;
+    runs.push(InlineRun {
+        text,
+        style,
+        link: link.map(str::to_owned),
+    });
+    Ok(())
+}
+
+fn parse_str_inline_reusing(
+    text: &str,
+    cancelled: &AtomicBool,
+    units_buf: &mut Vec<u16>,
+    runs_buf: &mut Vec<InlineRun>,
+    scratch_buf: &mut Vec<u16>,
+) -> Result<(), i32> {
+    units_buf.clear();
+    if text.is_ascii() {
+        units_buf.extend(text.bytes().map(u16::from));
+    } else {
+        units_buf.extend(text.encode_utf16());
+    }
+    runs_buf.clear();
+    scratch_buf.clear();
+    let mut parser = InlineParser {
+        text: Cow::Borrowed(units_buf),
+        runs: std::mem::take(runs_buf),
+        scratch: std::mem::take(scratch_buf),
+        failed: [None; 6],
+        cancelled,
+    };
+    let res = parser.emit(0, parser.text.len(), 0, None, 0);
+    *runs_buf = parser.runs;
+    *scratch_buf = parser.scratch;
+    res
+}
+
 impl<'a> InlineParser<'a> {
     fn new(text: &str, cancelled: &'a AtomicBool) -> Self {
+        let mut units = Vec::with_capacity(text.len());
+        if text.is_ascii() {
+            units.extend(text.bytes().map(u16::from));
+        } else {
+            units.extend(text.encode_utf16());
+        }
         Self {
-            text: Cow::Owned(text.encode_utf16().collect()),
+            text: Cow::Owned(units),
             runs: Vec::new(),
+            scratch: Vec::new(),
             failed: [None; 6],
             cancelled,
         }
@@ -1296,6 +1524,7 @@ impl<'a> InlineParser<'a> {
         Self {
             text: Cow::Borrowed(units),
             runs: Vec::new(),
+            scratch: Vec::new(),
             failed: [None; 6],
             cancelled,
         }
@@ -1303,21 +1532,6 @@ impl<'a> InlineParser<'a> {
     fn parse(mut self) -> Result<Vec<InlineRun>, i32> {
         self.emit(0, self.text.len(), 0, None, 0)?;
         Ok(self.runs)
-    }
-    fn add(&mut self, units: &[u16], style: u32, link: Option<&str>) -> Result<(), i32> {
-        if units.is_empty() {
-            return Ok(());
-        }
-        if self.runs.len() >= MAX_NODES {
-            return Err(COMPATIBILITY);
-        }
-        let text = String::from_utf16(units).map_err(|_| COMPATIBILITY)?;
-        self.runs.push(InlineRun {
-            text,
-            style,
-            link: link.map(str::to_owned),
-        });
-        Ok(())
     }
     fn closing(
         &mut self,
@@ -1348,11 +1562,21 @@ impl<'a> InlineParser<'a> {
             if at % POLL == 0 {
                 check_cancelled(self.cancelled)?;
             }
-            if self.text[at] == 92 && at + 1 < to {
+            let c = self.text[at];
+            if c != 92 && c != marker {
+                let poll_end = ((at / POLL) + 1).saturating_mul(POLL).min(to);
+                let mut next = at + 1;
+                while next < poll_end && self.text[next] != 92 && self.text[next] != marker {
+                    next += 1;
+                }
+                at = next;
+                continue;
+            }
+            if c == 92 && at + 1 < to {
                 at += 2;
                 continue;
             }
-            if self.text[at] == marker {
+            if c == marker {
                 let mut end = at + 1;
                 while end < to && self.text[end] == marker {
                     if end % POLL == 0 {
@@ -1505,13 +1729,45 @@ impl<'a> InlineParser<'a> {
         if depth > 32 {
             return Err(COMPATIBILITY);
         }
-        let mut literal = Vec::new();
+        // Keep plain unescaped spans borrowed in `self.text[plain_start..at]`; materialize
+        // into the shared `self.scratch` buffer only when an escape or unclosed marker occurs.
+        let mut plain_start = from;
+        let mut using_scratch = false;
         let mut at = from;
+        let flush = |runs: &mut Vec<InlineRun>,
+                     text: &[u16],
+                     scratch: &mut Vec<u16>,
+                     using_scratch: &mut bool,
+                     plain_start: usize,
+                     end: usize|
+         -> Result<(), i32> {
+            if *using_scratch {
+                push_inline_units(runs, scratch, style, link)?;
+                scratch.clear();
+                *using_scratch = false;
+            } else if plain_start < end {
+                push_inline_units(runs, &text[plain_start..end], style, link)?;
+            }
+            Ok(())
+        };
+        let check_autolink = link.is_none();
         while at < to {
             if at % POLL == 0 {
                 check_cancelled(self.cancelled)?;
             }
             let c = self.text[at];
+            if !is_inline_trigger(c, check_autolink) {
+                let poll_end = ((at / POLL) + 1).saturating_mul(POLL).min(to);
+                let mut end = at + 1;
+                while end < poll_end && !is_inline_trigger(self.text[end], check_autolink) {
+                    end += 1;
+                }
+                if using_scratch {
+                    self.scratch.extend_from_slice(&self.text[at..end]);
+                }
+                at = end;
+                continue;
+            }
             if c == 92
                 && at + 1 < to
                 && matches!(
@@ -1519,20 +1775,34 @@ impl<'a> InlineParser<'a> {
                     42 | 95 | 96 | 126 | 91 | 93 | 40 | 41 | 92
                 )
             {
-                literal.push(self.text[at + 1]);
+                if !using_scratch {
+                    self.scratch.clear();
+                    self.scratch.extend_from_slice(&self.text[plain_start..at]);
+                    using_scratch = true;
+                }
+                self.scratch.push(self.text[at + 1]);
                 at += 2;
                 continue;
             }
             if c == 96 {
                 if let Some(close) = self.closing(c, 1, at + 1, to)? {
-                    self.add(&literal, style, link)?;
-                    literal.clear();
-                    let mut code = Vec::with_capacity(close - at + 1);
-                    code.push(0x2009);
-                    code.extend_from_slice(&self.text[at + 1..close]);
-                    code.push(0x2009);
-                    self.add(&code, style | 8, link)?;
+                    flush(
+                        &mut self.runs,
+                        &self.text,
+                        &mut self.scratch,
+                        &mut using_scratch,
+                        plain_start,
+                        at,
+                    )?;
+                    self.scratch.clear();
+                    self.scratch.reserve(close - at + 1);
+                    self.scratch.push(0x2009);
+                    self.scratch.extend_from_slice(&self.text[at + 1..close]);
+                    self.scratch.push(0x2009);
+                    push_inline_units(&mut self.runs, &self.scratch, style | 8, link)?;
+                    self.scratch.clear();
                     at = close + 1;
+                    plain_start = at;
                     continue;
                 }
             } else if c == 42 || c == 95 || (c == 126 && at + 1 < to && self.text[at + 1] == 126) {
@@ -1542,8 +1812,14 @@ impl<'a> InlineParser<'a> {
                     1
                 };
                 if let Some(close) = self.closing(c, width, at + width, to)? {
-                    self.add(&literal, style, link)?;
-                    literal.clear();
+                    flush(
+                        &mut self.runs,
+                        &self.text,
+                        &mut self.scratch,
+                        &mut using_scratch,
+                        plain_start,
+                        at,
+                    )?;
                     let inner = if c == 126 {
                         (style | 4) & !16
                     } else {
@@ -1551,15 +1827,24 @@ impl<'a> InlineParser<'a> {
                     };
                     self.emit(at + width, close, inner, link, depth + 1)?;
                     at = close + width;
+                    plain_start = at;
                     continue;
                 }
-                literal.extend_from_slice(&self.text[at..at + width]);
+                if using_scratch {
+                    self.scratch.extend_from_slice(&self.text[at..at + width]);
+                }
                 at += width;
                 continue;
             } else if c == 91 {
                 if let Some((start, end, target, next)) = self.link(at, to)? {
-                    self.add(&literal, style, link)?;
-                    literal.clear();
+                    flush(
+                        &mut self.runs,
+                        &self.text,
+                        &mut self.scratch,
+                        &mut using_scratch,
+                        plain_start,
+                        at,
+                    )?;
                     let path = ROOTS.iter().any(|root| target.starts_with(root));
                     let styled = if path {
                         style | 32
@@ -1567,12 +1852,16 @@ impl<'a> InlineParser<'a> {
                         (style | 16 | 32) & !4
                     };
                     let target = if path {
-                        format!("file:{target}")
+                        let mut full = String::with_capacity(5 + target.len());
+                        full.push_str("file:");
+                        full.push_str(&target);
+                        full
                     } else {
                         target
                     };
                     self.emit(start, end, styled, Some(&target), depth + 1)?;
                     at = next;
+                    plain_start = at;
                     continue;
                 }
             }
@@ -1582,35 +1871,183 @@ impl<'a> InlineParser<'a> {
                 let path = c == 47;
                 let end = self.target_end(at, to, path)?;
                 if end > at {
-                    self.add(&literal, style, link)?;
-                    literal.clear();
-                    let units = self.text[at..end].to_vec();
-                    let target = String::from_utf16(&units).map_err(|_| COMPATIBILITY)?;
-                    let target = if path {
-                        format!("file:{target}")
+                    flush(
+                        &mut self.runs,
+                        &self.text,
+                        &mut self.scratch,
+                        &mut using_scratch,
+                        plain_start,
+                        at,
+                    )?;
+                    let units = &self.text[at..end];
+                    let mut target =
+                        String::with_capacity(if path { 5 + units.len() } else { units.len() });
+                    if path {
+                        target.push_str("file:");
+                    }
+                    if units.iter().all(|&u| u < 0x80) {
+                        target.extend(units.iter().map(|&u| u as u8 as char));
                     } else {
-                        target
-                    };
+                        for decoded in std::char::decode_utf16(units.iter().copied()) {
+                            target.push(decoded.map_err(|_| COMPATIBILITY)?);
+                        }
+                    }
                     let styled = if path {
                         style | 32
                     } else {
                         (style | 16 | 32) & !4
                     };
-                    self.add(&units, styled, Some(&target))?;
+                    push_inline_units(&mut self.runs, units, styled, Some(&target))?;
                     at = end;
+                    plain_start = at;
                     continue;
                 }
             }
-            literal.push(c);
+            if using_scratch {
+                self.scratch.push(c);
+            }
             at += 1;
         }
-        self.add(&literal, style, link)
+        flush(
+            &mut self.runs,
+            &self.text,
+            &mut self.scratch,
+            &mut using_scratch,
+            plain_start,
+            at,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_sensitive_matches_the_original_per_char_rule_for_every_scalar() {
+        for code in 0..=0x10FFFFu32 {
+            let Some(ch) = char::from_u32(code) else {
+                continue;
+            };
+            let original = (!ch.is_ascii() && (crate::java_whitespace(ch) || ch.is_numeric()))
+                || matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}');
+            assert_eq!(platform_sensitive(ch), original, "U+{code:04X}");
+        }
+    }
+
+    #[test]
+    #[ignore = "host timing probe: cargo test --release -- --ignored --nocapture"]
+    fn compatibility_scan_timing_probe() {
+        let never = AtomicBool::new(false);
+        let original = |text: &str| -> Result<(), i32> {
+            for (index, ch) in text.char_indices() {
+                if index % POLL == 0 {
+                    check_cancelled(&never)?;
+                }
+                if (!ch.is_ascii() && (crate::java_whitespace(ch) || ch.is_numeric()))
+                    || matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}')
+                {
+                    return Err(COMPATIBILITY);
+                }
+            }
+            Ok(())
+        };
+        let samples = [
+            (
+                "ascii",
+                "fn main() { println!(\"hello\"); } // code\n".repeat(3000),
+            ),
+            (
+                "cjk",
+                "这是一段用于测试的中文回复，包含标点符号与说明。\n".repeat(3000),
+            ),
+        ];
+        for (name, text) in &samples {
+            let time = |f: &dyn Fn(&str) -> Result<(), i32>| {
+                let start = std::time::Instant::now();
+                for _ in 0..200 {
+                    std::hint::black_box(f(std::hint::black_box(text)).unwrap());
+                }
+                start.elapsed().as_secs_f64() * 1e6 / 200.0
+            };
+            let old = time(&original);
+            let new = time(&|t| ensure_compatible(t, &never));
+            println!(
+                "{name} {} KiB: per-char {old:.1} us, chunked {new:.1} us",
+                text.len() / 1024
+            );
+        }
+    }
+
+    #[test]
+    fn chunked_compatibility_scan_sees_characters_across_poll_boundaries() {
+        let never = AtomicBool::new(false);
+        for pad in POLL - 4..=POLL + 1 {
+            let base = "a".repeat(pad);
+            assert!(ensure_compatible(&format!("{base}中文\u{1F600}"), &never).is_ok());
+            assert_eq!(
+                ensure_compatible(&format!("{base}中\u{3000}"), &never),
+                Err(COMPATIBILITY)
+            );
+            assert_eq!(
+                ensure_compatible(&format!("{base}\u{0663}"), &never),
+                Err(COMPATIBILITY)
+            );
+            assert_eq!(
+                ensure_compatible(&format!("{base}\u{0085}"), &never),
+                Err(COMPATIBILITY)
+            );
+        }
+        assert!(ensure_compatible("", &never).is_ok());
+        let cancelled = AtomicBool::new(true);
+        assert!(ensure_compatible("abc", &cancelled).is_err());
+    }
+
+    #[test]
+    fn table_header_counters_and_inline_scratch_match_existing_semantics() {
+        for (header, sep, expected) in [
+            ("| A | B |", "| --- | :--- |", true),
+            ("| A\\|B | C |", "| --- | ---: |", true),
+            ("| A | B | C |", "| --- | --- |", false),
+            ("| A | B |", "| --- | \\| |", false),
+            ("no pipes", "---", false),
+        ] {
+            let lines = [header, sep];
+            let sep_trim = trim(sep);
+            let old_valid =
+                header.contains('|') && sep_trim.contains('-') && sep_trim.contains('|') && {
+                    let cells = table_cells(sep_trim);
+                    cells.iter().all(|cell| {
+                        let v = cell.strip_prefix(':').unwrap_or(cell);
+                        let v = v.strip_suffix(':').unwrap_or(v);
+                        !v.is_empty() && v.bytes().all(|b| b == b'-')
+                    }) && cells.len() == table_cells(header).len()
+                };
+            assert_eq!(table_start(&lines, 0), expected, "{header}");
+            assert_eq!(old_valid, expected, "{header}");
+            assert_eq!(count_table_columns(header), table_cells(header).len());
+        }
+        let never = AtomicBool::new(false);
+        let runs = InlineParser::new(
+            r"plain \*esc `code` **bold \*x** [link](https://example.com) /sdcard/a.txt",
+            &never,
+        )
+        .parse()
+        .unwrap();
+        assert_eq!(runs[0].text, "plain *esc ");
+        assert_eq!(runs[1].text, "\u{2009}code\u{2009}");
+        assert_eq!(runs[1].style, 8);
+        assert_eq!(runs[3].text, "bold *x");
+        assert_eq!(runs[3].style, 1);
+        assert_eq!(runs[5].link.as_deref(), Some("https://example.com"));
+        assert_eq!(runs[7].link.as_deref(), Some("file:/sdcard/a.txt"));
+
+        let unclosed = InlineParser::new(r"a \* b **unclosed", &never)
+            .parse()
+            .unwrap();
+        assert_eq!(unclosed.len(), 1);
+        assert_eq!(unclosed[0].text, "a * b **unclosed");
+    }
 
     fn strings<'a>(input: &mut crate::Input<'a>) -> Vec<&'a str> {
         (0..input.u32().unwrap())
@@ -1783,5 +2220,91 @@ mod tests {
         assert_eq!(runtime(2, &[0xDC00], 0, false), Err(COMPATIBILITY));
         assert_eq!(runtime(2, &[0xD83D, 0x0061], 0, false), Err(COMPATIBILITY));
         assert!(runtime(2, &[0xD83D, 0xDE00], 0, false).is_ok());
+    }
+
+    #[test]
+    fn normalize_line_endings_and_fast_inline_skip_preserve_exact_semantics() {
+        let lf = "hello\nworld\n";
+        let borrowed = normalize_line_endings(lf);
+        assert!(matches!(borrowed, Cow::Borrowed(s) if std::ptr::eq(s, lf)));
+
+        let mixed = "a\r\nb\rc\r\n\r中文\r\n";
+        assert_eq!(normalize_line_endings(mixed).as_ref(), "a\nb\nc\n\n中文\n");
+        assert_eq!(normalize_line_endings("\r").as_ref(), "\n");
+
+        // Span > POLL (1024) exercises chunked fast-skip and POLL boundaries in emit & closing.
+        let prose = "abcd ".repeat(300);
+        let sample = format!(
+            "{prose}**bold {prose} *em* \\*lit\\*** unclosed *marker {prose} https://example.com/a"
+        );
+        let never = AtomicBool::new(false);
+        let direct = InlineParser::new(&sample, &never).parse().unwrap();
+
+        let mut units = Vec::new();
+        let mut runs = Vec::new();
+        let mut scratch = Vec::new();
+        for leaf in [
+            "first **a** leaf",
+            &sample,
+            "second `c` [l](https://x.io) 中文",
+        ] {
+            parse_str_inline_reusing(leaf, &never, &mut units, &mut runs, &mut scratch).unwrap();
+            let expected = InlineParser::new(leaf, &never).parse().unwrap();
+            assert_eq!(runs.len(), expected.len());
+            for (got, exp) in runs.iter().zip(expected.iter()) {
+                assert_eq!(got.text, exp.text);
+                assert_eq!(got.style, exp.style);
+                assert_eq!(got.link, exp.link);
+            }
+        }
+        assert!(!direct.is_empty());
+
+        let mut writer = Writer::new(MAX_DOCUMENT_RESPONSE);
+        let doc = "Title\r\n\r\nPara 1 **bold** `x`\r\n- item **two** \\*lit\r\n";
+        write_document(&mut writer, doc, &never).unwrap();
+        assert!(!writer.bytes.is_empty());
+    }
+
+    #[test]
+    fn single_line_blocks_fences_and_file_links_preserve_exact_semantics() {
+        let never = AtomicBool::new(false);
+        let md = "Single line para\n\n> single quote\n\n> multi 1\n> multi 2\n\n```rust\nfn main() {}\nlet x = 1;\n```\n\nLine A\nLine B";
+        let mut progress = Progress::default();
+        let blocks = parse_blocks_progress(md, &never, &mut progress).unwrap();
+        assert_eq!(blocks.len(), 5);
+        assert!(matches!(&blocks[0], Block::Paragraph(s) if s == "Single line para"));
+        assert!(matches!(&blocks[1], Block::Quote(s) if s == "single quote"));
+        assert!(matches!(&blocks[2], Block::Quote(s) if s == "multi 1\nmulti 2"));
+        assert!(
+            matches!(&blocks[3], Block::Code(lang, code) if lang == "rust" && code == "fn main() {}\nlet x = 1;")
+        );
+        assert!(matches!(&blocks[4], Block::Paragraph(s) if s == "Line A\nLine B"));
+        assert!(matches!(
+            &progress.tail,
+            Some(Continuation::Paragraph(_, completed)) if completed == "Line A\n"
+        ));
+
+        let runs = InlineParser::new(
+            "see [doc](/sdcard/a.txt) and /sdcard/中文.md and https://example.com/x",
+            &never,
+        )
+        .parse()
+        .unwrap();
+        assert!(
+            runs.iter()
+                .any(|r| r.link.as_deref() == Some("file:/sdcard/a.txt"))
+        );
+        assert!(
+            runs.iter()
+                .any(|r| r.link.as_deref() == Some("file:/sdcard/中文.md"))
+        );
+        assert!(
+            runs.iter()
+                .any(|r| r.link.as_deref() == Some("https://example.com/x"))
+        );
+
+        let units: Vec<u16> = md.encode_utf16().collect();
+        let stream_out = runtime(1, &units, 0, false).unwrap();
+        assert!(!stream_out.is_empty());
     }
 }

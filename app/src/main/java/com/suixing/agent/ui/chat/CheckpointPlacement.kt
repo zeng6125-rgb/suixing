@@ -28,35 +28,75 @@ internal fun placeCheckpoints(
 ): Map<String, List<ContextCheckpoint>> {
     if (rows.isEmpty() || checkpoints.isEmpty()) return emptyMap()
 
+    // 单条压缩记录快路径：一次倒序扫描直接命中 messageId 或回落 roundId/最旧行，零中间表分配。
+    if (checkpoints.size == 1) {
+        val checkpoint = checkpoints[0]
+        val anchor = checkpoint.anchorId.ifEmpty { checkpoint.toMessageId }
+        var roundOwnerIndex = -1
+        for (index in rows.lastIndex downTo 0) {
+            val row = rows[index]
+            if (row.message.id == anchor) return mapOf(row.message.id to checkpoints)
+            if (roundOwnerIndex < 0) {
+                val rounds = row.rounds
+                for (roundIndex in rounds.indices) {
+                    if (rounds[roundIndex].id == anchor) {
+                        roundOwnerIndex = index
+                        break
+                    }
+                }
+            }
+        }
+        val targetIndex = if (roundOwnerIndex >= 0) roundOwnerIndex else 0
+        return mapOf(rows[targetIndex].message.id to checkpoints)
+    }
+
     // 两张表、而不是一张：查出处的优先级是「消息 id 先、轮次 id 后」，合并会颠倒它。
-    val messageOwner = HashMap<String, Int>(rows.size)
-    val roundOwner = HashMap<String, Int>(rows.size)
-    rows.forEachIndexed { index, row ->
+    val tableCap = ((rows.size * 4 + 2) / 3).coerceAtLeast(4)
+    val messageOwner = HashMap<String, Int>(tableCap)
+    val roundOwner = HashMap<String, Int>(tableCap)
+    for (index in rows.indices) {
+        val row = rows[index]
         messageOwner[row.message.id] = index
-        row.rounds.forEach { round -> roundOwner[round.id] = index }
+        val rounds = row.rounds
+        for (roundIndex in rounds.indices) {
+            roundOwner[rounds[roundIndex].id] = index
+        }
     }
 
     // 先按**行下标**分组，再翻成 message id 作键：这样重复 message id 的"后者覆盖"与改前一致。
-    val byIndex = LinkedHashMap<Int, MutableList<ContextCheckpoint>>()
-    val orphans = mutableListOf<ContextCheckpoint>()
-    checkpoints.forEach { checkpoint ->
+    val groupCap = ((checkpoints.size * 4 + 2) / 3).coerceAtLeast(4)
+    val byIndex = LinkedHashMap<Int, ArrayList<ContextCheckpoint>>(groupCap)
+    var orphans: ArrayList<ContextCheckpoint>? = null
+    for (index in checkpoints.indices) {
+        val checkpoint = checkpoints[index]
         val anchor = checkpoint.anchorId.ifEmpty { checkpoint.toMessageId }
-        val index = messageOwner[anchor] ?: roundOwner[anchor]
-        if (index == null) orphans += checkpoint
-        else byIndex.getOrPut(index) { mutableListOf() } += checkpoint
+        val ownerIndex = messageOwner[anchor] ?: roundOwner[anchor]
+        if (ownerIndex == null) {
+            val target = orphans ?: ArrayList<ContextCheckpoint>(2).also { orphans = it }
+            target.add(checkpoint)
+        } else {
+            val list = byIndex[ownerIndex]
+            if (list == null) {
+                byIndex[ownerIndex] = ArrayList<ContextCheckpoint>(2).apply { add(checkpoint) }
+            } else {
+                list.add(checkpoint)
+            }
+        }
     }
 
-    val placed = LinkedHashMap<String, List<ContextCheckpoint>>(byIndex.size + 1)
+    val placedCap = (((byIndex.size + 1) * 4 + 2) / 3).coerceAtLeast(4)
+    val placed = LinkedHashMap<String, ArrayList<ContextCheckpoint>>(placedCap)
     // 追加而不是赋值（issue #56 R8）：两行同 id 时赋值会让后者的记录覆盖前者，
-    // 压缩卡静默消失。旧实现的 groupBy().mapKeys{} 也是覆盖语义，那是既有缺陷，
-    // 这里顺手按正确语义落。
-    byIndex.forEach { (index, list) ->
+    // 压缩卡静默消失。原地 addAll 复用已有 ArrayList，消除重复拷贝。
+    for ((index, list) in byIndex) {
         val key = rows[index].message.id
-        placed[key] = placed[key].orEmpty() + list
+        val existing = placed[key]
+        if (existing == null) placed[key] = list else existing.addAll(list)
     }
-    if (orphans.isNotEmpty()) {
-        val top = rows.first().message.id
-        placed[top] = placed[top].orEmpty() + orphans
+    if (orphans != null) {
+        val top = rows[0].message.id
+        val existing = placed[top]
+        if (existing == null) placed[top] = orphans else existing.addAll(orphans)
     }
     return placed
 }

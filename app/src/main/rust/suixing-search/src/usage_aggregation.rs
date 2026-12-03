@@ -2,8 +2,10 @@
 //! dates, file descriptors, generations, deletion commits or caches are owned here.
 
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, java_whitespace};
+#[cfg(test)]
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 use std::hash::Hash;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{ptr, slice};
@@ -93,11 +95,13 @@ impl Bucket {
 const EMPTY_INDEX: u32 = u32::MAX;
 
 /// Hashing only locates entries. Observable order always follows the first insertion.
+#[cfg(test)]
 struct Ordered<K, V> {
     entries: Vec<(K, V)>,
     indices: HashMap<K, usize>,
 }
 
+#[cfg(test)]
 impl<K, V> Default for Ordered<K, V> {
     fn default() -> Self {
         Self {
@@ -107,6 +111,7 @@ impl<K, V> Default for Ordered<K, V> {
     }
 }
 
+#[cfg(test)]
 impl<K: Copy + Eq + Hash, V: Default> Ordered<K, V> {
     fn with_capacity(count: usize) -> Self {
         Self {
@@ -115,19 +120,85 @@ impl<K: Copy + Eq + Hash, V: Default> Ordered<K, V> {
         }
     }
 
-    fn entry(&mut self, key: K) -> &mut V {
-        let index = *self.indices.entry(key).or_insert_with(|| {
-            let index = self.entries.len();
-            self.entries.push((key, V::default()));
-            index
-        });
-        &mut self.entries[index].1
-    }
     fn insert_unique(&mut self, key: K, value: V) -> Result<(), i32> {
         let Entry::Vacant(slot) = self.indices.entry(key) else {
             return Err(STATUS_REQUEST_ERROR);
         };
         slot.insert(self.entries.len());
+        self.entries.push((key, value));
+        Ok(())
+    }
+}
+
+const SMALL_BUCKET_LIMIT: usize = 16;
+
+/// Ordered per-day model bucket map: flat linear storage for typical <=16 models/day,
+/// auto-promoting to HashMap on larger counts while preserving insertion order.
+#[derive(Default)]
+struct Buckets {
+    entries: Vec<(u32, Bucket)>,
+    indices: Option<HashMap<u32, usize>>,
+}
+
+impl Buckets {
+    fn with_capacity(count: usize) -> Self {
+        if count == 0 {
+            return Self::default();
+        }
+        Self {
+            entries: Vec::with_capacity(count),
+            indices: (count > SMALL_BUCKET_LIMIT).then(|| HashMap::with_capacity(count)),
+        }
+    }
+
+    fn promote(&mut self, extra: usize) -> &mut HashMap<u32, usize> {
+        let mut map = HashMap::with_capacity(self.entries.len() + extra);
+        for (idx, &(key, _)) in self.entries.iter().enumerate() {
+            map.insert(key, idx);
+        }
+        self.indices.insert(map)
+    }
+
+    #[inline]
+    fn entry(&mut self, key: u32) -> &mut Bucket {
+        if let Some(indices) = self.indices.as_mut() {
+            let idx = *indices.entry(key).or_insert_with(|| {
+                let idx = self.entries.len();
+                self.entries.push((key, Bucket::default()));
+                idx
+            });
+            return &mut self.entries[idx].1;
+        }
+        if let Some(idx) = self.entries.iter().position(|&(k, _)| k == key) {
+            return &mut self.entries[idx].1;
+        }
+        let idx = self.entries.len();
+        if idx >= SMALL_BUCKET_LIMIT {
+            let map = self.promote(1);
+            map.insert(key, idx);
+        }
+        self.entries.push((key, Bucket::default()));
+        &mut self.entries[idx].1
+    }
+
+    fn insert_unique(&mut self, key: u32, value: Bucket) -> Result<(), i32> {
+        if let Some(indices) = self.indices.as_mut() {
+            let Some(prev) = indices.insert(key, self.entries.len()) else {
+                self.entries.push((key, value));
+                return Ok(());
+            };
+            // Restore prior index before error return; the caller aborts immediately on Err anyway.
+            indices.insert(key, prev);
+            return Err(STATUS_REQUEST_ERROR);
+        }
+        if self.entries.iter().any(|&(k, _)| k == key) {
+            return Err(STATUS_REQUEST_ERROR);
+        }
+        let idx = self.entries.len();
+        if idx >= SMALL_BUCKET_LIMIT {
+            let map = self.promote(1);
+            map.insert(key, idx);
+        }
         self.entries.push((key, value));
         Ok(())
     }
@@ -184,7 +255,6 @@ impl<V: Copy> KeyTable<V> {
 
 #[cfg(test)]
 type Tallies = Ordered<u32, Tally>;
-type Buckets = Ordered<u32, Bucket>;
 
 struct Input<'a> {
     bytes: &'a [u8],
@@ -393,14 +463,32 @@ struct Output {
 }
 
 impl Output {
+    #[cfg(test)]
     fn new(operation: u32) -> Result<Self, i32> {
+        Self::with_capacity(operation, 256)
+    }
+
+    fn with_capacity(operation: u32, cap: usize) -> Result<Self, i32> {
         let mut output = Self {
-            bytes: Vec::with_capacity(256),
+            bytes: Vec::with_capacity(cap.max(8)),
             rows: 0,
         };
         output.u32(MAGIC)?;
         output.u32(operation)?;
         Ok(output)
+    }
+
+    fn reserve_body(&mut self, extra: usize) -> Result<(), i32> {
+        if self
+            .bytes
+            .len()
+            .checked_add(extra)
+            .is_none_or(|size| size > MAX_BYTES)
+        {
+            return Err(STATUS_COMPATIBILITY);
+        }
+        self.bytes.reserve(extra);
+        Ok(())
     }
     fn append(&mut self, value: &[u8]) -> Result<(), i32> {
         if self
@@ -470,6 +558,9 @@ impl Output {
     }
 }
 
+const TOTALS_RESPONSE_BYTES: usize = 104;
+const SMALL_KEY_DEDUP_LIMIT: usize = 8;
+
 fn aggregate(bytes: &[u8]) -> Result<Vec<u8>, i32> {
     let mut input = Input {
         bytes,
@@ -492,7 +583,11 @@ fn aggregate(bytes: &[u8]) -> Result<Vec<u8>, i32> {
     if key_count > MAX_KEYS {
         return Err(STATUS_COMPATIBILITY);
     }
-    let mut seen = HashSet::with_capacity(key_count);
+    let mut seen = if key_count > SMALL_KEY_DEDUP_LIMIT {
+        Some(HashSet::with_capacity(key_count))
+    } else {
+        None
+    };
     input.keys.reserve(key_count);
     if operation == MERGE {
         input.blank_keys.reserve(key_count);
@@ -501,7 +596,11 @@ fn aggregate(bytes: &[u8]) -> Result<Vec<u8>, i32> {
         let length = input.u32()? as usize;
         let raw = input.take(length.checked_mul(2).ok_or(STATUS_REQUEST_ERROR)?)?;
         // A duplicate pool entry would split same-name aggregation across distinct indices.
-        if !seen.insert(raw) {
+        if let Some(set) = seen.as_mut() {
+            if !set.insert(raw) {
+                return Err(STATUS_REQUEST_ERROR);
+            }
+        } else if input.keys.contains(&raw) {
             return Err(STATUS_REQUEST_ERROR);
         }
         // Classify each UTF-16 model key once rather than rescanning it for every message.
@@ -510,7 +609,12 @@ fn aggregate(bytes: &[u8]) -> Result<Vec<u8>, i32> {
         }
         input.keys.push(raw);
     }
-    let mut output = Output::new(operation)?;
+    let initial_cap = if operation == TOTALS {
+        TOTALS_RESPONSE_BYTES
+    } else {
+        64
+    };
+    let mut output = Output::with_capacity(operation, initial_cap)?;
     match operation {
         MERGE => merge(&mut input, &mut output)?,
         SNAPSHOT => snapshot(&mut input, &mut output)?,
@@ -586,6 +690,22 @@ fn merge(input: &mut Input<'_>, output: &mut Output) -> Result<(), i32> {
         }
         newest = newest.max(timestamp);
     }
+    let daily_body: usize = daily_models
+        .entries
+        .iter()
+        .try_fold(4usize, |acc, (_, buckets)| {
+            acc.checked_add(8)?
+                .checked_add(buckets.entries.len().checked_mul(52)?)
+        })
+        .ok_or(STATUS_COMPATIBILITY)?;
+    let exact = days
+        .entries
+        .len()
+        .checked_mul(36)
+        .and_then(|n| n.checked_add(models.entries.len().checked_mul(36)?))
+        .and_then(|n| n.checked_add(16 + daily_body))
+        .ok_or(STATUS_COMPATIBILITY)?;
+    output.reserve_body(exact)?;
     output.key_tallies(&days)?;
     output.key_tallies(&models)?;
     output.key_daily_models(&daily_models)?;
@@ -616,6 +736,14 @@ fn snapshot(input: &mut Input<'_>, output: &mut Output) -> Result<(), i32> {
     for &(_, tally) in &days.entries {
         total.add(tally);
     }
+    let exact = days
+        .entries
+        .len()
+        .checked_mul(36)
+        .and_then(|n| n.checked_add(models.entries.len().checked_mul(36)?))
+        .and_then(|n| n.checked_add(4 + 4 + 32 + 48 + 48))
+        .ok_or(STATUS_COMPATIBILITY)?;
+    output.reserve_body(exact)?;
     output.key_tallies(&days)?;
     output.key_tallies(&models)?;
     output.tally(total)?;
@@ -652,6 +780,13 @@ fn window(input: &mut Input<'_>, output: &mut Output) -> Result<(), i32> {
     for &(_, bucket) in &days.entries {
         usage.add(bucket);
     }
+    let exact = dates
+        .len()
+        .checked_mul(52)
+        .and_then(|n| n.checked_add(models.entries.len().checked_mul(52)?))
+        .and_then(|n| n.checked_add(4 + 4 + 48))
+        .ok_or(STATUS_COMPATIBILITY)?;
+    output.reserve_body(exact)?;
     output.count(dates.len())?;
     for date in dates {
         let bucket = days.get(date).unwrap_or_default();
@@ -741,38 +876,32 @@ impl ChatTotals {
         })
     }
     fn write(self, output: &mut Output) -> Result<(), i32> {
-        for field in [
-            self.turns,
-            self.steps,
-            self.prompt,
-            self.completion,
-            self.cached,
-            self.context,
-        ] {
-            output.i32(field)?;
-        }
-        for field in [
-            self.elapsed,
-            self.first_token,
-            self.longest,
-            self.trailing_prompt,
-            self.trailing_completion,
-        ] {
-            output.i64(field)?;
-        }
-        output.u32(self.run)?;
-        output.i64(self.wall_elapsed)?;
-        output.i64(self.trailing_run_request_ms)?;
+        let mut buf = [0u8; 96];
+        buf[0..4].copy_from_slice(&self.turns.to_le_bytes());
+        buf[4..8].copy_from_slice(&self.steps.to_le_bytes());
+        buf[8..12].copy_from_slice(&self.prompt.to_le_bytes());
+        buf[12..16].copy_from_slice(&self.completion.to_le_bytes());
+        buf[16..20].copy_from_slice(&self.cached.to_le_bytes());
+        buf[20..24].copy_from_slice(&self.context.to_le_bytes());
+        buf[24..32].copy_from_slice(&self.elapsed.to_le_bytes());
+        buf[32..40].copy_from_slice(&self.first_token.to_le_bytes());
+        buf[40..48].copy_from_slice(&self.longest.to_le_bytes());
+        buf[48..56].copy_from_slice(&self.trailing_prompt.to_le_bytes());
+        buf[56..64].copy_from_slice(&self.trailing_completion.to_le_bytes());
+        buf[64..68].copy_from_slice(&self.run.to_le_bytes());
+        buf[68..76].copy_from_slice(&self.wall_elapsed.to_le_bytes());
+        buf[76..84].copy_from_slice(&self.trailing_run_request_ms.to_le_bytes());
         match self.trailing_run_wall_ms {
             Some(ms) => {
-                output.u32(1)?;
-                output.i64(ms)
+                buf[84..88].copy_from_slice(&1u32.to_le_bytes());
+                buf[88..96].copy_from_slice(&ms.to_le_bytes());
             }
             None => {
-                output.u32(0)?;
-                output.i64(0)
+                buf[84..88].copy_from_slice(&0u32.to_le_bytes());
+                buf[88..96].copy_from_slice(&0i64.to_le_bytes());
             }
         }
+        output.append(&buf)
     }
 }
 
@@ -800,6 +929,16 @@ fn totals(input: &mut Input<'_>, output: &mut Output) -> Result<(), i32> {
     let mut wall_requests = totals.trailing_run_request_ms;
     let mut wall_complete = totals.trailing_run_wall_ms;
     let mut wall_elapsed = totals.wall_elapsed;
+    let user_key = input
+        .keys
+        .iter()
+        .position(|k| ascii(k, b"user"))
+        .map(|i| i as u32);
+    let tool_key = input
+        .keys
+        .iter()
+        .position(|k| ascii(k, b"tool"))
+        .map(|i| i as u32);
     let count = input.count(52)?;
     for _ in 0..count {
         let role = input.key()?;
@@ -812,11 +951,11 @@ fn totals(input: &mut Input<'_>, output: &mut Output) -> Result<(), i32> {
         let first_token = input.i64()?;
         let has_run_elapsed = input.flag()?;
         let run_elapsed_value = input.i64()?;
-        let turn_start = ascii(&input.keys[role as usize], b"user") && !steer;
+        let turn_start = Some(role) == user_key && !steer;
         if turn_start {
             totals.turns = totals.turns.wrapping_add(1);
         }
-        if ascii(&input.keys[role as usize], b"tool") {
+        if Some(role) == tool_key {
             totals.steps = totals.steps.wrapping_add(1);
         }
         // ChatTotals preserves raw negative values, unlike the usage page's known-token buckets.
@@ -1208,5 +1347,153 @@ mod tests {
         assert_eq!((b1.reported, b1.unreported), (0, 1));
         assert_eq!(out.i64().unwrap(), 250);
         assert!(out.done().is_ok());
+    }
+
+    #[test]
+    fn small_bucket_promotion_preserves_insertion_order_and_duplicate_rejection() {
+        let mut req = Output::new(MERGE).unwrap();
+        let key_names: Vec<String> = (0..22).map(|i| format!("k{i}")).collect();
+        // keys: 0="unknown", 1="2026-12-01", 2..=21 = models m0..m19
+        req.u32((2 + 20) as u32).unwrap();
+        push_key(&mut req.bytes, "unknown");
+        push_key(&mut req.bytes, "2026-12-01");
+        for i in 0..20 {
+            push_key(&mut req.bytes, &format!("model-{i:02}"));
+        }
+        let _ = key_names;
+        req.u32(0).unwrap(); // unknown
+        req.i64(0).unwrap(); // newest
+        req.u32(0).unwrap(); // days
+        req.u32(0).unwrap(); // models
+        req.u32(1).unwrap(); // 1 seeded day
+        req.u32(1).unwrap(); // date=1
+        req.u32(15).unwrap(); // 15 initial models (under SMALL_BUCKET_LIMIT)
+        for m in 0..15u32 {
+            req.u32(2 + m).unwrap();
+            req.bucket(Bucket {
+                tokens: Tally([1, 2, 0, 0]),
+                reported: 1,
+                unreported: 0,
+            })
+            .unwrap();
+        }
+        // Merge 5 more distinct models + 1 repeat of model 3 -> crosses 16 -> 20 models!
+        req.u32(6).unwrap();
+        for m in [15u32, 16, 3, 17, 18, 19] {
+            req.u32(1).unwrap(); // date=1
+            req.u32(2 + m).unwrap();
+            req.i64(100 + i64::from(m)).unwrap();
+            req.i32(4).unwrap();
+            req.i32(5).unwrap();
+            req.i32(0).unwrap();
+            req.i32(0).unwrap();
+        }
+
+        let resp = aggregate(&req.bytes).unwrap();
+        let mut out = Input {
+            bytes: &resp,
+            at: 8,
+            rows: 0,
+            keys: vec![b""; 22],
+            blank_keys: Vec::new(),
+        };
+        let _days = out.tallies().unwrap();
+        let _models = out.tallies().unwrap();
+        assert_eq!(out.u32().unwrap(), 1); // 1 day
+        assert_eq!(out.u32().unwrap(), 1); // date=1
+        assert_eq!(out.u32().unwrap(), 20); // 20 distinct models
+        for expected_idx in 0..20u32 {
+            let model_key = out.u32().unwrap();
+            let b = out.bucket().unwrap();
+            assert_eq!(model_key, 2 + expected_idx);
+            if expected_idx == 3 {
+                assert_eq!(b.reported, 2);
+                assert_eq!(b.tokens.0, [5, 7, 0, 0]);
+            } else if expected_idx < 15 {
+                assert_eq!(b.reported, 1);
+                assert_eq!(b.tokens.0, [1, 2, 0, 0]);
+            } else {
+                assert_eq!(b.reported, 1);
+                assert_eq!(b.tokens.0, [4, 5, 0, 0]);
+            }
+        }
+        assert_eq!(out.i64().unwrap(), 119);
+        assert!(out.done().is_ok());
+
+        // Duplicate model across promotion boundary in seed input must still fail cleanly.
+        let mut bad_seed = Buckets::with_capacity(0);
+        for k in 0..17u32 {
+            bad_seed.insert_unique(k, Bucket::default()).unwrap();
+        }
+        assert_eq!(
+            bad_seed.insert_unique(5, Bucket::default()),
+            Err(STATUS_REQUEST_ERROR)
+        );
+        assert_eq!(
+            bad_seed.insert_unique(16, Bucket::default()),
+            Err(STATUS_REQUEST_ERROR)
+        );
+    }
+
+    #[test]
+    fn totals_exact_104b_response_and_small_pool_dedup() {
+        let mut req = Output::new(TOTALS).unwrap();
+        // Pool: "", "user", "tool", "run-1" (<= SMALL_KEY_DEDUP_LIMIT)
+        req.u32(4).unwrap();
+        for k in ["", "user", "tool", "run-1"] {
+            let units: Vec<u16> = k.encode_utf16().collect();
+            req.u32(units.len() as u32).unwrap();
+            for u in units {
+                req.append(&u.to_le_bytes()).unwrap();
+            }
+        }
+        // initial ChatTotals: 6*i32 + 5*i64 + run(u32) + flag + i64 + i64 + flag + i64
+        for _ in 0..6 {
+            req.i32(0).unwrap();
+        }
+        for _ in 0..5 {
+            req.i64(0).unwrap();
+        }
+        req.u32(0).unwrap();
+        req.u32(0).unwrap();
+        req.i64(0).unwrap();
+        req.i64(0).unwrap();
+        req.u32(0).unwrap();
+        req.i64(0).unwrap();
+
+        // 2 messages: user prompt + tool call
+        req.u32(2).unwrap();
+        // msg 0: role=user (1), steer=0, id=run-1 (3), prompt=50, compl=0, cached=10, elapsed=20, first=5, has_wall=0
+        req.u32(1).unwrap();
+        req.u32(0).unwrap();
+        req.u32(3).unwrap();
+        req.i32(50).unwrap();
+        req.i32(0).unwrap();
+        req.i32(10).unwrap();
+        req.i64(20).unwrap();
+        req.i64(5).unwrap();
+        req.u32(0).unwrap();
+        req.i64(0).unwrap();
+        // msg 1: role=tool (2), steer=0, id=run-1 (3), prompt=0, compl=15, cached=0, elapsed=30, first=0, has_wall=1, wall=45
+        req.u32(2).unwrap();
+        req.u32(0).unwrap();
+        req.u32(3).unwrap();
+        req.i32(0).unwrap();
+        req.i32(15).unwrap();
+        req.i32(0).unwrap();
+        req.i64(30).unwrap();
+        req.i64(0).unwrap();
+        req.u32(1).unwrap();
+        req.i64(45).unwrap();
+
+        let resp = aggregate(&req.bytes).unwrap();
+        assert_eq!(resp.len(), TOTALS_RESPONSE_BYTES);
+        assert_eq!(resp.capacity(), TOTALS_RESPONSE_BYTES);
+        // Verify turns=1, steps=1, prompt=50, completion=15, wall_elapsed=45
+        assert_eq!(i32::from_le_bytes(resp[8..12].try_into().unwrap()), 1);
+        assert_eq!(i32::from_le_bytes(resp[12..16].try_into().unwrap()), 1);
+        assert_eq!(i32::from_le_bytes(resp[16..20].try_into().unwrap()), 50);
+        assert_eq!(i32::from_le_bytes(resp[20..24].try_into().unwrap()), 15);
+        assert_eq!(i64::from_le_bytes(resp[76..84].try_into().unwrap()), 45);
     }
 }

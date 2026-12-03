@@ -8,6 +8,8 @@ internal object NativeLlmOpsJni {
     external fun nativeIsJsonObject(text: String): Int
     external fun nativeParseModels(body: String, details: Boolean, outStatus: IntArray): ByteArray?
     external fun nativeExtractError(body: String): String?
+    external fun nativeResolveEndpoint(baseUrl: String, protocol: String, kind: Int, outStatus: IntArray): String?
+    external fun nativeFriendlyHttp(code: Int, body: String): String?
 }
 
 internal object NativeLlmOps {
@@ -95,6 +97,27 @@ internal object NativeLlmOps {
         if (!NativeCore.available || body.length > MAX_PAYLOAD_UNITS) return null
         return try {
             NativeLlmOpsJni.nativeExtractError(body)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun resolveEndpoint(baseUrl: String, protocol: String, models: Boolean): String? {
+        if (!NativeCore.available || baseUrl.length > MAX_PAYLOAD_UNITS || protocol.length > 256) return null
+        val status = IntArray(1) { 4 }
+        val resolved = try {
+            NativeLlmOpsJni.nativeResolveEndpoint(baseUrl, protocol, if (models) 1 else 0, status)
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        if (status[0] == STATUS_EMPTY) throw LlmException("请先在「设置」里填写接口地址")
+        return if (status[0] == STATUS_OK) resolved else null
+    }
+
+    fun friendlyHttp(code: Int, body: String): String? {
+        if (!NativeCore.available || body.length > MAX_PAYLOAD_UNITS) return null
+        return try {
+            NativeLlmOpsJni.nativeFriendlyHttp(code, body)
         } catch (_: UnsatisfiedLinkError) {
             null
         }

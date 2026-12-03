@@ -120,8 +120,36 @@ fn select(indices: &[i32], offsets: &[i32], lengths: &[i32], budget: i64) -> Res
     }
     output.extend_from_slice(&total.to_le_bytes());
     output.extend_from_slice(&remaining.to_le_bytes());
+    #[cfg(target_endian = "little")]
+    output.extend_from_slice(unsafe {
+        slice::from_raw_parts(indices.as_ptr().cast::<u8>(), selected * 4)
+    });
+    #[cfg(target_endian = "big")]
     for &index in &indices[..selected] {
         output.extend_from_slice(&index.to_le_bytes());
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_oldest_carriers_until_within_budget_without_int32_overflow() {
+        let indices = [2, 5, 9];
+        let offsets = [0, 2, 3, 5];
+        let lengths = [i32::MAX, 1, 500, 100, 200];
+        let wire = select(&indices, &offsets, &lengths, 900).unwrap();
+        let u32_at = |o: usize| u32::from_le_bytes(wire[o..o + 4].try_into().unwrap());
+        let i64_at = |o: usize| i64::from_le_bytes(wire[o..o + 8].try_into().unwrap());
+        assert_eq!(u32_at(0), MAGIC);
+        assert_eq!(u32_at(4), 3);
+        assert_eq!(u32_at(8), 5);
+        assert_eq!(u32_at(12), 1);
+        assert_eq!(i64_at(16), i64::from(i32::MAX) + 801);
+        assert_eq!(i64_at(24), 800);
+        assert_eq!(wire.len(), 36);
+        assert_eq!(u32_at(32), 2);
+    }
 }

@@ -21,6 +21,10 @@ import com.suixing.agent.ui.components.PopupListPadding
 import com.suixing.agent.ui.components.MenuRippleTextButton
 import com.suixing.agent.ui.theme.LocalUseMiuix
 
+private val ReplyMoreActionsModifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+private val ReplyMenuCardModifier = Modifier.width(220.dp)
+private val ReplyMenuActionModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+
 /** A non-overlapping alternative to squeezing every reply action into a narrow row. */
 @Composable
 internal fun ReplyActionsMenu(
@@ -31,20 +35,22 @@ internal fun ReplyActionsMenu(
     onBranch: (String, String) -> Unit,
 ) {
     var open by remember(message.id) { mutableStateOf(false) }
+    val openMenu = remember(message.id) { { open = true } }
+    val closeMenu = remember(message.id) { { open = false } }
     val copy = rememberCopyToClipboard()
     val cap = (LocalConfiguration.current.screenHeightDp.dp * 0.6f).coerceAtLeast(48.dp)
-    BackHandler(open) { open = false }
+    BackHandler(open, onBack = closeMenu)
     val subject = if (message.role == Roles.USER) "消息" else "回复"
     val readOnly = LocalChatReadOnly.current
     val useMiuix = LocalUseMiuix.current
     Box {
-        SuixingTextButton(onClick = { open = true }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+        SuixingTextButton(onClick = openMenu, modifier = ReplyMoreActionsModifier) {
             Text("更多操作")
         }
         if (useMiuix) {
             ActionMenu(
                 expanded = open,
-                onDismissRequest = { open = false },
+                onDismissRequest = closeMenu,
                 anchorWidth = 220.dp,
                 overlayPaneTitle = "回复操作",
             ) {
@@ -68,15 +74,15 @@ internal fun ReplyActionsMenu(
         } else {
             MenuCard(
                 visible = open,
-                onDismiss = { open = false },
+                onDismiss = closeMenu,
                 alignment = Alignment.TopStart,
                 offset = IntOffset.Zero,
-                modifier = Modifier.width(220.dp),
+                modifier = ReplyMenuCardModifier,
                 contentPadding = PopupListPadding,
             ) {
                 Column(Modifier.heightIn(max = cap).verticalScroll(rememberScrollState())) {
                     @Composable fun Action(label: String, action: () -> Unit) {
-                        MenuRippleTextButton(onClick = { open = false; action() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        MenuRippleTextButton(onClick = { open = false; action() }, modifier = ReplyMenuActionModifier) {
                             Text(label)
                         }
                     }

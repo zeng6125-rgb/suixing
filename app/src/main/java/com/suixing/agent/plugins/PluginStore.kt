@@ -239,7 +239,7 @@ class PluginStore(private val baseDir: File) {
                 out.write(bytes)
                 out.fd.sync()
             }
-            runCatching { Os.chmod(temp.absolutePath, MODE_PRIVATE_RW) }
+            try { Os.chmod(temp.absolutePath, MODE_PRIVATE_RW) } catch (_: Throwable) {}
             if (!temp.renameTo(file)) throw java.io.IOException("无法原子保存插件环境变量")
         } finally {
             temp.delete()
@@ -343,7 +343,7 @@ class PluginStore(private val baseDir: File) {
     }
 
     private fun writeState(dir: File, state: PluginState) {
-        runCatching { File(dir, STATE_FILE).writeText(PluginJson.encodeToString(PluginState.serializer(), state)) }
+        try { File(dir, STATE_FILE).writeText(PluginJson.encodeToString(PluginState.serializer(), state)) } catch (_: Throwable) {}
     }
 
     private fun readEnvFile(file: File): Map<String, String> {
@@ -361,7 +361,7 @@ class PluginStore(private val baseDir: File) {
     }
 
     private fun writeKnown(known: KnownPlugins) {
-        runCatching { File(baseDir, KNOWN_FILE).writeText(PluginJson.encodeToString(KnownPlugins.serializer(), known)) }
+        try { File(baseDir, KNOWN_FILE).writeText(PluginJson.encodeToString(KnownPlugins.serializer(), known)) } catch (_: Throwable) {}
     }
 
     private fun purgeTrash() {

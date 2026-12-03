@@ -93,9 +93,9 @@ class JobStore(private val dir: File, private val scope: CoroutineScope,
                     val changes = observation.finish()
                     synchronized(lock) { job.fileChanges = changes }
                 }
-                runCatching { process.inputStream.close() }
-                runCatching { process.errorStream.close() }
-                runCatching { process.outputStream.close() }
+                try { process.inputStream.close() } catch (_: Throwable) {}
+                try { process.errorStream.close() } catch (_: Throwable) {}
+                try { process.outputStream.close() } catch (_: Throwable) {}
                 job.process = null
                 synchronized(lock) {
                     var completed = jobs.values.count { it.exitCode != null }

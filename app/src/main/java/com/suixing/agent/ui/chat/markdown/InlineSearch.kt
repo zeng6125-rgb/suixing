@@ -29,10 +29,19 @@ internal class InlineDelimiterSearch(initialText: CharSequence) {
             return
         }
 
-        val stableEnd = stableEndBeforeAppend()
+        var hasFrontier = false
         for (slot in failedRanges.indices step 3) {
-            val safeEnd = failedRanges[slot + 2]
-            if (safeEnd >= 0) failedRanges[slot + 2] = minOf(safeEnd, stableEnd)
+            if (failedRanges[slot + 2] >= 0) {
+                hasFrontier = true
+                break
+            }
+        }
+        if (hasFrontier) {
+            val stableEnd = stableEndBeforeAppend()
+            for (slot in failedRanges.indices step 3) {
+                val safeEnd = failedRanges[slot + 2]
+                if (safeEnd >= 0) failedRanges[slot + 2] = minOf(safeEnd, stableEnd)
+            }
         }
         text = nextText
     }
@@ -76,7 +85,7 @@ internal class InlineDelimiterSearch(initialText: CharSequence) {
             while (boundary > from && text[boundary - 1] == '\\') boundary--
             return boundary
         }
-        if (last in DELIMITER_CHARS) {
+        if (last == '`' || last == '*' || last == '_' || last == '~') {
             while (boundary > from && text[boundary - 1] == last) boundary--
             while (boundary > from && text[boundary - 1] == '\\') boundary--
         }
@@ -111,10 +120,6 @@ internal class InlineDelimiterSearch(initialText: CharSequence) {
         '_' -> if (len == 1) 3 else 4
         '~' -> 5
         else -> error("Unsupported inline delimiter")
-    }
-
-    private companion object {
-        const val DELIMITER_CHARS = "`*_~"
     }
 }
 

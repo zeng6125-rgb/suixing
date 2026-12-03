@@ -1,6 +1,5 @@
 package com.suixing.agent.ui.components
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.OverscrollFactory
@@ -54,7 +53,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntOffset
@@ -92,6 +90,14 @@ internal fun PageTopBarAction(
     )
 }
 
+private val DefaultTopBarTextActionPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+private val TopBarHandleGapModifier = Modifier.width(10.dp)
+private val TopBarLeadingGapModifier = Modifier.width(12.dp)
+private val TopBarSubtitleChevronModifier = Modifier.size(16.dp)
+private val TopBarSubtitleTrailingGapModifier = Modifier.width(8.dp)
+private val TopBarBodyFullSizeModifier = Modifier.fillMaxSize()
+private val TopBarBottomGapModifier = Modifier.height(12.dp)
+
 /** Text actions inside a top bar share the height, shape, and glass treatment of icon actions. */
 @Composable
 internal fun PageTopBarTextAction(
@@ -120,7 +126,7 @@ internal fun PageTopBarTextAction(
         colors = ButtonDefaults.textButtonColors(
             contentColor = if (primary) scheme.primary else scheme.onSurface,
         ),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        contentPadding = DefaultTopBarTextActionPadding,
     ) {
         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -209,11 +215,11 @@ fun SuixingTopBar(
                 // is the chat header's own handle size — this bar and that one are the
                 // app's top bars, and their handles were 38dp and 44dp side by side.
                 DrawerButton(size = 44.dp)
-                Spacer(Modifier.width(10.dp))
+                Spacer(TopBarHandleGapModifier)
             }
             if (leading != null) {
                 leading()
-                Spacer(Modifier.width(12.dp))
+                Spacer(TopBarLeadingGapModifier)
             }
             Column(Modifier.weight(1f)) {
                 Text(
@@ -263,13 +269,13 @@ fun SuixingTopBar(
                                         painter = suixingIconPainter(R.drawable.ic_chevron_down),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = TopBarSubtitleChevronModifier,
                                     )
                                 }
                             }
                         }
                         if (subtitleTrailing != null) {
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(TopBarSubtitleTrailingGapModifier)
                             subtitleTrailing()
                         }
                     }
@@ -384,6 +390,34 @@ internal fun PageBackdropScaffold(
     topBarBottomContent: (@Composable () -> Unit)? = null,
     snackbarHost: @Composable () -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
+    imeAvoidance: Boolean = true,
+    content: @Composable (contentModifier: Modifier, topPadding: Dp) -> Unit,
+) = PageBackdropScaffold(
+    title = title,
+    onBack = onBack,
+    isContentScrolledProvider = { isContentScrolled },
+    modifier = modifier,
+    subtitle = subtitle,
+    actions = actions,
+    topBarBottomContent = topBarBottomContent,
+    snackbarHost = snackbarHost,
+    bottomBar = bottomBar,
+    imeAvoidance = imeAvoidance,
+    content = content,
+)
+
+@Composable
+internal fun PageBackdropScaffold(
+    title: String,
+    onBack: () -> Unit,
+    isContentScrolledProvider: () -> Boolean,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    topBarBottomContent: (@Composable () -> Unit)? = null,
+    snackbarHost: @Composable () -> Unit = {},
+    bottomBar: @Composable () -> Unit = {},
+    imeAvoidance: Boolean = true,
     content: @Composable (contentModifier: Modifier, topPadding: Dp) -> Unit,
 ) {
     val pageColor = MaterialTheme.colorScheme.background
@@ -398,8 +432,11 @@ internal fun PageBackdropScaffold(
             }
         }
     }
+    val heldImePx = LocalHeldImePx.current
     Scaffold(
-        modifier = modifier,
+        modifier = modifier
+            .background(pageColor)
+            .then(if (imeAvoidance) Modifier.imePaddingBottom(heldImePx) else Modifier),
         containerColor = pageColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -408,7 +445,7 @@ internal fun PageBackdropScaffold(
                 onBack = onBack,
                 subtitle = subtitle,
                 backdrop = backdrop,
-                isContentScrolled = pageBackdropScrolled(useGlass, isContentScrolled, verticalOverscrolled),
+                isContentScrolled = pageBackdropScrolled(useGlass, isContentScrolledProvider(), verticalOverscrolled),
                 bottomContent = topBarBottomContent,
                 actions = actions,
             )
@@ -416,9 +453,8 @@ internal fun PageBackdropScaffold(
         snackbarHost = snackbarHost,
         bottomBar = bottomBar,
     ) { scaffoldPadding ->
-        val body = Modifier.fillMaxSize()
         if (backdrop == null) {
-            content(body.padding(scaffoldPadding), 0.dp)
+            content(TopBarBodyFullSizeModifier.padding(scaffoldPadding), 0.dp)
         } else {
             val top = scaffoldPadding.calculateTopPadding()
             val bottom = scaffoldPadding.calculateBottomPadding()
@@ -426,11 +462,15 @@ internal fun PageBackdropScaffold(
                 backdrop = backdrop,
                 onVerticalOverscrollOffsetChange = onOverscrollChange,
             ) { overscrollBackdropModifier ->
-                content(body.padding(bottom = bottom).then(overscrollBackdropModifier), top)
+                content(TopBarBodyFullSizeModifier.padding(bottom = bottom).then(overscrollBackdropModifier), top)
             }
         }
     }
 }
+
+/** Shared immutable prefetch window for Compose 1.13+ LazyColumn composables. */
+internal val DefaultListCacheWindow: LazyLayoutCacheWindow =
+    LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f)
 
 @Composable
 internal fun PageListBackdropScaffold(
@@ -444,14 +484,11 @@ internal fun PageListBackdropScaffold(
     bottomBar: @Composable () -> Unit = {},
     content: @Composable (Modifier, PaddingValues, androidx.compose.foundation.lazy.LazyListState) -> Unit,
 ) {
-    @OptIn(ExperimentalFoundationApi::class)
-    val state = androidx.compose.foundation.lazy.rememberLazyListState(
-        cacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f) },
-    )
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
     PageBackdropScaffold(
         title = title,
         onBack = onBack,
-        isContentScrolled = state.canScrollBackward,
+        isContentScrolledProvider = { state.canScrollBackward },
         modifier = modifier,
         subtitle = subtitle,
         actions = actions,
@@ -541,7 +578,7 @@ internal fun PageTopBar(
                     iconSize = 22.dp,
                     shadowElevation = 0.dp,
                 )
-                Spacer(Modifier.width(12.dp))
+                Spacer(TopBarLeadingGapModifier)
                 // **结构性对齐**：标题的中心**必然**等于行的垂直中心（也就等于返回箭头 disc 的中心），
                 // 与有没有副标题无关。保证它的是两个 modifier，不是任何补偿数字：
                 //   · `Box(Modifier.weight(1f))` —— Box 的高度由**最高的子项**决定，而副标题是用
@@ -568,6 +605,9 @@ internal fun PageTopBar(
                     )
                 }
                 val opticalShift = remember(title, subtitle, titleStyle) { FloatArray(1) }
+                val onTitleTextLayout = remember(opticalShift) {
+                    { layout: TextLayoutResult -> opticalShift[0] = opticalCenterShift(layout) }
+                }
                 Box(Modifier.weight(1f)) {
                     Text(
                         text = title,
@@ -576,7 +616,7 @@ internal fun PageTopBar(
                         style = titleStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { layout -> opticalShift[0] = opticalCenterShift(layout) },
+                        onTextLayout = onTitleTextLayout,
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             // 字形视觉中心 vs 行盒中心：字体上伸/下伸不对称，居中盒子并不等于居中字。
@@ -596,7 +636,9 @@ internal fun PageTopBar(
                         // 歧义候选（本轮就踩到：Unresolved reference 'plus' + 重载歧义）。先各自 toDp()
                         // 再相加，类型是明确的 Dp。toDp() 会算上 fontScale ⇒ 字号档自动跟随。
                         val density = LocalDensity.current
-                        val stackShift: Dp = with(density) { titleLine.toDp() + subLine.toDp() } / 2
+                        val stackShift: Dp = remember(density, titleLine, subLine) {
+                            with(density) { titleLine.toDp() + subLine.toDp() } / 2
+                        }
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
@@ -618,7 +660,7 @@ internal fun PageTopBar(
             // host — only a Column host (tools, extension) ever saw it. This bar's colour is the
             // page background, so carrying the gap inside is invisible, and now every host gets
             // the same 12dp. 12dp reads as deliberate without wasting a row of content.
-            Spacer(Modifier.height(12.dp))
+            Spacer(TopBarBottomGapModifier)
             bottomContent?.invoke()
         }
     }

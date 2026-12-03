@@ -99,59 +99,78 @@ internal class PreparedMarkdownCache(
     internal suspend fun getOrParseBatch(
         texts: List<String>, parse: suspend (List<String>) -> Map<String, List<MdBlock>>,
     ): Map<String, List<MdBlock>> {
+        if (texts.isEmpty()) return emptyMap()
         val context = currentCoroutineContext()
         context.ensureActive()
-        val lookups = synchronized(lock) {
-            texts.distinct().associateWith { text ->
-                entries[text]?.let { Lookup.Hit(it.blocks) }
+        val lookups = LinkedHashMap<String, Lookup>(((texts.size * 4 + 2) / 3).coerceAtLeast(4))
+        var ownerTexts: ArrayList<String>? = null
+        var ownerLookups: ArrayList<Lookup.Compute>? = null
+        synchronized(lock) {
+            for (text in texts) {
+                if (lookups.containsKey(text)) continue
+                val lookup = entries[text]?.let { Lookup.Hit(it.blocks) }
                     ?: inFlight[text]?.let { Lookup.Wait(it) }
-                    ?: Lookup.Compute(CompletableDeferred<List<MdBlock>>().also { inFlight[text] = it })
+                    ?: Lookup.Compute(CompletableDeferred<List<MdBlock>>().also { inFlight[text] = it }).also {
+                        val ot = ownerTexts ?: ArrayList<String>(texts.size).also { ownerTexts = it }
+                        val ol = ownerLookups ?: ArrayList<Lookup.Compute>(texts.size).also { ownerLookups = it }
+                        ot += text
+                        ol += it
+                    }
+                lookups[text] = lookup
             }
         }
-        val owners = lookups.filterValues { it is Lookup.Compute }
-        val computed = LinkedHashMap<String, List<MdBlock>>()
+        val owners = ownerTexts
+        val completions = ownerLookups
+        val computed = if (owners != null) {
+            LinkedHashMap<String, List<MdBlock>>(((owners.size * 4 + 2) / 3).coerceAtLeast(4))
+        } else {
+            null
+        }
         try {
-            if (owners.isNotEmpty()) {
-                val parsed = parse(owners.keys.toList())
-                for ((text, lookup) in owners) {
+            if (owners != null && completions != null) {
+                val parsed = parse(owners)
+                for (i in owners.indices) {
                     context.ensureActive()
+                    val text = owners[i]
                     val blocks = checkNotNull(parsed[text]) { "Batch parser omitted a claimed document" }
-                    val completion = (lookup as Lookup.Compute).completion
+                    val completion = completions[i].completion
                     val weight = estimateMarkdownCacheBytes(text, blocks)
                     synchronized(lock) {
                         context.ensureActive()
                         if (inFlight[text] === completion) retainIfWithinBudget(text, blocks, weight)
                     }
-                    computed[text] = blocks
+                    computed!![text] = blocks
                     completion.complete(blocks)
                     removeInFlightIfOwned(text, completion)
                 }
             }
         } catch (failure: Throwable) {
-            owners.forEach { (text, lookup) ->
-                val completion = (lookup as Lookup.Compute).completion
-                removeInFlightIfOwned(text, completion)
-                completion.completeExceptionally(failure)
+            if (owners != null && completions != null) {
+                for (i in owners.indices) {
+                    val completion = completions[i].completion
+                    removeInFlightIfOwned(owners[i], completion)
+                    completion.completeExceptionally(failure)
+                }
             }
             throw failure
         }
-        if (owners.size == lookups.size && owners.isNotEmpty()) return computed
-        return buildMap {
-            for ((text, lookup) in lookups) {
-                context.ensureActive()
-                val blocks = when (lookup) {
-                    is Lookup.Hit -> lookup.blocks
-                    is Lookup.Compute -> computed.getValue(text)
-                    is Lookup.Wait -> try { lookup.completion.await() } catch (cancelled: CancellationException) {
-                        context.ensureActive()
-                        // A cancelled owner released its reservation; this still-active waiter can
-                        // claim that source using the same parser and ordinary cache publication.
-                        getOrParse(text) { parse(listOf(text)).getValue(text) }
-                    }
+        if (computed != null && computed.size == lookups.size) return computed
+        val ready = computed ?: LinkedHashMap<String, List<MdBlock>>(lookups.size)
+        for ((text, lookup) in lookups) {
+            context.ensureActive()
+            val blocks = when (lookup) {
+                is Lookup.Hit -> lookup.blocks
+                is Lookup.Compute -> continue
+                is Lookup.Wait -> try { lookup.completion.await() } catch (cancelled: CancellationException) {
+                    context.ensureActive()
+                    // A cancelled owner released its reservation; this still-active waiter can
+                    // claim that source using the same parser and ordinary cache publication.
+                    getOrParse(text) { parse(listOf(text)).getValue(text) }
                 }
-                put(text, blocks)
             }
+            ready[text] = blocks
         }
+        return ready
     }
 
     /** Drop a retained parse after another cache becomes the preferred owner of the same key. */
@@ -224,7 +243,7 @@ internal suspend fun prepareMarkdownTexts(texts: List<String>): Map<String, List
         }
         val required = requiredSet ?: return@withContext emptyMap()
         val context = currentCoroutineContext()
-        val ready = LinkedHashMap<String, List<MdBlock>>(required.size)
+        val ready = LinkedHashMap<String, List<MdBlock>>(((required.size * 4 + 2) / 3).coerceAtLeast(4))
         var cold: ArrayList<String>? = null
         for (text in required) {
             context.ensureActive()
@@ -242,10 +261,16 @@ internal suspend fun prepareMarkdownTexts(texts: List<String>): Map<String, List
             ready.putAll(preparedMarkdownCache.getOrParseBatch(uncached) { owners ->
                 context.ensureActive()
                 val native = NativeMarkdown.parseBatch(owners)
-                buildMap(owners.size) {
-                    for (text in owners) {
-                        context.ensureActive()
-                        put(text, native[text] ?: parseMarkdown(text) { context.ensureActive() })
+                if (native.size == owners.size) {
+                    context.ensureActive()
+                    native
+                } else {
+                    buildMap(owners.size) {
+                        for (index in owners.indices) {
+                            context.ensureActive()
+                            val text = owners[index]
+                            put(text, native[text] ?: parseMarkdown(text) { context.ensureActive() })
+                        }
                     }
                 }
             })

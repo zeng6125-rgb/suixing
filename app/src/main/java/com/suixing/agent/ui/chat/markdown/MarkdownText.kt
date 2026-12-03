@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.chat.markdown
 
+import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -46,7 +48,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.AnnotatedString
@@ -75,9 +78,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableFloatStateOf
 
 // ---------------------------------------------------------------------------
@@ -168,7 +171,7 @@ private fun parseMarkdownBlocks(
     require(fromIndex in 0..normalized.length)
     // Build only the tail's lines; don't first copy the complete suffix of an
     // ever-growing source. Each line is already the parser's owned String.
-    val lines = ArrayList<String>()
+    val lines = ArrayList<String>(((normalized.length - fromIndex) / 48).coerceIn(16, 1024))
     var lineStart = fromIndex
     while (true) {
         val lineEnd = normalized.indexOf('\n', lineStart)
@@ -183,7 +186,7 @@ private fun parseMarkdownBlocks(
         var offset = 0
         IntArray(lines.size) { index -> offset.also { offset += lines[index].length + 1 } }
     } else null
-    val blocks = mutableListOf<MdBlock>()
+    val blocks = ArrayList<MdBlock>(8)
     // **每行的"块首判定"只算一次**（优化清单 ui-P0）：原来一行正文要在 opensBlock 里重跑
     // 6 条正则，其中 4 条在派发阶段已对同一行跑过，边界行还要再跑一遍。
     val lineInfo = arrayOfNulls<LineInfo>(lines.size)
@@ -265,8 +268,8 @@ private fun parseMarkdownBlocks(
     fun listAtCurrentLine(depth: Int, isOrdered: Boolean): MdBlock.Bullet {
         val first = info(index)
         val start = if (isOrdered) first.listStart else 1
-        val items = mutableListOf<String>()
-        val children = mutableMapOf<Int, MutableList<MdBlock.Bullet>>()
+        val items = ArrayList<String>(4)
+        var children: MutableMap<Int, MutableList<MdBlock.Bullet>>? = null
         while (index < lines.size) {
             checkpoint?.invoke()
             val item = info(index)
@@ -275,7 +278,8 @@ private fun parseMarkdownBlocks(
             val itemDepth = item.listDepth
             if (itemDepth < depth) break
             if (itemDepth > depth && items.isNotEmpty()) {
-                children.getOrPut(items.lastIndex) { mutableListOf() } +=
+                val map = children ?: HashMap<Int, MutableList<MdBlock.Bullet>>(4).also { children = it }
+                map.getOrPut(items.lastIndex) { ArrayList(2) } +=
                     listAtCurrentLine(itemDepth, itemOrdered)
                 continue
             }
@@ -283,7 +287,7 @@ private fun parseMarkdownBlocks(
             items += item.listContent.orEmpty()
             index++
         }
-        return MdBlock.Bullet(items, isOrdered, depth, start, children)
+        return MdBlock.Bullet(items, isOrdered, depth, start, children ?: emptyMap())
     }
     while (index < lines.size) {
         checkpoint?.invoke()
@@ -304,14 +308,14 @@ private fun parseMarkdownBlocks(
         val cached = info(index, trimmed)
         val fenceLang = cached.fenceLang
         when {
-            trimmed.isEmpty() -> index++
             fenceLang != null -> {
                 val openingIndex = index
-                val body = mutableListOf<String>()
+                val body = StringBuilder()
                 index++
                 while (index < lines.size && !isFenceClose(lines[index])) {
                     checkpoint?.invoke()
-                    body += lines[index]
+                    if (index > openingIndex + 1) body.append('\n')
+                    body.append(lines[index])
                     index++
                 }
                 // A missing closing fence means the answer is still streaming in.
@@ -322,7 +326,7 @@ private fun parseMarkdownBlocks(
                 // A fence written on the same line as its content never reaches this
                 // branch at all — the opening test is matchEntire-strict — so it stays
                 // prose and nothing leaks into a code block.
-                val code = body.joinToString("\n")
+                val code = body.toString()
                 if (code.isNotBlank()) {
                     blocks += MdBlock.Code(fenceLang, code)
                     if (!closed && onAppendableTail != null && lineStarts != null) {
@@ -331,7 +335,7 @@ private fun parseMarkdownBlocks(
                             language = fenceLang,
                             bodyStart = fromIndex + lineStarts[openingIndex] + line.length + 1,
                             lastLineStart = fromIndex + lineStarts.last(),
-                            lastLineIsBody = last.any { it != '`' },
+                            lastLineIsBody = hasNonBacktick(last),
                         ))
                     }
                 }
@@ -345,17 +349,25 @@ private fun parseMarkdownBlocks(
                 index++
             }
             cached.quote -> {
-                val quoted = mutableListOf<String>()
-                while (index < lines.size && lines[index].trimStart().startsWith('>')) {
+                val quoted = StringBuilder()
+                var firstQuoteLine = true
+                while (index < lines.size) {
+                    val raw = lines[index]
+                    var ws = 0
+                    while (ws < raw.length && raw[ws].isWhitespace()) ws++
+                    if (ws >= raw.length || raw[ws] != '>') break
                     checkpoint?.invoke()
-                    quoted += lines[index].trimStart().removePrefix(">").removePrefix(" ")
+                    var bodyStart = ws + 1
+                    if (bodyStart < raw.length && raw[bodyStart] == ' ') bodyStart++
+                    if (firstQuoteLine) firstQuoteLine = false else quoted.append('\n')
+                    quoted.append(raw, bodyStart, raw.length)
                     index++
                 }
-                blocks += MdBlock.Quote(quoted.joinToString("\n"))
+                blocks += MdBlock.Quote(quoted.toString())
             }
             cached.table -> {
                 val header = splitTableRow(trimmed)
-                val rows = mutableListOf<List<String>>()
+                val rows = ArrayList<List<String>>(4)
                 index += 2
                 while (index < lines.size) {
                     checkpoint?.invoke()
@@ -381,18 +393,28 @@ private fun parseMarkdownBlocks(
                 blocks += listAtCurrentLine(cached.listDepth, isOrdered = cached.listKind == LIST_ORDERED)
             }
             else -> {
-                val paragraph = mutableListOf<String>()
-                while (index < lines.size && !opensBlockAt(index)) {
-                    checkpoint?.invoke()
-                    paragraph += info(index).trimmed
-                    index++
+                val firstLine = info(index).trimmed
+                index++
+                val text: String
+                var completedPrefixEnd = 0
+                if (index >= lines.size || opensBlockAt(index)) {
+                    text = firstLine
+                } else {
+                    val paragraph = StringBuilder(firstLine.length + 64).append(firstLine)
+                    while (index < lines.size && !opensBlockAt(index)) {
+                        checkpoint?.invoke()
+                        paragraph.append('\n')
+                        completedPrefixEnd = paragraph.length
+                        paragraph.append(info(index).trimmed)
+                        index++
+                    }
+                    text = paragraph.toString()
                 }
-                blocks += MdBlock.Paragraph(paragraph.joinToString("\n"))
+                blocks += MdBlock.Paragraph(text)
                 if (index == lines.size && onAppendableTail != null && lineStarts != null &&
                     ordinaryParagraphLine(lines.last())
                 ) {
-                    val completedLines = if (paragraph.size <= 1) "" else
-                        paragraph.subList(0, paragraph.lastIndex).joinToString("\n", postfix = "\n")
+                    val completedLines = if (completedPrefixEnd == 0) "" else text.substring(0, completedPrefixEnd)
                     onAppendableTail(AppendableMarkdownTail.Paragraph(
                         fromIndex + lineStarts.last(), completedLines,
                     ))
@@ -406,6 +428,11 @@ private fun parseMarkdownBlocks(
 private const val LIST_NONE = 0
 private const val LIST_BULLET = 1
 private const val LIST_ORDERED = 2
+
+private fun hasNonBacktick(text: String): Boolean {
+    for (index in 0 until text.length) if (text[index] != '`') return true
+    return false
+}
 
 private fun isMdSpace(c: Char): Boolean =
     c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
@@ -459,16 +486,39 @@ private fun isRuleLine(trimmed: String): Boolean {
     return count >= 3
 }
 
-private fun isTableCellDelimiter(cell: String): Boolean {
-    val n = cell.length
-    if (n == 0) return false
-    var s = 0
-    var e = n
-    if (cell[s] == ':') s++
-    if (e > s && cell[e - 1] == ':') e--
+private fun isTableCellDelimiterRange(line: String, start: Int, end: Int): Boolean {
+    var s = start
+    var e = end
+    while (s < e && line[s].isWhitespace()) s++
+    while (e > s && line[e - 1].isWhitespace()) e--
     if (e <= s) return false
-    for (i in s until e) if (cell[i] != '-') return false
+    if (line[s] == ':') s++
+    if (e > s && line[e - 1] == ':') e--
+    if (e <= s) return false
+    for (i in s until e) if (line[i] != '-') return false
     return true
+}
+
+/** Count table cells without allocating substrings; optionally require every cell to be a delimiter. */
+private fun countTableRowCells(line: String, requireDelimiter: Boolean): Int {
+    var start = 0
+    var end = line.length
+    while (start < end && line[start].isWhitespace()) start++
+    while (end > start && line[end - 1].isWhitespace()) end--
+    if (start < end && line[start] == '|') start++
+    if (start < end && line[end - 1] == '|' && (end - start < 2 || line[end - 2] != '\\')) end--
+    var count = 0
+    while (true) {
+        var pipe = line.indexOf('|', start)
+        while (pipe > start && pipe < end && line[pipe - 1] == '\\') {
+            pipe = line.indexOf('|', pipe + 1)
+        }
+        val cellEnd = if (pipe >= 0 && pipe < end) pipe else end
+        if (requireDelimiter && !isTableCellDelimiterRange(line, start, cellEnd)) return -1
+        count++
+        if (cellEnd == end) return count
+        start = cellEnd + 1
+    }
 }
 
 /** 一行在"是不是块首"上的全部判定结果（解析期按行缓存，见 [parseMarkdown]）。 */
@@ -488,14 +538,14 @@ private class LineInfo(
 )
 
 private fun isTableStart(lines: List<String>, index: Int): Boolean {
-    if (!lines[index].contains('|')) return false
-    val separator = lines.getOrNull(index + 1)?.trim() ?: return false
+    val headerLine = lines[index]
+    if (!headerLine.contains('|')) return false
+    val separator = lines.getOrNull(index + 1) ?: return false
     // GFM permits optional outer pipes. What must match is the number of header
     // and delimiter cells; otherwise an ordinary pipe-containing line is prose.
     if (!separator.contains('-') || !separator.contains('|')) return false
-    val cells = splitTableRow(separator)
-    return cells.isNotEmpty() && cells.all { isTableCellDelimiter(it) } &&
-        splitTableRow(lines[index]).size == cells.size
+    val delimiterCells = countTableRowCells(separator, requireDelimiter = true)
+    return delimiterCells > 0 && countTableRowCells(headerLine, requireDelimiter = false) == delimiterCells
 }
 
 /** Trim optional outer pipes and cells without copying the whole row or an intermediate split list. */
@@ -506,12 +556,12 @@ internal fun splitTableRow(line: String, columnCount: Int? = null): List<String>
     while (end > start && line[end - 1].isWhitespace()) end--
     if (start < end && line[start] == '|') start++
     if (start < end && line[end - 1] == '|' && (end - start < 2 || line[end - 2] != '\\')) end--
-    val cells = ArrayList<String>()
+    val cells = ArrayList<String>(columnCount ?: 8)
     while (true) {
         var pipe = line.indexOf('|', start)
-        var escapedPipe = false
+        var cellEscapedPipe = false
         while (pipe > start && pipe < end && line[pipe - 1] == '\\') {
-            escapedPipe = true
+            cellEscapedPipe = true
             pipe = line.indexOf('|', pipe + 1)
         }
         val cellEnd = if (pipe >= 0 && pipe < end) pipe else end
@@ -520,7 +570,7 @@ internal fun splitTableRow(line: String, columnCount: Int? = null): List<String>
         while (cellStart < trimmedEnd && line[cellStart].isWhitespace()) cellStart++
         while (trimmedEnd > cellStart && line[trimmedEnd - 1].isWhitespace()) trimmedEnd--
         val cell = line.substring(cellStart, trimmedEnd)
-        cells.add(if (escapedPipe) cell.replace("\\|", "|") else cell)
+        cells.add(if (cellEscapedPipe) cell.replace("\\|", "|") else cell)
         if (cellEnd == end) {
             if (columnCount == null || cells.size == columnCount) return cells
             return List(columnCount) { cells.getOrElse(it) { "" } }
@@ -555,13 +605,19 @@ private const val ESCAPABLE = "*_`~[]()\\"
 // 文件路径识别（LINK-CLICK-SPEC §1.3）：只认这几类**绝对路径根**，不认相对路径（歧义太大）。
 // 允许中文文件名（pathEnd 在空白/引号/CJK 标点处停，与 URL 同构）。走 InlineScanner 而非独立
 // 正则 detect()：复用已有的 [label](url)/裸 URL 识别，天然避开 spec §1.4 警告的重叠 span。
-private val PATH_ROOTS = listOf(
+private val PATH_ROOTS = arrayOf(
     "/sdcard/", "/storage/emulated/", "/storage/self/primary/",
     "/data/data/", "/data/local/tmp/", "/data/user/",
 )
 
 /** 一个 link 字符串是不是绝对文件路径（而非 URL）。addRun 用它决定挂 Url 还是 Clickable。 */
-private fun isFilePath(s: String): Boolean = PATH_ROOTS.any { s.startsWith(it) }
+private fun isFilePath(s: String): Boolean {
+    if (s.length < 8 || s[0] != '/' || (s[1] != 's' && s[1] != 'd')) return false
+    for (root in PATH_ROOTS) {
+        if (s.startsWith(root)) return true
+    }
+    return false
+}
 
 fun inlineMarkdown(
     text: String,
@@ -661,41 +717,46 @@ private class InlineScanner(
     private val searchState: InlineSearchState? = null,
     private val parseMarkup: Boolean = true,
 ) {
-    private val out = AnnotatedString.Builder()
+    private val out = AnnotatedString.Builder(text.length + 1)
     private val delimiters by lazy(LazyThreadSafetyMode.NONE) {
         searchState?.delimiters ?: InlineDelimiterSearch(text)
     }
     private val links by lazy(LazyThreadSafetyMode.NONE) {
         searchState?.links ?: InlineLinkSearch(text)
     }
-    private val linkStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+    private var _linkStyle: SpanStyle? = null
+    private val linkStyle: SpanStyle
+        get() = _linkStyle ?: SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline).also { _linkStyle = it }
     // 文件路径：主色但**无下划线**（LINK-CLICK-SPEC §2.1）——与 URL 区分，符合「链接才带下划线」的直觉。
-    private val pathStyle = SpanStyle(color = linkColor)
-    private val codeStyle = SpanStyle(
-        background = codeBackground,
-        color = codeColor,
-        fontFamily = FontFamily.Monospace,
-        fontSize = codeFontSize,
-    )
+    private var _pathStyle: SpanStyle? = null
+    private val pathStyle: SpanStyle
+        get() = _pathStyle ?: SpanStyle(color = linkColor).also { _pathStyle = it }
+    private var _codeStyle: SpanStyle? = null
+    private val codeStyle: SpanStyle
+        get() = _codeStyle ?: SpanStyle(
+            background = codeBackground,
+            color = codeColor,
+            fontFamily = FontFamily.Monospace,
+            fontSize = codeFontSize,
+        ).also { _codeStyle = it }
 
     fun scan(
         appendCaret: Boolean = false,
         prepared: List<NativeInlineRun>? = if (parseMarkup) NativeMarkdown.inlineRuns(text) else null,
     ): AnnotatedString {
+        if (prepared != null && prepared.size == 1 && baseWeight == null && !appendCaret) {
+            val single = prepared[0]
+            if (single.style == 0 && single.link == null) return AnnotatedString(single.text)
+        }
         val base = if (baseWeight == null) EMPTY_SPAN else SpanStyle(fontWeight = baseWeight)
         // Only consume exact-text runs prepared by the cold-document worker here.
         // Streaming searchState still updates upstream before a later append resumes it.
         if (prepared == null) {
             emit(0, text.length, base, null)
         } else {
-            for (run in prepared) {
-                var style = base
-                if (run.style and 1 != 0) style = style.merge(BOLD_SPAN)
-                if (run.style and 2 != 0) style = style.merge(ITALIC_SPAN)
-                if (run.style and 4 != 0) style = style.merge(STRIKE_SPAN)
-                if (run.style and 16 != 0) style = style.merge(UNDERLINE_SPAN)
-                if (run.style and 32 != 0) style = style.merge(pathStyle)
-                if (run.style and 8 != 0) style = style.merge(codeStyle)
+            for (index in 0 until prepared.size) {
+                val run = prepared[index]
+                val style = styleForNativeRun(base, baseWeight == null, run.style)
                 addRun(run.text, style, run.link)
             }
         }
@@ -703,20 +764,48 @@ private class InlineScanner(
         return out.toAnnotatedString()
     }
 
+    private fun styleForNativeRun(base: SpanStyle, noBaseWeight: Boolean, bits: Int): SpanStyle {
+        if (noBaseWeight) {
+            when (bits) {
+                0 -> return EMPTY_SPAN
+                1 -> return BOLD_SPAN
+                2 -> return ITALIC_SPAN
+                4 -> return STRIKE_SPAN
+                8 -> return codeStyle
+                16 -> return UNDERLINE_SPAN
+                32 -> return pathStyle
+            }
+        } else if (bits == 0) {
+            return base
+        }
+        var style = base
+        if (bits and 1 != 0) style = style.merge(BOLD_SPAN)
+        if (bits and 2 != 0) style = style.merge(ITALIC_SPAN)
+        if (bits and 4 != 0) style = style.merge(STRIKE_SPAN)
+        if (bits and 16 != 0) style = style.merge(UNDERLINE_SPAN)
+        if (bits and 32 != 0) style = style.merge(pathStyle)
+        if (bits and 8 != 0) style = style.merge(codeStyle)
+        return style
+    }
+
+    private fun flushSegment(
+        escapedBuffer: StringBuilder?,
+        literalStart: Int,
+        end: Int,
+        style: SpanStyle,
+        link: String?,
+    ) {
+        if (escapedBuffer == null) {
+            addRun(text, literalStart, end, style, link)
+        } else {
+            escapedBuffer.append(text, literalStart, end)
+            addRun(escapedBuffer, 0, escapedBuffer.length, style, link)
+        }
+    }
+
     private fun emit(from: Int, to: Int, style: SpanStyle, link: String?) {
         var escapedBuffer: StringBuilder? = null
         var literalStart = from
-        fun flush(end: Int) {
-            val buffer = escapedBuffer
-            if (buffer == null) {
-                addRun(text, literalStart, end, style, link)
-            } else {
-                buffer.append(text, literalStart, end)
-                addRun(buffer, 0, buffer.length, style, link)
-                escapedBuffer = null
-            }
-            literalStart = end
-        }
         var i = from
         while (i < to) {
             val c = text[i]
@@ -733,12 +822,13 @@ private class InlineScanner(
                     if (close < 0) {
                         i++
                     } else {
-                        flush(i)
+                        flushSegment(escapedBuffer, literalStart, i, style, link)
+                        escapedBuffer = null
                         // Thin spaces either side of the code. A SpanStyle background has no
                         // padding and no corner radius — Compose inline spans cannot express
                         // either — so the breathing room has to be characters. They are real
                         // characters in the output, which the tests assert.
-                        addRun(THIN + text.substring(i + 1, close) + THIN, style.merge(codeStyle), link)
+                        addCodeRun(i + 1, close, style.merge(codeStyle), link)
                         i = close + 1
                         literalStart = i
                     }
@@ -751,7 +841,8 @@ private class InlineScanner(
                     if (close < 0) {
                         i += len
                     } else {
-                        flush(i)
+                        flushSegment(escapedBuffer, literalStart, i, style, link)
+                        escapedBuffer = null
                         val inner = style.merge(if (len == 2) BOLD_SPAN else ITALIC_SPAN)
                         emit(i + len, close, inner, link)
                         i = close + len
@@ -763,7 +854,8 @@ private class InlineScanner(
                     if (close < 0) {
                         i += 2
                     } else {
-                        flush(i)
+                        flushSegment(escapedBuffer, literalStart, i, style, link)
+                        escapedBuffer = null
                         emit(i + 2, close, style.merge(STRIKE_SPAN), link)
                         i = close + 2
                         literalStart = i
@@ -774,7 +866,8 @@ private class InlineScanner(
                     if (target == null) {
                         i++
                     } else {
-                        flush(i)
+                        flushSegment(escapedBuffer, literalStart, i, style, link)
+                        escapedBuffer = null
                         // 目标可能是 URL 或文件路径（spec §1.1 两种都允许）。路径用 pathStyle（无
                         // 下划线）并加 `file:` 前缀，addRun 据此挂 Clickable 而非 Url。
                         val isPath = isFilePath(target.url)
@@ -790,7 +883,8 @@ private class InlineScanner(
                 // Bare urls are only auto-linked outside a label, so a link never nests.
                 link == null && c == 'h' && startsUrl(i, to) -> {
                     val end = urlEnd(i, to)
-                    flush(i)
+                    flushSegment(escapedBuffer, literalStart, i, style, link)
+                    escapedBuffer = null
                     val url = text.substring(i, end)
                     addRun(url, style.merge(linkStyle), url)
                     i = end
@@ -804,7 +898,8 @@ private class InlineScanner(
                     if (end <= i) {
                         i++
                     } else {
-                        flush(i)
+                        flushSegment(escapedBuffer, literalStart, i, style, link)
+                        escapedBuffer = null
                         val path = text.substring(i, end)
                         addRun(path, style.merge(pathStyle), "file:$path")
                         i = end
@@ -816,7 +911,15 @@ private class InlineScanner(
                 }
             }
         }
-        flush(to)
+        flushSegment(escapedBuffer, literalStart, to, style, link)
+    }
+
+    private fun addCodeRun(runStart: Int, runEnd: Int, style: SpanStyle, link: String?) {
+        val outputStart = out.length
+        out.append(THIN)
+        out.append(text, runStart, runEnd)
+        out.append(THIN)
+        applyRunAnnotations(outputStart, out.length, style, link)
     }
 
     private fun addRun(run: String, style: SpanStyle, link: String?) {
@@ -827,8 +930,11 @@ private class InlineScanner(
         if (runStart == runEnd) return
         val outputStart = out.length
         out.append(run, runStart, runEnd)
-        val outputEnd = out.length
-        if (style != EMPTY_SPAN) out.addStyle(style, outputStart, outputEnd)
+        applyRunAnnotations(outputStart, out.length, style, link)
+    }
+
+    private fun applyRunAnnotations(outputStart: Int, outputEnd: Int, style: SpanStyle, link: String?) {
+        if (style !== EMPTY_SPAN && style != EMPTY_SPAN) out.addStyle(style, outputStart, outputEnd)
         // LinkAnnotation.Url is stable in ui-text 1.7.x and Text itself wires the
         // click handling, so no ClickableText and no pointerInput hit testing.
         if (link == null) return
@@ -836,9 +942,9 @@ private class InlineScanner(
             // 文件路径（LINK-CLICK-SPEC §1.3/§3.2）：只在有 onPathClick 回调时才可点 —— 没有回调的
             // Clickable 会「看着能点、点了没反应」，比不加更糟。回调解掉 `file:` 前缀后拿到路径，
             // 调用方分发网页文件或文件菜单。URL 由 onUrlClick / LocalUriHandler 处理。
-            val path = link.removePrefix("file:")
             val pathClick = onPathClick
             if (pathClick != null) {
+                val path = link.removePrefix("file:")
                 out.addLink(
                     LinkAnnotation.Clickable(
                         tag = link,
@@ -875,13 +981,17 @@ private class InlineScanner(
     // CJK prose can touch an absolute path. ASCII word/path continuations cannot:
     // this also avoids picking an embedded /sdcard out of a larger path or URL.
     private fun startsPath(index: Int, to: Int): Boolean {
+        if (index + 8 > to) return false
+        val next = text[index + 1]
+        if (next != 's' && next != 'd') return false
         if (index > 0) {
             val before = text[index - 1]
             if (before in 'a'..'z' || before in 'A'..'Z' || before in '0'..'9' || before == '_' || before == '/') return false
         }
-        return PATH_ROOTS.any { root ->
-            index + root.length <= to && text.regionMatches(index, root, 0, root.length)
+        for (root in PATH_ROOTS) {
+            if (index + root.length <= to && text.regionMatches(index, root, 0, root.length)) return true
         }
+        return false
     }
 
     // 路径末尾：吃到空白/引号/尖括号/反引号为止，再剥掉句末标点与尾斜杠（§1.3：末尾 / 视为目录，
@@ -1336,43 +1446,46 @@ internal class JoinedMarkdownBlocks(
  * 同时限制条目数和原文字符总量，避免少量超长消息让缓存常驻数十 MB。
  */
 /** Approximate retained size, including the exact source key and owned strings/collections in the parsed tree. */
-internal fun estimateMarkdownCacheBytes(text: String, blocks: List<MdBlock>): Long {
-    var bytes = 48L + text.length * 2L // source String and its map entry
+private fun estimateStringBytes(value: String): Long = 24L + value.length * 2L
 
-    fun addString(value: String) {
-        bytes += 24L + value.length * 2L
+private fun estimateBulletBytes(bullet: MdBlock.Bullet): Long {
+    var bytes = 72L + bullet.items.size * 8L
+    for (i in 0 until bullet.items.size) {
+        bytes += estimateStringBytes(bullet.items[i])
     }
-
-    fun addBullet(bullet: MdBlock.Bullet) {
-        bytes += 72L // node, item list, and child map
-        bytes += bullet.items.size * 8L
-        bullet.items.forEach(::addString)
-        bullet.children.forEach { (_, nested) ->
-            bytes += 32L + nested.size * 8L // map entry and nested list
-            nested.forEach(::addBullet)
+    for (nested in bullet.children.values) {
+        bytes += 32L + nested.size * 8L
+        for (j in 0 until nested.size) {
+            bytes += estimateBulletBytes(nested[j])
         }
     }
+    return bytes
+}
 
-    bytes += 24L + blocks.size * 8L // top-level list
-    blocks.forEach { block ->
+internal fun estimateMarkdownCacheBytes(text: String, blocks: List<MdBlock>): Long {
+    var bytes = 48L + text.length * 2L + 24L + blocks.size * 8L
+    for (i in 0 until blocks.size) {
         bytes += 56L
-        when (block) {
-            is MdBlock.Heading -> addString(block.text)
-            is MdBlock.Paragraph -> addString(block.text)
-            is MdBlock.Bullet -> addBullet(block)
+        when (val block = blocks[i]) {
+            is MdBlock.Heading -> bytes += estimateStringBytes(block.text)
+            is MdBlock.Paragraph -> bytes += estimateStringBytes(block.text)
+            is MdBlock.Bullet -> bytes += estimateBulletBytes(block)
             is MdBlock.Code -> {
-                addString(block.language)
-                addString(block.code)
+                bytes += estimateStringBytes(block.language)
+                bytes += estimateStringBytes(block.code)
             }
-            is MdBlock.Quote -> addString(block.text)
+            is MdBlock.Quote -> bytes += estimateStringBytes(block.text)
             MdBlock.Rule -> Unit
             is MdBlock.Table -> {
-                bytes += 24L + block.header.size * 8L
-                block.header.forEach(::addString)
-                bytes += 24L + block.rows.size * 8L
-                block.rows.forEach { row ->
+                val header = block.header
+                bytes += 24L + header.size * 8L
+                for (h in 0 until header.size) bytes += estimateStringBytes(header[h])
+                val rows = block.rows
+                bytes += 24L + rows.size * 8L
+                for (r in 0 until rows.size) {
+                    val row = rows[r]
                     bytes += 24L + row.size * 8L
-                    row.forEach(::addString)
+                    for (c in 0 until row.size) bytes += estimateStringBytes(row[c])
                 }
             }
         }
@@ -1495,28 +1608,12 @@ fun MarkdownBlocks(
     /** Cache policy only: the active tail can grow even when no cursor is displayed. */
     growing: Boolean = false,
 ) {
-    val scheme = MaterialTheme.colorScheme
     // **必须 remember**：之前这里每帧新建一个 MarkdownPalette，于是下面每个
     // `MarkdownBlock(block, style, color, palette, ...)` 的参数都"变了"，Compose 一块都
     // 跳不过 —— 流式时每来一段文本，整段 Markdown 的所有块全部重组 + 重新测量。
     // 这就是正文流式"一下子蹦出一大段"的根因（思考块每行文本短、块数少，所以看着还行）。
-    val codeFontSize = MaterialTheme.typography.bodySmall.fontSize
-    val palette = remember(scheme, codeFontSize) {
-        MarkdownPalette(
-            // **半透明**（用户：「有底色的地方，复制没有选中高亮」）：
-            // 代码片段的底色是 SpanStyle.background，Compose 把它画在**选中高亮之上**，
-            // 不透明就会把高亮整个盖掉 —— 普通文字选中会变绿，代码块却毫无反应。
-            // 降到 60% 后绿色能透出来，不选中时视觉几乎不变。
-            codeBackground = scheme.surfaceContainerHigh.copy(alpha = 0.6f),
-            codeColor = scheme.onSurfaceVariant,
-            linkColor = scheme.primary,
-            codeFontSize = codeFontSize,
-        )
-    }
+    val palette = rememberMarkdownPalette()
     val cursorAt = if (cursor) blocks.lastIndex else -1
-    // **空文本也要有光标**（用户：思考流式光标"还是有滞后性"）：思考文本经常以换行结尾，
-    // 此时最新那一行是空串 ⇒ 这里解析出 0 个块 ⇒ `cursorAt = -1` ⇒ 光标根本不画，
-    // 换行后的一段时间里看起来"光标落后了"。补一个空段落承载光标。
     if (cursor && cursorAt < 0 && blocks.isEmpty()) {
         Column(modifier) {
             InlineText(
@@ -1530,17 +1627,14 @@ fun MarkdownBlocks(
         }
         return
     }
-    // 键用**引用**而不是内容：`List<MdBlock>` 的 equals 会一路深到表格单元格与列表项，
-    // 每次重组都比一遍。`blocks` 本来就跟着 `remember` 的上游一起换实例，换成引用键后
-    // 实例变化时只给新定稿块和尾块建键，复用已有前缀的键与出现次数。
     val keyCache = remember { MarkdownBlockKeyCache() }
     val keys = remember(IdentityKey(blocks)) { keyCache.keysFor(blocks) }
     val readingKey = LocalReadingTextKey.current
     Column(modifier) {
-        blocks.forEachIndexed { index, block ->
+        for (index in 0 until blocks.size) {
+            val block = blocks[index]
             key(keys[index]) {
                 val blockModifier = if (index == 0) Modifier else gapModifier(blocks[index - 1], block)
-                // Lists and tables refine the block key by item/child or row/cell below.
                 val blockReadingKey = remember(readingKey, index, block is MdBlock.Rule) {
                     readingKey?.takeUnless { block is MdBlock.Rule }?.let { "$it:block:$index" }
                 }
@@ -1560,6 +1654,21 @@ fun MarkdownBlocks(
     }
 }
 
+@Composable
+private fun rememberMarkdownPalette(): MarkdownPalette {
+    val scheme = MaterialTheme.colorScheme
+    val codeFontSize = MaterialTheme.typography.bodySmall.fontSize
+    return remember(scheme, codeFontSize) {
+        MarkdownPalette(
+            // 60% alpha lets text selection highlight show through inline code spans.
+            codeBackground = scheme.surfaceContainerHigh.copy(alpha = 0.6f),
+            codeColor = scheme.onSurfaceVariant,
+            linkColor = scheme.primary,
+            codeFontSize = codeFontSize,
+        )
+    }
+}
+
 /** One parsed block, for a caller that is driving its own virtualised list. */
 @Composable
 fun MarkdownBlock(
@@ -1568,24 +1677,11 @@ fun MarkdownBlock(
     color: Color = Color.Unspecified,
     onUrlClick: ((String) -> Unit)? = null,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    // **palette 要 remember**（优化清单 ui-P1）：它是 data class，原来每次重组都新建一份 ⇒
-    // 内联扫描缓存的 key（按值比较）虽然仍能命中，但对象本身每帧都在分配。
-    // 同文件 `MarkdownBlocks` 早就这么做了，这里漏改。
-    val codeFontSize = MaterialTheme.typography.bodySmall.fontSize
-    val palette = remember(scheme, codeFontSize) {
-        MarkdownPalette(
-            codeBackground = scheme.surfaceContainerHigh.copy(alpha = 0.6f),
-            codeColor = scheme.onSurfaceVariant,
-            linkColor = scheme.primary,
-            codeFontSize = codeFontSize,
-        )
-    }
     MarkdownBlock(
         block = block,
         style = style,
         color = color,
-        palette = palette,
+        palette = rememberMarkdownPalette(),
         onUrlClick = onUrlClick,
         readingKey = LocalReadingTextKey.current,
     )
@@ -1836,34 +1932,37 @@ private fun CaretText(
     cursor: Boolean = false,
     readingKey: String? = LocalReadingTextKey.current,
 ) {
-    // 带光标的调用方已在扫描器/代码文本的最终 builder 里追加零宽占位符；这里仅
-    // 在绘制阶段读取闪烁状态并按占位符坐标画竖线，不再复制整段 AnnotatedString。
+    val tracksReading = readingKey != null &&
+        com.suixing.agent.ui.chat.LocalTranscriptPosition.current != null &&
+        com.suixing.agent.ui.chat.LocalReadingRowKey.current != null
+    if (!cursor && !tracksReading) {
+        Text(
+            text = annotated,
+            modifier = modifier,
+            style = style,
+            color = color,
+        )
+        return
+    }
     val caret = remember { arrayOfNulls<TextLayoutResult>(1) }
     val caretReader = remember(caret) { { caret[0] } }
     val onTextLayout = remember(caret) { { result: TextLayoutResult -> caret[0] = result } }
     val readingModifier = modifier.readingText(caretReader, readingKey)
     val caretAlpha = if (cursor) blinkingCursorAlphaState() else null
-    // 零宽占位符参与末行排版，光标的位置由其字符坐标给出。
-    // 闪烁的透明度只在绘制期叠加，不触发重组与重新排版。
-    Text(
-        text = annotated,
-        modifier = if (caretAlpha == null) {
-            readingModifier
-        } else {
+    val textModifier = if (caretAlpha == null) {
+        readingModifier
+    } else {
+        remember(readingModifier, caret, caretColor, caretAlpha) {
             readingModifier.drawBehind {
                 val layout = caret[0] ?: return@drawBehind
                 if (layout.lineCount == 0) return@drawBehind
-                // **画在末尾那个占位符的位置上**：占位符是文本的最后一个字符，
-                // 它的位置就是"最后一个字后面" —— 与折行无关，精确且不会跳。
-                // 占位符是文本的**最后一个字符**，它的包围盒左缘就是"最后一个字后面"。
                 val caretOffset = layout.getLineEnd(layout.lineCount - 1, false) - 1
                 if (caretOffset < 0) return@drawBehind
                 val lineIndex = layout.getLineForOffset(caretOffset)
                 val box = layout.getBoundingBox(caretOffset)
                 val top = layout.getLineTop(lineIndex)
-                val h = (layout.getLineBottom(lineIndex) - top).toFloat()
+                val h = layout.getLineBottom(lineIndex) - top
                 val rtl = layout.layoutInput.layoutDirection == LayoutDirection.Rtl
-                // 零宽 ⇒ 包围盒左右缘相同；RTL 时竖条画在左边。
                 val x = if (rtl) box.left - CURSOR_WIDTH_PX else box.left
                 drawRect(
                     color = caretColor.copy(alpha = caretAlpha.value),
@@ -1871,7 +1970,11 @@ private fun CaretText(
                     size = Size(CURSOR_WIDTH_PX, h),
                 )
             }
-        },
+        }
+    }
+    Text(
+        text = annotated,
+        modifier = textModifier,
         style = style,
         color = color,
         onTextLayout = onTextLayout,
@@ -1996,7 +2099,6 @@ private fun BulletBlock(
         }
     }
     val markerColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val markerColumnModifier = remember { Modifier.width(MarkerWidth) }
     val dotModifier = remember(markerOffset, markerColor) {
         Modifier
             .padding(top = markerOffset)
@@ -2004,23 +2106,22 @@ private fun BulletBlock(
             .clip(CircleShape)
             .background(markerColor)
     }
-    val rowPaddingModifier = remember { Modifier.fillMaxWidth().padding(vertical = ListItemGap / 2) }
-    Column(
+    val columnModifier = remember(modifier, block.depth, parentDepth) {
         modifier
             .fillMaxWidth()
-            // One indent per level, marker included: the dot has to move with its text or
-            // a nested list reads as a second top-level one.
-            .padding(start = ListIndent * (block.depth - parentDepth).coerceAtLeast(0)),
-    ) {
-        block.items.forEachIndexed { index, item ->
+            .padding(start = ListIndent * (block.depth - parentDepth).coerceAtLeast(0))
+    }
+    Column(columnModifier) {
+        for (index in block.items.indices) {
+            val item = block.items[index]
             val children = block.children[index].orEmpty()
             val itemCursor = cursor && index == block.items.lastIndex
             Row(
-                modifier = rowPaddingModifier,
+                modifier = BulletRowPaddingModifier,
                 verticalAlignment = Alignment.Top,
             ) {
                 Box(
-                    modifier = markerColumnModifier,
+                    modifier = BulletMarkerColumnModifier,
                     contentAlignment = Alignment.TopStart,
                 ) {
                     if (block.ordered) {
@@ -2035,6 +2136,9 @@ private fun BulletBlock(
                         Box(dotModifier)
                     }
                 }
+                val itemReadingKey = remember(readingKey, index) {
+                    readingKey?.let { "$it:item:$index" }
+                }
                 InlineText(
                     text = item,
                     style = style,
@@ -2044,10 +2148,14 @@ private fun BulletBlock(
                     cursor = itemCursor && children.isEmpty(),
                     modifier = Modifier.weight(1f),
                     settled = settled || index < block.items.lastIndex,
-                    readingKey = readingKey?.let { "$it:item:$index" },
+                    readingKey = itemReadingKey,
                 )
             }
-            children.forEachIndexed { childIndex, child ->
+            for (childIndex in children.indices) {
+                val child = children[childIndex]
+                val childReadingKey = remember(readingKey, index, childIndex) {
+                    readingKey?.let { "$it:item:$index:child:$childIndex" }
+                }
                 BulletBlock(
                     block = child,
                     style = style,
@@ -2057,13 +2165,16 @@ private fun BulletBlock(
                     cursor = itemCursor && childIndex == children.lastIndex,
                     parentDepth = block.depth,
                     settled = settled || index < block.items.lastIndex || childIndex < children.lastIndex,
-                    readingKey = readingKey?.let { "$it:item:$index:child:$childIndex" },
+                    readingKey = childReadingKey,
                 )
             }
         }
     }
 }
 
+private val BulletMarkerColumnModifier = Modifier.width(MarkerWidth)
+private val BulletRowPaddingModifier = Modifier.fillMaxWidth().padding(vertical = ListItemGap / 2)
+private val CodeBlockGapModifier = Modifier.height(6.dp)
 private val CodeBlockShape = RoundedCornerShape(12.dp)
 private val TableBlockShape = RoundedCornerShape(10.dp)
 
@@ -2075,7 +2186,8 @@ private fun CodeBlock(
     modifier: Modifier,
     readingKey: String? = LocalReadingTextKey.current,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     var copied by remember(block.code) { mutableStateOf(false) }
     val bodySmall = MaterialTheme.typography.bodySmall
     val codeStyle = remember(bodySmall) {
@@ -2084,8 +2196,9 @@ private fun CodeBlock(
             lineHeight = bodySmall.fontSize * (20f / 13f),
         )
     }
+    val surfaceModifier = remember(modifier) { modifier.fillMaxWidth() }
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = surfaceModifier,
         shape = CodeBlockShape,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
@@ -2106,12 +2219,16 @@ private fun CodeBlock(
                 )
                 // Copying a code block is the one thing anyone does with one, and the
                 // tick is the only confirmation there is room for.
-                val copyModifier = remember(clipboard, block.code) {
+                val latestCode = androidx.compose.runtime.rememberUpdatedState(block.code)
+                val copyModifier = remember(clipboard, scope) {
                     Modifier
                         .size(20.dp)
                         .clip(CircleShape)
                         .clickable {
-                            clipboard.setText(AnnotatedString(block.code))
+                            val code = latestCode.value
+                            scope.launch {
+                                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Suixing", code)))
+                            }
                             copied = true
                         }
                 }
@@ -2137,16 +2254,22 @@ private fun CodeBlock(
                     copied = false
                 }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(CodeBlockGapModifier)
             val scroll = rememberScrollState()
             val canScrollHorizontal = remember(scroll) {
-                { delta: Float -> if (delta < 0f) scroll.canScrollForward else scroll.canScrollBackward }
+                { delta: Float ->
+                    if (delta < 0f) scroll.canScrollForward else scroll.canScrollBackward
+                }
             }
+            val horizontalScrollModifier = remember(scroll) { Modifier.horizontalScroll(scroll) }
+            val codeScrollModifier = Modifier
+                .drawerScrollPriority(canScrollHorizontal)
+                .then(horizontalScrollModifier)
             CaretText(
                 annotated = remember(block.code, cursor) { codeBlockAnnotatedText(block.code, cursor) },
                 caretColor = palette.linkColor,
                 cursor = cursor,
-                modifier = Modifier.drawerScrollPriority(canScrollHorizontal).horizontalScroll(scroll),
+                modifier = codeScrollModifier,
                 // bodySmall is already 13sp monospace-sized; only the leading differs,
                 // and it is scaled off the font size so 字号 still applies.
                 style = codeStyle,
@@ -2242,15 +2365,23 @@ private fun TableBlock(
     // cell can then keep the row-content callback stable for all unchanged row wrappers.
     val cursorRow = if (cursor) tableRows.lastIndex else -1
     val growingRow = if (growing && reusableRows.rows.isNotEmpty()) tableRows.lastIndex else -1
-    MeasuredTable(
-        rows = tableRows,
-        headerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        dividerColor = MaterialTheme.colorScheme.outlineVariant,
-        modifier = modifier
+    val scheme = MaterialTheme.colorScheme
+    val dividerColor = scheme.outlineVariant
+    val tableModifier = remember(modifier, dividerColor) {
+        modifier
             .fillMaxWidth()
             .clip(TableBlockShape)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, TableBlockShape),
+            .border(1.dp, dividerColor, TableBlockShape)
+    }
+    MeasuredTable(
+        rows = tableRows,
+        headerColor = scheme.surfaceContainerHigh,
+        dividerColor = dividerColor,
+        modifier = tableModifier,
     ) { row, cells ->
+        val rowReadingKey = remember(readingKey, row) {
+            readingKey?.let { if (row == 0) "$it:header" else "$it:row:${row - 1}" }
+        }
         TableCells(
             cells = cells,
             style = if (row == 0) headerStyle else cellStyle,
@@ -2260,7 +2391,7 @@ private fun TableBlock(
             onPathClick = pathClick,
             inlineCache = inlineCache,
             cursor = row == cursorRow,
-            readingKey = readingKey?.let { if (row == 0) "$it:header" else "$it:row:${row - 1}" },
+            readingKey = rowReadingKey,
             cacheLastCell = row != growingRow,
         )
     }
@@ -2299,7 +2430,8 @@ internal fun reuseTableRows(
     }
     var stableRows: MutableList<List<String>>? = null
 
-    rows.forEachIndexed { index, incoming ->
+    for (index in 0 until rows.size) {
+        val incoming = rows[index]
         val oldCells = previousStableRows.getOrNull(index)
         val oldInputCells = previousInputRows.getOrNull(index)
         val stableCells = when {
@@ -2342,10 +2474,13 @@ private fun TableCells(
     readingKey: String? = null,
     cacheLastCell: Boolean = true,
 ) {
-    cells.forEachIndexed { index, cell ->
+    for (index in cells.indices) {
+        val cell = cells[index]
         val caret = cursor && index == cells.lastIndex
         val cacheable = cacheLastCell || index != cells.lastIndex
-        val cellReadingKey = readingKey?.let { "$it:cell:$index" }
+        val cellReadingKey = remember(readingKey, index) {
+            readingKey?.let { "$it:cell:$index" }
+        }
         if (caret || !cacheable) {
             InlineText(
                 text = cell,

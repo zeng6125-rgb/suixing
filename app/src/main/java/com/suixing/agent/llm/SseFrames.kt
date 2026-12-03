@@ -9,7 +9,20 @@ internal const val MAX_SSE_LINE_BYTES = 3L * 1_048_576L + 16L
 internal const val MAX_STREAM_TURN_CHARS = 16L * 1024L * 1024L
 
 /** SSE removes at most one ASCII space after the colon, preserving every other character. */
-internal fun sseDataValue(line: String): String = line.removePrefix("data:").removePrefix(" ")
+internal fun sseDataValue(line: String): String {
+    var start = if (line.startsWith("data:")) 5 else 0
+    if (start < line.length && line[start] == ' ') start++
+    return if (start == 0) line else line.substring(start)
+}
+
+/** Matches `data.trim() == "[DONE]"` without allocating a trimmed substring on every SSE frame. */
+internal fun isSseDone(data: String): Boolean {
+    var start = 0
+    var end = data.length
+    while (start < end && data[start].isWhitespace()) start++
+    while (end > start && data[end - 1].isWhitespace()) end--
+    return end - start == 6 && data.regionMatches(start, "[DONE]", 0, 6)
+}
 
 internal fun readSseLine(source: BufferedSource): String? {
     val newline = source.indexOf('\n'.code.toByte(), 0L, MAX_SSE_LINE_BYTES + 1L)

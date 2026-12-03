@@ -188,6 +188,6 @@ class MemoryStore(private val context: Context) {
      * mcp.corrupt.json) instead of letting the next write bury it.
      */
     private fun quarantine() {
-        runCatching { file.renameTo(File(file.parentFile, "memory.corrupt.json")) }
+        try { file.renameTo(File(file.parentFile, "memory.corrupt.json")) } catch (_: Throwable) {}
     }
 }

@@ -87,19 +87,30 @@ pub(crate) fn encode_utf16_le(text: &str) -> Result<Vec<u8>, i32> {
             .checked_mul(2)
             .filter(|&n| n <= MAX_OUTPUT_BYTES)
             .ok_or(COMPATIBILITY)?;
-        let mut out = Vec::with_capacity(out_len);
-        for &b in bytes {
-            out.push(b);
-            out.push(0);
+        let mut out = vec![0u8; out_len];
+        for (pair, &b) in out.chunks_exact_mut(2).zip(bytes.iter()) {
+            pair[0] = b;
         }
         return Ok(out);
     }
     let mut out = Vec::with_capacity((text.len() * 2).min(MAX_OUTPUT_BYTES));
+    let mut buf = [0u8; 64];
+    let mut buf_len = 0usize;
     for unit in text.encode_utf16() {
-        if out.len() + 2 > MAX_OUTPUT_BYTES {
+        if out.len() + buf_len + 2 > MAX_OUTPUT_BYTES {
             return Err(COMPATIBILITY);
         }
-        out.extend_from_slice(&unit.to_le_bytes());
+        let le = unit.to_le_bytes();
+        buf[buf_len] = le[0];
+        buf[buf_len + 1] = le[1];
+        buf_len += 2;
+        if buf_len == buf.len() {
+            out.extend_from_slice(&buf);
+            buf_len = 0;
+        }
+    }
+    if buf_len > 0 {
+        out.extend_from_slice(&buf[..buf_len]);
     }
     Ok(out)
 }
@@ -110,13 +121,131 @@ pub fn html_to_text(html: &str) -> Result<String, i32> {
     }
     let bytes = html.as_bytes();
     if memchr(b'<', bytes).is_none() {
-        if memchr(b'&', bytes).is_none() {
-            return collapse_and_trim(html);
-        }
-        let decoded = decode_entities(html)?;
-        return collapse_and_trim(&decoded);
+        let mut writer = CollapseWriter::with_capacity(bytes.len());
+        decode_slice_to_writer(html, &mut writer)?;
+        return writer.finish();
     }
 
+    let stage: Cow<'_, [u8]> = strip_hidden_blocks(bytes);
+    let mut writer = CollapseWriter::with_capacity(stage.len());
+    strip_tags_and_decode_to_writer(stage.as_ref(), &mut writer)?;
+    writer.finish()
+}
+
+fn contains_higher_rank_open(body: &[u8], rank: usize) -> bool {
+    let mut pos = 0usize;
+    while pos + 5 < body.len() {
+        let Some(rel) = memchr(b'<', &body[pos..]) else {
+            return false;
+        };
+        let open = pos + rel;
+        let rest = &body[open + 1..];
+        if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case(b"script") {
+            return true;
+        }
+        if rank >= 2 && rest.len() >= 5 && rest[..5].eq_ignore_ascii_case(b"style") {
+            return true;
+        }
+        if rank >= 3 && rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"noscript") {
+            return true;
+        }
+        pos = open + 1;
+    }
+    false
+}
+
+fn strip_hidden_blocks(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let mut out: Option<Vec<u8>> = None;
+    let mut copied = 0usize;
+    let mut pos = 0usize;
+    let mut unclosed = [false; 4];
+
+    while pos + 4 <= bytes.len() {
+        let Some(rel) = memchr(b'<', &bytes[pos..]) else {
+            break;
+        };
+        let open = pos + rel;
+        let Some(&next_b) = bytes.get(open + 1) else {
+            break;
+        };
+        let rank_tag: Option<(usize, &[u8])> = match next_b.to_ascii_lowercase() {
+            b's' => {
+                if !unclosed[0]
+                    && open + 7 < bytes.len()
+                    && bytes[open + 1..open + 7].eq_ignore_ascii_case(b"script")
+                {
+                    Some((0, b"script"))
+                } else if !unclosed[1]
+                    && open + 6 < bytes.len()
+                    && bytes[open + 1..open + 6].eq_ignore_ascii_case(b"style")
+                {
+                    Some((1, b"style"))
+                } else {
+                    None
+                }
+            }
+            b'n' if !unclosed[2]
+                && open + 9 < bytes.len()
+                && bytes[open + 1..open + 9].eq_ignore_ascii_case(b"noscript") =>
+            {
+                Some((2, b"noscript"))
+            }
+            b'!' if !unclosed[3] && bytes[open + 1..].starts_with(b"!--") => Some((3, b"!--")),
+            _ => None,
+        };
+
+        let Some((rank, tag)) = rank_tag else {
+            pos = open + 1;
+            continue;
+        };
+
+        let (close_start, close_end, body_start) = if rank == 3 {
+            let Some(end) = find_comment_end(bytes, open + 4) else {
+                unclosed[3] = true;
+                pos = open + 1;
+                continue;
+            };
+            (end - 3, end, open + 4)
+        } else {
+            let open_prefix_len = 1 + tag.len();
+            let Some(gt_rel) = memchr(b'>', &bytes[open + open_prefix_len..]) else {
+                unclosed[rank] = true;
+                pos = open + 1;
+                continue;
+            };
+            let after_open = open + open_prefix_len + gt_rel + 1;
+            let Some(end) = find_close_tag_ci(bytes, after_open, tag) else {
+                unclosed[rank] = true;
+                pos = open + 1;
+                continue;
+            };
+            (end - (3 + tag.len()), end, after_open)
+        };
+
+        if rank > 0
+            && memchr(b'<', &bytes[body_start..close_start]).is_some()
+            && contains_higher_rank_open(&bytes[body_start..close_start], rank)
+        {
+            return strip_hidden_sequential(bytes);
+        }
+
+        let buf = out.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
+        buf.extend_from_slice(&bytes[copied..open]);
+        buf.push(b' ');
+        copied = close_end;
+        pos = close_end;
+    }
+
+    match out {
+        None => Cow::Borrowed(bytes),
+        Some(mut buf) => {
+            buf.extend_from_slice(&bytes[copied..]);
+            Cow::Owned(buf)
+        }
+    }
+}
+
+fn strip_hidden_sequential(bytes: &[u8]) -> Cow<'_, [u8]> {
     let mut stage: Cow<'_, [u8]> = Cow::Borrowed(bytes);
     if let Some(next) = strip_paired_ci(stage.as_ref(), b"script") {
         stage = Cow::Owned(next);
@@ -130,14 +259,7 @@ pub fn html_to_text(html: &str) -> Result<String, i32> {
     if let Some(next) = strip_comments(stage.as_ref()) {
         stage = Cow::Owned(next);
     }
-
-    let tags_stripped = strip_tags(stage.as_ref());
-    let after_entities = if memchr(b'&', tags_stripped.as_bytes()).is_some() {
-        decode_entities(&tags_stripped)?
-    } else {
-        tags_stripped
-    };
-    collapse_and_trim(&after_entities)
+    stage
 }
 
 fn strip_paired_ci(bytes: &[u8], tag: &[u8]) -> Option<Vec<u8>> {
@@ -274,28 +396,34 @@ enum TagKind {
     Generic,
 }
 
-fn strip_tags(bytes: &[u8]) -> String {
+fn strip_tags_and_decode_to_writer(bytes: &[u8], writer: &mut CollapseWriter) -> Result<(), i32> {
     let Some(first_lt) = memchr(b'<', bytes) else {
-        return unsafe { String::from_utf8_unchecked(bytes.to_vec()) };
+        let plain = unsafe { std::str::from_utf8_unchecked(bytes) };
+        return decode_slice_to_writer(plain, writer);
     };
-    let mut out = Vec::with_capacity(bytes.len());
-    out.extend_from_slice(&bytes[..first_lt]);
+    let head = unsafe { std::str::from_utf8_unchecked(&bytes[..first_lt]) };
+    decode_slice_to_writer(head, writer)?;
     let mut pos = first_lt;
     let mut nested_lt = false;
 
     while pos < bytes.len() {
         let Some(rel) = memchr(b'<', &bytes[pos..]) else {
-            out.extend_from_slice(&bytes[pos..]);
+            let tail = unsafe { std::str::from_utf8_unchecked(&bytes[pos..]) };
+            decode_slice_to_writer(tail, writer)?;
             break;
         };
         let open = pos + rel;
-        out.extend_from_slice(&bytes[pos..open]);
+        if open > pos {
+            let text_chunk = unsafe { std::str::from_utf8_unchecked(&bytes[pos..open]) };
+            decode_slice_to_writer(text_chunk, writer)?;
+        }
         let Some(gt_rel) = memchr(b'>', &bytes[open + 1..]) else {
-            out.extend_from_slice(&bytes[open..]);
+            let tail = unsafe { std::str::from_utf8_unchecked(&bytes[open..]) };
+            decode_slice_to_writer(tail, writer)?;
             break;
         };
         if gt_rel == 0 {
-            out.push(b'<');
+            writer.push_ascii_byte(b'<');
             pos = open + 1;
             continue;
         }
@@ -305,24 +433,27 @@ fn strip_tags(bytes: &[u8]) -> String {
             break;
         }
         if inner.len() >= 2 && inner[..2].eq_ignore_ascii_case(b"li") {
-            out.extend_from_slice(b"\n- ");
+            writer.push_str("\n- ")?;
         } else if is_block_end_tag(inner) {
-            out.push(b'\n');
+            writer.push_ascii_byte(b'\n');
         } else {
-            out.push(b' ');
+            writer.push_ascii_byte(b' ');
         }
         pos = open + 1 + gt_rel + 1;
     }
 
     if nested_lt {
         // Fallback inside Rust: preserve exact sequential order of RE_LI -> RE_BLOCK_END -> RE_TAG
-        // when unclosed `<` precedes a later closing `>`.
+        // when unclosed `<` precedes a later closing `>` on the remaining tail.
+        let mut w = CollapseWriter::with_capacity(bytes.len());
         let p5 = replace_tag_pass(bytes, TagKind::Li);
         let p6 = replace_tag_pass(&p5, TagKind::BlockEnd);
         let p7 = replace_tag_pass(&p6, TagKind::Generic);
-        return unsafe { String::from_utf8_unchecked(p7) };
+        let text = unsafe { std::str::from_utf8_unchecked(&p7) };
+        decode_slice_to_writer(text, &mut w)?;
+        *writer = w;
     }
-    unsafe { String::from_utf8_unchecked(out) }
+    Ok(())
 }
 
 fn replace_tag_pass(bytes: &[u8], kind: TagKind) -> Vec<u8> {
@@ -360,6 +491,32 @@ fn replace_tag_pass(bytes: &[u8], kind: TagKind) -> Vec<u8> {
         }
     }
     out
+}
+
+#[inline]
+fn decode_slice_to_writer(text: &str, writer: &mut CollapseWriter) -> Result<(), i32> {
+    let bytes = text.as_bytes();
+    if memchr(b'&', bytes).is_none() {
+        return writer.push_str(text);
+    }
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let Some(rel) = memchr(b'&', &bytes[pos..]) else {
+            return writer.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[pos..]) });
+        };
+        let amp = pos + rel;
+        if amp > pos {
+            writer.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[pos..amp]) })?;
+        }
+        if let Some((end, replacement)) = parse_entity_at(bytes, amp)? {
+            writer.push_str(unsafe { std::str::from_utf8_unchecked(replacement.as_bytes()) })?;
+            pos = end;
+        } else {
+            writer.push_ascii_byte(b'&');
+            pos = amp + 1;
+        }
+    }
+    Ok(())
 }
 
 pub fn decode_entities(text: &str) -> Result<String, i32> {
@@ -514,140 +671,189 @@ fn is_kotlin_non_ascii_ws(ch: char) -> bool {
     !ch.is_ascii() && (java_whitespace(ch) || ch.is_whitespace() || ch == '\u{180e}')
 }
 
-fn collapse_and_trim(text: &str) -> Result<String, i32> {
-    let mut out = String::with_capacity(text.len());
-    let mut started = false;
-    let mut pending_space = false;
-    let mut newlines = 0usize;
-    let mut last_non_ws_len = 0usize;
-    let mut trailing_non_ws_checked = true;
-    let mut trailing_non_ascii_ws = false;
+struct CollapseWriter {
+    out: String,
+    started: bool,
+    pending_space: bool,
+    newlines: usize,
+    last_non_ws_len: usize,
+    trailing_non_ws_checked: bool,
+    trailing_non_ascii_ws: bool,
+}
 
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b < 0x80 {
-            if b == b' ' || b == b'\t' {
-                if started && newlines == 0 {
-                    pending_space = true;
-                }
-                i += 1;
-                continue;
+impl CollapseWriter {
+    #[inline]
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            out: String::with_capacity(cap),
+            started: false,
+            pending_space: false,
+            newlines: 0,
+            last_non_ws_len: 0,
+            trailing_non_ws_checked: true,
+            trailing_non_ascii_ws: false,
+        }
+    }
+
+    #[inline]
+    fn flush_pending(&mut self) {
+        if self.newlines > 0 {
+            for _ in 0..self.newlines {
+                self.out.push('\n');
             }
-            if b == b'\n' {
-                pending_space = false;
-                if started && newlines < 2 {
-                    newlines += 1;
-                }
-                i += 1;
-                continue;
+            self.newlines = 0;
+        } else if self.pending_space {
+            self.out.push(' ');
+            self.pending_space = false;
+        }
+    }
+
+    #[inline]
+    fn push_ascii_byte(&mut self, b: u8) {
+        if b == b' ' || b == b'\t' {
+            if self.started && self.newlines == 0 {
+                self.pending_space = true;
             }
-            if is_kotlin_ascii_ws(b) {
-                if !started {
-                    pending_space = false;
-                    newlines = 0;
+            return;
+        }
+        if b == b'\n' {
+            self.pending_space = false;
+            if self.started && self.newlines < 2 {
+                self.newlines += 1;
+            }
+            return;
+        }
+        if is_kotlin_ascii_ws(b) {
+            if !self.started {
+                self.pending_space = false;
+                self.newlines = 0;
+                return;
+            }
+            self.flush_pending();
+            self.out.push(b as char);
+            return;
+        }
+        if !self.started {
+            self.started = true;
+            self.pending_space = false;
+            self.newlines = 0;
+        } else {
+            self.flush_pending();
+        }
+        self.trailing_non_ascii_ws = false;
+        self.trailing_non_ws_checked = true;
+        self.out.push(b as char);
+        self.last_non_ws_len = self.out.len();
+    }
+
+    fn push_str(&mut self, text: &str) -> Result<(), i32> {
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b < 0x80 {
+                if b == b' ' || b == b'\t' {
+                    if self.started && self.newlines == 0 {
+                        self.pending_space = true;
+                    }
                     i += 1;
                     continue;
                 }
-                if newlines > 0 {
-                    for _ in 0..newlines {
-                        out.push('\n');
+                if b == b'\n' {
+                    self.pending_space = false;
+                    if self.started && self.newlines < 2 {
+                        self.newlines += 1;
                     }
-                    newlines = 0;
-                } else if pending_space {
-                    out.push(' ');
-                    pending_space = false;
+                    i += 1;
+                    continue;
                 }
-                out.push(b as char);
+                if is_kotlin_ascii_ws(b) {
+                    if !self.started {
+                        self.pending_space = false;
+                        self.newlines = 0;
+                        i += 1;
+                        continue;
+                    }
+                    self.flush_pending();
+                    self.out.push(b as char);
+                    i += 1;
+                    continue;
+                }
+                if !self.started {
+                    self.started = true;
+                    self.pending_space = false;
+                    self.newlines = 0;
+                } else {
+                    self.flush_pending();
+                }
+                self.trailing_non_ascii_ws = false;
+                self.trailing_non_ws_checked = true;
+                let run_start = i;
                 i += 1;
+                while i < bytes.len() {
+                    let nb = bytes[i];
+                    if nb >= 0x80 || is_kotlin_ascii_ws(nb) {
+                        break;
+                    }
+                    i += 1;
+                }
+                self.out
+                    .push_str(unsafe { std::str::from_utf8_unchecked(&bytes[run_start..i]) });
+                self.last_non_ws_len = self.out.len();
                 continue;
             }
-            // Fast scan ahead across plain printable ASCII bytes inside a word/run.
-            if !started {
-                started = true;
-                pending_space = false;
-                newlines = 0;
-            } else if newlines > 0 {
-                for _ in 0..newlines {
-                    out.push('\n');
-                }
-                newlines = 0;
-            } else if pending_space {
-                out.push(' ');
-                pending_space = false;
-            }
-            trailing_non_ascii_ws = false;
-            trailing_non_ws_checked = true;
-            let run_start = i;
-            i += 1;
-            while i < bytes.len() {
-                let nb = bytes[i];
-                if nb >= 0x80 || is_kotlin_ascii_ws(nb) {
-                    break;
-                }
-                i += 1;
-            }
-            out.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[run_start..i]) });
-            last_non_ws_len = out.len();
-            continue;
-        }
 
-        let ch = text[i..].chars().next().unwrap();
-        let ch_len = ch.len_utf8();
-        i += ch_len;
-        if ch == '\u{00A0}' || ch == '\u{3000}' {
-            if started && newlines == 0 {
-                pending_space = true;
-            }
-            continue;
-        }
-        if is_kotlin_non_ascii_ws(ch) {
-            if !started {
-                return Err(COMPATIBILITY);
-            }
-            trailing_non_ascii_ws = true;
-            trailing_non_ws_checked = false;
-            if newlines > 0 {
-                for _ in 0..newlines {
-                    out.push('\n');
+            let ch = text[i..].chars().next().unwrap();
+            let ch_len = ch.len_utf8();
+            i += ch_len;
+            if ch == '\u{00A0}' || ch == '\u{3000}' {
+                if self.started && self.newlines == 0 {
+                    self.pending_space = true;
                 }
-                newlines = 0;
-            } else if pending_space {
-                out.push(' ');
-                pending_space = false;
+                continue;
             }
-            out.push(ch);
-            continue;
-        }
-        if !started {
-            started = true;
-            pending_space = false;
-            newlines = 0;
-        } else if newlines > 0 {
-            for _ in 0..newlines {
-                out.push('\n');
+            if is_kotlin_non_ascii_ws(ch) {
+                if !self.started {
+                    return Err(COMPATIBILITY);
+                }
+                self.trailing_non_ascii_ws = true;
+                self.trailing_non_ws_checked = false;
+                self.flush_pending();
+                self.out.push(ch);
+                continue;
             }
-            newlines = 0;
-        } else if pending_space {
-            out.push(' ');
-            pending_space = false;
+            if !self.started {
+                self.started = true;
+                self.pending_space = false;
+                self.newlines = 0;
+            } else {
+                self.flush_pending();
+            }
+            self.trailing_non_ascii_ws = false;
+            self.trailing_non_ws_checked = true;
+            self.out.push(ch);
+            self.last_non_ws_len = self.out.len();
         }
-        trailing_non_ascii_ws = false;
-        trailing_non_ws_checked = true;
-        out.push(ch);
-        last_non_ws_len = out.len();
+        Ok(())
     }
 
-    if !started {
-        return Ok(String::new());
+    fn finish(mut self) -> Result<String, i32> {
+        if !self.started {
+            return Ok(String::new());
+        }
+        if self.trailing_non_ascii_ws && !self.trailing_non_ws_checked {
+            return Err(COMPATIBILITY);
+        }
+        self.out.truncate(self.last_non_ws_len);
+        Ok(self.out)
     }
-    if trailing_non_ascii_ws && !trailing_non_ws_checked {
-        return Err(COMPATIBILITY);
-    }
-    // Check if an ASCII whitespace run (e.g. `\r` followed by non-ASCII ws) hid a trailing non-ASCII ws.
-    out.truncate(last_non_ws_len);
-    Ok(out)
+}
+
+#[cfg(test)]
+fn collapse_and_trim(text: &str) -> Result<String, i32> {
+    let mut writer = CollapseWriter::with_capacity(text.len());
+    writer.push_str(text)?;
+    writer.finish()
 }
 
 #[unsafe(no_mangle)]
@@ -704,7 +910,16 @@ fn write_search_buffer(output: *mut SearchBuffer, bytes: Vec<u8>) -> i32 {
 }
 
 fn encode_ddg_hits(hits: &[String]) -> Result<Vec<u8>, i32> {
-    let total_units: usize = hits.iter().map(|h| h.encode_utf16().count()).sum();
+    let total_units: usize = hits
+        .iter()
+        .map(|h| {
+            if h.is_ascii() {
+                h.len()
+            } else {
+                h.encode_utf16().count()
+            }
+        })
+        .sum();
     let byte_len = 4usize
         .checked_add(hits.len().saturating_mul(4))
         .and_then(|n| n.checked_add(total_units.saturating_mul(2)))
@@ -714,11 +929,35 @@ fn encode_ddg_hits(hits: &[String]) -> Result<Vec<u8>, i32> {
     }
     let mut out = Vec::with_capacity(byte_len);
     out.extend_from_slice(&(hits.len() as u32).to_le_bytes());
+    let mut buf = [0u8; 64];
     for hit in hits {
-        let count = hit.encode_utf16().count() as u32;
-        out.extend_from_slice(&count.to_le_bytes());
-        for unit in hit.encode_utf16() {
-            out.extend_from_slice(&unit.to_le_bytes());
+        if hit.is_ascii() {
+            let bytes = hit.as_bytes();
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            for chunk in bytes.chunks(32) {
+                for (i, &b) in chunk.iter().enumerate() {
+                    buf[i * 2] = b;
+                    buf[i * 2 + 1] = 0;
+                }
+                out.extend_from_slice(&buf[..chunk.len() * 2]);
+            }
+        } else {
+            let count = hit.encode_utf16().count() as u32;
+            out.extend_from_slice(&count.to_le_bytes());
+            let mut buf_len = 0usize;
+            for unit in hit.encode_utf16() {
+                let le = unit.to_le_bytes();
+                buf[buf_len] = le[0];
+                buf[buf_len + 1] = le[1];
+                buf_len += 2;
+                if buf_len == buf.len() {
+                    out.extend_from_slice(&buf);
+                    buf_len = 0;
+                }
+            }
+            if buf_len > 0 {
+                out.extend_from_slice(&buf[..buf_len]);
+            }
         }
     }
     Ok(out)
@@ -736,19 +975,16 @@ fn find_ci(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
         return None;
     }
     let first = needle_lower[0];
+    let first_upper = first.to_ascii_uppercase();
     let limit = haystack.len() - needle_lower.len();
     let mut pos = 0usize;
     while pos <= limit {
-        let mut matched = None;
-        for idx in pos..=limit {
-            if haystack[idx].to_ascii_lowercase() == first {
-                matched = Some(idx);
-                break;
-            }
-        }
-        let Some(at) = matched else {
-            return None;
+        let rel = if first != first_upper {
+            memchr::memchr2(first, first_upper, &haystack[pos..=limit])?
+        } else {
+            memchr(first, &haystack[pos..=limit])?
         };
+        let at = pos + rel;
         if haystack[at..at + needle_lower.len()].eq_ignore_ascii_case(needle_lower) {
             return Some(at);
         }
@@ -1043,5 +1279,67 @@ mod tests {
                 "[Plain]\nhttps://plain.test/p?x=1\n".to_string(),
             ]
         );
+    }
+
+    fn sequential_html_to_text_oracle(html: &str) -> Result<String, i32> {
+        if html.is_empty() {
+            return Ok(String::new());
+        }
+        let stage = strip_hidden_sequential(html.as_bytes());
+        let p5 = replace_tag_pass(stage.as_ref(), TagKind::Li);
+        let p6 = replace_tag_pass(&p5, TagKind::BlockEnd);
+        let p7 = replace_tag_pass(&p6, TagKind::Generic);
+        let tags_stripped = String::from_utf8(p7).unwrap();
+        let after_entities = decode_entities(&tags_stripped)?;
+        collapse_and_trim(&after_entities)
+    }
+
+    #[test]
+    fn fused_html_to_text_matches_sequential_oracle_on_overlaps_and_utf16_le() {
+        let corpus = [
+            "",
+            "plain &amp; text &#x4E2D;\n\n\nline2",
+            "<!-- comment <script>x</script> --> visible <script>hide</script>",
+            "<!-- <script> --> middle </script> end",
+            "<style>a <!-- b </style> c --> <noscript><p>no</p></noscript><p>ok</p>",
+            "<script unclosed <style>body{}</style><p>after</p>",
+            "<SCRIPT SRC=\"x\">alert(1)</SCRIPT><STYLE>.x{}</STYLE><noscript>off</noscript><p>hi</p>",
+            "<div>&lt;escaped&gt; &nbsp;&nbsp; <li>first &mdash; one</li><li>second</li></div>",
+            "<>a<<br><p>tail</p><&amp;>",
+            "<a href=\"x\">中文 &amp; English &hellip;</a>\u{00a0}\u{3000}tail",
+        ];
+        for html in corpus {
+            assert_eq!(
+                html_to_text(html),
+                sequential_html_to_text_oracle(html),
+                "oracle mismatch on: {html}"
+            );
+        }
+        assert_eq!(html_to_text("<p>\u{2003}bad</p>"), Err(COMPATIBILITY));
+        assert_eq!(html_to_text("<p>bad\u{2003}</p>"), Err(COMPATIBILITY));
+
+        // encode_utf16_le parity on ASCII and multi-byte UTF-8.
+        for sample in ["", "hello world 123", "中文🔥 & title"] {
+            let actual = encode_utf16_le(sample).unwrap();
+            let expected: Vec<u8> = sample.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn web_html_timing_probe() {
+        let chunk = "<div class=\"card\"><h2>Title &amp; Sub</h2><p>Paragraph with <b>bold</b>, <a href=\"https://example.com\">link</a>, &#x4E2D;&#x6587; &nbsp; spaces.</p><!-- hidden comment --><script>console.log(1)</script><style>.x{color:red}</style><noscript>js</noscript><ul><li>item one</li><li>item two</li></ul></div>\n";
+        let big = chunk.repeat(480);
+        let start = Instant::now();
+        let mut total = 0usize;
+        for _ in 0..50 {
+            let text = html_to_text(&big).unwrap();
+            let le = encode_utf16_le(&text).unwrap();
+            total += le.len();
+        }
+        let elapsed = start.elapsed();
+        println!("web_html_timing_probe: 50x100kb bytes={total} elapsed={elapsed:?}");
+        assert!(total > 0);
     }
 }

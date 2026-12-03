@@ -1,6 +1,8 @@
 //! Chunked reads on the committed descriptor. No seek position or storage mutation.
-use crate::{STATUS_CANCELLED, STATUS_PANIC, STATUS_REQUEST_ERROR};
-use memchr::{memchr, memchr_iter};
+#[cfg(unix)]
+use crate::STATUS_CANCELLED;
+use crate::{STATUS_PANIC, STATUS_REQUEST_ERROR};
+use memchr::{memchr, memchr_iter, memrchr};
 use std::{
     collections::VecDeque,
     ffi::c_void,
@@ -455,7 +457,7 @@ fn read_content(
             return Ok(());
         }
         let text = std::str::from_utf8(line).map_err(|_| 4)?;
-        let tree = if text.encode_utf16().count() <= 1_048_576 {
+        let tree = if text.len() <= 1_048_576 || text.encode_utf16().count() <= 1_048_576 {
             crate::sse_stream::decode_value(text, &cancelled, false)
                 .ok()
                 .flatten()
@@ -579,7 +581,7 @@ fn locate(fd: i32, from: u64, end: u64, needle: &[u8]) -> Result<i64, i32> {
             let size = (end - at).min(buffer.len() as u64) as usize;
             file.read_exact_at(&mut buffer[..size], at)
                 .map_err(|_| STATUS_REQUEST_ERROR)?;
-            if let Some(i) = buffer[..size].iter().position(|&byte| byte == b'\n') {
+            if let Some(i) = memchr(b'\n', &buffer[..size]) {
                 return Ok((at + i as u64 + 1) as i64);
             }
             at += size as u64;
@@ -616,19 +618,39 @@ fn locate_lines<const N: usize>(
         let read_end = end.min(at + overlap as u64);
         buffer.resize((read_end - read_start) as usize, 0);
         read_at(&mut buffer, read_start)?;
-        for i in ((start - read_start) as usize..(at - read_start) as usize).rev() {
-            if buffer[i] != b'{' || !(read_start + i as u64 == 0 || i > 0 && buffer[i - 1] == b'\n')
-            {
-                continue;
+        let lo = (start - read_start) as usize;
+        let hi = (at - read_start) as usize;
+        let check_line_start = |i: usize, found: &mut [i64; N], pending: &mut usize| -> bool {
+            if buffer[i] != b'{' {
+                return false;
             }
             for (slot, needle) in needles.iter().enumerate() {
                 if found[slot] < 0 && buffer.get(i..i + needle.len()) == Some(*needle) {
                     found[slot] = (read_start + i as u64) as i64;
-                    pending -= 1;
-                    if pending == 0 {
-                        return Ok(found);
+                    *pending -= 1;
+                    if *pending == 0 {
+                        return true;
                     }
                 }
+            }
+            false
+        };
+        if hi > lo {
+            let nl_lo = lo.saturating_sub(1);
+            let mut nl_hi = hi - 1;
+            while nl_hi > nl_lo {
+                let Some(rel) = memrchr(b'\n', &buffer[nl_lo..nl_hi]) else {
+                    break;
+                };
+                let nl = nl_lo + rel;
+                let line_start = nl + 1;
+                if check_line_start(line_start, &mut found, &mut pending) {
+                    return Ok(found);
+                }
+                nl_hi = nl;
+            }
+            if lo == 0 && read_start == 0 && check_line_start(0, &mut found, &mut pending) {
+                return Ok(found);
             }
         }
         at = start;
@@ -769,5 +791,18 @@ mod locate_tests {
         let separate = first_bytes + last_bytes;
         assert!(pair_bytes < separate);
         println!("32 MiB cold-anchor fixture: separate={separate} bytes paired={pair_bytes} bytes");
+    }
+
+    #[test]
+    fn simd_memrchr_locate_handles_start_zero_chunk_edges_and_nested_braces() {
+        let mut log = vec![b' '; 2 * 65536 + 64];
+        let a = br#"{"id":"zero""#;
+        let b = br#"{"id":"edge""#;
+        place(&mut log, 0, a);
+        log[50..50 + b.len()].copy_from_slice(b); // not at line start
+        place(&mut log, 65536 - 1, b); // newline at 65536 - 2, '{' at 65536 - 1
+        let mid_brace = br#"{not-target} {"id":"zero""#;
+        place(&mut log, 65536 + 20, mid_brace);
+        assert_eq!(find(&log, [a, b]).0, [0, (65536 - 1) as i64]);
     }
 }

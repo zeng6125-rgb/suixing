@@ -317,10 +317,32 @@ class DrawerPointerLoopTest {
             frames(3)
             assertTrue(state.homeShieldActive)
             assertEquals(1, panelDensityReads)
+            assertEquals(1, drawerContentCompositions)
             state.snapTo(DrawerValue.Closed)
             frames(3)
             assertFalse(state.homeShieldActive)
             assertEquals(1, panelDensityReads)
+            assertEquals(1, drawerContentCompositions)
+        }
+
+    @Test
+    fun `opening and closing animations never recompose drawerContent`() =
+        withPointerLoop(DrawerValue.Closed, shield = false, events = emptyList()) {
+            assertEquals(1, drawerContentCompositions)
+            scope.launch(clock, CoroutineStart.UNDISPATCHED) {
+                state.animateTo(DrawerValue.Open, DRAWER_OPEN_SPEC)
+            }
+            frames(90)
+            assertTrue(state.isOpen)
+            assertFalse(state.isMoving)
+            assertEquals("opening start/end must skip drawerContent", 1, drawerContentCompositions)
+            scope.launch(clock, CoroutineStart.UNDISPATCHED) {
+                state.animateTo(DrawerValue.Closed, DRAWER_CLOSE_SPEC)
+            }
+            frames(90)
+            assertFalse(state.isOpen)
+            assertFalse(state.isMoving)
+            assertEquals("closing start/end must skip drawerContent", 1, drawerContentCompositions)
         }
 
     @Test
@@ -1123,6 +1145,7 @@ class DrawerPointerLoopTest {
         var initialShieldNode: Any? = null
         lateinit var currentShieldNode: () -> Any?
         var panelDensityReads = 0
+        var drawerContentCompositions = 0
         private var nanos = 0L
 
         suspend fun startClosing() {
@@ -1194,6 +1217,7 @@ class DrawerPointerLoopTest {
                         },
                     ) {
                         SuixingDrawer(state, gesturesEnabled = true, drawerContent = {
+                            harness.drawerContentCompositions++
                             if (rowClick != null) Box(drawerRowTapForTest(rowClick))
                         }, content = {
                             harness.homeDecorationMotion = LocalDecorationMotion.current

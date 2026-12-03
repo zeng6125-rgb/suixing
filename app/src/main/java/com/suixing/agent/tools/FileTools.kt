@@ -816,7 +816,10 @@ internal fun resolveUserPath(context: Context, raw: String?): File {
  * relative path is documented as 「工作目录之内」, and quietly honouring `../..` is how a later
  * change to what the workspace is turns the promise into an escape.
  */
-private fun hasNoParentSegment(path: String): Boolean {
+private fun hasNoParentSegment(path: String): Boolean =
+    NativeFilePathOps.hasNoParentSegment(path) ?: hasNoParentSegmentKotlin(path)
+
+internal fun hasNoParentSegmentKotlin(path: String): Boolean {
     var start = 0
     val n = path.length
     for (i in 0..n) {
@@ -858,12 +861,12 @@ internal fun sweepStaleParts(
     now: Long = System.currentTimeMillis(),
     olderThanMs: Long = STALE_PART_MS,
 ) {
-    runCatching {
+    try {
         root.walkTopDown()
             .maxDepth(STALE_PART_MAX_DEPTH)
             .filter { it.isFile && it.name.endsWith(PART_SUFFIX) && now - it.lastModified() > olderThanMs }
             .forEach { it.delete() }
-    }
+    } catch (_: Throwable) {}
 }
 
 /**
@@ -872,7 +875,10 @@ internal fun sweepStaleParts(
  * 不是时间戳：`mtime` 在部分文件系统上只有秒级精度，同一次 run 内的两次写入可能拿到同一个值。
  * 用「长度 + 内容哈希」—— 内容变了它就变，且不需要额外的文件元数据。
  */
-internal fun revisionOf(text: String): String {
+internal fun revisionOf(text: String): String =
+    NativeFilePathOps.revisionOf(text) ?: revisionOfKotlin(text)
+
+internal fun revisionOfKotlin(text: String): String {
     val hash = text.hashCode().toUInt().toString(16)
     return "${text.length.toString(16)}-$hash"
 }
@@ -918,7 +924,7 @@ internal fun forEachLogicalLine(reader: Reader, onChar: ((Char) -> Unit)? = null
         current.append(chars, from, count - from)
         previousCr = chars[count - 1] == '\r'
     }
-    line(current.toString())
+    if (!line(current.toString())) return
 }
 
 private const val ACTIVITY_TEXT_LIMIT = 128 * 1024

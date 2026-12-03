@@ -19,8 +19,8 @@ android {
         targetSdk = 37
         rustAbi?.let { ndk.abiFilters.add(it) }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 741
-        versionName = "0.9.13"
+        versionCode = 742
+        versionName = "0.9.14"
         resourceConfigurations += listOf("zh", "en")
     }
 
@@ -61,7 +61,7 @@ android {
     }
 
     // **Kotlin 2.4 起 `kotlinOptions` 已被移除**（报 "Using 'jvmTarget: String' is an error"），
-    // 迁移到 compilerOptions DSL。本次升 BOM 2026.09.00 + Kotlin 2.4.21 时同步改的。
+    // 迁移到 compilerOptions DSL（现已升级至 Compose BOM 2026.12.00 + Kotlin 2.5.0）。
     kotlin {
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -118,39 +118,39 @@ android {
 
 dependencies {
     // #61: device-only PTY tests; CI without an emulator still compiles the app.
-    androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test:runner:1.6.2")
-    androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.36.0")
-    implementation("androidx.core:core-ktx:1.19.1")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.53.0")
+    implementation("androidx.core:core-ktx:1.20.0-rc01")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-process:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     implementation("androidx.navigation:navigation-compose:2.10.2")
     implementation("androidx.datastore:datastore-preferences:1.3.0")
     implementation("androidx.documentfile:documentfile:1.1.0")
-    implementation("androidx.webkit:webkit:1.16.0")
+    implementation("androidx.webkit:webkit:1.18.0")
 
-    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    val miuixVersion = "0.9.5-rc02"
+    val miuixVersion = "0.9.5-rc03"
     implementation("top.yukonga.miuix.kmp:miuix-ui-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-preference-android:$miuixVersion")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-android:$miuixVersion")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-glass-android:$miuixVersion")
     // 不再需要 material-icons-extended（issue #57 P1-b）：全仓只用到 5 个图标，
     // 已全部换成本仓 `res/drawable/ic_*.xml` 的 Lucide 图形（ic_rotate_cw / ic_eye /
     // ic_eye_off / ic_circle_check / ic_circle）。那个 AAR 的 classes.jar 是 36MB / 11,105 个
     // class，不开 R8 时会整体进 dex。
 
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
-    implementation("org.tukaani:xz:1.10")
+    implementation("org.tukaani:xz:1.12")
 
     // **图片加载换 Coil 3**（issue #44 第 10 项）：替代手写的 BitmapFactory 降采样 +
     // 容量 4 的 LRU。Coil 提供内存/磁盘双缓存、按目标尺寸自动采样、生命周期感知，
@@ -168,7 +168,7 @@ dependencies {
     // MockK stands in for the Android-bound collaborators (CapabilityHub hooks Shizuku in
     // its init, SkillStore/MemoryStore want a Context) without ever running their
     // constructors, which is what makes engine-level tests possible on the JVM.
-    testImplementation("io.mockk:mockk:1.14.11")
+    testImplementation("io.mockk:mockk:1.14.13")
 }
 
 

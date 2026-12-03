@@ -20,6 +20,9 @@ void sx_search_cancel(std::uint64_t handle);
 void sx_search_release(std::uint64_t handle);
 int sx_search_scan(std::uint64_t handle, const std::uint8_t* request, std::size_t len,
                    SearchBuffer* output);
+int sx_search_line_matches(const std::uint16_t* line, std::size_t line_len,
+                           const std::uint16_t* query, std::size_t query_len,
+                           bool case_sensitive);
 void sx_search_free(std::uint8_t* data, std::size_t len);
 }
 
@@ -150,4 +153,50 @@ Java_com_suixing_agent_tools_NativeFileSearchJni_nativeScan(
         throwIo(env, "Native search bridge failed unexpectedly.");
     }
     return nullptr;
+}
+
+namespace {
+struct SearchStringChars {
+    JNIEnv* env;
+    jstring source;
+    const jchar* chars = nullptr;
+    jsize len = 0;
+
+    SearchStringChars(JNIEnv* e, jstring s) : env(e), source(s) {
+        if (s != nullptr) {
+            len = e->GetStringLength(s);
+            if (len > 0) chars = e->GetStringChars(s, nullptr);
+        }
+    }
+    ~SearchStringChars() {
+        if (chars != nullptr) env->ReleaseStringChars(source, chars);
+    }
+    SearchStringChars(const SearchStringChars&) = delete;
+    SearchStringChars& operator=(const SearchStringChars&) = delete;
+};
+}  // namespace
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_suixing_agent_tools_NativeFileSearchJni_nativeLineMatches(
+        JNIEnv* env, jobject, jstring line, jstring query, jboolean caseSensitive) {
+    if (line == nullptr || query == nullptr) {
+        throwJava(env, "java/lang/IllegalArgumentException", "Null line or query string.");
+        return -2;
+    }
+    SearchStringChars lineView(env, line);
+    if (env->ExceptionCheck() || (lineView.len > 0 && lineView.chars == nullptr)) return -2;
+    SearchStringChars queryView(env, query);
+    if (env->ExceptionCheck() || (queryView.len > 0 && queryView.chars == nullptr)) return -2;
+    const int status = sx_search_line_matches(
+        reinterpret_cast<const std::uint16_t*>(lineView.chars),
+        static_cast<std::size_t>(lineView.len),
+        reinterpret_cast<const std::uint16_t*>(queryView.chars),
+        static_cast<std::size_t>(queryView.len),
+        caseSensitive == JNI_TRUE);
+    if (status == -4) return -1;
+    if (status < 0) {
+        throwIo(env, "Native line match failed.");
+        return -2;
+    }
+    return static_cast<jint>(status);
 }

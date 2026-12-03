@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import com.suixing.agent.core.parseIpv4FirstTwoOctets
+import com.suixing.agent.data.NativeDomainRules
 import java.net.URI
 
 /**
@@ -41,10 +42,12 @@ internal object LocalNetworkAccess {
     fun blockedByMissingPermission(context: Context, url: String): Boolean =
         requiredByPlatform && !granted(context) && isLocalTarget(url)
 
-    fun isLocalTarget(url: String): Boolean = isLocalHost(hostOf(url))
+    fun isLocalTarget(url: String): Boolean =
+        NativeDomainRules.isLocalTarget(url) ?: isLocalHost(hostOf(url))
 
     /** 目标主机是否可能在内网。只看**地址形态**，不做 DNS 解析（那要联网且在后台线程）。 */
     fun isLocalHost(raw: String): Boolean {
+        NativeDomainRules.isLocalHost(raw)?.let { return it }
         // `URI.getHost()` 对 IPv6 字面量返回的是带方括号的 `[::1]`；先去掉再判。
         val host = raw.trim().removePrefix("[").removeSuffix("]").removeSuffix(".").lowercase()
         if (host.isEmpty()) return false
@@ -81,6 +84,7 @@ internal object LocalNetworkAccess {
 
     /** 从 URL 里取主机名；`http://host:port/path`、裸 `host:port` 都能取。失败返回空串。 */
     fun hostOf(url: String): String {
+        NativeDomainRules.localHostSpan(url)?.let { return it }
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return ""
         runCatching { URI(trimmed).host }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return it }

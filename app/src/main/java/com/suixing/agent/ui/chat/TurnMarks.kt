@@ -90,18 +90,8 @@ internal object TurnMarks {
     }
 
     /**
-     * 视口内 [PROBE_FRACTION] 位置那一行在**喂序**里的下标 —— 这才是"当前读到哪一轮"。
-     *
-     * **口径取自 Aether**（`shared/.../ConversationTimeline.kt` 的 `currentTimelineIndex`）：
-     * ```kotlin
-     * val probe = layout.viewportStartOffset + (layout.viewportEndOffset - layout.viewportStartOffset) * 0.28f
-     * timelineTargets.indexOfLast { … it.offset <= probe … }
-     * ```
-     * 即：取视口**靠上 28%** 处的那一轮当"当前"，而不是顶部、也不是底部。
-     * 之前用顶部算当前轮，导航条的高亮与条数全都对不上。
-     *
-     * JAgent是单 item 化（整页一个 item），没有 item 边界可读，只能按像素反查：从最新端
-     * （底部）往上累加各行高度，第一个跨过「距底偏移 + 视口高 × 0.28」的行就是它。
+     * Fed-order row index at [PROBE_FRACTION] from top when driving a bottom-anchored single-item viewport.
+     * Two passes are intentional: [total] detects short content that doesn't reach the probe line (returning 0 = newest).
      */
     fun probeFedIndex(
         offsetFromBottom: Int,
@@ -110,18 +100,7 @@ internal object TurnMarks {
     ): Int {
         val n = heightsOldestFirst.size
         if (n <= 0) return 0
-        // **方向**：底锚下 `firstVisibleItemScrollOffset` 是「距最新端（底部）的像素」，
-        // 往**上**（朝更旧的内容）走是加法。视口的 28% 处（靠上）距底是 72% 视口高 ——
-        // Aether 那边是顶锚，`offset <= probe` 取的是探针**之上**最后一项，等价于取探针所在行。
         val target = offsetFromBottom + (viewport * (1f - PROBE_FRACTION)).toInt()
-        // **内容总高**：底锚下内容贴着底部排，若探针线落在**内容上方**（内容不足一屏、
-        // 或刚刚切会话还没填满），那个位置根本没有行 —— 此时"正在读的"就是最新那一轮。
-        // 原来这种情况循环跑完返回 `n - 1`（**最旧**那一行），于是导航条把最初一轮当成当前轮：
-        // 高亮错位、条数错、点条跳错。单测 `TurnMarksRealListTest` 里
-        // 「内容不满一屏时当前轮必须是最新那轮」原先失败（expected 2, was 1）就是它。
-        // 结论（issue #56 R23）：这里的两遍**不能合并** —— `total` 需要整列高度之和，
-        // 而倒序累加必须从头往前扫，两者方向相反；强行合并只能靠额外一次反向遍历换回来。
-        // 输入是可见行高度（十几到几十），两遍都是 L1 命中，实测收益低于噪声，保持原样。
         var total = 0
         for (i in 0 until n) {
             val h = heightsOldestFirst[i]

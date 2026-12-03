@@ -181,12 +181,15 @@ internal fun List<LivePart>.appendText(delta: String, segmentStart: Int): List<L
         return toMutableList().also { it[idx] = part.appended() }
 }
 
+private fun List<LivePart>.replaceLast(replacement: LivePart): List<LivePart> =
+    ArrayList(this).apply { set(lastIndex, replacement) }
+
 /**
      * 重试留痕：连续重试只更新同一块（「自动重试 1 次」→「自动重试 2 次」），不叠成两行。
      */
 internal fun List<LivePart>.traceRetry(note: String): List<LivePart> =
         if (lastOrNull() is LivePart.Trace) {
-            dropLast(1) + LivePart.Trace(note)
+            replaceLast(LivePart.Trace(note))
         } else {
             this + LivePart.Trace(note)
         }
@@ -217,7 +220,10 @@ internal fun List<LivePart>.thinkingText(): String = buildString {
 
 internal fun List<LivePart>.hasOpenThinking(segmentStart: Int): Boolean {
         val from = segmentStart.coerceIn(0, size)
-        return subList(from, size).any { it is LivePart.Thinking }
+        for (index in from until size) {
+            if (this[index] is LivePart.Thinking) return true
+        }
+        return false
 }
 
 /**
@@ -231,7 +237,7 @@ internal fun List<LivePart>.sealThinking(startedAt: Long): List<LivePart> {
         // `Thinking` 现在不是 data class（它持有一个可变缓冲），所以这里**新建**一个，
         // 但**沿用同一个 buffer** —— 文本不能被复制/重建（那正是我们要避免的整串复制）。
         val tokens = last.buffer.length() / 4
-        return dropLast(1) + LivePart.Thinking(last.buffer, tokens, elapsed)
+        return replaceLast(LivePart.Thinking(last.buffer, tokens, elapsed))
 }
 
 /** A preparation stays in this round so a retry can discard it with the other deltas. */
@@ -239,7 +245,7 @@ internal fun List<LivePart>.prepareTool(streamIndex: Int, name: String, segmentS
     val call = LiveTool(name, "", 0L, preparing = true, streamIndex = streamIndex)
     val last = lastOrNull()
     return if (lastIndex >= segmentStart && last is LivePart.Tools) {
-        dropLast(1) + last.copy(calls = last.calls + call)
+        replaceLast(last.copy(calls = last.calls + call))
     } else this + LivePart.Tools(listOf(call))
 }
 
@@ -279,7 +285,7 @@ internal fun List<LivePart>.startTool(name: String, args: String, callId: String
         }
     }
     return when (val last = lastOrNull()) {
-        is LivePart.Tools -> dropLast(1) + last.copy(calls = last.calls + call)
+        is LivePart.Tools -> replaceLast(last.copy(calls = last.calls + call))
         else -> this + LivePart.Tools(listOf(call))
     }
 }

@@ -116,7 +116,7 @@ internal suspend fun animateScrubberNudge(
         } else {
             nudge.animateTo(
                 shift,
-                spring(dampingRatio = 1f, stiffness = 1_500f),
+                ScrubberNudgeEnterSpec,
                 initialVelocity = nudgeVelocity[0],
             ) { nudgeVelocity[0] = velocity }
         }
@@ -124,7 +124,7 @@ internal suspend fun animateScrubberNudge(
     if (nudge.value != 0f) {
         nudge.animateTo(
             0f,
-            spring(dampingRatio = 0.85f, stiffness = 420f),
+            ScrubberNudgeSettleSpec,
             initialVelocity = nudgeVelocity[0],
         ) { nudgeVelocity[0] = velocity }
     }
@@ -236,11 +236,11 @@ internal fun scrubberTickStyle(
         remember(width, height, color) { ScrubberTickAnimation(width, height, color) }
     } else {
         val animatedWidth = animateFloatAsState(
-            target.width, spring(dampingRatio = 0.86f, stiffness = 800f), label = "turn_width")
+            target.width, ScrubberTickWidthSpec, label = "turn_width")
         val animatedHeight = animateFloatAsState(
-            target.height, spring(dampingRatio = 0.9f, stiffness = 900f), label = "turn_height")
+            target.height, ScrubberTickHeightSpec, label = "turn_height")
         val animatedColor = animateColorAsState(
-            target.color, tween(120, easing = SCRUBBER_EASING), label = "turn_color")
+            target.color, ScrubberTickColorSpec, label = "turn_color")
         remember(animatedWidth, animatedHeight, animatedColor) {
             ScrubberTickAnimation(animatedWidth, animatedHeight, animatedColor)
         }
@@ -281,12 +281,12 @@ private fun TurnScrubberTick(
     } else {
         widthState = animateFloatAsState(
             targetWidth,
-            spring(dampingRatio = 0.86f, stiffness = 800f),
+            ScrubberTickWidthSpec,
             label = "turn_width",
         )
         colorState = animateColorAsState(
             targetColor,
-            tween(120, easing = SCRUBBER_EASING),
+            ScrubberTickColorSpec,
             label = "turn_color",
         )
     }
@@ -351,7 +351,7 @@ private class ScrubberScales(private val scope: CoroutineScope) {
         entry.target = scale
         entry.job?.cancel()
         entry.job = scope.launch {
-            entry.animation.animateTo(scale, spring(dampingRatio = 0.82f, stiffness = 850f))
+            entry.animation.animateTo(scale, ScrubberRowScaleSpec)
             // A newer target can have replaced this job; only a completed return to rest
             // releases the row. Leaving a row never snaps its scale back in the same frame.
             if (scale == 1f && entry.target == 1f && entries[turn] === entry) {
@@ -497,11 +497,7 @@ internal fun TurnScrubber(
             indicatorRow.snapTo(snap)
         }
         if (indicatorRow.value != targetRow) {
-            val spec = if (railInteracting) {
-                spring<Float>(dampingRatio = 0.85f, stiffness = 900f)
-            } else {
-                spring<Float>(dampingRatio = 0.78f, stiffness = 460f)
-            }
+            val spec = if (railInteracting) ScrubberIndicatorDragSpec else ScrubberIndicatorIdleSpec
             indicatorRow.animateTo(targetRow, spec)
         }
     }
@@ -545,39 +541,26 @@ internal fun TurnScrubber(
     val nearTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.44f) }
     val midTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.30f) }
     val farTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.20f) }
-    val tickBoxSizeModifier = remember { Modifier.width(SCRUBBER_RAIL).height(SCRUBBER_ROW) }
-    // The label rides beside its own row, and only the rows know where they sit, so it is
-    // measured off the rail's vertical centre: the strip itself is centred on the reading
-    // area and its height changes with the number of turns in the window.
     val railHeightPx = rowPx * rowCount + gapPx * (rowCount - 1)
-    val labelPayload = scrubberLabelPayload(
-        conversationId,
-        labelVisibility,
+    val labelOffsetPx = selected * pitchPx + halfRowPx - railHeightPx / 2f
+    val incomingPayload = if (shown) {
         ScrubberLabelPayload(
-            text = if (shown) {
-                latestRows.getOrNull(selected)?.takeIf { it > 0 }?.let(labelOf).orEmpty()
-            } else "",
-            offsetPx = selected * (rowPx + gapPx) + rowPx / 2f - railHeightPx / 2f,
-        ),
-    )
-    // Animated, not computed straight from the row: dragging the finger down three lines then
-    // has the label glide to each one instead of teleporting, which is what makes the drag read
-    // as moving along the strip rather than as three separate taps.
+            text = latestRows.getOrNull(selected)?.takeIf { it > 0 }?.let(labelOf).orEmpty(),
+            offsetPx = labelOffsetPx,
+        )
+    } else {
+        remember(labelOffsetPx) { ScrubberLabelPayload(text = "", offsetPx = labelOffsetPx) }
+    }
+    val labelPayload = scrubberLabelPayload(conversationId, labelVisibility, incomingPayload)
     val labelDyPx = animateFloatAsState(
         targetValue = labelPayload.offsetPx,
-        animationSpec = spring(dampingRatio = 0.9f, stiffness = 900f),
+        animationSpec = ScrubberLabelDySpec,
         label = "scrubber_label_dy",
     )
 
-    // Full width for the *measuring constraint only*: the label is a child of this box, and a
-    // child can never be measured wider than its parent — at the rail's own 24dp the bubble was
-    // squeezed into a 24dp-wide square with 9dp of padding either side, which left about 6dp
-    // for the text and ellipsized it to a single character. That square is the dark blob the
-    // user photographed. The gesture lives on the rail itself below (24dp wide, the height of
-    // the drawn lines), because a full-width column here turned every touch across the
-    // transcript's right edge into a scrubber press: a long press meant to select text landed
-    // on a turn, the jump on the lift moved the list, and the selection went with it.
-    Box(modifier = modifier.fillMaxWidth()) {
+    // Full width for label measurement only; touch input is restricted to the 24dp rail column.
+    val rootModifier = remember(modifier) { modifier.fillMaxWidth() }
+    Box(modifier = rootModifier) {
         val oldestLoaded = (totalTurns - drawnTurns + 1).coerceAtLeast(1)
         val accessibilityActions = remember(conversationId, oldestLoaded, totalTurns) {
             listOf(
@@ -776,7 +759,8 @@ internal fun TurnScrubber(
             verticalArrangement = Arrangement.spacedBy(SCRUBBER_GAP),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            rows.forEachIndexed { _, turn ->
+            for (index in rows.indices) {
+                val turn = rows[index]
                 val exists = turn > 0
                 val active = exists && turn == activeTurn
                 val distance = abs(turn.toLong() - activeTurn)
@@ -800,48 +784,58 @@ internal fun TurnScrubber(
                     targetColor = targetColor,
                     rowScales = rowScales,
                     settling = settling,
-                    modifier = tickBoxSizeModifier,
+                    modifier = ScrubberTickBoxSizeModifier,
                 )
             }
+        }
+        val labelTextModifier = remember(labelMaxWidth, scheme.inverseSurface) {
+            Modifier
+                .widthIn(max = labelMaxWidth)
+                .clip(ScrubLabelShape)
+                .background(scheme.inverseSurface)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
         }
         AnimatedVisibility(
             visibleState = labelVisibility,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                // Layout-neutral on purpose: the label hangs off the rail's left edge and must
-                // not widen it, or the strip would drift out over the bubbles it clears today.
                 .graphicsLayer {
                     translationX = -(railPx + labelGapPx)
                     translationY = labelDyPx.value
                 },
-            enter = fadeIn(tween(SCRUBBER_LABEL_IN_MS)) + scaleIn(
-                initialScale = 0.94f,
-                transformOrigin = TransformOrigin(1f, 0.5f),
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = 800f),
-            ),
-            exit = fadeOut(tween(SCRUBBER_LABEL_OUT_MS)) + scaleOut(
-                targetScale = 0.97f,
-                transformOrigin = TransformOrigin(1f, 0.5f),
-                animationSpec = tween(100, easing = SCRUBBER_EASING),
-            ),
+            enter = ScrubberLabelEnter,
+            exit = ScrubberLabelExit,
         ) {
             Text(
                 text = labelPayload.text,
-                // labelMedium rather than labelSmall, and a roomier box: the bubble floats
-                // over the transcript for as long as a finger holds the rail, so it has to be
-                // read at a glance. Still one line, and still capped at SCRUBBER_LABEL_MAX, so
-                // a long opening words the line short rather than wrapping it into a block.
                 style = MaterialTheme.typography.labelMedium,
                 color = scheme.inverseOnSurface,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .widthIn(max = labelMaxWidth)
-                    .clip(ScrubLabelShape)
-                    .background(scheme.inverseSurface)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = labelTextModifier,
             )
         }
     }
 }
+
+private val ScrubberTickBoxSizeModifier = Modifier.width(SCRUBBER_RAIL).height(SCRUBBER_ROW)
+private val ScrubberNudgeEnterSpec = spring<Float>(dampingRatio = 1f, stiffness = 1_500f)
+private val ScrubberNudgeSettleSpec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+private val ScrubberTickWidthSpec = spring<Float>(dampingRatio = 0.86f, stiffness = 800f)
+private val ScrubberTickHeightSpec = spring<Float>(dampingRatio = 0.9f, stiffness = 900f)
+private val ScrubberTickColorSpec = tween<Color>(120, easing = SCRUBBER_EASING)
+private val ScrubberRowScaleSpec = spring<Float>(dampingRatio = 0.82f, stiffness = 850f)
+private val ScrubberIndicatorDragSpec = spring<Float>(dampingRatio = 0.85f, stiffness = 900f)
+private val ScrubberIndicatorIdleSpec = spring<Float>(dampingRatio = 0.78f, stiffness = 460f)
+private val ScrubberLabelDySpec = spring<Float>(dampingRatio = 0.9f, stiffness = 900f)
+private val ScrubberLabelEnter = fadeIn(tween(SCRUBBER_LABEL_IN_MS)) + scaleIn(
+    initialScale = 0.94f,
+    transformOrigin = TransformOrigin(1f, 0.5f),
+    animationSpec = ScrubberTickWidthSpec,
+)
+private val ScrubberLabelExit = fadeOut(tween(SCRUBBER_LABEL_OUT_MS)) + scaleOut(
+    targetScale = 0.97f,
+    transformOrigin = TransformOrigin(1f, 0.5f),
+    animationSpec = tween(100, easing = SCRUBBER_EASING),
+)

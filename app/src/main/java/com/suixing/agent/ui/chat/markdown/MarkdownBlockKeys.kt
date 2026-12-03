@@ -5,7 +5,14 @@ private data class SettledMarkdownKey(val block: MdBlock, val occurrence: Int) {
     override fun hashCode(): Int = cachedHashCode
 }
 private data class TailMarkdownKey(val kind: kotlin.reflect.KClass<out MdBlock>)
-private data class TableMarkdownKey(val header: List<String>, val occurrence: Int)
+private class TableMarkdownKey(val header: List<String>, val occurrence: Int) {
+    private val cachedHashCode = 31 * header.hashCode() + occurrence
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is TableMarkdownKey && occurrence == other.occurrence && header == other.header)
+
+    override fun hashCode(): Int = cachedHashCode
+}
 
 internal fun sharedCompletedMarkdownBlocks(previous: List<MdBlock>, next: List<MdBlock>): Int {
     fun List<MdBlock>.completedPrefix(): CompletedMarkdownPrefix? = when (this) {
@@ -29,9 +36,16 @@ internal class MarkdownBlockKeyCache {
     fun keysFor(blocks: List<MdBlock>): List<Any> {
         val prefixSize = (blocks.size - 1).coerceAtLeast(0)
         val shared = sharedCompletedMarkdownBlocks(previous, blocks)
-        if (prefixSize < prefixBlocks.size ||
-            (shared until prefixBlocks.size).any { prefixBlocks[it] !== blocks[it] }
-        ) {
+        var prefixUnchanged = prefixSize >= prefixBlocks.size
+        if (prefixUnchanged) {
+            for (index in shared until prefixBlocks.size) {
+                if (prefixBlocks[index] !== blocks[index]) {
+                    prefixUnchanged = false
+                    break
+                }
+            }
+        }
+        if (!prefixUnchanged) {
             prefixBlocks.clear()
             // Older key snapshots still own the previous list.
             prefixKeys = ArrayList()

@@ -5,7 +5,6 @@ import com.suixing.agent.ui.components.SettingsStyle
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,7 +58,7 @@ fun AssistantScreen(
         PageBackdropScaffold(
             title = "助手",
             onBack = onBack,
-            isContentScrolled = scrollState.canScrollBackward,
+            isContentScrolledProvider = { scrollState.canScrollBackward },
         ) { contentModifier, topPadding ->
             AssistantListContent(
                 assistants = assistants,
@@ -73,7 +72,7 @@ fun AssistantScreen(
                 onPicked = {},
                 // 顶栏已经写着「助手」，列表里不再重复一遍标题（副标题留着，它说明这些卡片是什么）。
                 title = null,
-                modifier = contentModifier.padding(horizontal = SettingsStyle.PageMargin),
+                modifier = contentModifier.padding(horizontal = SettingsStyle.pageMargin),
                 // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
                 bottomPadding = navBarContentPadding().calculateBottomPadding(),
                 scrollState = scrollState,

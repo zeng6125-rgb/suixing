@@ -24,8 +24,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -130,7 +128,7 @@ internal fun ApprovalDialog(
         title = {
             Column {
                 Text("需要你确认")
-                Spacer(Modifier.height(2.dp))
+                Spacer(com.suixing.agent.ui.components.SettingsStyle.SubtitleSpacerModifier)
                 Text(
                     text = "来自会话：$from",
                     style = MaterialTheme.typography.bodySmall,

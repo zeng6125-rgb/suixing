@@ -2,6 +2,7 @@ package com.suixing.agent.ui.settings
 
 import com.suixing.agent.ui.components.settingsPagePadding
 import com.suixing.agent.ui.components.SettingsStyle
+import android.content.ClipData
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,16 +11,19 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import com.suixing.agent.ui.components.SettingsSwitch
@@ -27,17 +31,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,9 +55,11 @@ import com.suixing.agent.plugins.Severity
 import com.suixing.agent.ui.components.EmptyState
 import com.suixing.agent.ui.components.SoftIcon
 import com.suixing.agent.ui.components.StatusPill
-import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import com.suixing.agent.ui.components.SuixingOutlinedButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.ui.theme.Tone
 import java.io.File
@@ -135,9 +140,12 @@ fun PluginsTab(onNotify: (String) -> Unit) {
 
     // fillMaxWidth, not fillMaxSize: this section is drawn as an item of the tab's LazyColumn, where
     // the height constraint is unbounded — a fillMaxHeight there is meaningless at best.
-    Column(Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = SettingsStyle.PageMargin),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -146,7 +154,19 @@ fun PluginsTab(onNotify: (String) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            SuixingTextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("安装插件") }
+            SuixingOutlinedButton(
+                onClick = { picker.launch(arrayOf("*/*")) },
+                modifier = Modifier.height(36.dp),
+                contentPadding = PluginInstallButtonPadding,
+            ) {
+                Icon(
+                    imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("安装插件", style = SettingsStyle.metadata)
+            }
         }
         if (entries.isEmpty()) {
             // 首帧不画空态：列表是异步读盘的，第一帧还没有数据 —— 先画"还没有可安装的插件"、读完再画
@@ -160,6 +180,7 @@ fun PluginsTab(onNotify: (String) -> Unit) {
                         "· id 与工具名：小写字母开头，只含小写字母、数字、横杠（id）或下划线（工具名）\n" +
                         "· id 不含点号、总长 ≤32；工具名 ≤32\n" +
                         "· 注册名＝<id>_<tool>，要发给模型网关，网关只收字母数字下划线横杠",
+                    modifier = Modifier.padding(top = 8.dp),
                 )
             }
         } else {
@@ -173,26 +194,38 @@ fun PluginsTab(onNotify: (String) -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 entries.forEach { entry ->
-                    PluginRow(
-                        entry = entry,
-                        onOpen = { scope.launch { detail = Core.plugins.readSpec(entry.id) } },
-                        onToggle = { wanted ->
-                            scope.launch {
-                                if (wanted) {
-                                    val missing = Core.plugins.missingRequiredEnv(entry.id)
-                                    if (missing.isNotEmpty()) {
-                                        // Enabling without the values a plugin declared it needs would
-                                        // install a package that cannot run, so the form comes first.
-                                        onNotify("还缺 ${missing.size} 个必填项，先填写")
-                                        envFor = Core.plugins.readSpec(entry.id)
-                                        return@launch
-                                    }
-                                }
-                                Core.plugins.setEnabled(entry.id, wanted)
-                                refresh++
+                    key(entry.id) {
+                        val onOpenEntry = remember(entry.id, scope) {
+                            {
+                                scope.launch { detail = Core.plugins.readSpec(entry.id) }
+                                Unit
                             }
-                        },
-                    )
+                        }
+                        val onToggleEntry = remember(entry.id, scope, onNotify) {
+                            { wanted: Boolean ->
+                                scope.launch {
+                                    if (wanted) {
+                                        val missing = Core.plugins.missingRequiredEnv(entry.id)
+                                        if (missing.isNotEmpty()) {
+                                            // Enabling without the values a plugin declared it needs would
+                                            // install a package that cannot run, so the form comes first.
+                                            onNotify("还缺 ${missing.size} 个必填项，先填写")
+                                            envFor = Core.plugins.readSpec(entry.id)
+                                            return@launch
+                                        }
+                                    }
+                                    Core.plugins.setEnabled(entry.id, wanted)
+                                    refresh++
+                                }
+                                Unit
+                            }
+                        }
+                        PluginRow(
+                            entry = entry,
+                            onOpen = onOpenEntry,
+                            onToggle = onToggleEntry,
+                        )
+                    }
                 }
             }
         }
@@ -278,6 +311,9 @@ fun PluginsTab(onNotify: (String) -> Unit) {
     }
 }
 
+private val PluginInstallButtonPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+private val PluginDetailButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+
 /** One installed plugin: name, version, level, risk, and the enable switch. */
 @Composable
 private fun PluginRow(entry: PluginEntry, onOpen: () -> Unit, onToggle: (Boolean) -> Unit) {
@@ -289,6 +325,7 @@ private fun PluginRow(entry: PluginEntry, onOpen: () -> Unit, onToggle: (Boolean
                     text = spec?.displayName?.zh ?: entry.id,
                     style = SettingsStyle.sectionTitle,
                 )
+                Spacer(SettingsStyle.SubtitleSpacerModifier)
                 Text(
                     text = listOfNotNull(
                         spec?.version?.let { "v$it" },
@@ -306,18 +343,40 @@ private fun PluginRow(entry: PluginEntry, onOpen: () -> Unit, onToggle: (Boolean
         }
         // A plugin the validator could not read still has to say so where it is listed, or a broken
         // package looks like an installed one with a blank name.
-        entry.issues.take(2).forEach { issue ->
-            Text(
-                text = "${issue.code}: ${issue.message}",
-                style = SettingsStyle.badge,
-                color = if (issue.severity == Severity.ERROR) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
+        if (entry.issues.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            entry.issues.take(2).forEach { issue ->
+                Text(
+                    text = "${issue.code}: ${issue.message}",
+                    style = SettingsStyle.badge,
+                    color = if (issue.severity == Severity.ERROR) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
         }
-        SuixingTextButton(onClick = onOpen) { Text("详情") }
+        Spacer(Modifier.height(10.dp))
+        SuixingHorizontalDivider()
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = entry.id,
+                style = SettingsStyle.badge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            SuixingTextButton(
+                onClick = onOpen,
+                contentPadding = PluginDetailButtonPadding,
+            ) { Text("详情") }
+        }
     }
 }
 
@@ -380,7 +439,8 @@ private fun PluginDetailDialog(
                     if (dir.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
                         Text("目录", style = SettingsStyle.sectionTitle)
-                        val clipboard = LocalClipboardManager.current
+                        val clipboard = LocalClipboard.current
+                        val clipboardScope = rememberCoroutineScope()
                         val context = LocalContext.current
                         Text(
                             text = dir,
@@ -392,7 +452,9 @@ private fun PluginDetailDialog(
                             modifier = Modifier.clickable {
                                 // The repo's own copy idiom (ChatScreen's message copy): the platform
                                 // clipboard plus a toast, so a long path can be pasted somewhere useful.
-                                clipboard.setText(AnnotatedString(dir))
+                                clipboardScope.launch {
+                                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("plugin_dir", dir)))
+                                }
                                 Toast.makeText(context, "已复制路径", Toast.LENGTH_SHORT).show()
                             },
                         )
@@ -584,6 +646,7 @@ private fun EnvDialog(
                         value = values[decl.name].orEmpty(),
                         onValueChange = { next -> values = values + (decl.name to next) },
                         label = { Text(decl.name) },
+                        placeholder = { Text("输入 ${decl.name}") },
                         supportingText = decl.description?.let { { Text(it) } },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -622,12 +685,13 @@ internal fun PluginsSection(
         modifier = listModifier,
         // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
-        item { PluginsIntroCard() }
+        item(key = "plugins-intro", contentType = "plugins-intro") { PluginsIntroCard() }
         // The store draws its own empty state (the same words this tab used to show), so the list and
         // the "nothing here yet" case stay in one place instead of being decided twice.
-        item { PluginsTab(onNotify = onNotify) }
+        item(key = "plugins-tab", contentType = "plugins-tab") { PluginsTab(onNotify = onNotify) }
     }
 }
 

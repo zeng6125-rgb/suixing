@@ -29,6 +29,7 @@ internal object Glob {
 
     /** 只针对文件名的 glob：没有目录层级，`*` 匹配任意字符。大小写不敏感（同 `find -iname` 的直觉）。 */
     fun nameMatches(pattern: String, name: String): Boolean {
+        NativeGlob.nameMatches(pattern, name)?.let { return it }
         if (isNativeSimpleGlob(pattern) && isPlainNativeLine(name)) {
             return matchesSimpleNameGlob(pattern, name)
         }
@@ -133,16 +134,18 @@ internal object Glob {
             var compiledDone = false
             return { file ->
                 val rawPath = file.absolutePath
-                val start = relativeStartAfterBase(rawPath, base)
-                if (isPlainNativeLine(rawPath, start)) {
-                    matchesAsciiPathGlob(trimmed, rawPath, start)
-                } else {
-                    if (!compiledDone) {
-                        compiled = cachedPathRegex(pattern)
-                        compiledDone = true
+                NativeGlob.pathMatches(trimmed, rawPath, base) ?: run {
+                    val start = relativeStartAfterBase(rawPath, base)
+                    if (isPlainNativeLine(rawPath, start)) {
+                        matchesAsciiPathGlob(trimmed, rawPath, start)
+                    } else {
+                        if (!compiledDone) {
+                            compiled = cachedPathRegex(pattern)
+                            compiledDone = true
+                        }
+                        val rx = compiled
+                        if (rx == null) false else rx.matches(rawPath.replace('\\', '/').removePrefix(base))
                     }
-                    val rx = compiled
-                    if (rx == null) false else rx.matches(rawPath.replace('\\', '/').removePrefix(base))
                 }
             }
         }
@@ -150,12 +153,35 @@ internal object Glob {
         return { file -> rx.matches(file.absolutePath.replace('\\', '/').removePrefix(base)) }
     }
 
+    private fun hasLiteralPrefixCandidate(pattern: String?): Boolean {
+        if (pattern == null) return false
+        val len = pattern.length
+        var pos = 0
+        while (pos < len && pattern[pos] == '/') pos++
+        val lastSlash = pattern.lastIndexOf('/')
+        if (lastSlash <= pos) return false
+        val firstSlash = pattern.indexOf('/', pos)
+        val segEnd = if (firstSlash in pos until lastSlash) firstSlash else lastSlash
+        if (segEnd <= pos) return false
+        for (i in pos until segEnd) {
+            val c = pattern[i]
+            if (c == '*' || c == '?') return false
+        }
+        return true
+    }
+
     /** A literal directory prefix can exclude subtrees without changing wildcard semantics. */
     fun directoryMatcher(pattern: String?, root: File): (File) -> Boolean {
-        val prefix = literalPrefixSegments(pattern)
-        if (prefix.isEmpty()) return { true }
+        if (pattern == null || !hasLiteralPrefixCandidate(pattern)) return { true }
         val base = root.absolutePath.replace('\\', '/').trimEnd('/') + "/"
-        return { dir -> matchesNormalizedPrefix(dir.absolutePath, base, prefix) }
+        var prefix: List<String>? = null
+        return { dir ->
+            val rawPath = dir.absolutePath
+            NativeGlob.dirPrefixMatches(pattern, rawPath, base) ?: run {
+                val expected = prefix ?: literalPrefixSegments(pattern).also { prefix = it }
+                expected.isEmpty() || matchesNormalizedPrefix(rawPath, base, expected)
+            }
+        }
     }
 
     private fun literalPrefixSegments(pattern: String?): List<String> {

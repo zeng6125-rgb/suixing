@@ -247,22 +247,26 @@ internal fun VoiceOverlay(
         phase is VoicePhase.Thinking -> "正在转写…"
         else -> "正在准备麦克风…"
     }
+    val asrModelName = remember(settings.asrModel) { settings.asrModel.ifBlank { "未配置" } }
+    val listeningSubtitle = remember(asrModelName) { "长按说完 · 转写：$asrModelName" }
+    val idleSubtitle = remember(asrModelName) { "转写：$asrModelName" }
+    val readLevel = remember(level) { { level.floatValue } }
     // Nothing to draw once the system screen has it. Everything above still runs — the launcher
     // and its result callback are what close this overlay from here.
     if (handedOff) return
-    Box(Modifier.fillMaxSize()) {
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val scrimModifier = remember(scrimInteraction, onDismiss) {
+        VoiceOverlayRootModifier.clickable(
+            interactionSource = scrimInteraction,
+            indication = null,
+            onClick = onDismiss,
+        )
+    }
+    Box(VoiceOverlayRootModifier) {
         // Tap anywhere to give up — but with no scrim: the transcript stays readable while the mic
         // is open, which is the point of a capsule. The dark overlay over the whole screen is half
         // of what made the old card read as 丑.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-        )
+        Box(scrimModifier)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -282,27 +286,30 @@ internal fun VoiceOverlay(
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val cardColor = remember(scheme.surfaceContainerHigh) {
+                scheme.surfaceContainerHigh.copy(alpha = 0.94f)
+            }
             Surface(
                 shape = MaterialTheme.shapes.large,
-                color = scheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                color = cardColor,
                 contentColor = scheme.onSurface,
                 shadowElevation = 0.dp,
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    modifier = VoiceCardRowModifier,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (failure == null) {
-                        VoiceBars(level = { level.floatValue }, active = listening, tint = scheme.primary)
-                        Spacer(Modifier.width(12.dp))
+                        VoiceBars(level = readLevel, active = listening, tint = scheme.primary)
+                        Spacer(VoiceBarsGapModifier)
                     } else {
                         Icon(
                             imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_alert),
                             contentDescription = null,
                             tint = scheme.error,
-                            modifier = Modifier.size(18.dp),
+                            modifier = VoiceErrorIconModifier,
                         )
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(VoiceErrorGapModifier)
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -321,8 +328,8 @@ internal fun VoiceOverlay(
                         Text(
                             text = when {
                                 failure != null -> "长按重试"
-                                listening -> "长按说完 · 转写：${settings.asrModel.ifBlank { "未配置" }}"
-                                else -> "转写：${settings.asrModel.ifBlank { "未配置" }}"
+                                listening -> listeningSubtitle
+                                else -> idleSubtitle
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
@@ -330,7 +337,7 @@ internal fun VoiceOverlay(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(VoiceCloseGapModifier)
                     CircleActionButton(
                         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
                         contentDescription = "取消",
@@ -343,13 +350,13 @@ internal fun VoiceOverlay(
             }
             if (listening) {
                 // 唯一的主按钮：说完了。端点检测也会自动收尾，这个按钮是给「我现在就说完了」用的。
-                Spacer(Modifier.height(6.dp))
+                Spacer(VoiceActionGapModifier)
                 SuixingTextButton(onClick = { finish() }) { Text("说完了") }
             }
             if (failure != null) {
                 // 失败态两条路：补配置，或者重来。系统识别只在用户主动点的时候才出现 —— 那个面板
                 // 被否掉过两次，不能自动弹。
-                Spacer(Modifier.height(6.dp))
+                Spacer(VoiceActionGapModifier)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -402,17 +409,26 @@ internal fun VoiceBars(level: () -> Float, active: Boolean, tint: Color) {
     val shape = VoiceBarWeights
     val density = LocalDensity.current
     // Match Row's per-child pixel rounding, including fractional display densities.
-    val barWidth = with(density) { 3.dp.roundToPx() }
-    val canvasWidth = with(density) { (barWidth * (shape.size * 2 - 1)).toDp() }
-    Canvas(Modifier.width(canvasWidth).height(22.dp)) {
+    val dpScale = density.density
+    val barWidth = remember(density) { with(density) { 3.dp.roundToPx() } }
+    val barWidthFloat = barWidth.toFloat()
+    val barStepPx = (barWidth * 2).toFloat()
+    val halfBarWidth = barWidthFloat / 2f
+    val maxRadiusPx = remember(density) { with(density) { 2.dp.toPx() } }
+    val canvasWidth = remember(density, barWidth) { with(density) { (barWidth * (shape.size * 2 - 1)).toDp() } }
+    val canvasModifier = remember(canvasWidth) { Modifier.width(canvasWidth).height(22.dp) }
+    val barColor = remember(tint, active) { if (active) tint else tint.copy(alpha = 0.5f) }
+    Canvas(canvasModifier) {
         val shown = if (active) level() else 0.12f
-        shape.forEachIndexed { index, weight ->
-            val barHeight = (6f + 14f * shown * weight).dp.toPx().roundToInt().coerceIn(0, size.height.toInt())
-            val radius = minOf(2.dp.toPx(), barWidth / 2f, barHeight / 2f)
+        val canvasHeightInt = size.height.toInt()
+        for (index in shape.indices) {
+            val weight = shape[index]
+            val barHeight = ((6f + 14f * shown * weight) * dpScale).roundToInt().coerceIn(0, canvasHeightInt)
+            val radius = minOf(maxRadiusPx, halfBarWidth, barHeight / 2f)
             drawRoundRect(
-                color = tint.copy(alpha = if (active) 1f else 0.5f),
-                topLeft = Offset((index * barWidth * 2).toFloat(), ((size.height.toInt() - barHeight) / 2).toFloat()),
-                size = Size(barWidth.toFloat(), barHeight.toFloat()),
+                color = barColor,
+                topLeft = Offset(index * barStepPx, ((canvasHeightInt - barHeight) / 2).toFloat()),
+                size = Size(barWidthFloat, barHeight.toFloat()),
                 cornerRadius = CornerRadius(radius),
             )
         }
@@ -421,3 +437,10 @@ internal fun VoiceBars(level: () -> Float, active: Boolean, tint: Color) {
 
 /** 语音条权重（中间最高）。 */
 private val VoiceBarWeights = floatArrayOf(0.45f, 0.75f, 1f, 0.75f, 0.45f)
+private val VoiceOverlayRootModifier = Modifier.fillMaxSize()
+private val VoiceCardRowModifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
+private val VoiceBarsGapModifier = Modifier.width(12.dp)
+private val VoiceErrorIconModifier = Modifier.size(18.dp)
+private val VoiceErrorGapModifier = Modifier.width(10.dp)
+private val VoiceCloseGapModifier = Modifier.width(6.dp)
+private val VoiceActionGapModifier = Modifier.height(6.dp)

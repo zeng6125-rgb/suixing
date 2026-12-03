@@ -1,6 +1,9 @@
 //! Secret-safe single-line tool argument preview off the JVM heap.
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, java_whitespace};
+use memchr::{memchr, memchr2};
 use serde_json::Value;
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
@@ -86,16 +89,26 @@ fn validate_json_controls(value: &Value) -> bool {
 
 fn write_json_str(out: &mut String, s: &str) {
     out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(ch),
+    let bytes = s.as_bytes();
+    let mut copied = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\x08' => "\\b",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            _ => continue,
+        };
+        if idx > copied {
+            out.push_str(&s[copied..idx]);
         }
+        out.push_str(esc);
+        copied = idx + 1;
+    }
+    if copied < bytes.len() {
+        out.push_str(&s[copied..]);
     }
     out.push('"');
 }
@@ -104,7 +117,9 @@ fn write_masked_json(out: &mut String, value: &Value) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::Number(n) => {
+            let _ = write!(out, "{n}");
+        }
         Value::String(s) => write_json_str(out, s),
         Value::Array(items) => {
             out.push('[');
@@ -145,22 +160,12 @@ fn is_java_ws_byte(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
 }
 
-fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
-    let bytes = haystack.as_bytes();
-    if bytes.len() < needle.len() {
-        return false;
-    }
-    bytes
-        .windows(needle.len())
-        .any(|win| win.eq_ignore_ascii_case(needle))
-}
-
-fn mask_url_credentials(input: &str) -> String {
-    if !input.contains("://") {
-        return input.to_owned();
-    }
+fn mask_url_credentials(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    if memchr(b'@', bytes).is_none() || !input.contains("://") {
+        return Cow::Borrowed(input);
+    }
+    let mut out: Option<String> = None;
     let mut last = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
@@ -183,8 +188,9 @@ fn mask_url_credentials(input: &str) -> String {
                     c += 1;
                 }
                 if c > cred_start && c < bytes.len() && bytes[c] == b'@' {
-                    out.push_str(&input[last..cred_start]);
-                    out.push_str("•••@");
+                    let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+                    buf.push_str(&input[last..cred_start]);
+                    buf.push_str("•••@");
                     i = c + 1;
                     last = i;
                     continue;
@@ -193,11 +199,13 @@ fn mask_url_credentials(input: &str) -> String {
         }
         i += 1;
     }
-    if last == 0 {
-        return input.to_owned();
+    match out {
+        None => Cow::Borrowed(input),
+        Some(mut buf) => {
+            buf.push_str(&input[last..]);
+            Cow::Owned(buf)
+        }
     }
-    out.push_str(&input[last..]);
-    out
 }
 
 #[inline]
@@ -205,15 +213,13 @@ fn is_bearer_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
 }
 
-fn mask_bearer(input: &str) -> String {
-    if !contains_ascii_ci(input, b"bearer") && !contains_ascii_ci(input, b"basic") {
-        return input.to_owned();
-    }
+fn mask_bearer(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out: Option<String> = None;
     let mut last = 0usize;
     let mut i = 0usize;
-    while i < bytes.len() {
+    while let Some(rel) = memchr2(b'b', b'B', &bytes[i..]) {
+        i += rel;
         let boundary = i == 0 || !is_ascii_word(bytes[i - 1]);
         let kw_len = if boundary
             && bytes
@@ -242,8 +248,9 @@ fn mask_bearer(input: &str) -> String {
                     p += 1;
                 }
                 if p > tok_start {
-                    out.push_str(&input[last..i + kw_len]);
-                    out.push_str(" •••");
+                    let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+                    buf.push_str(&input[last..i + kw_len]);
+                    buf.push_str(" •••");
                     i = p;
                     last = i;
                     continue;
@@ -252,11 +259,13 @@ fn mask_bearer(input: &str) -> String {
         }
         i += 1;
     }
-    if last == 0 {
-        return input.to_owned();
+    match out {
+        None => Cow::Borrowed(input),
+        Some(mut buf) => {
+            buf.push_str(&input[last..]);
+            Cow::Owned(buf)
+        }
     }
-    out.push_str(&input[last..]);
-    out
 }
 
 fn ends_with_assignment_keyword(ident: &[u8]) -> bool {
@@ -268,22 +277,25 @@ fn ends_with_assignment_keyword(ident: &[u8]) -> bool {
         b"password",
         b"secret",
     ];
+    if ident.len() < 5
+        || !matches!(
+            ident[ident.len() - 1],
+            b'y' | b'Y' | b'n' | b'N' | b'd' | b'D' | b't' | b'T'
+        )
+    {
+        return false;
+    }
     KEYWORDS.iter().any(|kw| {
         ident.len() >= kw.len() && ident[ident.len() - kw.len()..].eq_ignore_ascii_case(kw)
     })
 }
 
-fn mask_assignment(input: &str) -> String {
-    if (!input.contains('=') && !input.contains(':'))
-        || (!contains_ascii_ci(input, b"api")
-            && !contains_ascii_ci(input, b"token")
-            && !contains_ascii_ci(input, b"password")
-            && !contains_ascii_ci(input, b"secret"))
-    {
-        return input.to_owned();
-    }
+fn mask_assignment(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    if memchr2(b'=', b':', bytes).is_none() {
+        return Cow::Borrowed(input);
+    }
+    let mut out: Option<String> = None;
     let mut last = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
@@ -331,8 +343,9 @@ fn mask_assignment(input: &str) -> String {
                         (k > p).then_some(k)
                     });
                     if let Some(end) = val_end {
-                        out.push_str(&input[last..prefix_end]);
-                        out.push_str("•••");
+                        let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+                        buf.push_str(&input[last..prefix_end]);
+                        buf.push_str("•••");
                         i = end;
                         last = i;
                         continue;
@@ -343,17 +356,20 @@ fn mask_assignment(input: &str) -> String {
         }
         i += 1;
     }
-    if last == 0 {
-        return input.to_owned();
+    match out {
+        None => Cow::Borrowed(input),
+        Some(mut buf) => {
+            buf.push_str(&input[last..]);
+            Cow::Owned(buf)
+        }
     }
-    out.push_str(&input[last..]);
-    out
 }
 
 fn trim_non_blank_first_line(text: &str) -> Result<Option<&str>, i32> {
-    if text
-        .chars()
-        .any(|ch| ch as u32 > 0x7f && java_whitespace(ch))
+    if !text.is_ascii()
+        && text
+            .chars()
+            .any(|ch| ch as u32 > 0x7f && java_whitespace(ch))
     {
         return Err(STATUS_COMPATIBILITY);
     }
@@ -367,15 +383,27 @@ fn trim_non_blank_first_line(text: &str) -> Result<Option<&str>, i32> {
     Ok(None)
 }
 
-pub(crate) fn format_preview(text: &str) -> Result<Option<Vec<u16>>, i32> {
-    if text.chars().all(java_whitespace) {
-        if text
-            .chars()
-            .any(|ch| ch as u32 > 0x7f && java_whitespace(ch))
-        {
-            return Err(STATUS_COMPATIBILITY);
+fn with_preview_line<R>(
+    text: &str,
+    on_line: impl FnOnce(&str) -> Result<Option<R>, i32>,
+) -> Result<Option<R>, i32> {
+    let mut all_ws = true;
+    let mut saw_non_ascii_ws = false;
+    for ch in text.chars() {
+        if !java_whitespace(ch) {
+            all_ws = false;
+            break;
         }
-        return Ok(None);
+        if ch as u32 > 0x7f {
+            saw_non_ascii_ws = true;
+        }
+    }
+    if all_ws {
+        return if saw_non_ascii_ws {
+            Err(STATUS_COMPATIBILITY)
+        } else {
+            Ok(None)
+        };
     }
     let Ok(parsed) = serde_json::from_str::<Value>(text) else {
         return Err(STATUS_COMPATIBILITY);
@@ -394,12 +422,19 @@ pub(crate) fn format_preview(text: &str) -> Result<Option<Vec<u16>>, i32> {
     if line == "{}" {
         return Ok(None);
     }
-    let mut units: Vec<u16> = line.encode_utf16().take(MAX_PREVIEW_UNITS).collect();
-    if units.is_empty() {
-        return Ok(None);
-    }
-    units.shrink_to_fit();
-    Ok(Some(units))
+    on_line(line)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn format_preview(text: &str) -> Result<Option<Vec<u16>>, i32> {
+    with_preview_line(text, |line| {
+        let mut units = Vec::with_capacity(line.len().min(MAX_PREVIEW_UNITS));
+        units.extend(line.encode_utf16().take(MAX_PREVIEW_UNITS));
+        if units.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(units))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -428,17 +463,22 @@ pub unsafe extern "C" fn sx_tool_argument_preview(
         let Ok(text) = String::from_utf16(units) else {
             return Err(STATUS_COMPATIBILITY);
         };
-        let Some(preview_units) = format_preview(&text)? else {
+        let Some(bytes) = with_preview_line(&text, |line| {
+            let mut bytes = Vec::with_capacity(line.len().min(MAX_PREVIEW_UNITS) * 2);
+            for u in line.encode_utf16().take(MAX_PREVIEW_UNITS) {
+                bytes.extend_from_slice(&u.to_le_bytes());
+            }
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            if bytes.len() > MAX_OUTPUT_BYTES {
+                return Err(STATUS_COMPATIBILITY);
+            }
+            Ok(Some(bytes))
+        })?
+        else {
             return Ok(STATUS_EMPTY);
         };
-        let byte_len = preview_units.len() * 2;
-        if byte_len > MAX_OUTPUT_BYTES {
-            return Err(STATUS_COMPATIBILITY);
-        }
-        let mut bytes = Vec::with_capacity(byte_len);
-        for u in preview_units {
-            bytes.extend_from_slice(&u.to_le_bytes());
-        }
         let owned = bytes.into_boxed_slice();
         let len = owned.len();
         let data = Box::into_raw(owned) as *mut u8;
@@ -500,5 +540,77 @@ mod tests {
         let out_unq = preview_str(unquoted).unwrap().unwrap();
         assert!(!out_unq.contains("topsecret"));
         assert!(out_unq.contains("MY_TOKEN=•••"));
+    }
+
+    #[test]
+    fn handles_zero_copy_borrows_controls_whitespace_and_ffi_roundtrip() {
+        // Non-redacting URL + word-boundary bearer misses borrow without altering text.
+        assert!(matches!(
+            mask_url_credentials("https://example.test/a@b"),
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            mask_bearer("fooBearer bar mybasic xyz"),
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            mask_assignment(r#"{"path":"src/main.rs","count":42}"#),
+            Cow::Borrowed(_)
+        ));
+
+        // Escaped control chars and non-ASCII whitespace fallback behavior.
+        assert_eq!(format_preview(" \t\r\n "), Ok(None));
+        assert_eq!(format_preview("\u{2003}"), Err(STATUS_COMPATIBILITY));
+        assert_eq!(
+            format_preview(r#"{"text":"\u0007"}"#),
+            Err(STATUS_COMPATIBILITY)
+        );
+        assert_eq!(
+            format_preview(r#"{"text":"line\u2003x"}"#),
+            Err(STATUS_COMPATIBILITY)
+        );
+
+        // Escapes + numbers + FFI roundtrip.
+        let sample = r#"{"path":"a\\b\"c\n\t","count":17,"headers":{"cookie":"s"}}"#;
+        let units: Vec<u16> = sample.encode_utf16().collect();
+        let mut out = SearchBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        let status = unsafe { sx_tool_argument_preview(units.as_ptr(), units.len(), &mut out) };
+        assert_eq!(status, STATUS_OK);
+        assert!(!out.data.is_null());
+        let encoded = unsafe { slice::from_raw_parts(out.data, out.len) };
+        let decoded_units: Vec<u16> = encoded
+            .chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        let expected = preview_str(sample).unwrap().unwrap();
+        assert_eq!(String::from_utf16(&decoded_units).unwrap(), expected);
+        unsafe { crate::sx_search_free(out.data, out.len) };
+    }
+
+    #[test]
+    #[ignore]
+    fn tool_preview_timing_probe() {
+        use std::time::Instant;
+
+        let inputs = [
+            r#"{"path":"app/src/main/java/com/suixing/agent/data/ChatStore.kt","startLine":1,"endLine":200}"#,
+            r#"{"command":"curl -H 'Authorization: Bearer secret123' https://user:pass@example.test/api","max_tokens":512}"#,
+            r#"{"content":"line1\nline2 \"quoted\" \\path","token":"topsecret"}"#,
+        ];
+        let start = Instant::now();
+        let mut units_sum = 0usize;
+        for _ in 0..10_000 {
+            for raw in inputs {
+                if let Some(u) = format_preview(raw).unwrap() {
+                    units_sum += u.len();
+                }
+            }
+        }
+        let elapsed = start.elapsed();
+        println!("tool_preview_timing_probe: 10kx3 units={units_sum} elapsed={elapsed:?}");
+        assert!(units_sum > 0);
     }
 }

@@ -39,7 +39,7 @@ internal fun rememberChatRunPresentation(state: ChatUiState): ChatRunPresentatio
     val runStartedAt = remember { mutableStateMapOf<String, Long>() }
     // Keyed by the run, not by the conversation: a run that has not reported its id yet
     // would otherwise land on the conversation's key and read the previous run's start.
-    val runKey = "${state.conversationId}:${state.liveRunId}"
+    val runKey = remember(state.conversationId, state.liveRunId) { "${state.conversationId}:${state.liveRunId}" }
     LaunchedEffect(state.runningHere, runKey) {
         if (state.runningHere) {
             if (runKey !in runStartedAt) {
@@ -51,9 +51,13 @@ internal fun rememberChatRunPresentation(state: ChatUiState): ChatRunPresentatio
         } else {
             // The run is over, so its clock has no reader left — and a table that only ever
             // grows would hand the conversation's next run the start time of this one.
-            runStartedAt.keys
-                .filter { it.startsWith("${state.conversationId}:") }
-                .forEach { runStartedAt.remove(it) }
+            if (runStartedAt.isNotEmpty()) {
+                val prefix = "${state.conversationId}:"
+                val iterator = runStartedAt.keys.iterator()
+                while (iterator.hasNext()) {
+                    if (iterator.next().startsWith(prefix)) iterator.remove()
+                }
+            }
         }
     }
     val runElapsedClock = rememberRunElapsed(runStartedAt[runKey] ?: 0L, state.runningHere, clockKey = runKey)
@@ -66,10 +70,13 @@ internal fun rememberChatRunPresentation(state: ChatUiState): ChatRunPresentatio
     val reasoningExpansion = remember(state.conversationId) {
         ReasoningExpansion(state.conversationId, reasoningExpanded)
     }
+    val liveTimeKey = remember(state.liveRunId) {
+        if (state.liveRunId.isNotBlank()) "time:${state.liveRunId}" else null
+    }
     SideEffect {
-        if (state.liveRunId.isNotBlank() && reasoningExpansion.stored("time:${state.liveRunId}") == null) {
+        if (liveTimeKey != null && reasoningExpansion.stored(liveTimeKey) == null) {
             // Do not insert a newly-created timestamp above an already-read live reply.
-            reasoningExpansion.set("time:${state.liveRunId}", false)
+            reasoningExpansion.set(liveTimeKey, false)
         }
     }
 
@@ -104,10 +111,22 @@ internal fun PruneChatPresentation(
         }
     }
     LaunchedEffect(actions, scroll) {
-        actions.conversations.map { chats -> chats.mapTo(HashSet()) { it.id } }
+        actions.conversations.map { chats ->
+            HashSet<String>(maxOf((chats.size * 4 + 2) / 3, 16)).apply {
+                for (index in chats.indices) add(chats[index].id)
+            }
+        }
             .distinctUntilChanged()
             .collect { ids ->
-                val retained = ids + actions.state.value.conversationId
+                val activeConversationId = actions.state.value.conversationId
+                val retained = if (activeConversationId in ids) {
+                    ids
+                } else {
+                    HashSet<String>(maxOf(((ids.size + 1) * 4 + 2) / 3, 16)).apply {
+                        addAll(ids)
+                        add(activeConversationId)
+                    }
+                }
                 shownTurnsByConversation = shownTurnsByConversation.filterKeys { it in retained }
                 reasoningExpanded.keys.removeAll { it.substringBefore(':') !in retained }
                 runStartedAt.keys.removeAll { it.substringBefore(':') !in retained }

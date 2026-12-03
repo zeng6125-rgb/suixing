@@ -131,19 +131,41 @@ class UserProfileStore(private val context: Context) {
         lock.withLock {
             if (value.length > MAX_LENGTH) return@withContext "超过 $MAX_LENGTH 字，未保存"
             val old = read()
-            val total = bullets(old).size
-            val lost = lostBullets(old, value).size
+            val loss = bulletLossPacked(old, value)
+            val total = (loss ushr 32).toInt()
+            val lost = loss.toInt()
             if (total >= 3 && lost >= 3 && lost * 100 / total > 30) {
                 return@withContext "这次总结会丢掉 $lost/$total 条旧信息，未保存（旧画像原样保留）"
             }
             // 备份在写之前：写坏了还能手工找回上一版。
             if (old.isNotBlank()) {
-                runCatching { File(context.filesDir, "profile.md.bak").writeText(old) }
+                try { File(context.filesDir, "profile.md.bak").writeText(old) } catch (_: Throwable) {}
             }
             val ok = writeFile(value)
             if (ok) _text.value = value
             if (ok) null else "写入失败，检查应用存储空间"
         }
+    }
+
+    internal fun bulletLossPacked(old: String, next: String): Long {
+        if (old.isEmpty()) return 0L
+        val native = NativeProfileOps.bulletLossPacked(old, next)
+        if (native >= 0L) return native
+        return kotlinBulletLossPacked(old, next)
+    }
+
+    internal fun kotlinBulletLossPacked(old: String, next: String): Long {
+        val totalBullets = bullets(old)
+        val total = totalBullets.size
+        if (total == 0) return 0L
+        val haystack = next.replace(" ", "").replace("\u3000", "")
+        var lost = 0
+        for (bullet in totalBullets) {
+            if (bullet.replace(" ", "").replace("\u3000", "") !in haystack) {
+                lost++
+            }
+        }
+        return (total.toLong() shl 32) or (lost.toLong() and 0xFFFF_FFFFL)
     }
 
     /** 画像里成条的信息：`- ` 开头的行（去掉标记与首尾空白）。 */
@@ -152,12 +174,6 @@ class UserProfileStore(private val context: Context) {
         .filter { it.startsWith("- ") }
         .map { it.removePrefix("- ").trim() }
         .filter { it.isNotEmpty() }
-
-    /** 旧条目里，新版本中找不到的那些（忽略空格差异，避免排版改动被当成丢失）。 */
-    private fun lostBullets(old: String, next: String): List<String> {
-        val haystack = next.replace(" ", "").replace("\u3000", "")
-        return bullets(old).filter { it.replace(" ", "").replace("\u3000", "") !in haystack }
-    }
 
     private fun read(): String {
         if (!file.exists()) return ""
@@ -221,7 +237,7 @@ class UserProfileStore(private val context: Context) {
      * memory.corrupt.json) instead of letting the next write bury it.
      */
     private fun quarantine() {
-        runCatching { file.renameTo(File(file.parentFile, "profile.corrupt.md")) }
+        try { file.renameTo(File(file.parentFile, "profile.corrupt.md")) } catch (_: Throwable) {}
     }
 }
 

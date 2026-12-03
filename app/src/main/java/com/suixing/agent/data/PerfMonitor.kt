@@ -56,6 +56,7 @@ data class PerfSummary(
         /** Summarize the same newest-first snapshot the page uses for its details. */
         fun fromRecent(records: List<PerfRecord>): PerfSummary {
             if (records.isEmpty()) return PerfSummary()
+            NativePerfStats.summarize(records)?.let { return it }
             var ttftSum = 0L
             var ttftN = 0
             var totalSum = 0L
@@ -148,13 +149,13 @@ class PerfMonitor(private val file: File) {
         synchronized(lock) {
             loaded = true
             records.clear()
-            runCatching { file.delete() }
+            try { file.delete() } catch (_: Throwable) {}
         }
     }
 
     /** 先写临时文件再改名：写到一半被杀掉时，旧文件还完整。 */
     private fun persist() {
-        runCatching {
+        try {
             val tmp = File(file.absolutePath + ".tmp")
             tmp.parentFile?.mkdirs()
             val bytes = json.encodeCoreBytes(PerfRecord.serializer().let { kotlinx.serialization.builtins.ListSerializer(it) }, records.toList())
@@ -163,7 +164,7 @@ class PerfMonitor(private val file: File) {
                 it.fd.sync()
             }
             java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        }
+        } catch (_: Throwable) {}
     }
 }
 
@@ -196,6 +197,7 @@ data class PerfHealth(
 
         fun of(records: List<PerfRecord>): PerfHealth {
             if (records.isEmpty()) return PerfHealth()
+            NativePerfStats.health(records)?.let { return it }
             // 0 在这里的含义是「没有采集到」（纯工具轮没有首字、没有 usage），不进分位数。
             val n = records.size
             val ttft = LongArray(n)
@@ -250,6 +252,7 @@ data class PerfHealth(
         /** 最近秩（nearest-rank）分位：样本少的时候也不插值编数。 */
         internal fun percentile(values: List<Long>, p: Double): Long {
             if (values.isEmpty()) return 0L
+            NativePerfStats.percentile(values, p)?.let { return it }
             val arr = LongArray(values.size) { values[it] }
             return percentileSorted(arr, arr.size, p, alreadySorted = false)
         }

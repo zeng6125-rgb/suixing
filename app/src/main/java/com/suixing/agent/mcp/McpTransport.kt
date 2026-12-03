@@ -152,16 +152,16 @@ class StdioTransport(
         // handles gone, which has already happened above.
         PROCESS_REAPER.launch {
             val running = started ?: return@launch
-            runCatching {
+            try {
                 running.destroy()
                 if (!running.waitFor(PROCESS_GRACE_MS, TimeUnit.MILLISECONDS)) running.destroyForcibly()
-            }
-            runCatching { running.inputStream.close() }
-            runCatching { running.errorStream.close() }
-            runCatching { running.outputStream.close() }
+            } catch (_: Throwable) {}
+            try { running.inputStream.close() } catch (_: Throwable) {}
+            try { running.errorStream.close() } catch (_: Throwable) {}
+            try { running.outputStream.close() } catch (_: Throwable) {}
             readers.forEach { thread ->
                 thread.interrupt()
-                runCatching { thread.join(PROCESS_GRACE_MS) }
+                try { thread.join(PROCESS_GRACE_MS) } catch (_: Throwable) {}
             }
         }
     }
@@ -314,7 +314,7 @@ class HttpTransport(
         return callClient.newCall(request).readCancellable { response ->
             if (!response.isSuccessful) throw McpException("MCP 服务器返回 HTTP ${response.code}")
             if (!expectReply) return@readCancellable null
-            val body = response.body ?: throw McpException("MCP 服务器返回了空响应：$url")
+            val body = response.body
             val source = body.source()
             val sse = response.header("Content-Type").orEmpty().contains("text/event-stream", true) ||
                 (source.request(1) && source.buffer[0].toInt().toChar() !in "{[ \t\r\n")

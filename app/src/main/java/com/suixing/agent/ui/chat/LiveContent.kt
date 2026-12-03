@@ -58,7 +58,15 @@ internal class LivePartProjection(private val runId: String) {
                 is LivePart.Compress -> Part.Compress(part.checkpoint)
             }
         }
-        val unchanged = next.size == mapped.size && next.indices.all { next[it] === mapped[it] }
+        var unchanged = next.size == mapped.size
+        if (unchanged) {
+            for (i in 0 until next.size) {
+                if (next[i] !== mapped[i]) {
+                    unchanged = false
+                    break
+                }
+            }
+        }
         previous = parts
         mapped = next
         reasoningVisible = showReasoning

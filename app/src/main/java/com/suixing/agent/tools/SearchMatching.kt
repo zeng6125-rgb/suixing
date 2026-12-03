@@ -9,4 +9,10 @@ internal fun searchLineMatches(
     query: String,
     caseSensitive: Boolean,
     pattern: Regex?,
-): Boolean = pattern?.containsMatchIn(line) ?: line.contains(query, ignoreCase = !caseSensitive)
+): Boolean {
+    if (pattern != null) return pattern.containsMatchIn(line)
+    if (query.isEmpty()) return true
+    if (query.length > line.length) return false
+    NativeFileSearch.lineMatches(line, query, caseSensitive)?.let { return it }
+    return line.contains(query, ignoreCase = !caseSensitive)
+}

@@ -249,8 +249,8 @@ object Shell {
                 val text = process.inputStream.bufferedReader().use { it.readText() }
                 process.exitValue() == 0 && text.contains("uid=0")
             } finally {
-                runCatching { process.errorStream.close() }
-                runCatching { process.outputStream.close() }
+                try { process.errorStream.close() } catch (_: Throwable) {}
+                try { process.outputStream.close() } catch (_: Throwable) {}
             }
         }
     }.getOrElse { error ->
@@ -285,7 +285,7 @@ object Shell {
     internal suspend fun collect(process: Process): ShellResult {
         // Commands arrive through -c; this API has no stdin writer. Send EOF now so
         // commands (or login profiles) reading stdin cannot wait until the timeout.
-        runCatching { process.outputStream.close() }
+        try { process.outputStream.close() } catch (_: Throwable) {}
         val stdout = OutputCapture()
         val stderr = OutputCapture()
         val outThread = Thread { readInto(process.inputStream.bufferedReader(), stdout) }.apply { isDaemon = true }
@@ -318,9 +318,9 @@ object Shell {
                 if (finished) process.exitValue() else -1,
             )
         } finally {
-            runCatching { process.inputStream.close() }
-            runCatching { process.errorStream.close() }
-            runCatching { process.outputStream.close() }
+            try { process.inputStream.close() } catch (_: Throwable) {}
+            try { process.errorStream.close() } catch (_: Throwable) {}
+            try { process.outputStream.close() } catch (_: Throwable) {}
         }
     }
 
@@ -348,12 +348,12 @@ object Shell {
      * 先等 2 秒，不走就 `destroyForcibly()`，最后无论如何把三条流关掉。
      */
     private fun Process.killAndReap() {
-        runCatching { destroy() }
+        try { destroy() } catch (_: Throwable) {}
         val reaped = runCatching { waitFor(2, TimeUnit.SECONDS) }.getOrDefault(false)
-        if (!reaped) runCatching { destroyForcibly() }
-        runCatching { inputStream.close() }
-        runCatching { errorStream.close() }
-        runCatching { outputStream.close() }
+        if (!reaped) try { destroyForcibly() } catch (_: Throwable) {}
+        try { inputStream.close() } catch (_: Throwable) {}
+        try { errorStream.close() } catch (_: Throwable) {}
+        try { outputStream.close() } catch (_: Throwable) {}
     }
 
     /**
@@ -364,7 +364,7 @@ object Shell {
      * blocked on a full pipe, which would turn a chatty command into a hanging one.
      */
     private fun readInto(reader: BufferedReader, target: OutputCapture) {
-        runCatching {
+        try {
             reader.use { source ->
                 val buffer = CharArray(4096)
                 while (true) {
@@ -374,6 +374,6 @@ object Shell {
                     target.append(buffer, read)
                 }
             }
-        }
+        } catch (_: Throwable) {}
     }
 }

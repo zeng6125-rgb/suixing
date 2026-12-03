@@ -80,7 +80,8 @@ internal fun ContextWindowDialog(
                     onValueChange = { value ->
                         text = value.filter { it.isDigit() || it == '.' || it == 'k' || it == 'K' || it == 'm' || it == 'M' }
                     },
-                    label = { Text("tokens，可带单位 k / m（如 128k、1m；留空 = 不限）") },
+                    label = { Text("上下文窗口") },
+                    placeholder = { Text("例如 128k / 1m，留空 = 不限") },
                     singleLine = true,
                     // Decimal 而不是 Number：输入框接受小数点（见上面的 filter），数字键盘
                     // 打不出「.」的话，1.5k 这种值就只有建议按钮写得进去。
@@ -161,6 +162,10 @@ private fun kiloText(current: Int): String =
  * 上限与旧的一致（9999000 token），超过或负数返回 null（输入框标红、不写回）。
  */
 internal fun parseWindowTokens(text: String): Int? {
+    val native = com.suixing.agent.data.NativeDomainRules.parseWindowTokens(text)
+    if (native != com.suixing.agent.data.NativeDomainRules.WINDOW_FALLBACK) {
+        return if (native >= 0) native else null
+    }
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return null
     val multiplier = when (trimmed.last()) {

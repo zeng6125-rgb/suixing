@@ -54,9 +54,9 @@ impl Sha256 {
             }
         }
         while data.len() >= 64 {
-            let block: [u8; 64] = data[..64].try_into().unwrap();
-            self.compress(&block);
-            data = &data[64..];
+            let (block, rest) = data.split_at(64);
+            self.compress(block.try_into().unwrap());
+            data = rest;
         }
         if !data.is_empty() {
             self.buf[..data.len()].copy_from_slice(data);
@@ -87,38 +87,113 @@ impl Sha256 {
 
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes(block[i * 4..i * 4 + 4].try_into().unwrap());
+        for (slot, chunk) in w[..16].iter_mut().zip(block.chunks_exact(4)) {
+            *slot = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
         for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            let w15 = w[i - 15];
+            let w2 = w[i - 2];
+            let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
+            let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
             w[i] = w[i - 16]
                 .wrapping_add(s0)
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(Self::K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
+        macro_rules! round {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $kw:expr) => {{
+                let s1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
+                let ch = ($e & $f) ^ ((!$e) & $g);
+                let temp1 = $h.wrapping_add(s1).wrapping_add(ch).wrapping_add($kw);
+                let s0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
+                let maj = ($a & $b) ^ ($a & $c) ^ ($b & $c);
+                let temp2 = s0.wrapping_add(maj);
+                $d = $d.wrapping_add(temp1);
+                $h = temp1.wrapping_add(temp2);
+            }};
+        }
+        let mut i = 0;
+        while i < 64 {
+            round!(a, b, c, d, e, f, g, h, Self::K[i].wrapping_add(w[i]));
+            round!(
+                h,
+                a,
+                b,
+                c,
+                d,
+                e,
+                f,
+                g,
+                Self::K[i + 1].wrapping_add(w[i + 1])
+            );
+            round!(
+                g,
+                h,
+                a,
+                b,
+                c,
+                d,
+                e,
+                f,
+                Self::K[i + 2].wrapping_add(w[i + 2])
+            );
+            round!(
+                f,
+                g,
+                h,
+                a,
+                b,
+                c,
+                d,
+                e,
+                Self::K[i + 3].wrapping_add(w[i + 3])
+            );
+            round!(
+                e,
+                f,
+                g,
+                h,
+                a,
+                b,
+                c,
+                d,
+                Self::K[i + 4].wrapping_add(w[i + 4])
+            );
+            round!(
+                d,
+                e,
+                f,
+                g,
+                h,
+                a,
+                b,
+                c,
+                Self::K[i + 5].wrapping_add(w[i + 5])
+            );
+            round!(
+                c,
+                d,
+                e,
+                f,
+                g,
+                h,
+                a,
+                b,
+                Self::K[i + 6].wrapping_add(w[i + 6])
+            );
+            round!(
+                b,
+                c,
+                d,
+                e,
+                f,
+                g,
+                h,
+                a,
+                Self::K[i + 7].wrapping_add(w[i + 7])
+            );
+            i += 8;
         }
         for (slot, delta) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
             *slot = slot.wrapping_add(delta);
@@ -150,5 +225,27 @@ mod tests {
             )),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
+        // NIST 896-bit two-block vector + multi-block streaming parity.
+        let nist_896 = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
+        let expected_896 = "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1";
+        assert_eq!(hex(hash_bytes(nist_896)), expected_896);
+
+        let mut streamed = Sha256::new();
+        for chunk in nist_896.chunks(7) {
+            streamed.update(chunk);
+        }
+        assert_eq!(hex(streamed.finalize()), expected_896);
+
+        // Verify unaligned multi-block streaming across 64-byte padding boundary.
+        let mut seq = Vec::with_capacity(200);
+        for len in [55usize, 56, 63, 64, 65, 119, 120, 128] {
+            seq.resize(len, b'm');
+            let single = hash_bytes(&seq);
+            let mut inc = Sha256::new();
+            for chunk in seq.chunks(5) {
+                inc.update(chunk);
+            }
+            assert_eq!(inc.finalize(), single);
+        }
     }
 }

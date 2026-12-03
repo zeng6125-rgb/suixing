@@ -57,9 +57,14 @@ object Transcript {
         messages: List<StoredMessage>,
         activeRuns: Map<String, String>,
         /** 调用方已经算过的 `turnOf`：这一层每次重算都是 O(条数)，而组行时会被连着调好几次。 */
-        turnOf: Map<String, String> = turnOf(messages),
+        turnOf: Map<String, String>? = null,
         pendingRun: String? = null,
-    ): Map<String, String> = chosenFrom(runsByTurn(messages, turnOf), activeRuns, pendingRun)
+    ): Map<String, String> {
+        if (turnOf == null) {
+            NativeDataPlan.chosenRuns(messages, activeRuns, pendingRun)?.let { return it }
+        }
+        return chosenFrom(runsByTurn(messages, turnOf ?: turnOf(messages)), activeRuns, pendingRun)
+    }
 
     /**
      * 与 [chosenRuns] 同一套选择规则，但**复用已经算好的 [runs]**。
@@ -105,7 +110,7 @@ object Transcript {
         messages: List<StoredMessage>,
         activeRuns: Map<String, String>,
         /** 同上：组行时调用方已经算过，别再重算一遍。 */
-        turnOf: Map<String, String> = turnOf(messages),
+        turnOf: Map<String, String>? = null,
         /**
          * 调用方用 [chosenFrom] 已经算好的「每轮画哪个 run」。
          *
@@ -116,10 +121,14 @@ object Transcript {
         /** 正在生成、尚未落盘的 run；见 [chosenFrom] 的说明。 */
         pendingRun: String? = null,
     ): List<StoredMessage> {
-        val perTurn = chosen ?: chosenRuns(messages, activeRuns, turnOf, pendingRun)
+        if (turnOf == null && chosen == null) {
+            NativeDataPlan.active(messages, activeRuns, pendingRun)?.let { return it }
+        }
+        val resolvedTurns = turnOf ?: turnOf(messages)
+        val perTurn = chosen ?: chosenRuns(messages, activeRuns, resolvedTurns, pendingRun)
         return messages.filter { message ->
             if (message.role == Roles.USER) return@filter true
-            val turn = turnOf[message.id].orEmpty()
+            val turn = resolvedTurns[message.id].orEmpty()
             // A transcript that starts mid-turn has no question to hang off; keep it.
             if (turn.isEmpty()) return@filter true
             runOf(message) == perTurn[turn]
@@ -131,6 +140,7 @@ object Transcript {
      * with the answer being replaced left out. Feed [active] through this first.
      */
     fun withoutLastAnswer(messages: List<StoredMessage>): List<StoredMessage> {
+        NativeDataPlan.withoutLastAnswer(messages)?.let { return it }
         val lastTurn = messages.lastOrNull { it.role == Roles.USER && !it.steer }?.id ?: return messages
         val turnOf = turnOf(messages)
         return messages.filter { it.role == Roles.USER || turnOf[it.id] != lastTurn }

@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -41,11 +40,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.layout.layout
-import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,10 +55,15 @@ import com.suixing.agent.data.ProviderConfig
 import com.suixing.agent.data.SecretBox
 import com.suixing.agent.ui.chat.REVEAL_EASING
 import com.suixing.agent.ui.components.LocalHeldImePx
+import com.suixing.agent.ui.components.SettingsStyle
+import com.suixing.agent.ui.components.SuixingCard
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import com.suixing.agent.ui.components.imePaddingBottom
+import com.suixing.agent.ui.components.navBarPaddingExcludingIme
 import com.suixing.agent.ui.components.SuixingOrb
 import com.suixing.agent.ui.settings.withAddedModelLimits
 import com.suixing.agent.ui.settings.withUpstreamDefaults
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -362,7 +365,7 @@ private fun OnboardingFooter(
         Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
-            .navigationBarsPadding()
+            .navBarPaddingExcludingIme()
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -400,24 +403,34 @@ private fun HorizontalRule() {
  * 动起来的，而不是页面已经换了、条子还在慢慢爬。起手值就是当前进度（animateFloatAsState
  * 的初值＝目标值），所以不会"先跳一下再归位"。
  */
+private val OnboardingProgressTween = tween<Float>(PAGE_MS, easing = REVEAL_EASING)
+
 /**
- * 进度条的填充段：宽度在 **layout 相位**读 [progress]（State 观察布局重算，不走重组），
- * 动画期间只有这一层重排。
+ * 进度条的填充段：宽度在 **draw 相位**读 [progress]（State 只触发绘制，零重组、零重排）。
  */
 @Composable
 private fun OnboardingProgressFill(progress: State<Float>) {
+    val fillColor = MaterialTheme.colorScheme.primary
     Box(
         Modifier
-            .fillMaxHeight()
-            .fillMaxWidth()
-            .layout { measurable, constraints ->
-                val w = (constraints.maxWidth * progress.value).roundToInt().coerceAtLeast(0)
-                val placeable = measurable.measure(
-                    constraints.copy(minWidth = w, maxWidth = w),
-                )
-                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-            }
-            .background(MaterialTheme.colorScheme.primary, CircleShape),
+            .fillMaxSize()
+            .drawBehind {
+                val w = (size.width * progress.value).coerceIn(0f, size.width)
+                if (w > 0f) {
+                    val radius = size.height / 2f
+                    val left = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) {
+                        size.width - w
+                    } else {
+                        0f
+                    }
+                    drawRoundRect(
+                        color = fillColor,
+                        topLeft = androidx.compose.ui.geometry.Offset(left, 0f),
+                        size = androidx.compose.ui.geometry.Size(w, size.height),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+                    )
+                }
+            },
     )
 }
 
@@ -425,10 +438,10 @@ private fun OnboardingProgressFill(progress: State<Float>) {
 private fun OnboardingHeader(step: OnboardingStep, onSkip: (() -> Unit)?) {
     // **不 `by` 解包**（任务4 #2）：progress 每帧都在变，解包到页头组合作用域 = 280ms 切页
     // 动画期间「第X步」文字 + 跳过按钮整页头逐帧重组。把 State 传给进度条，在它的
-    // layout 相位读 —— 动画只重排那 3dp 的条，页头其余部分零重组。
+    // draw 相位读 —— 动画只重绘那 3dp 的条，页头其余部分零重组、零重排。
     val progress = animateFloatAsState(
         targetValue = (step.ordinal + 1f) / OnboardingStep.entries.size,
-        animationSpec = tween(PAGE_MS, easing = REVEAL_EASING),
+        animationSpec = OnboardingProgressTween,
         label = "onboarding-progress",
     )
     Column(
@@ -473,37 +486,46 @@ private fun WelcomePage(scroll: ScrollState) {
         Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = SettingsStyle.PageMargin),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(40.dp))
+        Spacer(Modifier.height(32.dp))
         SuixingOrb(size = 148.dp)
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(24.dp))
         Text(
             text = "JAgent",
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.SemiBold,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = "你自己的 AI 助手，住在你自己的手机里。",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(28.dp))
-        WelcomePoint(
-            title = "它需要一个能对话的模型接口",
-            body = "你给它一个 OpenAI 兼容的地址和一把 Key，它就能替你回消息、查资料、管文件。没有 Key 它就只能说「我还没接上模型」——这是正常状态。",
-        )
-        WelcomePoint(
-            title = "你的东西留在你这儿",
-            body = "聊天记录、记忆、文件都写在应用自己的目录里；不注册账号，也没有后台替你传话。Key 用系统 Keystore 加密后存在这台手机上。",
-        )
-        WelcomePoint(
-            title = "能做什么由你决定",
-            body = "聊天、工具、技能、定时任务都在，但要不要开、开到哪一档，权限页和设置页都写得很清楚。",
-        )
+        Spacer(Modifier.height(24.dp))
+        SuixingCard {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                WelcomePoint(
+                    title = "它需要一个能对话的模型接口",
+                    body = "你给它一个 OpenAI 兼容的地址和一把 Key，它就能替你回消息、查资料、管文件。没有 Key 它就只能说「我还没接上模型」——这是正常状态。",
+                )
+                SuixingHorizontalDivider()
+                WelcomePoint(
+                    title = "你的东西留在你这儿",
+                    body = "聊天记录、记忆、文件都写在应用自己的目录里；不注册账号，也没有后台替你传话。Key 用系统 Keystore 加密后存在这台手机上。",
+                )
+                SuixingHorizontalDivider()
+                WelcomePoint(
+                    title = "能做什么由你决定",
+                    body = "聊天、工具、技能、定时任务都在，但要不要开、开到哪一档，权限页和设置页都写得很清楚。",
+                )
+            }
+        }
         Spacer(Modifier.height(16.dp))
     }
 }
@@ -511,17 +533,13 @@ private fun WelcomePage(scroll: ScrollState) {
 /** 欢迎页上的一段话：标题 + 正文，卡片里读起来是一段一件事。 */
 @Composable
 private fun WelcomePoint(title: String, body: String) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(bottom = 16.dp),
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary,
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
             text = body,
             style = MaterialTheme.typography.bodyMedium,
@@ -538,39 +556,55 @@ private fun WelcomePoint(title: String, body: String) {
  */
 @Composable
 private fun ReadyPage(draft: OnboardingDraft, scroll: ScrollState) {
+    val infoCardColor = if (LocalUseMiuix.current) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = SettingsStyle.PageMargin),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
             text = "可以开始了",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold,
         )
-        Spacer(Modifier.height(6.dp))
         Text(
             text = "下面是你现在的配置。随时可以在设置里改。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(20.dp))
-        ReadyRow("模型接口", draft.baseUrl.ifBlank { "还没填" })
-        ReadyRow("模型", draft.model.ifBlank { "还没填" })
-        ReadyRow("思考强度", draft.reasoningEffort.ifBlank { "默认（交给模型自己决定）" })
-        ReadyRow(
-            "API Key",
-            if (draft.apiKey.isBlank()) "还没填 —— 现在还不能聊天" else "已填写",
-        )
-        Spacer(Modifier.height(20.dp))
-        Text(
-            text = "没配 Key 也能用这个 App：设置、记忆、技能、定时任务都在那里等着。填上 Key 之后随时接着聊。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(4.dp))
+        SuixingCard {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ReadyRow("模型接口", draft.baseUrl.ifBlank { "还没填" })
+                SuixingHorizontalDivider()
+                ReadyRow("模型", draft.model.ifBlank { "还没填" })
+                SuixingHorizontalDivider()
+                ReadyRow("思考强度", draft.reasoningEffort.ifBlank { "默认（交给模型自己决定）" })
+                SuixingHorizontalDivider()
+                ReadyRow(
+                    "API Key",
+                    if (draft.apiKey.isBlank()) "还没填 —— 现在还不能聊天" else "已填写",
+                )
+            }
+        }
+        SuixingCard(containerColor = infoCardColor) {
+            Text(
+                text = "没配 Key 也能用这个 App：设置、记忆、技能、定时任务都在那里等着。填上 Key 之后随时接着聊。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
     }
 }
 
@@ -580,7 +614,7 @@ private fun ReadyRow(label: String, value: String) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

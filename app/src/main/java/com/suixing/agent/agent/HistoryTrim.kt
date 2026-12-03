@@ -31,32 +31,41 @@ internal object HistoryTrim {
     fun apply(messages: List<StoredMessage>, budget: Int): List<StoredMessage> {
         if (budget <= 0 || messages.isEmpty()) return messages
         if (NativeCore.available) return nativeApply(messages, budget)
-        val kept = ArrayDeque<StoredMessage>()
+        var from = messages.size
         var used = 0
-        for (message in messages.asReversed()) {
+        var oldestUser = -1
+        for (index in messages.lastIndex downTo 0) {
+            val message = messages[index]
             // 缓存估算（issue #71 A3）：原来每次组请求都对整个历史逐字符重算。
             val cost = TokenEstimates.of(message)
-            // 最新那条永远发：`kept` 还是空的时候不受预算限制。
-            if (kept.isNotEmpty() && used + cost > budget) break
-            kept.addFirst(message)
+            // 最新那条永远发：还没收任何一条时不受预算限制。
+            if (from < messages.size && used + cost > budget) break
+            from = index
             used += cost
+            if (message.role == Roles.USER) oldestUser = index
         }
         // 没裁掉任何东西就返回**原实例**（调用方可能靠这个省一次复制）。
-        if (kept.size == messages.size) return messages
-        val tail = kept.toList()
-        val start = tail.indexOfFirst { it.role == Roles.USER }
-        return if (start <= 0) tail else tail.subList(start, tail.size)
+        if (from == 0) return messages
+        if (oldestUser > from) from = oldestUser
+        return messages.subList(from, messages.size)
     }
 
     private fun nativeApply(messages: List<StoredMessage>, budget: Int): List<StoredMessage> {
         var from = messages.size
         var used = 0
         var oldestUser = -1
-        val costs = IntArray(minOf(8, from))
-        val users = ByteArray(costs.size)
+        var batchLimit = 8
+        var costs = IntArray(minOf(batchLimit, from))
+        var users = ByteArray(costs.size)
         while (from > 0) {
-            // Estimate the next suffix batch, then stop requesting batches at the budget boundary.
-            val count = minOf(costs.size, from)
+            // Start with 8 messages so early budget cutoffs do no extra token estimation,
+            // then double up to 64 to avoid dozens of JNI calls on long contexts.
+            val count = minOf(batchLimit, from)
+            if (costs.size < count) {
+                val alloc = minOf(MAX_NATIVE_BATCH, from)
+                costs = IntArray(alloc)
+                users = ByteArray(alloc)
+            }
             for (index in 0 until count) {
                 val message = messages[from - 1 - index]
                 costs[index] = TokenEstimates.of(message)
@@ -71,9 +80,12 @@ internal object HistoryTrim {
             if (state[3] >= 0) oldestUser = from - 1 - state[3]
             from -= state[1]
             if (state[2] == 1) break
+            if (batchLimit < MAX_NATIVE_BATCH) batchLimit = minOf(batchLimit shl 1, MAX_NATIVE_BATCH)
         }
         if (from == 0) return messages
         if (oldestUser > from) from = oldestUser
         return messages.subList(from, messages.size)
     }
+
+    private const val MAX_NATIVE_BATCH = 64
 }

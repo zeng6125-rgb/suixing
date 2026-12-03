@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -8,16 +9,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.BorderStroke
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.core.formatFixed1
@@ -25,10 +25,12 @@ import com.suixing.agent.data.*
 import com.suixing.agent.ui.components.PageTopBarAction
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.SettingsStyle
-import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingOutlinedButton
+import com.suixing.agent.ui.components.SuixingTextButton
+import com.suixing.agent.ui.theme.LocalUseMiuix
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -50,6 +52,8 @@ internal fun prepareUsageViewData(
 }
 
 private const val COLLAPSED_MODEL_COUNT = 5
+private val UsageRangeLabels = listOf("近 7 天", "近 30 天", "近 90 天")
+private val UsageRangeValues = listOf(7, 30, 90)
 
 @Composable
 fun UsageScreen(onBack: () -> Unit) {
@@ -74,6 +78,11 @@ fun UsageScreen(onBack: () -> Unit) {
         finally { loading = false }
     }
     val scheme = MaterialTheme.colorScheme
+    val infoCardColor = if (LocalUseMiuix.current) {
+        scheme.surfaceContainer
+    } else {
+        scheme.surfaceContainerLow
+    }
     SettingsListScaffold(
         title = "用量",
         onBack = onBack,
@@ -91,9 +100,9 @@ fun UsageScreen(onBack: () -> Unit) {
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (error != null) item(key = "error") {
+            if (error != null) item(key = "error", contentType = "usage-error") {
                 SuixingCard {
                     Text(if (current == null) "无法读取用量" else "刷新失败，当前显示上次结果",
                         style = SettingsStyle.cardTitle, color = scheme.error)
@@ -102,7 +111,7 @@ fun UsageScreen(onBack: () -> Unit) {
                 }
             }
             if (current == null) {
-                if (loading) item(key = "loading") {
+                if (loading) item(key = "loading", contentType = "usage-loading") {
                     Row(Modifier.fillMaxWidth().padding(vertical = 24.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         SuixingCircularProgressIndicator(size = 20.dp, strokeWidth = 2.dp)
@@ -111,46 +120,68 @@ fun UsageScreen(onBack: () -> Unit) {
                 }
             } else {
                 val window = current.windows.getValue(range)
-                if (current.snapshot.issues.isNotEmpty()) item(key = "partial") {
+                if (current.snapshot.issues.isNotEmpty()) item(key = "partial", contentType = "usage-notice") {
                     Text("部分记录未能刷新，统计可能不完整。可点右上角刷新重试。",
                         color = scheme.error, style = SettingsStyle.description)
                 }
-                item(key = "range") {
-                    SegmentedPill(listOf("近 7 天", "近 30 天", "近 90 天"),
-                        listOf(7, 30, 90).indexOf(range), { range = listOf(7, 30, 90)[it] })
+                item(key = "range", contentType = "usage-range") {
+                    SegmentedPill(
+                        UsageRangeLabels,
+                        UsageRangeValues.indexOf(range),
+                        onSelect = { range = UsageRangeValues[it] },
+                    )
                 }
-                item(key = "summary") {
+                item(key = "summary", contentType = "usage-summary") {
                     UsageSummary(window, range)
                 }
-                item(key = "heatmap") {
+                item(key = "heatmap", contentType = "usage-heatmap") {
                     UsageHeatmap(current.heatmap.days)
                 }
-                item(key = "daily-chart") {
+                item(key = "daily-chart", contentType = "usage-chart") {
                     UsageDailyChart(window.days, range)
                 }
-                item(key = "models-title") {
-                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("模型用量", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                item(key = "models-title", contentType = "section-header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = SettingsStyle.SectionTop),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("模型用量", style = SettingsStyle.cardTitle, modifier = Modifier.weight(1f))
                         Text("近 ${range} 天", style = SettingsStyle.metadata, color = scheme.onSurfaceVariant)
                     }
                 }
-                if (window.models.isEmpty()) item(key = "empty-models") {
-                    Text("这段时间没有已记录的模型响应。", style = SettingsStyle.description,
-                        color = scheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                if (window.models.isEmpty()) item(key = "empty-models", contentType = "empty-models") {
+                    SuixingCard(containerColor = infoCardColor) {
+                        Text(
+                            text = "这段时间没有已记录的模型响应。",
+                            style = SettingsStyle.description,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 val visibleModels = if (modelsExpanded) window.models else window.models.take(COLLAPSED_MODEL_COUNT)
                 items(visibleModels, key = { "model:${it.model}" }, contentType = { "model-usage" }) { model ->
-                    UsageModelBar(model, window.usage.tokens.total, onClick = { inspectedModel = model })
+                    val onInspect = remember(model) { { inspectedModel = model } }
+                    UsageModelBar(model, window.usage.tokens.total, onClick = onInspect)
                 }
-                if (window.models.size > COLLAPSED_MODEL_COUNT) item(key = "models-toggle") {
-                    SuixingTextButton(onClick = { modelsExpanded = !modelsExpanded }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (modelsExpanded) "收起" else "展开全部 ${window.models.size} 个模型")
+                if (window.models.size > COLLAPSED_MODEL_COUNT) item(key = "models-toggle", contentType = "action") {
+                    SuixingOutlinedButton(
+                        onClick = { modelsExpanded = !modelsExpanded },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight),
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text(
+                            text = if (modelsExpanded) "收起" else "展开全部 ${window.models.size} 个模型",
+                            style = SettingsStyle.metadata,
+                        )
                         Spacer(Modifier.width(4.dp))
-                        Icon(com.suixing.agent.ui.components.suixingIcon(if (modelsExpanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down),
-                            contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(
+                            com.suixing.agent.ui.components.suixingIcon(if (modelsExpanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
-                item(key = "all-time") {
+                item(key = "all-time", contentType = "usage-all-time") {
                     SuixingCard {
                         Text("全部历史用量", style = SettingsStyle.cardTitle)
                         Text("${usageExact(current.all.tokens.total)} tokens · ${usageExact(current.all.requests)} 次已记录响应",
@@ -242,79 +273,62 @@ internal fun usageExact(value: Long): String {
 /** 数值字号的下限：再小就不如让用户去别处看完整数字，但三张卡的数值都必须单行放下。 */
 private const val MIN_STAT_VALUE_SP = 13f
 
-/**
- * 三张指标卡：**等宽、等高、同一个字号**。
- *
- * 上一版把三张卡各自交给 [StatCard]，谁的字放不下谁就自己折行——「256.5M」在 24sp 下比卡片
- * 内宽还宽（360dp 屏上内宽约 72dp，这个串要 80dp），于是它被拆成「256.5」+「M」两行：第一张
- * 卡因此比旁边两张高出一截，看起来"大小各不相同、不和谐"。
- *
- * 这里把两件事一次性定下来：① 字号由**三张卡共用一个**，取"最长的那条数值也能单行放下"的
- * 那一档（谁都不许比谁小）；② 卡片内边距收窄到 12dp，让设计字号在常见屏宽下本来就放得下，
- * 缩小只在大字体/窄屏时才发生。
- */
+/** Three equal-width stat cards sharing the largest single-line font size that fits all three values. */
 @Composable
 private fun StatCards(titles: List<String>, values: List<String>) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val base = MaterialTheme.typography.titleLarge
-    BoxWithConstraints {
-        // 卡片内宽 = 行宽 − 两个 8dp 间距，三等分，再扣掉卡片自己的左右 12dp 内边距。
-        val inner = (maxWidth - 16.dp) / 3 - 24.dp
-        val room = with(density) { inner.toPx() }
-        // key 里带上 `base` 与 `measurer`：字号/字重/字体/字距/语言区域任何一项变了，同一个字的
-        // 宽度就变 —— 只按 inner+values 记会把上一档字号下选出的结果当成新答案（字号档变化后
-        // 字号陈旧的那个 bug）。TextStyle 覆写了 equals（逐字段比较，它自己就区分
-        // hasSameLayoutAffectingAttributes），density 不在 TextStyle 里，但 rememberTextMeasurer
-        // 会随 density/字体解析器重建，所以 measurer 也进 key。
-        val fontSize = remember(inner, values, base, measurer) {
-            // 档位序列与旧循环逐档递减完全一致：每档在上一档基础上减 0.5sp。不用
-            // `k * 0.5` 一次相减 —— 浮点累加的结果才与旧循环逐位相同。
-            fun sizeAt(step: Int): TextUnit {
-                var size = base.fontSize
-                repeat(step) { size = (size.value - 0.5f).sp }
-                return size
-            }
-
-            fun tooWide(size: TextUnit): Boolean =
-                values.any { measurer.measure(it, style = base.copy(fontSize = size)).size.width > room }
-
-            // 旧循环量到「手上这一档已经越过下限」就不再量、直接拿它当答案，先把这条界算出来。
-            var floorStep = 0
-            var cursor = base.fontSize
-            while (cursor.value > MIN_STAT_VALUE_SP) {
-                cursor = (cursor.value - 0.5f).sp
-                floorStep++
-            }
-            if (floorStep == 0) return@remember base.fontSize
-
-            // ① 基准档：三个值各量一次。放得下就交差 —— 旧循环也是这一遍就返回。
-            val widths = values.map { measurer.measure(it, style = base).size.width }
-            if (widths.all { it <= room }) return@remember base.fontSize
-
-            // ② 宽度与字号近似成正比：拿最宽的那条算出要缩几档，一次跳到目标字号；不再从
-            //    base 起一档档往下量（最坏 22 档 × 3 个值 = 66 次完整段落测量，全在主线程）。
-            val widest = widths.max().toFloat()
-            val target = base.fontSize.value * (room / widest)
-            var step = ((base.fontSize.value - target) / 0.5f).toInt().coerceIn(1, floorStep)
-
-            // ③ 跳到的那一档实测校验一次，之后只在实测结果与估算不符时挪 1~2 档：
-            //    跳过头（这一档还宽裕）就往回收，跳不够（仍超宽）就继续退。两个方向都是实测，
-            //    所以停下来的那一档与逐档递减找到的必然是同一档（宽度随字号单调不减）。
-            if (tooWide(sizeAt(step))) {
-                while (step < floorStep) {
-                    step++
-                    if (!tooWide(sizeAt(step))) break
-                }
-            } else {
-                while (step > 1 && !tooWide(sizeAt(step - 1))) step--
-            }
-            sizeAt(step)
+    val defaultRowWidthPx = with(density) {
+        (LocalConfiguration.current.screenWidthDp.dp - 32.dp).roundToPx().coerceAtLeast(0)
+    }
+    var measuredWidthPx by remember { mutableIntStateOf(defaultRowWidthPx) }
+    val effectiveWidthPx = if (measuredWidthPx > 0) measuredWidthPx else defaultRowWidthPx
+    val room = with(density) { ((effectiveWidthPx.toDp() - 16.dp) / 3 - 24.dp).toPx() }
+    val fontSize = remember(room, values, base, measurer) {
+        fun sizeAt(step: Int): TextUnit {
+            var size = base.fontSize
+            repeat(step) { size = (size.value - 0.5f).sp }
+            return size
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            titles.forEachIndexed { index, title ->
-                StatCard(title, values[index], base.copy(fontSize = fontSize), Modifier.weight(1f))
+
+        fun tooWide(size: TextUnit): Boolean =
+            values.any { measurer.measure(it, style = base.copy(fontSize = size)).size.width > room }
+
+        var floorStep = 0
+        var cursor = base.fontSize
+        while (cursor.value > MIN_STAT_VALUE_SP) {
+            cursor = (cursor.value - 0.5f).sp
+            floorStep++
+        }
+        if (floorStep == 0) return@remember base.fontSize
+
+        val widths = values.map { measurer.measure(it, style = base).size.width }
+        if (widths.all { it <= room }) return@remember base.fontSize
+
+        val widest = widths.max().toFloat()
+        val target = base.fontSize.value * (room / widest)
+        var step = ((base.fontSize.value - target) / 0.5f).toInt().coerceIn(1, floorStep)
+
+        if (tooWide(sizeAt(step))) {
+            while (step < floorStep) {
+                step++
+                if (!tooWide(sizeAt(step))) break
             }
+        } else {
+            while (step > 1 && !tooWide(sizeAt(step - 1))) step--
+        }
+        sizeAt(step)
+    }
+    val resolvedValueStyle = remember(base, fontSize) { base.copy(fontSize = fontSize) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { if (measuredWidthPx != it.width) measuredWidthPx = it.width },
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        titles.forEachIndexed { index, title ->
+            StatCard(title, values[index], resolvedValueStyle, Modifier.weight(1f))
         }
     }
 }

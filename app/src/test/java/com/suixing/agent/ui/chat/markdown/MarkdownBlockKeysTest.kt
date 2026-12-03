@@ -92,7 +92,9 @@ class MarkdownBlockKeysTest {
         val key = cache.keysFor(listOf(prefix, MdBlock.Paragraph("tail"))).first()
         items.reads = 0
 
-        repeat(3) { key.hashCode() }
+        var hash = 0
+        repeat(3) { hash = key.hashCode() }
+        assertEquals(key.hashCode(), hash)
 
         assertEquals("Compose key hashing must reuse the settled hash", 0, items.reads)
     }

@@ -156,7 +156,7 @@ object AssistantAvatarStore {
             if (!written) return@runCatching null
             // Only once the new file is on disk: a failed crop must not cost the old picture.
             if (previous.isNotBlank() && previous != path) {
-                runCatching { File(context.filesDir, previous).delete() }
+                try { File(context.filesDir, previous).delete() } catch (_: Throwable) {}
             }
             path
         }.getOrNull()
@@ -200,7 +200,7 @@ object AssistantAvatarStore {
     suspend fun delete(context: Context, path: String) = withContext(Dispatchers.IO) {
         if (path.isNotBlank()) {
             forget(path)
-            runCatching { File(context.filesDir, path).delete() }
+            try { File(context.filesDir, path).delete() } catch (_: Throwable) {}
         }
         Unit
     }
@@ -213,11 +213,11 @@ object AssistantAvatarStore {
      * the sweep that takes them with the persona.
      */
     suspend fun deleteAllFor(context: Context, id: String) = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             File(context.filesDir, DIR)
                 .listFiles { file -> file.name.startsWith("$id-") || file.name == "$id.png" }
                 ?.forEach { it.delete() }
-        }
+        } catch (_: Throwable) {}
         Unit
     }
 }

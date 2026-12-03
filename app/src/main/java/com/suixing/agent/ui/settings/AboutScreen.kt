@@ -1,7 +1,5 @@
 package com.suixing.agent.ui.settings
 
-import com.suixing.agent.ui.components.settingsPagePadding
-import com.suixing.agent.ui.components.SettingsStyle
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -10,46 +8,45 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import com.suixing.agent.ui.components.PageBackdropScaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.suixing.agent.ui.components.SuixingTextButton
-import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.heightIn
-import com.suixing.agent.ui.components.SuixingDialog
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.suixing.agent.R
 import com.suixing.agent.data.AppLinks
 import com.suixing.agent.data.ReleaseChecker
 import com.suixing.agent.data.ReleaseInfo
 import com.suixing.agent.data.ReleaseRelation
 import com.suixing.agent.data.releaseRelation
-import kotlinx.coroutines.launch
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.unit.dp
-import com.suixing.agent.R
+import com.suixing.agent.ui.components.PageBackdropScaffold
 import com.suixing.agent.ui.components.RowChevron
 import com.suixing.agent.ui.components.SettingRow
+import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SuixingCard
+import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
+import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import com.suixing.agent.ui.components.SuixingTextButton
+import com.suixing.agent.ui.components.settingsPagePadding
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -86,13 +83,17 @@ fun AboutScreen(onBack: () -> Unit) {
             try {
                 val info = checker.latest()
                 updateInfo = info
-                val relation = info?.let { releaseRelation(version, it.version) }
-                updateAvailable = relation == ReleaseRelation.UPDATE_AVAILABLE
-                updateMessage = when (relation) {
-                    ReleaseRelation.UPDATE_AVAILABLE -> "当前版本 v$version，可更新至 ${info?.version}。"
-                    ReleaseRelation.CURRENT -> "当前已是最新正式版本 v$version。"
-                    ReleaseRelation.LOCAL_AHEAD -> "当前 v$version，已领先最新正式版 ${info?.version}。"
-                    null -> "暂时没有可供检查的正式版本。"
+                if (info == null) {
+                    updateAvailable = false
+                    updateMessage = "暂时没有可供检查的正式版本。"
+                } else {
+                    val relation = releaseRelation(version, info.version)
+                    updateAvailable = relation == ReleaseRelation.UPDATE_AVAILABLE
+                    updateMessage = when (relation) {
+                        ReleaseRelation.UPDATE_AVAILABLE -> "当前版本 v$version，可更新至 ${info.version}。"
+                        ReleaseRelation.CURRENT -> "当前已是最新正式版本 v$version。"
+                        ReleaseRelation.LOCAL_AHEAD -> "当前 v$version，已领先最新正式版 ${info.version}。"
+                    }
                 }
                 showUpdate = true
             } catch (failure: Exception) {
@@ -109,13 +110,13 @@ fun AboutScreen(onBack: () -> Unit) {
     PageBackdropScaffold(
         title = "关于",
         onBack = onBack,
-        isContentScrolled = scrollState.canScrollBackward,
+        isContentScrolledProvider = { scrollState.canScrollBackward },
     ) { contentModifier, topPadding ->
         Column(
             modifier = contentModifier
                 .verticalScroll(scrollState)
                 .padding(settingsPagePadding(topPadding)),
-            verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SuixingCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -140,7 +141,7 @@ fun AboutScreen(onBack: () -> Unit) {
             }
 
             // 横向内边距从卡片挪到行里：涟漪可铺满卡片宽度，文字仍在 16dp 缩进处。
-            SuixingCard(contentPadding = AboutCardVerticalPadding) {
+            SuixingCard(contentPadding = AboutLinksCardPadding) {
                 val onCheckUpdates = remember { { checkUpdates() } }
                 SettingRow(
                     title = "检查更新",
@@ -154,7 +155,9 @@ fun AboutScreen(onBack: () -> Unit) {
                         AboutChevronControl
                     },
                 )
+                SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink("问题反馈", "填写复现步骤，提交前可自行检查内容", AppLinks.feedback(version))
+                SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink("源代码仓库", "源码、构建说明与项目文档", AppLinks.REPOSITORY)
             }
 
@@ -172,7 +175,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_badge_check),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.height(15.dp),
+                        modifier = AboutBadgeIconModifier,
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -188,7 +191,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 Text(
                     "开源与致谢",
                     style = SettingsStyle.cardTitle,
-                    modifier = Modifier.padding(horizontal = SettingsStyle.CardPadding),
+                    modifier = AboutHorizontalTextModifier,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -196,19 +199,22 @@ fun AboutScreen(onBack: () -> Unit) {
                     text = "图标：Lucide（ISC License）",
                     style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = SettingsStyle.CardPadding),
+                    modifier = AboutHorizontalTextModifier,
                 )
                 Spacer(Modifier.height(10.dp))
+                SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink(
                     title = "Aether 扶摇",
                     subtitle = "配色与排版的参考",
                     url = "https://github.com/Zhou-Shilin/Aether",
                 )
+                SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink(
                     title = "Operit",
                     subtitle = "能力清单与交互约定的参考",
                     url = "https://github.com/AAswordman/Operit",
                 )
+                SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink(
                     title = "Model Context Protocol",
                     subtitle = "MCP 协议规范",
@@ -224,7 +230,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 Text(
                     text = "随包分发的开源组件（GPL）",
                     style = SettingsStyle.cardTitle,
-                    modifier = Modifier.padding(horizontal = SettingsStyle.CardPadding),
+                    modifier = AboutHorizontalTextModifier,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -232,7 +238,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         "（随 APK 分发，不是下载的）：",
                     style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = SettingsStyle.CardPadding),
+                    modifier = AboutHorizontalTextModifier,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -240,7 +246,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         "· BusyBox 1.38.0 —— GPL-2.0-only（来自 Debian busybox-static）",
                     style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = SettingsStyle.CardPadding),
+                    modifier = AboutHorizontalTextModifier,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -250,9 +256,10 @@ fun AboutScreen(onBack: () -> Unit) {
                         "issue 或邮件索取即可。",
                     style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = SettingsStyle.CardPadding),
+                    modifier = AboutHorizontalTextModifier,
                 )
                 Spacer(Modifier.height(10.dp))
+                SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink(
                     title = "构建说明与文档",
                     subtitle = "如何从源码自己编译出这个应用",
@@ -290,8 +297,12 @@ fun AboutScreen(onBack: () -> Unit) {
 
 }
 
-private val AboutCardVerticalPadding = PaddingValues(vertical = SettingsStyle.CardPadding)
+private val AboutLinksCardPadding = PaddingValues(vertical = 4.dp)
+private val AboutCardVerticalPadding = PaddingValues(top = SettingsStyle.CardPadding, bottom = 4.dp)
 private val AboutRowHorizontalPadding = PaddingValues(horizontal = SettingsStyle.CardPadding)
+private val AboutHorizontalTextModifier = Modifier.padding(horizontal = SettingsStyle.CardPadding)
+private val AboutDividerModifier = Modifier.padding(horizontal = SettingsStyle.CardPadding)
+private val AboutBadgeIconModifier = Modifier.size(15.dp)
 private val AboutChevronControl: @Composable () -> Unit = { RowChevron() }
 
 /** 一行外链：点开交给系统浏览器，打不开就明说。 */

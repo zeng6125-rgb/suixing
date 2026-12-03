@@ -29,12 +29,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.vector.ImageVector
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.MemoryStore
@@ -76,14 +74,21 @@ fun MemorySection(
 
     val rows = remember(entries) { entries.entries.sortedByDescending { it.value.updatedAt } }
 
+    val infoCardColor = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
     LazyColumn(
         state = listState,
         modifier = listModifier,
         contentPadding = settingsPagePadding(topPadding),
-        verticalArrangement = Arrangement.spacedBy(SettingsStyle.SectionGap),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
-            item {
-                SuixingCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+            item(key = "memory-intro", contentType = "memory-intro") {
+                SuixingCard(containerColor = infoCardColor) {
                     Text(
                         text = "模型自己写下的长期备忘，每次对话都会带上。",
                         style = SettingsStyle.body,
@@ -98,8 +103,8 @@ fun MemorySection(
             }
 
             if (rows.isEmpty()) {
-                item {
-                    SuixingCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                item(key = "memory-empty", contentType = "memory-empty") {
+                    SuixingCard(containerColor = infoCardColor) {
                         Text("还没有任何备忘", style = SettingsStyle.sectionTitle)
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -117,7 +122,11 @@ fun MemorySection(
                 key = { it.key },
                 contentType = { "memory-row" },
             ) { row ->
-                SuixingCard(onClick = { editing = MemoryDraft(row.key, row.value.value, isNew = false) }) {
+                val onEditRow = remember(row.key, row.value.value) {
+                    { editing = MemoryDraft(row.key, row.value.value, isNew = false) }
+                }
+                val onDeleteRow = remember(row.key) { { deleting = row.key } }
+                SuixingCard(onClick = onEditRow) {
                     Layout(
                         modifier = Modifier.fillMaxWidth(),
                         content = {
@@ -128,7 +137,7 @@ fun MemorySection(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             SuixingIconButton(
-                                onClick = { deleting = row.key },
+                                onClick = onDeleteRow,
                                 modifier = Modifier.minimumInteractiveComponentSize().size(30.dp),
                             ) {
                                 Icon(
@@ -248,6 +257,7 @@ private fun MemoryEditorDialog(
                     value = key,
                     onValueChange = { key = it },
                     label = { Text("名称") },
+                    placeholder = { Text("例如：常用编程语言 / 居住城市") },
                     singleLine = true,
                     enabled = draft.isNew,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -258,6 +268,8 @@ private fun MemoryEditorDialog(
                     value = value,
                     onValueChange = { value = it },
                     label = { Text("内容") },
+                    placeholder = { Text("输入需要长期记住的信息") },
+                    minLines = 3,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 96.dp, max = 260.dp),

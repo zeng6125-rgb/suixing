@@ -114,7 +114,7 @@ private fun parseSections(old: String): LinkedHashMap<String, MutableList<String
         when {
             t.startsWith("### ") -> {
                 current = t.removePrefix("### ").trim().ifBlank { OTHER_SECTION }
-                out.getOrPut(current) { mutableListOf() }
+                if (!out.containsKey(current)) out[current] = mutableListOf()
             }
 
             t.startsWith("- ") -> {

@@ -158,8 +158,17 @@ impl TerminalOutput {
             }
             (start, len, self.truncated() || start > 0)
         };
-        for (dst, &unit) in output.iter_mut().zip(self.units.range(start..stop)) {
-            *dst = unit;
+        let (head, tail) = self.units.as_slices();
+        let head_start = start.min(head.len());
+        let head_end = stop.min(head.len());
+        let head_count = head_end - head_start;
+        if head_count > 0 {
+            output[..head_count].copy_from_slice(&head[head_start..head_end]);
+        }
+        if stop > head.len() {
+            let tail_start = start.saturating_sub(head.len());
+            let tail_end = stop - head.len();
+            output[head_count..stop - start].copy_from_slice(&tail[tail_start..tail_end]);
         }
         (stop - start, self.base + stop as i64, truncated)
     }

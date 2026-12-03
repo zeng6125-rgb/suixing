@@ -22,8 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -461,7 +461,7 @@ class ChatScrollAndJumpOptimizationTest {
                         LocalDensity provides Density(1f),
                         LocalLayoutDirection provides LayoutDirection.Ltr,
                         LocalViewConfiguration provides mockk<ViewConfiguration>(relaxed = true),
-                        LocalClipboardManager provides mockk<ClipboardManager>(relaxed = true),
+                        LocalClipboard provides mockk<Clipboard>(relaxed = true),
                         detachedGraphicsResourceCache(),
                         LocalTranscriptPosition provides owner,
                         LocalReadingRowKey provides "row-md",
@@ -550,5 +550,36 @@ class ChatScrollAndJumpOptimizationTest {
         assertFalse(isHeavyTranscriptRow(plainAssistant))
         assertTrue(isHeavyTranscriptRow(thinkingAssistant))
         assertTrue(isHeavyTranscriptRow(mediaAssistant))
+    }
+
+    @Test
+    fun `drawerHomeCornerShape reuses preallocated shapes and hits exact boundaries`() {
+        assertTrue(com.suixing.agent.ui.drawerHomeCornerShape(0f) === androidx.compose.ui.graphics.RectangleShape)
+        assertTrue(com.suixing.agent.ui.drawerHomeCornerShape(-0.2f) === androidx.compose.ui.graphics.RectangleShape)
+        val fullOpen = com.suixing.agent.ui.drawerHomeCornerShape(1f)
+        assertTrue(com.suixing.agent.ui.drawerHomeCornerShape(0.10f) === fullOpen)
+        assertTrue(com.suixing.agent.ui.drawerHomeCornerShape(0.55f) === fullOpen)
+        val midFirst = com.suixing.agent.ui.drawerHomeCornerShape(0.05f)
+        val midSecond = com.suixing.agent.ui.drawerHomeCornerShape(0.05f)
+        assertTrue(midFirst === midSecond)
+        assertFalse(midFirst === androidx.compose.ui.graphics.RectangleShape)
+        assertFalse(midFirst === fullOpen)
+    }
+
+    @Test
+    fun `firstTurnHeadline matches trimmed first non-blank line up to 8 chars without sequence allocation`() {
+        val cases = listOf(
+            "",
+            "   \n\t\r\n  ",
+            "hello",
+            "  \n\r\n   第一行超过八个字符的内容   \n第二行",
+            "\r\n  abc  \r\ndef",
+            "12345678",
+            "123456789",
+        )
+        for (input in cases) {
+            val expected = input.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(8).orEmpty()
+            assertEquals("mismatch for <$input>", expected, firstTurnHeadline(input))
+        }
     }
 }

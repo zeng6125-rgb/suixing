@@ -1,5 +1,6 @@
 #include <jni.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -11,6 +12,9 @@ struct SearchBuffer {
     std::size_t len;
 };
 int sx_profile_ops(const std::uint8_t* request, std::size_t len, SearchBuffer* output);
+int sx_profile_bullet_loss(const std::uint16_t* old_text, std::size_t old_len,
+                           const std::uint16_t* next_text, std::size_t next_len,
+                           std::int32_t* out_words, std::size_t out_len);
 void sx_search_free(std::uint8_t* data, std::size_t len);
 }
 
@@ -34,6 +38,28 @@ struct RustResponse {
     RustResponse& operator=(const RustResponse&) = delete;
     ~RustResponse() {
         if (value.data != nullptr) sx_search_free(value.data, value.len);
+    }
+};
+
+struct JStringChars {
+    JNIEnv* env;
+    jstring source;
+    const jchar* chars;
+    jsize len;
+
+    JStringChars(JNIEnv* e, jstring s)
+        : env(e),
+          source(s),
+          chars(s != nullptr ? e->GetStringChars(s, nullptr) : nullptr),
+          len(s != nullptr ? e->GetStringLength(s) : 0) {}
+
+    JStringChars(const JStringChars&) = delete;
+    JStringChars& operator=(const JStringChars&) = delete;
+
+    ~JStringChars() {
+        if (chars != nullptr && source != nullptr) {
+            env->ReleaseStringChars(source, chars);
+        }
     }
 };
 }  // namespace
@@ -86,4 +112,36 @@ Java_com_suixing_agent_data_NativeProfileOpsJni_nativeExecute(
         fail(env, "java/io/IOException", "Native profile ops bridge failed.");
     }
     return nullptr;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_suixing_agent_data_NativeProfileOpsJni_nativeBulletLoss(
+        JNIEnv* env, jobject, jstring oldText, jstring nextText) {
+    if (oldText == nullptr || nextText == nullptr) {
+        fail(env, "java/lang/IllegalArgumentException", "Missing profile bullet loss input.");
+        return -1;
+    }
+    JStringChars oldView(env, oldText);
+    if (env->ExceptionCheck() || (oldView.len > 0 && oldView.chars == nullptr)) return -1;
+    JStringChars nextView(env, nextText);
+    if (env->ExceptionCheck() || (nextView.len > 0 && nextView.chars == nullptr)) return -1;
+
+    std::array<std::int32_t, 2> words{};
+    const int status = sx_profile_bullet_loss(
+        reinterpret_cast<const std::uint16_t*>(oldView.chars),
+        static_cast<std::size_t>(oldView.len),
+        reinterpret_cast<const std::uint16_t*>(nextView.chars),
+        static_cast<std::size_t>(nextView.len),
+        words.data(),
+        words.size());
+    if (status == 4) return -1;
+    if (status != 0 || words[0] < 0 || words[1] < 0 || words[1] > words[0]) {
+        fail(
+            env,
+            "java/io/IOException",
+            status == 3 ? "Native profile bullet loss panicked." : "Native profile bullet loss failed.");
+        return -1;
+    }
+    return (static_cast<jlong>(static_cast<std::uint32_t>(words[0])) << 32) |
+           static_cast<jlong>(static_cast<std::uint32_t>(words[1]));
 }

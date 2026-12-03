@@ -137,6 +137,14 @@ pub(super) struct Emulator {
     utf8: [u8; 4],
     last_emitted: i32,
     categories: HashMap<i32, u8>,
+    prepare_scratch: PrepareScratch,
+}
+
+#[derive(Default)]
+struct PrepareScratch {
+    pending: Vec<u8>,
+    points: Vec<i32>,
+    types: Vec<u8>,
 }
 
 impl Emulator {
@@ -201,6 +209,7 @@ impl Emulator {
             utf8: [0; 4],
             last_emitted: -1,
             categories: HashMap::new(),
+            prepare_scratch: PrepareScratch::default(),
         };
         result.reset();
         result
@@ -265,7 +274,56 @@ impl Emulator {
     }
 
     fn write(&mut self, text: impl AsRef<str>) {
-        self.event(1, text.as_ref().encode_utf16().collect());
+        let s = text.as_ref();
+        let units = if s.is_ascii() {
+            let mut out = Vec::with_capacity(s.len());
+            out.extend(s.bytes().map(u16::from));
+            out
+        } else {
+            s.encode_utf16().collect()
+        };
+        self.event(1, units);
+    }
+
+    fn write_ascii_bytes(&mut self, bytes: &[u8]) {
+        let mut out = Vec::with_capacity(bytes.len());
+        out.extend(bytes.iter().map(|&b| u16::from(b)));
+        self.event(1, out);
+    }
+
+    fn write_csi_two_ints(&mut self, prefix: &[u8], first: i32, second: i32, suffix: &[u8]) {
+        let mut buf = [0u8; 48];
+        let mut pos = 0usize;
+        push_bytes(&mut buf, &mut pos, prefix);
+        push_i32_ascii(&mut buf, &mut pos, first);
+        buf[pos] = b';';
+        pos += 1;
+        push_i32_ascii(&mut buf, &mut pos, second);
+        push_bytes(&mut buf, &mut pos, suffix);
+        self.write_ascii_bytes(&buf[..pos]);
+    }
+
+    fn write_csi_three_ints(
+        &mut self,
+        prefix: &[u8],
+        first: i32,
+        second: i32,
+        third: i32,
+        suffix: u8,
+    ) {
+        let mut buf = [0u8; 56];
+        let mut pos = 0usize;
+        push_bytes(&mut buf, &mut pos, prefix);
+        push_i32_ascii(&mut buf, &mut pos, first);
+        buf[pos] = b';';
+        pos += 1;
+        push_i32_ascii(&mut buf, &mut pos, second);
+        buf[pos] = b';';
+        pos += 1;
+        push_i32_ascii(&mut buf, &mut pos, third);
+        buf[pos] = suffix;
+        pos += 1;
+        self.write_ascii_bytes(&buf[..pos]);
     }
 
     fn style(&self) -> i64 {
@@ -368,10 +426,13 @@ impl Emulator {
             return;
         }
         if self.flag(MOUSE_SGR) {
-            self.write(format!(
-                "\x1b[<{button};{column};{row}{}",
-                if pressed { 'M' } else { 'm' }
-            ));
+            self.write_csi_three_ints(
+                b"\x1b[<",
+                button,
+                column,
+                row,
+                if pressed { b'M' } else { b'm' },
+            );
         } else {
             if !pressed {
                 button = 3;
@@ -463,13 +524,31 @@ impl Emulator {
     }
 
     fn prepare_types(&mut self, input: &[u8]) {
-        self.categories.clear();
-        let mut pending = self.utf8[..self.utf8_index].to_vec();
-        pending.extend_from_slice(input);
-        let mut points = Vec::new();
+        if !self.categories.is_empty() {
+            self.categories.clear();
+        }
+        if self.utf8_index == 0 && input.is_ascii() {
+            return;
+        }
+        let scratch = &mut self.prepare_scratch;
+        let pending: &[u8] = if self.utf8_index == 0 {
+            input
+        } else {
+            scratch.pending.clear();
+            scratch
+                .pending
+                .extend_from_slice(&self.utf8[..self.utf8_index]);
+            scratch.pending.extend_from_slice(input);
+            scratch.pending.as_slice()
+        };
+        scratch.points.clear();
         let mut at = 0;
         while at < pending.len() {
             let first = pending[at];
+            if first < 0x80 {
+                at += 1;
+                continue;
+            }
             let count = if first & 0xe0 == 0xc0 {
                 2
             } else if first & 0xf0 == 0xe0 {
@@ -504,29 +583,30 @@ impl Emulator {
                     && !(0xd800..=0xdfff).contains(&cp)
                     && self.categories.insert(cp, 255).is_none()
                 {
-                    points.push(cp);
+                    scratch.points.push(cp);
                 }
                 at += count;
             } else {
                 at += 1;
             }
         }
-        if !points.is_empty() {
+        if !scratch.points.is_empty() {
             if self.categories.insert(REPLACEMENT, 255).is_none() {
-                points.push(REPLACEMENT);
+                scratch.points.push(REPLACEMENT);
             }
             let callback = self.callbacks.unwrap();
-            let mut types = vec![255; points.len()];
+            scratch.types.clear();
+            scratch.types.resize(scratch.points.len(), 255);
             if unsafe {
                 (callback.types)(
                     callback.context,
-                    points.as_ptr(),
-                    points.len(),
-                    types.as_mut_ptr(),
+                    scratch.points.as_ptr(),
+                    scratch.points.len(),
+                    scratch.types.as_mut_ptr(),
                 )
             } == 0
             {
-                for (point, kind) in points.into_iter().zip(types) {
+                for (&point, &kind) in scratch.points.iter().zip(scratch.types.iter()) {
                     self.categories.insert(point, kind);
                 }
             }
@@ -753,7 +833,7 @@ impl Emulator {
                                     0
                                 }
                             };
-                            self.write(format!("\x1b[?{mode};{value}$y"));
+                            self.write_csi_two_ints(b"\x1b[?", mode, value, b"$y");
                         } else {
                             self.finish_sequence();
                         }
@@ -1201,11 +1281,12 @@ impl Emulator {
             }
             Some('n') => {
                 if self.arg0(-1) == 6 {
-                    self.write(format!(
-                        "\x1b[?{};{};1R",
+                    self.write_csi_two_ints(
+                        b"\x1b[?",
                         self.cursor_row + 1,
-                        self.cursor_col + 1
-                    ));
+                        self.cursor_col + 1,
+                        b";1R",
+                    );
                 } else {
                     self.finish_sequence();
                 }
@@ -1512,11 +1593,12 @@ impl Emulator {
             Some('m') => self.rendition(),
             Some('n') => match self.arg0(0) {
                 5 => self.write("\x1b[0n"),
-                6 => self.write(format!(
-                    "\x1b[{};{}R",
+                6 => self.write_csi_two_ints(
+                    b"\x1b[",
                     self.cursor_row + 1,
-                    self.cursor_col + 1
-                )),
+                    self.cursor_col + 1,
+                    b"R",
+                ),
                 _ => {}
             },
             Some('r') => {
@@ -1544,14 +1626,15 @@ impl Emulator {
         match self.arg0(0) {
             11 => self.write("\x1b[1t"),
             13 => self.write("\x1b[3;0;0t"),
-            14 => self.write(format!(
-                "\x1b[4;{};{}t",
+            14 => self.write_csi_two_ints(
+                b"\x1b[4;",
                 self.rows * self.cell_height,
-                self.columns * self.cell_width
-            )),
-            16 => self.write(format!("\x1b[6;{};{}t", self.cell_height, self.cell_width)),
-            18 => self.write(format!("\x1b[8;{};{}t", self.rows, self.columns)),
-            19 => self.write(format!("\x1b[9;{};{}t", self.rows, self.columns)),
+                self.columns * self.cell_width,
+                b"t",
+            ),
+            16 => self.write_csi_two_ints(b"\x1b[6;", self.cell_height, self.cell_width, b"t"),
+            18 => self.write_csi_two_ints(b"\x1b[8;", self.rows, self.columns, b"t"),
+            19 => self.write_csi_two_ints(b"\x1b[9;", self.rows, self.columns, b"t"),
             20 => self.write("\x1b]LIconLabel\x1b\\"),
             21 => self.write("\x1b]l\x1b\\"),
             22 => {
@@ -1853,9 +1936,20 @@ impl Emulator {
                         let red = 65535 * ((rgb >> 16) & 255) / 255;
                         let green = 65535 * ((rgb >> 8) & 255) / 255;
                         let blue = 65535 * (rgb & 255) / 255;
-                        self.write(format!(
-                            "\x1b]{value};rgb:{red:04x}/{green:04x}/{blue:04x}{terminator}"
-                        ));
+                        let mut buf = [0u8; 48];
+                        let mut pos = 0usize;
+                        push_bytes(&mut buf, &mut pos, b"\x1b]");
+                        push_i32_ascii(&mut buf, &mut pos, value);
+                        push_bytes(&mut buf, &mut pos, b";rgb:");
+                        push_hex4_lower(&mut buf, &mut pos, red);
+                        buf[pos] = b'/';
+                        pos += 1;
+                        push_hex4_lower(&mut buf, &mut pos, green);
+                        buf[pos] = b'/';
+                        pos += 1;
+                        push_hex4_lower(&mut buf, &mut pos, blue);
+                        push_bytes(&mut buf, &mut pos, terminator.as_bytes());
+                        self.write_ascii_bytes(&buf[..pos]);
                     } else {
                         self.colors.parse_color(special, spec);
                         self.event(3, Vec::new());
@@ -1978,8 +2072,32 @@ impl Emulator {
                     }
                 }
                 if let Some(response) = self.termcap(&name) {
-                    let hex: String = response.iter().map(|unit| format!("{unit:02X}")).collect();
-                    self.write(format!("\x1bP1+r{part}={hex}\x1b\\"));
+                    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                    let mut reply = Vec::with_capacity(
+                        5 + part.len() + 1 + response.len().saturating_mul(2) + 2,
+                    );
+                    reply.extend(b"\x1bP1+r".iter().map(|&b| u16::from(b)));
+                    reply.extend(part.encode_utf16());
+                    reply.push(u16::from(b'='));
+                    for &unit in &response {
+                        if unit <= 0xff {
+                            let b = unit as u8;
+                            reply.push(u16::from(HEX[(b >> 4) as usize]));
+                            reply.push(u16::from(HEX[(b & 0xf) as usize]));
+                        } else {
+                            let mut tmp = [0u8; 4];
+                            let mut v = unit;
+                            let mut pos = 4usize;
+                            while v != 0 {
+                                pos -= 1;
+                                tmp[pos] = HEX[(v & 0xf) as usize];
+                                v >>= 4;
+                            }
+                            reply.extend(tmp[pos..4].iter().map(|&b| u16::from(b)));
+                        }
+                    }
+                    reply.extend(b"\x1b\\".iter().map(|&b| u16::from(b)));
+                    self.event(1, reply);
                 } else {
                     let name = String::from_utf16_lossy(&name);
                     if name != "%1" && name != "&8" {
@@ -1990,10 +2108,54 @@ impl Emulator {
                                 .collect(),
                         );
                     }
-                    self.write(format!("\x1bP0+r{part}\x1b\\"));
+                    let mut reply = Vec::with_capacity(5 + part.len() + 2);
+                    reply.extend(b"\x1bP0+r".iter().map(|&b| u16::from(b)));
+                    reply.extend(part.encode_utf16());
+                    reply.extend(b"\x1b\\".iter().map(|&b| u16::from(b)));
+                    self.event(1, reply);
                 }
             }
         }
         self.finish_sequence();
     }
+}
+
+#[inline]
+fn push_bytes(buf: &mut [u8], pos: &mut usize, src: &[u8]) {
+    buf[*pos..*pos + src.len()].copy_from_slice(src);
+    *pos += src.len();
+}
+
+#[inline]
+fn push_i32_ascii(buf: &mut [u8], pos: &mut usize, value: i32) {
+    let mut mag = if value < 0 {
+        buf[*pos] = b'-';
+        *pos += 1;
+        value.unsigned_abs()
+    } else {
+        value as u32
+    };
+    if mag == 0 {
+        buf[*pos] = b'0';
+        *pos += 1;
+        return;
+    }
+    let mut tmp = [0u8; 10];
+    let mut idx = 10usize;
+    while mag > 0 {
+        idx -= 1;
+        tmp[idx] = b'0' + (mag % 10) as u8;
+        mag /= 10;
+    }
+    push_bytes(buf, pos, &tmp[idx..10]);
+}
+
+#[inline]
+fn push_hex4_lower(buf: &mut [u8], pos: &mut usize, value: u32) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    buf[*pos] = HEX[((value >> 12) & 0xf) as usize];
+    buf[*pos + 1] = HEX[((value >> 8) & 0xf) as usize];
+    buf[*pos + 2] = HEX[((value >> 4) & 0xf) as usize];
+    buf[*pos + 3] = HEX[(value & 0xf) as usize];
+    *pos += 4;
 }

@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -29,8 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
+import com.suixing.agent.core.formatFixed1
 import com.suixing.agent.ui.components.MiuixSurfaceContainer
 import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.data.ProviderConfig
@@ -57,12 +59,15 @@ internal fun ProviderApiKeyField(
     onValueChange: (String) -> Unit,
     providerId: String? = null,
     optional: Boolean = false,
+    supportingText: (@Composable () -> Unit)? = null,
 ) {
     var revealed by remember(providerId) { mutableStateOf(false) }
     CompactOutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(if (optional) "API Key（可选）" else "API Key") },
+        placeholder = { Text(if (optional) "可留空，如 sk-..." else "输入 API Key，如 sk-...") },
+        supportingText = supportingText,
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -162,7 +167,8 @@ internal fun AddProviderDialog(onDismiss: () -> Unit, onAdd: (ProviderConfig) ->
                         }
                     }
                 } else {
-                    CompactOutlinedTextField(name, { name = it }, label = { Text("供应商名称") }, singleLine = true,
+                    CompactOutlinedTextField(name, { name = it }, label = { Text("供应商名称") },
+                        placeholder = { Text("例如：OpenAI / 本地 Ollama") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                     CompactProtocolPicker(
                         protocol = protocol,
@@ -170,7 +176,8 @@ internal fun AddProviderDialog(onDismiss: () -> Unit, onAdd: (ProviderConfig) ->
                         expanded = protocolMenuOpen,
                         onExpandedChange = { protocolMenuOpen = it },
                     )
-                    CompactOutlinedTextField(address, { address = it }, label = { Text("接口地址") }, singleLine = true,
+                    CompactOutlinedTextField(address, { address = it }, label = { Text("接口地址") },
+                        placeholder = { Text("https://api.example.com/v1") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                     ProviderApiKeyField(value = key, onValueChange = { key = it }, optional = true)
                     Text("添加后可获取并启用模型，最后在页面底部保存。", style = SettingsStyle.description,
@@ -192,6 +199,17 @@ internal fun AddProviderDialog(onDismiss: () -> Unit, onAdd: (ProviderConfig) ->
     )
 }
 
+/** Compact readable token display for model cards (`128K`, `1M`) without mutating stored values. */
+internal fun formatModelTokenLimit(tokens: Int): String = when {
+    tokens >= 1_000_000 && tokens % 1_000_000 == 0 -> "${tokens / 1_000_000}M"
+    tokens >= 1_048_576 && tokens % 1_048_576 == 0 -> "${tokens / 1_048_576}M"
+    tokens >= 1_000_000 -> "${formatFixed1(tokens / 1_000_000.0)}M"
+    tokens >= 1_000 && tokens % 1_000 == 0 -> "${tokens / 1_000}K"
+    tokens >= 1_024 && tokens % 1_024 == 0 -> "${tokens / 1_024}K"
+    tokens >= 1_000 -> "${tokens / 1_000}K"
+    else -> tokens.toString()
+}
+
 /** Enabled entries are already selected; keep their identity and limits in one quiet row. */
 @Composable
 internal fun EnabledModelCard(
@@ -201,31 +219,77 @@ internal fun EnabledModelCard(
     var editing by remember(id) { mutableStateOf(false) }
     val primary = MaterialTheme.colorScheme.primary
     val testBorder = remember(testModel, primary) {
-        if (testModel) BorderStroke(1.dp, primary.copy(alpha = 0.25f)) else null
+        if (testModel) BorderStroke(1.dp, primary.copy(alpha = 0.45f)) else null
     }
+    val badgeBg = remember(primary) { primary.copy(alpha = 0.12f) }
     // 点击区就是整张可见卡片：原来 clickable 挂在内层文字列上，左侧与右侧都留出了
     // 卡片内边距的空档；右侧编辑按钮仍是子节点，不会被整卡点击抢走。
-    val cardModifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+    val cardModifier = Modifier.fillMaxWidth()
     val cardContent: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (testModel) Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_check), null, Modifier.size(15.dp),
-                        tint = MaterialTheme.colorScheme.primary)
-                    Text(alias.ifBlank { id }, style = SettingsStyle.body, fontWeight = FontWeight.Medium,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(SettingsStyle.SubtitleGap),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (testModel) {
+                        Icon(
+                            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_check),
+                            null,
+                            Modifier.size(15.dp),
+                            tint = primary,
+                        )
+                    }
+                    Text(
+                        alias.ifBlank { id },
+                        style = SettingsStyle.body,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (testModel) {
+                        Text(
+                            text = "测试模型",
+                            style = SettingsStyle.badge,
+                            color = primary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(badgeBg)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
-                if (alias.isNotBlank() && alias != id) Text(id, style = SettingsStyle.description,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("上下文 ${if (contextWindow > 0) contextWindow.toString() else "不限"} · 输出 ${if (maxTokens > 0) maxTokens.toString() else "默认"}",
-                    style = SettingsStyle.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (testModel) Text("测试连接使用此模型", style = SettingsStyle.badge, color = MaterialTheme.colorScheme.primary)
+                if (alias.isNotBlank() && alias != id) {
+                    Text(
+                        id,
+                        style = SettingsStyle.description,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    "上下文 ${if (contextWindow > 0) formatModelTokenLimit(contextWindow) else "不限"} · " +
+                        "输出 ${if (maxTokens > 0) formatModelTokenLimit(maxTokens) else "默认"}",
+                    style = SettingsStyle.description,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             SuixingIconButton(onClick = { editing = true }) {
-                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_sliders_horizontal), "编辑模型参数", Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(
+                    com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_sliders_horizontal),
+                    "编辑模型参数",
+                    Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -258,7 +322,8 @@ internal fun EnabledModelCard(
                 Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(id, style = SettingsStyle.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    CompactOutlinedTextField(aliasText, { aliasText = it }, label = { Text("显示名称（可选）") }, singleLine = true,
+                    CompactOutlinedTextField(aliasText, { aliasText = it }, label = { Text("显示名称（可选）") },
+                        placeholder = { Text("留空则显示原始模型 ID") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                     CompactOutlinedTextField(contextText, { contextText = it }, label = { Text("上下文窗口") },
                         placeholder = { Text("如 1m / 256k，留空不限") }, singleLine = true,

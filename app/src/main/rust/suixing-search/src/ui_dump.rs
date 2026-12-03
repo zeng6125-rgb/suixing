@@ -1,6 +1,7 @@
 //! Bounded single-pass parser for `uiautomator dump` XML and `dumpsys window` focus lines.
 
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, java_whitespace};
+use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
@@ -13,8 +14,8 @@ const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub struct UiNode<'a> {
     pub cls: &'a [u16],
-    pub text: Vec<u16>,
-    pub desc: Vec<u16>,
+    pub text: Cow<'a, [u16]>,
+    pub desc: Cow<'a, [u16]>,
     pub left: i32,
     pub top: i32,
     pub right: i32,
@@ -127,65 +128,65 @@ fn find_ascii(haystack: &[u16], mut at: usize, needle: &[u8]) -> Option<usize> {
         return Some(at);
     }
     let first = u16::from(needle[0]);
+    if needle.len() == 1 {
+        let rel = haystack.get(at..)?.iter().position(|&unit| unit == first)?;
+        return Some(at + rel);
+    }
     let limit = haystack.len().checked_sub(needle.len())?;
     while at <= limit {
-        if haystack[at] == first && starts_ascii(haystack, at, needle) {
-            return Some(at);
-        }
-        at += 1;
-    }
-    None
-}
-
-fn find_word_attr(tag: &[u16], mut at: usize, prefix: &[u8]) -> Option<usize> {
-    while let Some(pos) = find_ascii(tag, at, prefix) {
-        if pos == 0 || !is_java_word(tag[pos - 1]) {
-            return Some(pos);
-        }
-        at = pos + 1;
-    }
-    None
-}
-
-fn find_attr_value<'a>(tag: &'a [u16], attr_prefix: &[u8]) -> Option<&'a [u16]> {
-    let mut search_from = 0usize;
-    while let Some(pos) = find_word_attr(tag, search_from, attr_prefix) {
-        let start = pos + attr_prefix.len();
-        if let Some(rel_end) = tag[start..]
+        let rel = haystack[at..=limit]
             .iter()
-            .position(|&unit| unit == u16::from(b'"'))
-        {
-            return Some(&tag[start..start + rel_end]);
+            .position(|&unit| unit == first)?;
+        let idx = at + rel;
+        if starts_ascii(haystack, idx, needle) {
+            return Some(idx);
         }
-        search_from = pos + 1;
+        at = idx + 1;
     }
     None
 }
 
-fn has_word_literal(tag: &[u16], literal: &[u8]) -> bool {
-    find_word_attr(tag, 0, literal).is_some()
+#[inline]
+fn quoted_value_at<'a>(tag: &'a [u16], pos: usize, prefix_len: usize) -> Option<&'a [u16]> {
+    let start = pos + prefix_len;
+    let rel_end = tag[start..]
+        .iter()
+        .position(|&unit| unit == u16::from(b'"'))?;
+    Some(&tag[start..start + rel_end])
 }
 
-fn has_editable_class(tag: &[u16]) -> bool {
-    let mut search_from = 0usize;
-    while let Some(pos) = find_word_attr(tag, search_from, b"class=\"") {
-        let start = pos + 7;
-        if let Some(rel_end) = tag[start..]
-            .iter()
-            .position(|&unit| unit == u16::from(b'"'))
-        {
-            let value = &tag[start..start + rel_end];
-            if find_ascii(value, 0, b"EditText").is_some()
-                || find_ascii(value, 0, b"AutoCompleteTextView").is_some()
-            {
-                return true;
-            }
-            search_from = start + rel_end + 1;
-        } else {
-            break;
-        }
+#[inline]
+fn parse_bounds_at(tag: &[u16], pos: usize) -> Option<Option<[i32; 4]>> {
+    let mut cursor = pos + 9; // bounds="[
+    let (_, s1, e1) = parse_signed_digits(tag, &mut cursor)?;
+    if tag.get(cursor) != Some(&u16::from(b',')) {
+        return None;
     }
-    false
+    cursor += 1;
+    let (_, s2, e2) = parse_signed_digits(tag, &mut cursor)?;
+    if !starts_ascii(tag, cursor, b"][") {
+        return None;
+    }
+    cursor += 2;
+    let (_, s3, e3) = parse_signed_digits(tag, &mut cursor)?;
+    if tag.get(cursor) != Some(&u16::from(b',')) {
+        return None;
+    }
+    cursor += 1;
+    let (_, s4, e4) = parse_signed_digits(tag, &mut cursor)?;
+    if !starts_ascii(tag, cursor, b"]\"") {
+        return None;
+    }
+    // First syntactically valid bounds="[..][..]" owns the parse; overflowing digits reject the node.
+    let parsed = (|| {
+        Some([
+            parse_i32_token(&tag[s1..e1])?,
+            parse_i32_token(&tag[s2..e2])?,
+            parse_i32_token(&tag[s3..e3])?,
+            parse_i32_token(&tag[s4..e4])?,
+        ])
+    })();
+    Some(parsed)
 }
 
 fn parse_signed_digits(slice: &[u16], at: &mut usize) -> Option<(bool, usize, usize)> {
@@ -238,56 +239,6 @@ fn parse_i32_token(slice: &[u16]) -> Option<i32> {
     }
 }
 
-fn find_bounds(tag: &[u16]) -> Option<[i32; 4]> {
-    let mut search_from = 0usize;
-    let prefix = b"bounds=\"[";
-    while let Some(pos) = find_word_attr(tag, search_from, prefix) {
-        let mut cursor = pos + prefix.len();
-        let Some((_, s1, e1)) = parse_signed_digits(tag, &mut cursor) else {
-            search_from = pos + 1;
-            continue;
-        };
-        if tag.get(cursor) != Some(&u16::from(b',')) {
-            search_from = pos + 1;
-            continue;
-        }
-        cursor += 1;
-        let Some((_, s2, e2)) = parse_signed_digits(tag, &mut cursor) else {
-            search_from = pos + 1;
-            continue;
-        };
-        if !starts_ascii(tag, cursor, b"][") {
-            search_from = pos + 1;
-            continue;
-        }
-        cursor += 2;
-        let Some((_, s3, e3)) = parse_signed_digits(tag, &mut cursor) else {
-            search_from = pos + 1;
-            continue;
-        };
-        if tag.get(cursor) != Some(&u16::from(b',')) {
-            search_from = pos + 1;
-            continue;
-        }
-        cursor += 1;
-        let Some((_, s4, e4)) = parse_signed_digits(tag, &mut cursor) else {
-            search_from = pos + 1;
-            continue;
-        };
-        if !starts_ascii(tag, cursor, b"]\"") {
-            search_from = pos + 1;
-            continue;
-        }
-        // Match first regex hit, then mirror Kotlin's `toIntOrNull() ?: continue`.
-        let left = parse_i32_token(&tag[s1..e1])?;
-        let top = parse_i32_token(&tag[s2..e2])?;
-        let right = parse_i32_token(&tag[s3..e3])?;
-        let bottom = parse_i32_token(&tag[s4..e4])?;
-        return Some([left, top, right, bottom]);
-    }
-    None
-}
-
 #[inline]
 fn is_kotlin_whitespace_ascii(unit: u16) -> bool {
     matches!(unit, 0x09..=0x0d | 0x1c..=0x20)
@@ -320,10 +271,10 @@ fn trim_units(slice: &[u16]) -> Result<&[u16], i32> {
     Ok(&slice[start..end])
 }
 
-fn unescape_and_trim(raw: &[u16]) -> Result<Vec<u16>, i32> {
+fn unescape_and_trim<'a>(raw: &'a [u16]) -> Result<Cow<'a, [u16]>, i32> {
     let amp = u16::from(b'&');
     if !raw.contains(&amp) {
-        return Ok(trim_units(raw)?.to_vec());
+        return Ok(Cow::Borrowed(trim_units(raw)?));
     }
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0usize;
@@ -358,7 +309,16 @@ fn unescape_and_trim(raw: &[u16]) -> Result<Vec<u16>, i32> {
         }
     }
     let trimmed = trim_units(&out)?;
-    Ok(trimmed.to_vec())
+    if trimmed.is_empty() {
+        return Ok(Cow::Borrowed(&[]));
+    }
+    let start = (trimmed.as_ptr() as usize - out.as_ptr() as usize) / std::mem::size_of::<u16>();
+    let len = trimmed.len();
+    if start > 0 {
+        out.copy_within(start..start + len, 0);
+    }
+    out.truncate(len);
+    Ok(Cow::Owned(out))
 }
 
 fn after_last(slice: &[u16], sep: u8) -> &[u16] {
@@ -370,6 +330,11 @@ fn after_last(slice: &[u16], sep: u8) -> &[u16] {
 }
 
 pub fn parse_ui_dump_units<'a>(units: &'a [u16]) -> Result<Vec<UiNode<'a>>, i32> {
+    enum BoundsMatch {
+        Unseen,
+        Valid([i32; 4]),
+        Overflow,
+    }
     let mut nodes = Vec::with_capacity(64);
     let mut cursor = 0usize;
     let node_prefix = b"<node";
@@ -390,32 +355,98 @@ pub fn parse_ui_dump_units<'a>(units: &'a [u16]) -> Result<Vec<UiNode<'a>>, i32>
         let tag = &units[pos..tag_end];
         cursor = tag_end;
 
-        let Some([left, top, right, bottom]) = find_bounds(tag) else {
+        let mut bounds = BoundsMatch::Unseen;
+        let mut raw_text: Option<&[u16]> = None;
+        let mut raw_desc: Option<&[u16]> = None;
+        let mut raw_class: Option<&[u16]> = None;
+        let mut raw_id: Option<&[u16]> = None;
+        let mut clickable = false;
+        let mut scrollable = false;
+        let mut editable = false;
+
+        // Scan each `<node ...>` tag once rather than 8 separate attribute passes.
+        for attr_at in node_prefix.len()..tag.len() {
+            if is_java_word(tag[attr_at - 1]) {
+                continue;
+            }
+            match tag[attr_at] {
+                0x62 => {
+                    // 'b' -> bounds="[..."
+                    if matches!(bounds, BoundsMatch::Unseen)
+                        && starts_ascii(tag, attr_at, b"bounds=\"[")
+                        && let Some(parsed) = parse_bounds_at(tag, attr_at)
+                    {
+                        bounds = match parsed {
+                            Some(coords) => BoundsMatch::Valid(coords),
+                            None => {
+                                bounds = BoundsMatch::Overflow;
+                                break;
+                            }
+                        };
+                    }
+                }
+                0x74 => {
+                    // 't' -> text="..."
+                    if raw_text.is_none() && starts_ascii(tag, attr_at, b"text=\"") {
+                        raw_text = quoted_value_at(tag, attr_at, 6);
+                    }
+                }
+                0x63 => {
+                    // 'c' -> content-desc="..." | clickable="true" | class="..."
+                    if raw_desc.is_none() && starts_ascii(tag, attr_at, b"content-desc=\"") {
+                        raw_desc = quoted_value_at(tag, attr_at, 14);
+                    } else if !clickable && starts_ascii(tag, attr_at, b"clickable=\"true\"") {
+                        clickable = true;
+                    } else if (!editable || raw_class.is_none())
+                        && starts_ascii(tag, attr_at, b"class=\"")
+                        && let Some(value) = quoted_value_at(tag, attr_at, 7)
+                    {
+                        if raw_class.is_none() {
+                            raw_class = Some(value);
+                        }
+                        if !editable
+                            && (find_ascii(value, 0, b"EditText").is_some()
+                                || find_ascii(value, 0, b"AutoCompleteTextView").is_some())
+                        {
+                            editable = true;
+                        }
+                    }
+                }
+                0x73 => {
+                    // 's' -> scrollable="true"
+                    if !scrollable && starts_ascii(tag, attr_at, b"scrollable=\"true\"") {
+                        scrollable = true;
+                    }
+                }
+                0x72 => {
+                    // 'r' -> resource-id="..."
+                    if raw_id.is_none() && starts_ascii(tag, attr_at, b"resource-id=\"") {
+                        raw_id = quoted_value_at(tag, attr_at, 13);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let BoundsMatch::Valid([left, top, right, bottom]) = bounds else {
             continue;
         };
         if right <= left || bottom <= top {
             continue;
         }
-        let text = match find_attr_value(tag, b"text=\"") {
+        let text = match raw_text {
             Some(raw) => unescape_and_trim(raw)?,
-            None => Vec::new(),
+            None => Cow::Borrowed(&[][..]),
         };
-        let desc = match find_attr_value(tag, b"content-desc=\"") {
+        let desc = match raw_desc {
             Some(raw) => unescape_and_trim(raw)?,
-            None => Vec::new(),
+            None => Cow::Borrowed(&[][..]),
         };
-        let clickable = has_word_literal(tag, b"clickable=\"true\"");
-        let scrollable = has_word_literal(tag, b"scrollable=\"true\"");
-        let editable = has_editable_class(tag);
         if text.is_empty() && desc.is_empty() && !clickable && !scrollable && !editable {
             continue;
         }
-        let cls = find_attr_value(tag, b"class=\"")
-            .map(|raw| after_last(raw, b'.'))
-            .unwrap_or(&[]);
-        let id = find_attr_value(tag, b"resource-id=\"")
-            .map(|raw| after_last(raw, b'/'))
-            .unwrap_or(&[]);
+        let cls = raw_class.map(|raw| after_last(raw, b'.')).unwrap_or(&[]);
+        let id = raw_id.map(|raw| after_last(raw, b'/')).unwrap_or(&[]);
 
         nodes.push(UiNode {
             cls,
@@ -447,9 +478,19 @@ fn push_u16_slice(out: &mut Vec<u8>, slice: &[u16]) -> Result<(), i32> {
     if out.len() + needed > MAX_OUTPUT_BYTES {
         return Err(COMPATIBILITY);
     }
+    out.reserve(needed);
     out.extend_from_slice(&(slice.len() as u32).to_le_bytes());
-    for &unit in slice {
-        out.extend_from_slice(&unit.to_le_bytes());
+    if slice.is_empty() {
+        return Ok(());
+    }
+    let mut buf = [0u8; 64];
+    for chunk in slice.chunks(32) {
+        for (idx, &unit) in chunk.iter().enumerate() {
+            let le = unit.to_le_bytes();
+            buf[idx * 2] = le[0];
+            buf[idx * 2 + 1] = le[1];
+        }
+        out.extend_from_slice(&buf[..chunk.len() * 2]);
     }
     Ok(())
 }
@@ -652,5 +693,272 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(total > 0);
         assert!(elapsed.as_secs_f64() < 2.0, "took {:?}", elapsed);
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct OracleNode {
+        cls: String,
+        text: String,
+        desc: String,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        clickable: bool,
+        scrollable: bool,
+        editable: bool,
+        id: String,
+    }
+
+    fn oracle_find_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+        let pattern = format!("{key}=\"");
+        let bytes = tag.as_bytes();
+        let mut idx = 0usize;
+        while idx + pattern.len() <= bytes.len() {
+            let word_before =
+                idx > 0 && (bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+            if !word_before && tag[idx..].starts_with(&pattern) {
+                let start = idx + pattern.len();
+                if let Some(end_rel) = tag[start..].find('"') {
+                    return Some(&tag[start..start + end_rel]);
+                }
+            }
+            idx += 1;
+            while idx < tag.len() && !tag.is_char_boundary(idx) {
+                idx += 1;
+            }
+        }
+        None
+    }
+
+    fn oracle_is_editable(tag: &str) -> bool {
+        let pattern = "class=\"";
+        let bytes = tag.as_bytes();
+        let mut idx = 0usize;
+        while idx + pattern.len() <= bytes.len() {
+            let word_before =
+                idx > 0 && (bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+            if !word_before && tag[idx..].starts_with(pattern) {
+                let start = idx + pattern.len();
+                if let Some(end_rel) = tag[start..].find('"') {
+                    let val = &tag[start..start + end_rel];
+                    if val.contains("EditText") || val.contains("AutoCompleteTextView") {
+                        return true;
+                    }
+                }
+            }
+            idx += 1;
+            while idx < tag.len() && !tag.is_char_boundary(idx) {
+                idx += 1;
+            }
+        }
+        false
+    }
+
+    fn oracle_unescape(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut rest = raw;
+        while let Some(amp) = rest.find('&') {
+            out.push_str(&rest[..amp]);
+            rest = &rest[amp..];
+            if let Some(after) = rest.strip_prefix("&lt;") {
+                out.push('<');
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("&gt;") {
+                out.push('>');
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("&quot;") {
+                out.push('"');
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("&apos;") {
+                out.push('\'');
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("&#10;") {
+                out.push('\n');
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("&amp;") {
+                out.push('&');
+                rest = after;
+            } else {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn oracle_parse_bounds(tag: &str) -> Option<(i32, i32, i32, i32)> {
+        let raw = oracle_find_attr(tag, "bounds")?;
+        let mid = raw.find("][")?;
+        if !raw.starts_with('[') || !raw.ends_with(']') {
+            return None;
+        }
+        let first = &raw[1..mid];
+        let second = &raw[mid + 2..raw.len() - 1];
+        let (l, t) = first.split_once(',')?;
+        let (r, b) = second.split_once(',')?;
+        if l.contains(|c: char| !c.is_ascii_digit() && c != '-')
+            || t.contains(|c: char| !c.is_ascii_digit() && c != '-')
+            || r.contains(|c: char| !c.is_ascii_digit() && c != '-')
+            || b.contains(|c: char| !c.is_ascii_digit() && c != '-')
+        {
+            return None;
+        }
+        Some((
+            l.parse().ok()?,
+            t.parse().ok()?,
+            r.parse().ok()?,
+            b.parse().ok()?,
+        ))
+    }
+
+    fn oracle_parse_ui_dump(xml: &str) -> Vec<OracleNode> {
+        let mut nodes = Vec::new();
+        let mut pos = 0usize;
+        while let Some(rel) = xml[pos..].find("<node") {
+            let start = pos + rel;
+            let after_kw = start + 5;
+            let boundary_ok = xml[after_kw..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            let Some(gt_rel) = xml[after_kw..].find('>') else {
+                pos = after_kw;
+                continue;
+            };
+            pos = after_kw + gt_rel + 1;
+            if !boundary_ok {
+                continue;
+            }
+            let tag = &xml[after_kw..after_kw + gt_rel];
+            let Some((left, top, right, bottom)) = oracle_parse_bounds(tag) else {
+                continue;
+            };
+            if right <= left || bottom <= top {
+                continue;
+            }
+            let text = oracle_find_attr(tag, "text")
+                .map(oracle_unescape)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let desc = oracle_find_attr(tag, "content-desc")
+                .map(oracle_unescape)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let clickable = oracle_find_attr(tag, "clickable") == Some("true");
+            let scrollable = oracle_find_attr(tag, "scrollable") == Some("true");
+            let editable = oracle_is_editable(tag);
+            if text.is_empty() && desc.is_empty() && !clickable && !scrollable && !editable {
+                continue;
+            }
+            let cls = oracle_find_attr(tag, "class")
+                .map(|c| c.rsplit('.').next().unwrap_or(c).to_string())
+                .unwrap_or_default();
+            let id = oracle_find_attr(tag, "resource-id")
+                .map(|r| r.rsplit('/').next().unwrap_or(r).to_string())
+                .unwrap_or_default();
+            nodes.push(OracleNode {
+                cls,
+                text,
+                desc,
+                left,
+                top,
+                right,
+                bottom,
+                clickable,
+                scrollable,
+                editable,
+                id,
+            });
+        }
+        nodes
+    }
+
+    #[test]
+    fn differential_parity_and_edge_cases_match_oracle() {
+        let corpus = [
+            // Mixed valid, nested malformed tag, entities, interior emoji, NBSP preservation, zero-area bounds, inactive node
+            concat!(
+                "<hierarchy>",
+                "<nodefoo text=\"skip\" bounds=\"[0,0][10,10]\" clickable=\"true\" />",
+                "<node text=\"  \u{00a0}hello 🔥 &amp; &amp;lt; &apos;ok&apos;&#10;  \" content-desc=\" &lt;tag&gt; \" resource-id=\"pkg:id/btn_ok\" class=\"android.widget.Button\" clickable=\"true\" bounds=\"[0,0][100,40]\" />",
+                "<node text=\"&#10;   \" content-desc=\"\" clickable=\"false\" scrollable=\"false\" class=\"android.view.View\" bounds=\"[0,0][10,10]\" />",
+                "<node text=\"zero\" clickable=\"true\" bounds=\"[10,10][10,20]\" />",
+                "<node text=\"inverted\" clickable=\"true\" bounds=\"[20,10][10,20]\" />",
+                "<node text=\"EditText\" class=\"foo.View\" class=\"bar.EditText\" bounds=\"[1,2][3,4]\" />",
+                "<node text=\"EditText\" class=\"android.view.View\" bounds=\"[1,2][3,4]\" />",
+                "<node text=\"malformed&unknown;&#99999999;x\" resource-id=\"no_slash\" class=\"SimpleClass\" scrollable=\"true\" bounds=\"[-5,-6][7,8]\" />",
+                "<node x=\"unclosed text=\"recovered\" clickable=\"true\" bounds=\"[0,0][5,5]\" />",
+                "</hierarchy>"
+            ),
+            "<node text=\" \t\u{00a0}keep-nbsp\u{00a0} \" bounds=\"[0,0][10,10]\" /><node text=\"&#10;  \t\" bounds=\"[0,0][10,10]\" />",
+        ];
+        for xml in corpus {
+            let units = utf16(xml);
+            let actual: Vec<OracleNode> = parse_ui_dump_units(&units)
+                .unwrap()
+                .into_iter()
+                .map(|n| OracleNode {
+                    cls: str_from_u16(n.cls),
+                    text: str_from_u16(&n.text),
+                    desc: str_from_u16(&n.desc),
+                    left: n.left,
+                    top: n.top,
+                    right: n.right,
+                    bottom: n.bottom,
+                    clickable: n.clickable,
+                    scrollable: n.scrollable,
+                    editable: n.editable,
+                    id: str_from_u16(n.id),
+                })
+                .collect();
+            let expected = oracle_parse_ui_dump(xml);
+            assert_eq!(actual, expected, "mismatch on {xml}");
+        }
+
+        // Trim compatibility sentinels: 0x0085, 0x180e, and surrogates (including emoji) at trim edge trigger fallback.
+        for bad_ws in [0x0085u16, 0x180e, 0xD800] {
+            let mut u = utf16(r#"<node clickable="true" bounds="[0,0][10,10]" text=""#);
+            u.push(bad_ws);
+            u.extend(utf16(r#"hi" />"#));
+            assert_eq!(parse_ui_dump_units(&u).err(), Some(COMPATIBILITY));
+        }
+        assert_eq!(
+            parse_ui_dump_units(&utf16(
+                r#"<node text="🔥 " clickable="true" bounds="[0,0][10,10]" />"#
+            ))
+            .err(),
+            Some(COMPATIBILITY)
+        );
+
+        // Non-trim interior lone surrogate should not crash; entity/non-entity roundtrips stay valid.
+        let mut with_mid_entity = utf16(r#"<node text=" &amp; " bounds="[0,0][5,5]" />"#);
+        let parsed_mid = parse_ui_dump_units(&with_mid_entity).unwrap();
+        assert_eq!(str_from_u16(&parsed_mid[0].text), "&");
+        with_mid_entity.clear();
+    }
+
+    #[test]
+    #[ignore]
+    fn ui_dump_timing_probe() {
+        let mut xml = String::from("<hierarchy rotation=\"0\">");
+        for i in 0..250 {
+            xml.push_str(&format!(
+                "<node index=\"{}\" text=\"  Item &amp; Label {}  \" resource-id=\"com.demo:id/item_{}\" class=\"android.widget.TextView\" package=\"com.demo\" content-desc=\"desc &#32;{}\" checkable=\"false\" checked=\"false\" clickable=\"{}\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"{}\" bounds=\"[0,{}][1080,{}]\" />",
+                i, i, i, i, i % 2 == 0, i % 5 == 0, i * 20, i * 20 + 18
+            ));
+        }
+        xml.push_str("</hierarchy>");
+        let units = utf16(&xml);
+        let start = Instant::now();
+        let mut total = 0usize;
+        for _ in 0..500 {
+            let encoded = parse_ui_dump_encoded(&units).unwrap();
+            total += encoded.len();
+        }
+        let elapsed = start.elapsed();
+        println!("ui_dump_timing_probe: 500x250 nodes bytes={total} elapsed={elapsed:?}");
+        assert!(total > 0);
     }
 }

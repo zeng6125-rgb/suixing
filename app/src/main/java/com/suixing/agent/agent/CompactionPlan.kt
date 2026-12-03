@@ -38,6 +38,20 @@ internal fun planCompaction(
     checkpoints: List<ContextCheckpoint> = emptyList(),
 ): CompactionPlan? {
     if (history.size <= minMessages) return null
+    val nativeOutcome = NativeCompactionPlan.plan(history, keepRecent, minMessages, checkpoints)
+    if (nativeOutcome != null) {
+        val ready = nativeOutcome as? NativeCompactionOutcome.Ready ?: return null
+        val previous = ready.checkpointIndex.takeIf { it >= 0 }?.let { checkpoints[it] }
+        val fresh = history.subList(ready.freshFrom, ready.coveredTo)
+        return CompactionPlan(
+            transcript = NativeWireText.compaction(fresh, previous?.summary) ?: buildString {
+                if (previous != null) append("system: [上下文摘要] ").append(previous.summary).append('\n')
+                append(fresh.joinToString("\n") { renderForCompaction(it) })
+            },
+            coveredIds = history.subList(ready.coveredFrom, ready.coveredTo).map { it.id },
+            foldedMessages = ready.coveredTo - ready.coveredFrom,
+        )
+    }
     var cut = history.size - keepRecent
     while (cut > 0 && history[cut].role == Roles.TOOL) cut--
     if (cut <= 0) return null
@@ -68,6 +82,13 @@ private data class CheckpointPosition(val checkpoint: ContextCheckpoint, val fro
 
 private fun reusableCheckpointPosition(history: List<StoredMessage>, checkpoints: List<ContextCheckpoint>): CheckpointPosition? {
     if (checkpoints.isEmpty()) return null
+    NativeCompactionPlan.reusableCheckpoint(history, checkpoints)?.let { matched ->
+        return if (matched.index >= 0) {
+            CheckpointPosition(checkpoints[matched.index], matched.from, matched.to)
+        } else {
+            null
+        }
+    }
     val endpoints = HashSet<String>()
     checkpoints.forEach { endpoints += it.fromMessageId; endpoints += it.toMessageId }
     val positions = HashMap<String, Int>(endpoints.size)
@@ -83,6 +104,7 @@ private fun reusableCheckpointPosition(history: List<StoredMessage>, checkpoints
 internal data class SummaryAttempt(val text: String, val commit: Boolean, val why: String = "")
 
 internal fun checkedSummary(text: String, finishReason: String?, sourceChars: Int): SummaryAttempt {
+    NativeCompactionPlan.checkedSummary(text, finishReason, sourceChars)?.let { return it }
     val summary = text.trim()
     val reason = when {
         summary.isBlank() -> "模型没有返回摘要"
@@ -99,8 +121,10 @@ internal fun checkedSummary(text: String, finishReason: String?, sourceChars: In
 internal class CompactionRetryGate {
     private var rejectedRows = -1
     private var rejectedChars = 0
-    fun allows(rows: Int, chars: Int, manual: Boolean): Boolean = manual || rejectedRows < 0 ||
-        rows >= rejectedRows + 4 || chars.toLong() >= rejectedChars.toLong() + maxOf(2048, rejectedChars / 10)
+    fun allows(rows: Int, chars: Int, manual: Boolean): Boolean =
+        NativeCompactionPlan.retryAllows(rows, chars, manual, rejectedRows, rejectedChars)
+            ?: (manual || rejectedRows < 0 ||
+                rows >= rejectedRows + 4 || chars.toLong() >= rejectedChars.toLong() + maxOf(2048, rejectedChars / 10))
     fun rejected(rows: Int, chars: Int) { rejectedRows = rows; rejectedChars = chars }
     fun reset() { rejectedRows = -1; rejectedChars = 0 }
 }

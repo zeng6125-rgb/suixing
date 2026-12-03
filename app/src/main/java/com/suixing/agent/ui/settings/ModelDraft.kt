@@ -200,6 +200,10 @@ private fun resolveAddedLimit(
  * request overflow the real window and fail at the endpoint.
  */
 internal fun suggestedContextWindow(model: String): Int? {
+    val native = com.suixing.agent.data.NativeDomainRules.suggestedContextWindow(model)
+    if (native != com.suixing.agent.data.NativeDomainRules.WINDOW_FALLBACK) {
+        return if (native > 0) native else null
+    }
     val id = model.lowercase()
     if (id.isBlank()) return null
     return when {

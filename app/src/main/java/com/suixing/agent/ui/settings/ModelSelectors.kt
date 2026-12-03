@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -32,7 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,8 +41,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.semantics
@@ -162,6 +160,13 @@ private fun ModelDropdownMenu(
  * 原来接口协议那枚走的是一个 `CompactOutlinedTextField` 锚点，画出来是个**输入框**，
  * 与上面那张供应商卡片完全不是一个东西；现在两者是同一套外观。
  */
+private val SelectionArrowTween = tween<Float>(160)
+private val ProtocolPickerOptions = listOf(
+    PROTOCOL_OPENAI to "OpenAI 兼容",
+    PROTOCOL_ANTHROPIC to "Anthropic",
+    PROTOCOL_RESPONSES to "OpenAI Responses",
+)
+
 @Composable
 private fun SelectionCardButton(
     /** 左边的身份方块。 */
@@ -178,7 +183,7 @@ private fun SelectionCardButton(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val rotation = animateFloatAsState(if (expanded && enabled) 180f else 0f, tween(160), label = "selectionArrow")
+    val rotation = animateFloatAsState(if (expanded && enabled) 180f else 0f, SelectionArrowTween, label = "selectionArrow")
     val border = remember(expanded, enabled, colors.primary, colors.outlineVariant) {
         BorderStroke(1.dp, if (expanded && enabled) colors.primary else colors.outlineVariant.copy(alpha = 0.65f))
     }
@@ -201,6 +206,7 @@ private fun SelectionCardButton(
             Column(Modifier.weight(1f)) {
                 Text(title, style = miuixStyles?.body1 ?: SettingsStyle.body, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(SettingsStyle.SubtitleSpacerModifier)
                 Text(subtitle, style = miuixStyles?.footnote1 ?: SettingsStyle.badge, color = secondary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -239,11 +245,11 @@ internal fun ProviderDropdown(
     onDelete: (() -> Unit)? = null,
 ) {
     val open = expanded
-    var anchorWidth by remember { mutableIntStateOf(0) }
+    val anchorWidthPx = remember { IntArray(1) }
     val colors = MaterialTheme.colorScheme
     val endpoint = remember(selected?.baseUrl) { providerEndpointLabel(selected?.baseUrl.orEmpty()) }
     val placeholder = if (onAdd != null) "添加供应商" else "选择供应商"
-    Box(Modifier.fillMaxWidth().padding(top = 8.dp).onSizeChanged { anchorWidth = it.width }) {
+    Box(Modifier.fillMaxWidth().padding(top = 8.dp).onSizeChanged { anchorWidthPx[0] = it.width }) {
         SelectionCardButton(
             identity = { ProviderIdentity(selected?.label.orEmpty()) },
             title = selected?.label ?: placeholder,
@@ -258,7 +264,7 @@ internal fun ProviderDropdown(
             onClick = { if (providers.isEmpty()) onAdd?.invoke() else onExpandedChange(true) },
         )
         ModelDropdownMenu(
-            expanded = open && enabled, onDismiss = { onExpandedChange(false) }, anchorWidth = anchorWidth,
+            expanded = open && enabled, onDismiss = { onExpandedChange(false) }, anchorWidth = anchorWidthPx[0],
         ) {
             val headerPadding = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
                 PaddingValues(start = 20.dp, end = 8.dp)
@@ -280,7 +286,7 @@ internal fun ProviderDropdown(
                 val host = remember(provider.baseUrl) { providerEndpointLabel(provider.baseUrl) }
                 ActionMenuItem(
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(SettingsStyle.SubtitleGap)) {
                             Text(provider.label, style = SettingsStyle.body, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(host, style = SettingsStyle.description, color = colors.onSurfaceVariant,
@@ -354,12 +360,11 @@ internal fun CompactProtocolPicker(
     onExpandedChange: (Boolean) -> Unit,
 ) {
     val open = expanded
-    var anchorWidth by remember { mutableIntStateOf(0) }
+    val anchorWidthPx = remember { IntArray(1) }
     val colors = MaterialTheme.colorScheme
-    val options = remember { listOf(PROTOCOL_OPENAI to "OpenAI 兼容", PROTOCOL_ANTHROPIC to "Anthropic",
-        PROTOCOL_RESPONSES to "OpenAI Responses") }
+    val options = ProtocolPickerOptions
     val chosen = options.firstOrNull { it.first == protocol } ?: options.first()
-    Box(Modifier.fillMaxWidth().onSizeChanged { anchorWidth = it.width }) {
+    Box(Modifier.fillMaxWidth().onSizeChanged { anchorWidthPx[0] = it.width }) {
         // **与供应商同一套外观**（用户：「模型页的接口协议的按钮也改成和供应商一样的样式」）：
         // 原来是一个 `CompactOutlinedTextField` 锚点，画出来是个输入框，
         // 与上面那张供应商卡片完全不是一个东西。
@@ -372,12 +377,12 @@ internal fun CompactProtocolPicker(
             description = "接口协议：${chosen.second}",
             onClick = { onExpandedChange(true) },
         )
-        ModelDropdownMenu(expanded = open, onDismiss = { onExpandedChange(false) }, anchorWidth = anchorWidth) {
+        ModelDropdownMenu(expanded = open, onDismiss = { onExpandedChange(false) }, anchorWidth = anchorWidthPx[0]) {
             options.forEach { (value, label) ->
                 val isChosen = value == protocol || protocol.isBlank() && value == PROTOCOL_OPENAI
                 ActionMenuItem(
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(SettingsStyle.SubtitleGap)) {
                             Text(label, style = SettingsStyle.body,
                                 fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Normal)
                             Text(protocolApiLabel(value), style = SettingsStyle.description, color = colors.onSurfaceVariant)
@@ -409,7 +414,7 @@ internal fun EnabledModelDropdown(
 ) {
     val models = provider?.enabled.orEmpty()
     val canOpen = enabled && models.isNotEmpty()
-    var anchorWidth by remember { mutableIntStateOf(0) }
+    val anchorWidthPx = remember { IntArray(1) }
     val colors = MaterialTheme.colorScheme
     val title = selectedId.takeIf { it.isNotEmpty() }?.let { provider?.displayModel(it) } ?: placeholder
     val identity: @Composable () -> Unit = {
@@ -420,7 +425,7 @@ internal fun EnabledModelDropdown(
             Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_cpu), null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
         }
     }
-    Box(Modifier.fillMaxWidth().onSizeChanged { anchorWidth = it.width }) {
+    Box(Modifier.fillMaxWidth().onSizeChanged { anchorWidthPx[0] = it.width }) {
         SelectionCardButton(
             identity = identity,
             title = title,
@@ -430,13 +435,13 @@ internal fun EnabledModelDropdown(
             description = "$placeholder：$title",
             onClick = { onExpandedChange(true) },
         )
-        ModelDropdownMenu(expanded && canOpen, { onExpandedChange(false) }, anchorWidth) {
+        ModelDropdownMenu(expanded && canOpen, { onExpandedChange(false) }, anchorWidthPx[0]) {
             models.forEach { id ->
                 val chosen = id == selectedId
                 val label = provider?.displayModel(id) ?: id
                 ActionMenuItem(
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(SettingsStyle.SubtitleGap)) {
                             Text(label, style = SettingsStyle.body,
                                 fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -476,13 +481,15 @@ internal fun FetchedModelsDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactOutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
-                    label = { Text("搜索模型") }, modifier = Modifier.fillMaxWidth())
+                    label = { Text("搜索模型") }, placeholder = { Text("输入模型名称或关键字") },
+                    modifier = Modifier.fillMaxWidth())
                 Text("已启用 ${provider.enabled.size} 个 · 勾选后才需要保存", style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (groups.isEmpty()) Text(if (candidates.isEmpty()) "尚无模型，请先获取或添加自定义模型。" else "没有匹配的模型。",
                     style = SettingsStyle.description)
                 val onSurface = MaterialTheme.colorScheme.onSurface
                 val selectedModelColor = remember(onSurface) { onSurface.copy(alpha = 0.04f) }
+                val enabledSet = remember(provider.enabled) { provider.enabled.toHashSet() }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                     groups.forEach { (group, ids) ->
                         item(key = "group:$group", contentType = "model-group") {
@@ -490,7 +497,7 @@ internal fun FetchedModelsDialog(
                                 modifier = ModelGroupHeaderModifier)
                         }
                         items(ids, key = { "model:$it" }, contentType = { "model-choice" }) { id ->
-                            val selected = id in provider.enabled
+                            val selected = id in enabledSet
                             val toggleRow = remember(id, selected, onToggle) { { onToggle(id, !selected) } }
                             val toggleChecked = remember(id, onToggle) { { checked: Boolean -> onToggle(id, checked) } }
                             MenuRippleSurface(onClick = toggleRow, shape = MaterialTheme.shapes.small,

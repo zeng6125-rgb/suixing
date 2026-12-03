@@ -117,8 +117,15 @@ internal fun rememberChatTranscriptProjection(
                     }
                 }
             }
-            if (at == state.messages.size) PAGE_TURNS else state.messages.asSequence().drop(at)
-                .count { it.role == Roles.USER && !it.steer } + 1
+            if (at == state.messages.size) PAGE_TURNS else {
+                var turns = 1
+                val messages = state.messages
+                for (i in at until messages.size) {
+                    val m = messages[i]
+                    if (m.role == Roles.USER && !m.steer) turns++
+                }
+                turns
+            }
         }
     }
     val shownTurns = maxOf(shownTurnsByConversation[state.conversationId] ?: PAGE_TURNS, bookmarkWindow, anchorWindow)
@@ -130,11 +137,10 @@ internal fun rememberChatTranscriptProjection(
     // answer streams. These walks only move when a row lands, the last one is replaced, or the
     // screen switches conversation; the id is in the key because two conversations can otherwise
     // agree on a shape (two empty ones always do).
-    val rowsKey = Triple(
-        state.conversationId,
-        state.messages.size,
-        state.messages.lastOrNull()?.id,
-    )
+    val lastMessageId = state.messages.lastOrNull()?.id
+    val rowsKey = remember(state.conversationId, state.messages.size, lastMessageId) {
+        Triple(state.conversationId, state.messages.size, lastMessageId)
+    }
     // [turnPage] reads nothing but each message's role and steer flag, so this key says everything
     // its answer can depend on.
     // **轮数总数要按磁盘上的真实值报**（#30）：`state.messages` 现在只是"最近 N 轮"这个窗口，
@@ -146,8 +152,15 @@ internal fun rememberChatTranscriptProjection(
         // A restored window can ask for more turns than are currently loaded. Keep
         // the on-disk prepend outside the displayed suffix until paging commits it.
         val messages = state.messages
-        val heldFrom = if (heldHead == null || messages.firstOrNull() === heldHead) 0
-            else messages.indexOfFirst { it === heldHead }.coerceAtLeast(0)
+        var heldFrom = 0
+        if (heldHead != null && messages.firstOrNull() !== heldHead) {
+            for (index in messages.indices) {
+                if (messages[index] === heldHead) {
+                    heldFrom = index
+                    break
+                }
+            }
+        }
         val drawn = if (heldFrom == 0) turnPage(messages, shownTurns) else {
             val suffix = turnPage(messages.subList(heldFrom, messages.size), shownTurns)
             suffix.copy(from = heldFrom + suffix.from)
@@ -182,11 +195,12 @@ internal fun rememberChatTranscriptProjection(
         state.liveRunId,
     ) { Any() }
     val viewportCache = remember { ConversationViewportCache() }
-    val geometry = Triple(
-        LocalConfiguration.current.screenWidthDp,
-        LocalDensity.current.fontScale,
-        MaterialTheme.typography.bodyMedium.fontSize.value,
-    )
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val fontScale = LocalDensity.current.fontScale
+    val bodyFontSize = MaterialTheme.typography.bodyMedium.fontSize.value
+    val geometry = remember(screenWidthDp, fontScale, bodyFontSize) {
+        Triple(screenWidthDp, fontScale, bodyFontSize)
+    }
     val viewport = viewportCache.get(state, openingBookmark, shownTurns, geometry, positionStorageReady)
     val listState = viewport.listState
     val projected = remember(visibleShape) {
@@ -199,7 +213,11 @@ internal fun rememberChatTranscriptProjection(
     // Markdown preparation is cached by message; navigation reads LazyList's own layout.
     // Per-row state publishes preparation without invalidating unrelated messages.
     val rowDocuments = viewport.rowDocuments
-    val visibleIds = remember(visibleShape) { visible.mapTo(HashSet()) { it.message.id } }
+    val visibleIds = remember(visibleShape) {
+        val ids = HashSet<String>(maxOf((visible.size * 4 + 2) / 3, 4))
+        for (i in 0 until visible.size) ids.add(visible[i].message.id)
+        ids
+    }
     SideEffect {
         viewport.transcriptRows = projected
         rowDocuments.retainRows(visibleIds)
@@ -213,13 +231,26 @@ internal fun rememberChatTranscriptProjection(
     // MessageRow 的分发里画（Roles.SYSTEM → FailureReceiptRow）。这里只取一遍供去重：同文案的
     // 实时行不再画，一次失败只通知一次（用户报的「两个提醒」）。
     val receipts = remember(state.conversationId, state.messagesRevision, page) {
-        state.messages.subList(page.from.coerceIn(0, state.messages.size), state.messages.size)
-            .filter { it.role == Roles.SYSTEM }
+        val messages = state.messages
+        val start = page.from.coerceIn(0, messages.size)
+        var list: ArrayList<StoredMessage>? = null
+        for (i in start until messages.size) {
+            val message = messages[i]
+            if (message.role == Roles.SYSTEM) {
+                if (list == null) list = ArrayList(2)
+                list.add(message)
+            }
+        }
+        list ?: emptyList()
     }
     // 没有回执的失败（发送阶段错误等）的实时行，画在最后一轮下面。去重见 [isSameFailure]：
     // 只按完全相等比会漏，同一次失败被两条路径各写一遍时屏幕上是两张提示。
     val errorLine = remember(state.error, receipts) {
-        state.error?.let { err -> receipts.none { isSameFailure(it.text, err) } } ?: false
+        val err = state.error ?: return@remember false
+        for (index in receipts.indices) {
+            if (isSameFailure(receipts[index].text, err)) return@remember false
+        }
+        true
     }
     // The 「加载更早」 line sits above the transcript as an item of its own, so every row
     // below it is one item further down than its place in [visible].
@@ -257,15 +288,17 @@ internal fun rememberChatTranscriptProjection(
         visible.lastOrNull()?.message?.id,
         rowOffset,
     ) {
-        val starts = visible.indices
-            .filter {
-                visible[it].message.role == Roles.USER && !visible[it].message.steer
+        val starts = ArrayList<Int>(visible.size / 2 + 1)
+        for (i in 0 until visible.size) {
+            val message = visible[i].message
+            if (message.role == Roles.USER && !message.steer) {
+                starts.add(i + rowOffset)
             }
-            .map { it + rowOffset }
+        }
         // **一行用户消息都没认出来时不能留空**：`TurnMarks.current` 见到空表就直接
         // `return newest` ⇒ "当前轮"恒等于最新那一轮 ⇒ 条数永远 5、高亮永远在最下面、
         // 点条也全错位（三种反馈同因）。宁可退化成一"行"一轮，也不能让整条导航条失效。
-        if (starts.isEmpty()) visible.indices.map { it + rowOffset } else starts
+        if (starts.isEmpty()) List(visible.size) { it + rowOffset } else starts
     }
     // Keep the scrubber's legacy reverse coordinate, while physical rows are chronological.
     // Temporary rows are now at the end; only load-earlier precedes stored messages.

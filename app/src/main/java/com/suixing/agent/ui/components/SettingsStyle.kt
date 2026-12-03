@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.components
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -16,10 +17,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 /** Shared roles for settings and its destination pages; typography follows the app font scale. */
 object SettingsStyle {
     val PageMargin = 16.dp
+    val MiuixPageMargin = 12.dp
     val CardPadding = 16.dp
     val SectionGap = 12.dp
     val RowGap = 4.dp
+    val SubtitleGap = 2.dp
+    val SubtitleSpacerModifier = Modifier.height(SubtitleGap)
     val RowPadding = 12.dp
+    val MiuixRowPadding = 16.dp
     val ControlGap = 12.dp
     val FieldGap = 8.dp
     // Editing surfaces and action buttons share a minimum, while large text may grow.
@@ -28,8 +33,14 @@ object SettingsStyle {
     // 各加 2dp（10/10）；行内与卡片内边距一概不动。
     val SectionTop = 10.dp
     val SectionBottom = 10.dp
-    // 0dp：分组标题与卡片左缘对齐（用户：「恢复之前间距，对齐卡片左侧」）。
+    val MiuixSectionVertical = 8.dp
+    // Material 保持 0dp（与卡片外左缘对齐）；MIUIX 对齐库原生 28dp（12dp 页边距 + 16dp 缩进 = 卡片文字左缘）。
     val SectionIndent = 0.dp
+    val MiuixSectionIndent = 16.dp
+
+    val pageMargin: Dp @Composable get() = if (LocalUseMiuix.current) MiuixPageMargin else PageMargin
+    val sectionIndent: Dp @Composable get() = if (LocalUseMiuix.current) MiuixSectionIndent else SectionIndent
+    val rowPadding: Dp @Composable get() = if (LocalUseMiuix.current) MiuixRowPadding else RowPadding
 
     val rowTitle: TextStyle @Composable get() =
         if (LocalUseMiuix.current) MiuixTheme.textStyles.headline1 else MaterialTheme.typography.bodyLarge
@@ -51,15 +62,20 @@ private val DefaultSectionTitlePadding = PaddingValues(
     top = SettingsStyle.SectionTop,
     bottom = SettingsStyle.SectionBottom,
 )
+private val DefaultMiuixSectionTitlePadding = PaddingValues(
+    horizontal = SettingsStyle.MiuixSectionIndent,
+    vertical = SettingsStyle.MiuixSectionVertical,
+)
 
 /** PageTopBar owns the top gap. Keep navigation-bar clearance inside the scroll content. */
 @Composable
 fun settingsPagePadding(top: Dp = 0.dp): PaddingValues {
+    val margin = SettingsStyle.pageMargin
     val bottom = navBarContentPadding().calculateBottomPadding()
-    return remember(top, bottom) {
+    return remember(margin, top, bottom) {
         PaddingValues(
-            start = SettingsStyle.PageMargin,
-            end = SettingsStyle.PageMargin,
+            start = margin,
+            end = margin,
             top = top,
             bottom = bottom,
         )
@@ -70,13 +86,13 @@ fun settingsPagePadding(top: Dp = 0.dp): PaddingValues {
 fun SettingSectionTitle(
     text: String,
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = DefaultSectionTitlePadding,
+    contentPadding: PaddingValues? = null,
 ) {
     if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         MiuixSmallSectionTitle(
             text = text,
             modifier = modifier,
-            contentPadding = contentPadding,
+            contentPadding = contentPadding ?: DefaultMiuixSectionTitlePadding,
         )
         return
     }
@@ -84,6 +100,6 @@ fun SettingSectionTitle(
         text = text,
         style = SettingsStyle.sectionTitle,
         color = MaterialTheme.colorScheme.primary,
-        modifier = modifier.padding(contentPadding),
+        modifier = modifier.padding(contentPadding ?: DefaultSectionTitlePadding),
     )
 }

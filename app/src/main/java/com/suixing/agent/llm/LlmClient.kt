@@ -205,11 +205,22 @@ internal fun shouldRetry(
  * the safe direction, since guessing a date wrong could park the run far longer than the user asked
  * for.
  */
-internal fun parseRetryAfter(header: String?): Int? = header
-    ?.trim()
-    ?.toIntOrNull()
-    ?.takeIf { it >= 0 }
-    ?.coerceIn(MIN_RETRY_DELAY_SECONDS, MAX_RETRY_DELAY_SECONDS)
+internal fun parseRetryAfter(header: String?): Int? {
+    if (header == null) return null
+    val native = com.suixing.agent.data.NativeDomainRules.parseRetryAfter(
+        header,
+        MIN_RETRY_DELAY_SECONDS,
+        MAX_RETRY_DELAY_SECONDS,
+    )
+    if (native != com.suixing.agent.data.NativeDomainRules.RETRY_FALLBACK) {
+        return if (native >= 0) native else null
+    }
+    return header
+        .trim()
+        .toIntOrNull()
+        ?.takeIf { it >= 0 }
+        ?.coerceIn(MIN_RETRY_DELAY_SECONDS, MAX_RETRY_DELAY_SECONDS)
+}
 
 /**
  * The finish reason of a round that delivered output and then had its stream cut short.
@@ -353,7 +364,7 @@ class LlmClient(http: OkHttpClient? = null) {
             .get()
             .build()
         clientFor(settings).newCall(request).readCancellable { response ->
-            val body = response.body?.string().orEmpty()
+            val body = response.body.string()
             if (!response.isSuccessful) throw LlmException(friendlyHttp(response.code, body))
             parseModels(body)
         }
@@ -381,7 +392,7 @@ class LlmClient(http: OkHttpClient? = null) {
             .get()
             .build()
         clientFor(settings).newCall(request).readCancellable { response ->
-            val body = response.body?.string().orEmpty()
+            val body = response.body.string()
             if (!response.isSuccessful) throw LlmException(friendlyHttp(response.code, body))
             parseModelDetails(body)
         }
@@ -459,18 +470,18 @@ class LlmClient(http: OkHttpClient? = null) {
                 nativeStream.use {
                     call.readCancellable(onCancellation = { nativeStream?.cancel() }) { response ->
                         val body = response.body
-                        if (!response.isSuccessful || body == null) {
+                        if (!response.isSuccessful) {
                             // 取证（真机 0.8.116 报障：压缩后首轮被网关 400，错误体只说「request was
                             // rejected by an internal MaaS component」，本地 A/B 把形状/体量/模型假设全
                             // 证伪后仍不知真因）：非 2xx 时把**完整请求体**与响应体落盘，下次复现拉文件
                             // 就能对着真 payload 找差异。截断到 2MB 防撑爆私有目录；只留最近一次。
-                            val errBody = body?.string().orEmpty()
+                            val errBody = body.string()
                             // **默认只落可公开的元数据**（issue #58 #5）：完整 `request` 里有会话正文、
                             // 工具输出、截图 base64；`response` 里有网关回灌的请求摘要。原来两者无条件
                             // 落盘，等于把用户内容写进了诊断文件，还会被云备份带走。
                             // 需要真 payload 时，在 `files/` 下放一个空文件 `http-dump-full`
                             // 即打开完整转储（临时诊断用，排除在备份之外、可随时删除）。
-                            runCatching {
+                            try {
                                 val app = com.suixing.agent.core.Core.appContext
                                 val marker = java.io.File(app.filesDir, "http-dump-full")
                                 val fullDump = fullDiagnosticAllowed(marker.lastModified(), System.currentTimeMillis())
@@ -488,7 +499,7 @@ class LlmClient(http: OkHttpClient? = null) {
                                     }
                                 }
                                 java.io.File(app.filesDir, "last-http-error.json").writeText(dump.toString())
-                            }
+                            } catch (_: Throwable) {}
                             // The status and the header are what the retry decision runs on, so they ride
                             // along in the failure instead of being flattened into a message here.
                             throw AttemptFailure(
@@ -601,7 +612,7 @@ class LlmClient(http: OkHttpClient? = null) {
                                 // `sawDone` ⇒ 正常结束的流被当成截断 ⇒ 重试 + onRestart 清屏重发 ⇒
                                 // 用户看到「答完了又重答」。解析器仍按规范只剥一个空格（SseFramesTest 守着），
                                 // 容错只放在这一个哨兵比较上。
-                                if (data.trim() == "[DONE]") {
+                                if (isSseDone(data)) {
                                     sawDone = true
                                     break
                                 }
@@ -1035,10 +1046,13 @@ class LlmClient(http: OkHttpClient? = null) {
         fun hasToolCalls(): Boolean = hasNamedCalls
 
         fun toTurn(): AssistantTurn {
+            if (calls.isEmpty()) {
+                return AssistantTurn(text.toString(), emptyList(), finishReason, thinking.toString(), usage)
+            }
             // **一趟建表**（优化清单 llm-P2）：原来 `toSortedMap().values.filter{}.mapIndexed{}`
             // 会建三份中间集合；排序一次后直接 buildList，结果与顺序完全相同。
             val ordered = calls.toSortedMap()
-            val requests = buildList {
+            val requests = buildList(ordered.size) {
                 var index = 0
                 for ((streamIndex, call) in ordered) {
                     if (call.name.isBlank()) continue
@@ -1477,7 +1491,8 @@ class LlmClient(http: OkHttpClient? = null) {
      * path — and a baseUrl that already ends in `/v1` gets `/messages` rather than `/v1/messages`
      * twice, which is the difference between a 200 and a 404 on Anthropic.
      */
-    private fun endpoint(baseUrl: String, protocol: String): String {
+    internal fun endpoint(baseUrl: String, protocol: String): String {
+        NativeLlmOps.resolveEndpoint(baseUrl, protocol, models = false)?.let { return it }
         val trimmed = baseUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) throw LlmException("请先在「设置」里填写接口地址")
         return when (protocol) {
@@ -1528,7 +1543,8 @@ class LlmClient(http: OkHttpClient? = null) {
     private fun AppSettings.plainRequestHeaders(): Map<String, String> =
         requestHeaders.mapValues { (_, value) -> SecretBox.decrypt(value) }
 
-    private fun modelsEndpoint(baseUrl: String, protocol: String = PROTOCOL_OPENAI): String {
+    internal fun modelsEndpoint(baseUrl: String, protocol: String = PROTOCOL_OPENAI): String {
+        NativeLlmOps.resolveEndpoint(baseUrl, protocol, models = true)?.let { return it }
         val trimmed = baseUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) throw LlmException("请先在「设置」里填写接口地址")
         // Anthropic serves the list next to the messages path; the other two use /models.
@@ -1919,6 +1935,7 @@ internal fun reasoningOf(
 
 /** Turns an HTTP status into advice, not just a number. */
 internal fun friendlyHttp(code: Int, body: String): String {
+    NativeLlmOps.friendlyHttp(code, body)?.let { return it }
     val hint = when (code) {
         400 -> "服务器说请求格式不对"
         401 -> "API Key 不对或已失效"

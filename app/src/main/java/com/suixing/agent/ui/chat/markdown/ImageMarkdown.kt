@@ -42,11 +42,21 @@ internal fun rememberImageSegments(
     }
     if (!text.contains("![")) {
         val plain = remember(text) { if (text.isEmpty()) emptyList() else listOf(MessageSegment.Text(text)) }
-        SideEffect { complete.value = CompletedImageSegments(source, plain) }
+        SideEffect {
+            val prev = complete.value
+            if (prev.segments !== plain || prev.source != source) {
+                complete.value = CompletedImageSegments(source, plain)
+            }
+        }
         return plain
     }
     if (!streaming) LocalPreparedImageSegments.current[text]?.let { prepared ->
-        SideEffect { complete.value = CompletedImageSegments(source, prepared) }
+        SideEffect {
+            val prev = complete.value
+            if (prev.segments !== prepared || prev.source != source) {
+                complete.value = CompletedImageSegments(source, prepared)
+            }
+        }
         return prepared
     }
     val cached = complete.value
@@ -70,32 +80,41 @@ internal fun rememberImageSegments(
 private fun isImageRegexSpace(c: Char): Boolean =
     c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
 
-/** Match `![alt](url)` anchored at [start] without Regex or MatchResult allocation. */
+/** Match `![alt](url)` anchored at [start] without Regex, MatchResult, or StringBuilder allocation. */
 private fun appendRenderableImageAt(
     text: String,
     start: Int,
+    plainStart: Int,
     out: MutableList<MessageSegment>,
-    plain: StringBuilder,
 ): Int {
     val n = text.length
     var altEnd = start + 2
     while (altEnd < n && text[altEnd] != ']') altEnd++
     if (altEnd + 2 >= n || text[altEnd + 1] != '(') return -1
-    var urlEnd = altEnd + 2
+    val urlStart = altEnd + 2
+    var urlEnd = urlStart
     while (urlEnd < n) {
         val ch = text[urlEnd]
         if (ch == ')' || isImageRegexSpace(ch)) break
         urlEnd++
     }
-    if (urlEnd == altEnd + 2 || urlEnd >= n || text[urlEnd] != ')') return -1
-    val url = text.substring(altEnd + 2, urlEnd)
-    if (!isRenderableImageUrl(url)) return -1
-    if (plain.isNotEmpty()) {
-        out += MessageSegment.Text(plain.toString())
-        plain.clear()
+    if (urlEnd == urlStart || urlEnd >= n || text[urlEnd] != ')') return -1
+    if (!isRenderableImageUrlRegion(text, urlStart, urlEnd)) return -1
+    if (start > plainStart) {
+        out += MessageSegment.Text(text.substring(plainStart, start))
     }
-    out += MessageSegment.Image(alt = text.substring(start + 2, altEnd), url = url)
+    out += MessageSegment.Image(
+        alt = text.substring(start + 2, altEnd),
+        url = text.substring(urlStart, urlEnd),
+    )
     return urlEnd + 1
+}
+
+private fun isRenderableImageUrlRegion(text: String, start: Int, end: Int): Boolean {
+    val len = end - start
+    return (len >= 7 && text.regionMatches(start, "http://", 0, 7, ignoreCase = true)) ||
+        (len >= 8 && text.regionMatches(start, "https://", 0, 8, ignoreCase = true)) ||
+        (len >= 11 && text.regionMatches(start, "data:image/", 0, 11, ignoreCase = true))
 }
 
 /** 只认这两种：能联网取的地址，与内联的 base64 图片。其它（相对路径、file://）当普通文字。 */
@@ -123,19 +142,13 @@ internal fun splitImageSegments(text: String, streaming: Boolean = false): List<
     if (!text.contains("![")) return listOf(MessageSegment.Text(text))
     NativeMarkdown.imageSegments(text, streaming)?.let { return it }
 
-    val out = mutableListOf<MessageSegment>()
-    val plain = StringBuilder()
+    var out: ArrayList<MessageSegment>? = null
+    var plainStart = 0
     var fence: String? = null
     var i = 0
+    val len = text.length
 
-    fun flushPlain() {
-        if (plain.isNotEmpty()) {
-            out += MessageSegment.Text(plain.toString())
-            plain.clear()
-        }
-    }
-
-    while (i < text.length) {
+    while (i < len) {
         // 行首的围栏：切换代码块状态，本身当普通文字。
         // 直接 startsWith 判定，不再每行 substring(3) 分配一个小 String —— 这段在流式
         // 每帧都跑，长文一次就是几百次分配；剩余不足 3 字符时 startsWith 同样返回 false。
@@ -149,16 +162,16 @@ internal fun splitImageSegments(text: String, streaming: Boolean = false): List<
                 fence = if (fence == null) marker else if (fence == marker) null else fence
             }
         }
-        if (fence == null && text[i] == '\\' && i + 1 < text.length &&
+        val c = text[i]
+        if (fence == null && c == '\\' && i + 1 < len &&
             (text[i + 1] == '`' || text[i + 1] == '\\' || text[i + 1] == '!')
         ) {
-            plain.append(text, i, i + 2)
             i += 2
             continue
         }
-        if (fence == null && text[i] == '`') {
+        if (fence == null && c == '`') {
             val openingEnd = backtickRunEnd(text, i)
-            val lineEnd = text.indexOf('\n', openingEnd).let { if (it < 0) text.length else it }
+            val lineEnd = text.indexOf('\n', openingEnd).let { if (it < 0) len else it }
             var closing = text.indexOf('`', openingEnd)
             var spanEnd = openingEnd
             while (closing in openingEnd until lineEnd) {
@@ -170,23 +183,27 @@ internal fun splitImageSegments(text: String, streaming: Boolean = false): List<
                 closing = text.indexOf('`', closingEnd)
             }
             // A streamed example can contain a complete image before its closing backticks arrive.
-            if (spanEnd == openingEnd && streaming && lineEnd == text.length) spanEnd = lineEnd
-            plain.append(text, i, spanEnd)
+            if (spanEnd == openingEnd && streaming && lineEnd == len) spanEnd = lineEnd
             i = spanEnd
             continue
         }
-        if (fence == null && text.startsWith("![", i)) {
-            val next = appendRenderableImageAt(text, i, out, plain)
+        if (fence == null && c == '!' && i + 1 < len && text[i + 1] == '[') {
+            val target = out ?: ArrayList<MessageSegment>(4)
+            val next = appendRenderableImageAt(text, i, plainStart, target)
             if (next >= 0) {
+                out = target
+                plainStart = next
                 i = next
                 continue
             }
         }
-        plain.append(text[i])
         i++
     }
-    flushPlain()
-    return out
+    val segments = out ?: return listOf(MessageSegment.Text(text))
+    if (plainStart < len) {
+        segments += MessageSegment.Text(text.substring(plainStart))
+    }
+    return segments
 }
 
 private fun backtickRunEnd(text: String, start: Int): Int {

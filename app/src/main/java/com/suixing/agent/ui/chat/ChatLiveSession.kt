@@ -169,24 +169,28 @@ internal fun ChatRuntime.putSession(next: RunSession) = deltaBuffer.locked {
     // 撞在一起就是可感知的抖动。缓存只在「一轮结束」时刷（见 [endSession]）就够：
     // 一轮中途切回来走的是 `sessions`（live 分支），根本不看缓存。
     _state.update { snapshot ->
-        // Re-read inside the CAS: pagination can install/publish a newer copy
-        // after this call's compute, and a CAS retry must keep that copy.
-        val latest = sessions[next.chatId] ?: installed
-        if (snapshot.conversationId != latest.chatId) {
+        if (snapshot.conversationId != next.chatId) {
             snapshot
         } else {
-            snapshot.copy(
-                title = latest.title,
-                messages = latest.messages,
-                activeRuns = latest.activeRuns,
-                streaming = latest.streaming,
-                reasoningRevision = latest.reasoningRevision,
-                status = latest.status,
-                runningTool = latest.runningTool,
-                liveParts = latest.parts,
-                liveRunId = latest.runId,
-                error = latest.error ?: snapshot.error,
-            )
+            // Re-read inside the CAS: pagination can install/publish a newer copy
+            // after this call's compute, and a CAS retry must keep that copy.
+            val latest = sessions[next.chatId] ?: installed
+            if (snapshot.conversationId != latest.chatId) {
+                snapshot
+            } else {
+                snapshot.copy(
+                    title = latest.title,
+                    messages = latest.messages,
+                    activeRuns = latest.activeRuns,
+                    streaming = latest.streaming,
+                    reasoningRevision = latest.reasoningRevision,
+                    status = latest.status,
+                    runningTool = latest.runningTool,
+                    liveParts = latest.parts,
+                    liveRunId = latest.runId,
+                    error = latest.error ?: snapshot.error,
+                )
+            }
         }
     }
 }

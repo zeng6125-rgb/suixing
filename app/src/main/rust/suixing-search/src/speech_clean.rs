@@ -50,21 +50,29 @@ pub unsafe extern "C" fn sx_speech_clean_utf16(
                 .checked_mul(2)
                 .filter(|&n| n <= MAX_OUTPUT_BYTES)
                 .ok_or(COMPATIBILITY)?;
-            let mut out = Vec::with_capacity(out_len);
-            for &b in bytes {
-                out.push(b);
-                out.push(0);
+            let mut out = vec![0u8; out_len];
+            for (dst, &b) in out.chunks_exact_mut(2).zip(bytes) {
+                dst[0] = b;
             }
             out
         } else {
-            let mut out = Vec::with_capacity((cleaned.len() * 2).min(MAX_OUTPUT_BYTES));
-            for unit in cleaned.encode_utf16() {
-                if out.len() + 2 > MAX_OUTPUT_BYTES {
-                    return Err(COMPATIBILITY);
+            let max_possible = cleaned.len().checked_mul(2).ok_or(COMPATIBILITY)?;
+            if max_possible <= MAX_OUTPUT_BYTES {
+                let mut out = Vec::with_capacity(max_possible);
+                for unit in cleaned.encode_utf16() {
+                    out.extend_from_slice(&unit.to_le_bytes());
                 }
-                out.extend_from_slice(&unit.to_le_bytes());
+                out
+            } else {
+                let mut out = Vec::with_capacity(MAX_OUTPUT_BYTES);
+                for unit in cleaned.encode_utf16() {
+                    if out.len() + 2 > MAX_OUTPUT_BYTES {
+                        return Err(COMPATIBILITY);
+                    }
+                    out.extend_from_slice(&unit.to_le_bytes());
+                }
+                out
             }
-            out
         };
         let owned = encoded.into_boxed_slice();
         let out_len = owned.len();
@@ -149,10 +157,12 @@ fn check_supported_whitespace(text: &str) -> Result<(), i32> {
 /// 1. `Regex("```[\\s\\S]*?```") -> " 代码块省略 "`
 fn pass_fenced_code(src: &str, out: &mut String) {
     out.clear();
+    let finder = memchr::memmem::Finder::new(b"```");
+    let bytes = src.as_bytes();
     let mut at = 0usize;
-    while let Some(open_rel) = src[at..].find("```") {
+    while let Some(open_rel) = finder.find(&bytes[at..]) {
         let open = at + open_rel;
-        if let Some(close_rel) = src[open + 3..].find("```") {
+        if let Some(close_rel) = finder.find(&bytes[open + 3..]) {
             out.push_str(&src[at..open]);
             out.push_str(" 代码块省略 ");
             at = open + 3 + close_rel + 3;
@@ -168,9 +178,9 @@ fn pass_inline_code(src: &str, out: &mut String) {
     out.clear();
     let bytes = src.as_bytes();
     let mut at = 0usize;
-    while let Some(open_rel) = bytes[at..].iter().position(|&b| b == b'`') {
+    while let Some(open_rel) = memchr::memchr(b'`', &bytes[at..]) {
         let open = at + open_rel;
-        if let Some(close_rel) = bytes[open + 1..].iter().position(|&b| b == b'`') {
+        if let Some(close_rel) = memchr::memchr(b'`', &bytes[open + 1..]) {
             let close = open + 1 + close_rel;
             out.push_str(&src[at..open]);
             out.push_str(&src[open + 1..close]);
@@ -185,12 +195,13 @@ fn pass_inline_code(src: &str, out: &mut String) {
 /// 3. `Regex("!\\[[^\\]]*\\]\\([^)]*\\)") -> " "`
 fn pass_images(src: &str, out: &mut String) {
     out.clear();
+    let finder = memchr::memmem::Finder::new(b"![");
     let bytes = src.as_bytes();
     let mut at = 0usize;
     let mut search_from = 0usize;
-    while let Some(rel) = src[search_from..].find("![") {
+    while let Some(rel) = finder.find(&bytes[search_from..]) {
         let open = search_from + rel;
-        let Some(rbr_rel) = bytes[open + 2..].iter().position(|&b| b == b']') else {
+        let Some(rbr_rel) = memchr::memchr(b']', &bytes[open + 2..]) else {
             break;
         };
         let rbr = open + 2 + rbr_rel;
@@ -198,7 +209,7 @@ fn pass_images(src: &str, out: &mut String) {
             search_from = rbr + 1;
             continue;
         }
-        let Some(rparen_rel) = bytes[rbr + 2..].iter().position(|&b| b == b')') else {
+        let Some(rparen_rel) = memchr::memchr(b')', &bytes[rbr + 2..]) else {
             search_from = rbr + 2;
             continue;
         };
@@ -217,9 +228,9 @@ fn pass_links(src: &str, out: &mut String) {
     let bytes = src.as_bytes();
     let mut at = 0usize;
     let mut search_from = 0usize;
-    while let Some(rel) = bytes[search_from..].iter().position(|&b| b == b'[') {
+    while let Some(rel) = memchr::memchr(b'[', &bytes[search_from..]) {
         let open = search_from + rel;
-        let Some(rbr_rel) = bytes[open + 1..].iter().position(|&b| b == b']') else {
+        let Some(rbr_rel) = memchr::memchr(b']', &bytes[open + 1..]) else {
             break;
         };
         let rbr = open + 1 + rbr_rel;
@@ -227,7 +238,7 @@ fn pass_links(src: &str, out: &mut String) {
             search_from = rbr + 1;
             continue;
         }
-        let Some(rparen_rel) = bytes[rbr + 2..].iter().position(|&b| b == b')') else {
+        let Some(rparen_rel) = memchr::memchr(b')', &bytes[rbr + 2..]) else {
             search_from = rbr + 2;
             continue;
         };
@@ -254,7 +265,7 @@ fn pass_headings(src: &str, out: &mut String) {
     let mut i = 0usize;
     while i < bytes.len() {
         if !at_line_start(bytes, i) {
-            i += 1;
+            i = memchr::memchr(b'\n', &bytes[i..]).map_or(bytes.len(), |rel| i + rel + 1);
             continue;
         }
         let mut ws = 0usize;
@@ -286,12 +297,7 @@ fn pass_headings(src: &str, out: &mut String) {
             copied = end;
             i = end;
         } else {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            if i < bytes.len() {
-                i += 1;
-            }
+            i = memchr::memchr(b'\n', &bytes[i..]).map_or(bytes.len(), |rel| i + rel + 1);
         }
     }
     out.push_str(&src[copied..]);
@@ -308,7 +314,7 @@ fn pass_line_prefix(src: &str, out: &mut String, kind: u8) {
     let mut i = 0usize;
     while i < bytes.len() {
         if !at_line_start(bytes, i) {
-            i += 1;
+            i = memchr::memchr(b'\n', &bytes[i..]).map_or(bytes.len(), |rel| i + rel + 1);
             continue;
         }
         let mut p = i;
@@ -368,12 +374,7 @@ fn pass_line_prefix(src: &str, out: &mut String, kind: u8) {
             copied = end;
             i = end;
         } else {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            if i < bytes.len() {
-                i += 1;
-            }
+            i = memchr::memchr(b'\n', &bytes[i..]).map_or(bytes.len(), |rel| i + rel + 1);
         }
     }
     out.push_str(&src[copied..]);
@@ -386,12 +387,16 @@ fn pass_paired_double(src: &str, out: &mut String, marker: u8) {
     let mut copied = 0usize;
     let mut i = 0usize;
     while i + 3 < bytes.len() {
-        if bytes[i] == marker && bytes[i + 1] == marker {
-            if let Some(rel) = bytes[i + 2..].iter().position(|&b| b == marker) {
-                let close = i + 2 + rel;
+        let Some(rel) = memchr::memchr(marker, &bytes[i..bytes.len() - 3]) else {
+            break;
+        };
+        let pos = i + rel;
+        if bytes[pos + 1] == marker {
+            if let Some(close_rel) = memchr::memchr(marker, &bytes[pos + 2..]) {
+                let close = pos + 2 + close_rel;
                 if bytes.get(close + 1) == Some(&marker) {
-                    out.push_str(&src[copied..i]);
-                    out.push_str(&src[i + 2..close]);
+                    out.push_str(&src[copied..pos]);
+                    out.push_str(&src[pos + 2..close]);
                     copied = close + 2;
                     i = copied;
                     continue;
@@ -400,7 +405,7 @@ fn pass_paired_double(src: &str, out: &mut String, marker: u8) {
                 break;
             }
         }
-        i += 1;
+        i = pos + 1;
     }
     out.push_str(&src[copied..]);
 }
@@ -411,22 +416,24 @@ fn pass_single_italic(src: &str, out: &mut String) {
     let bytes = src.as_bytes();
     let mut copied = 0usize;
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'*' && (i == 0 || bytes[i - 1] != b'*') {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j] != b'*' && bytes[j] != b'\n' {
-                j += 1;
-            }
-            if j > i + 1 && j < bytes.len() && bytes[j] == b'*' && bytes.get(j + 1) != Some(&b'*') {
-                out.push_str(&src[copied..i]);
-                out.push_str(&src[i + 1..j]);
-                copied = j + 1;
-                i = copied;
-                continue;
-            }
-            i = j + 1;
+    while let Some(rel) = memchr::memchr(b'*', &bytes[i..]) {
+        let pos = i + rel;
+        if pos > 0 && bytes[pos - 1] == b'*' {
+            i = pos + 1;
+            continue;
+        }
+        let j = memchr::memchr2(b'*', b'\n', &bytes[pos + 1..])
+            .map_or(bytes.len(), |end_rel| pos + 1 + end_rel);
+        if j > pos + 1 && j < bytes.len() && bytes[j] == b'*' && bytes.get(j + 1) != Some(&b'*') {
+            out.push_str(&src[copied..pos]);
+            out.push_str(&src[pos + 1..j]);
+            copied = j + 1;
+            i = copied;
         } else {
-            i += 1;
+            i = (j + 1).min(bytes.len());
+            if j == bytes.len() {
+                break;
+            }
         }
     }
     out.push_str(&src[copied..]);
@@ -440,7 +447,7 @@ fn pass_tables(src: &str, out: &mut String) {
     let mut i = 0usize;
     while i < bytes.len() {
         if !at_line_start(bytes, i) {
-            i += 1;
+            i = memchr::memchr(b'\n', &bytes[i..]).map_or(bytes.len(), |rel| i + rel + 1);
             continue;
         }
         let mut p = i;
@@ -448,11 +455,9 @@ fn pass_tables(src: &str, out: &mut String) {
             p += 1;
         }
         if p < bytes.len() && bytes[p] == b'|' {
-            let line_end = bytes[p + 1..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(bytes.len(), |rel| p + 1 + rel);
-            if let Some(last_pipe_rel) = bytes[p + 1..line_end].iter().rposition(|&b| b == b'|') {
+            let line_end =
+                memchr::memchr(b'\n', &bytes[p + 1..]).map_or(bytes.len(), |rel| p + 1 + rel);
+            if let Some(last_pipe_rel) = memchr::memrchr(b'|', &bytes[p + 1..line_end]) {
                 let mut end = p + 1 + last_pipe_rel + 1;
                 let mut scan = end;
                 // Greedy `\s*$`: can extend through blank `\n` lines up to the latest `(?m)$` boundary.
@@ -478,12 +483,7 @@ fn pass_tables(src: &str, out: &mut String) {
                 continue;
             }
         }
-        while i < bytes.len() && bytes[i] != b'\n' {
-            i += 1;
-        }
-        if i < bytes.len() {
-            i += 1;
-        }
+        i = memchr::memchr(b'\n', &bytes[i..]).map_or(bytes.len(), |rel| i + rel + 1);
     }
     out.push_str(&src[copied..]);
 }
@@ -491,28 +491,34 @@ fn pass_tables(src: &str, out: &mut String) {
 /// 13. `Regex("https?://\\S+") -> " 链接 "`
 fn pass_urls(src: &str, out: &mut String) {
     out.clear();
+    let finder = memchr::memmem::Finder::new(b"http");
     let bytes = src.as_bytes();
     let mut copied = 0usize;
     let mut i = 0usize;
     while i + 7 < bytes.len() {
-        let scheme_len = if bytes[i..].starts_with(b"https://") {
+        let Some(rel) = finder.find(&bytes[i..bytes.len() - 4]) else {
+            break;
+        };
+        let pos = i + rel;
+        let scheme_len = if bytes[pos..].starts_with(b"https://") {
             8usize
-        } else if bytes[i..].starts_with(b"http://") {
+        } else if bytes[pos..].starts_with(b"http://") {
             7usize
         } else {
-            0usize
+            i = pos + 4;
+            continue;
         };
-        if scheme_len > 0 && i + scheme_len < bytes.len() && !is_ascii_ws(bytes[i + scheme_len]) {
-            let mut end = i + scheme_len + 1;
+        if pos + scheme_len < bytes.len() && !is_ascii_ws(bytes[pos + scheme_len]) {
+            let mut end = pos + scheme_len + 1;
             while end < bytes.len() && !is_ascii_ws(bytes[end]) {
                 end += 1;
             }
-            out.push_str(&src[copied..i]);
+            out.push_str(&src[copied..pos]);
             out.push_str(" 链接 ");
             copied = end;
             i = end;
         } else {
-            i += 1;
+            i = pos + 4;
         }
     }
     out.push_str(&src[copied..]);
@@ -535,13 +541,11 @@ fn pass_collapse_and_finish(src: &str, out: &mut String) -> Result<(), i32> {
                 i += 1;
             }
             out.push('\n');
-        } else if b < 0x80 {
-            out.push(b as char);
-            i += 1;
         } else {
-            let ch = src[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
+            let next =
+                memchr::memchr3(b' ', b'\t', b'\n', &bytes[i..]).map_or(bytes.len(), |rel| i + rel);
+            out.push_str(&src[i..next]);
+            i = next;
         }
     }
     let start = out
@@ -552,46 +556,217 @@ fn pass_collapse_and_finish(src: &str, out: &mut String) -> Result<(), i32> {
         .bytes()
         .rposition(|b| !is_ascii_ws(b))
         .map_or(start, |idx| idx + 1);
-    if start > 0 || end < out.len() {
-        let trimmed = out[start..end].to_owned();
-        *out = trimmed;
+    if start == end {
+        out.clear();
+        return Ok(());
     }
-    let mut units = 0usize;
-    let mut cut = out.len();
-    for (idx, ch) in out.char_indices() {
-        let cu = ch.len_utf16();
-        if units + cu > MAX_SPEECH_CHARS {
-            if units < MAX_SPEECH_CHARS {
-                return Err(COMPATIBILITY);
+    if end < out.len() {
+        out.truncate(end);
+    }
+    if start > 0 {
+        out.drain(..start);
+    }
+    if out.len() > MAX_SPEECH_CHARS {
+        if out.is_ascii() {
+            out.truncate(MAX_SPEECH_CHARS);
+        } else {
+            let mut units = 0usize;
+            let mut cut = out.len();
+            for (idx, ch) in out.char_indices() {
+                let cu = ch.len_utf16();
+                if units + cu > MAX_SPEECH_CHARS {
+                    if units < MAX_SPEECH_CHARS {
+                        return Err(COMPATIBILITY);
+                    }
+                    cut = idx;
+                    break;
+                }
+                units += cu;
             }
-            cut = idx;
-            break;
+            out.truncate(cut);
         }
-        units += cu;
     }
-    out.truncate(cut);
     Ok(())
+}
+
+#[inline]
+fn run_stage(
+    text: &str,
+    a: &mut String,
+    b: &mut String,
+    has_owned: &mut bool,
+    current_in_a: &mut bool,
+    trigger: impl FnOnce(&[u8]) -> bool,
+    pass: impl FnOnce(&str, &mut String),
+) {
+    let cur = if !*has_owned {
+        text
+    } else if *current_in_a {
+        a.as_str()
+    } else {
+        b.as_str()
+    };
+    if !trigger(cur.as_bytes()) {
+        return;
+    }
+    if !*has_owned {
+        a.reserve(text.len());
+        pass(text, a);
+        *has_owned = true;
+        *current_in_a = true;
+    } else if *current_in_a {
+        if b.capacity() < a.len() {
+            b.reserve(a.len() - b.capacity());
+        }
+        pass(a, b);
+        *current_in_a = false;
+    } else {
+        if a.capacity() < b.len() {
+            a.reserve(b.len() - a.capacity());
+        }
+        pass(b, a);
+        *current_in_a = true;
+    }
 }
 
 pub fn clean_for_speech_str(text: &str) -> Result<String, i32> {
     check_supported_whitespace(text)?;
-    let mut a = String::with_capacity(text.len());
-    let mut b = String::with_capacity(text.len());
-    pass_fenced_code(text, &mut a);
-    pass_inline_code(&a, &mut b);
-    pass_images(&b, &mut a);
-    pass_links(&a, &mut b);
-    pass_headings(&b, &mut a);
-    pass_line_prefix(&a, &mut b, 0);
-    pass_line_prefix(&b, &mut a, 1);
-    pass_paired_double(&a, &mut b, b'*');
-    pass_single_italic(&b, &mut a);
-    pass_paired_double(&a, &mut b, b'~');
-    pass_tables(&b, &mut a);
-    pass_line_prefix(&a, &mut b, 2);
-    pass_urls(&b, &mut a);
-    pass_collapse_and_finish(&a, &mut b)?;
-    Ok(b)
+    let mut a = String::new();
+    let mut b = String::new();
+    let mut has_owned = false;
+    let mut current_in_a = false;
+
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memmem::find(s, b"```").is_some(),
+        pass_fenced_code,
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memchr(b'`', s).is_some(),
+        pass_inline_code,
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memmem::find(s, b"![").is_some(),
+        pass_images,
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memchr(b'[', s).is_some(),
+        pass_links,
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memchr(b'#', s).is_some(),
+        pass_headings,
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memchr3(b'-', b'*', b'+', s).is_some(),
+        |s, out| pass_line_prefix(s, out, 0),
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memchr(b'.', s).is_some(),
+        |s, out| pass_line_prefix(s, out, 1),
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memmem::find(s, b"**").is_some(),
+        |s, out| pass_paired_double(s, out, b'*'),
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memchr(b'*', s).is_some(),
+        pass_single_italic,
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memmem::find(s, b"~~").is_some(),
+        |s, out| pass_paired_double(s, out, b'~'),
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memchr(b'|', s).is_some(),
+        pass_tables,
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memchr(b'>', s).is_some(),
+        |s, out| pass_line_prefix(s, out, 2),
+    );
+    run_stage(
+        text,
+        &mut a,
+        &mut b,
+        &mut has_owned,
+        &mut current_in_a,
+        |s| memchr::memmem::find(s, b"://").is_some(),
+        pass_urls,
+    );
+
+    if !has_owned {
+        b.reserve(text.len());
+        pass_collapse_and_finish(text, &mut b)?;
+        Ok(b)
+    } else if current_in_a {
+        b.reserve(a.len());
+        pass_collapse_and_finish(&a, &mut b)?;
+        Ok(b)
+    } else {
+        a.reserve(b.len());
+        pass_collapse_and_finish(&b, &mut a)?;
+        Ok(a)
+    }
 }
 
 #[cfg(test)]
@@ -619,6 +794,207 @@ mod tests {
     fn falls_back_on_cr_or_non_ascii_whitespace() {
         assert_eq!(clean_for_speech_str("a\r\nb"), Err(COMPATIBILITY));
         assert_eq!(clean_for_speech_str("a\u{00a0}b"), Err(COMPATIBILITY));
+    }
+
+    #[test]
+    fn optimized_passes_match_reference_on_tricky_and_random_inputs() {
+        fn ref_clean(text: &str) -> Result<String, i32> {
+            fn ref_fenced(src: &str, out: &mut String) {
+                out.clear();
+                let mut at = 0usize;
+                while let Some(open_rel) = src[at..].find("```") {
+                    let open = at + open_rel;
+                    if let Some(close_rel) = src[open + 3..].find("```") {
+                        out.push_str(&src[at..open]);
+                        out.push_str(" 代码块省略 ");
+                        at = open + 3 + close_rel + 3;
+                    } else {
+                        break;
+                    }
+                }
+                out.push_str(&src[at..]);
+            }
+            fn ref_inline(src: &str, out: &mut String) {
+                out.clear();
+                let bytes = src.as_bytes();
+                let mut at = 0usize;
+                while let Some(open_rel) = bytes[at..].iter().position(|&b| b == b'`') {
+                    let open = at + open_rel;
+                    if let Some(close_rel) = bytes[open + 1..].iter().position(|&b| b == b'`') {
+                        let close = open + 1 + close_rel;
+                        out.push_str(&src[at..open]);
+                        out.push_str(&src[open + 1..close]);
+                        at = close + 1;
+                    } else {
+                        break;
+                    }
+                }
+                out.push_str(&src[at..]);
+            }
+            fn ref_double(src: &str, out: &mut String, marker: u8) {
+                out.clear();
+                let bytes = src.as_bytes();
+                let mut copied = 0usize;
+                let mut i = 0usize;
+                while i + 3 < bytes.len() {
+                    if bytes[i] == marker && bytes[i + 1] == marker {
+                        if let Some(rel) = bytes[i + 2..].iter().position(|&b| b == marker) {
+                            let close = i + 2 + rel;
+                            if bytes.get(close + 1) == Some(&marker) {
+                                out.push_str(&src[copied..i]);
+                                out.push_str(&src[i + 2..close]);
+                                copied = close + 2;
+                                i = copied;
+                                continue;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                out.push_str(&src[copied..]);
+            }
+            fn ref_italic(src: &str, out: &mut String) {
+                out.clear();
+                let bytes = src.as_bytes();
+                let mut copied = 0usize;
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    if bytes[i] == b'*' && (i == 0 || bytes[i - 1] != b'*') {
+                        let mut j = i + 1;
+                        while j < bytes.len() && bytes[j] != b'*' && bytes[j] != b'\n' {
+                            j += 1;
+                        }
+                        if j > i + 1
+                            && j < bytes.len()
+                            && bytes[j] == b'*'
+                            && bytes.get(j + 1) != Some(&b'*')
+                        {
+                            out.push_str(&src[copied..i]);
+                            out.push_str(&src[i + 1..j]);
+                            copied = j + 1;
+                            i = copied;
+                            continue;
+                        }
+                        i = j + 1;
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push_str(&src[copied..]);
+            }
+            fn ref_urls(src: &str, out: &mut String) {
+                out.clear();
+                let bytes = src.as_bytes();
+                let mut copied = 0usize;
+                let mut i = 0usize;
+                while i + 7 < bytes.len() {
+                    let scheme_len = if bytes[i..].starts_with(b"https://") {
+                        8usize
+                    } else if bytes[i..].starts_with(b"http://") {
+                        7usize
+                    } else {
+                        0usize
+                    };
+                    if scheme_len > 0
+                        && i + scheme_len < bytes.len()
+                        && !is_ascii_ws(bytes[i + scheme_len])
+                    {
+                        let mut end = i + scheme_len + 1;
+                        while end < bytes.len() && !is_ascii_ws(bytes[end]) {
+                            end += 1;
+                        }
+                        out.push_str(&src[copied..i]);
+                        out.push_str(" 链接 ");
+                        copied = end;
+                        i = end;
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push_str(&src[copied..]);
+            }
+
+            check_supported_whitespace(text)?;
+            let mut a = String::new();
+            let mut b = String::new();
+            ref_fenced(text, &mut a);
+            ref_inline(&a, &mut b);
+            pass_images(&b, &mut a);
+            pass_links(&a, &mut b);
+            pass_headings(&b, &mut a);
+            pass_line_prefix(&a, &mut b, 0);
+            pass_line_prefix(&b, &mut a, 1);
+            ref_double(&a, &mut b, b'*');
+            ref_italic(&b, &mut a);
+            ref_double(&a, &mut b, b'~');
+            pass_tables(&b, &mut a);
+            pass_line_prefix(&a, &mut b, 2);
+            ref_urls(&b, &mut a);
+            pass_collapse_and_finish(&a, &mut b)?;
+            Ok(b)
+        }
+
+        let tricky = [
+            "",
+            "   \t\n  ",
+            "纯中文自然语言没有Markdown标记，只有空格  和换行\n\n结束",
+            "***triple*** and *a* and **b** and **** and ***",
+            "unclosed ```fence and `backtick and ![img](no_close and [link](",
+            "   ####Heading\n    #### NotHeading\n\t* bullet\n  12. ordered\n>quote",
+            "| a | b |\n\n   \nNext line | c | d |\n| single_pipe",
+            "http:// https:// http://x https://example.com/a?b=1&c=2 httphttps://y.z",
+            &format!("{}😀", "a".repeat(3999)),
+            &format!("{}x", "a".repeat(4005)),
+        ];
+        for sample in tricky {
+            assert_eq!(
+                clean_for_speech_str(sample),
+                ref_clean(sample),
+                "sample={sample:?}"
+            );
+        }
+
+        let tokens = [
+            "plain ",
+            "中文",
+            "`code`",
+            "`",
+            "```",
+            "![alt]",
+            "(u)",
+            "[txt]",
+            "(https://a.b/c)",
+            "http://",
+            "https://",
+            "### ",
+            "- ",
+            "1. ",
+            "> ",
+            "**",
+            "***",
+            "*",
+            "~~",
+            "|",
+            "\n",
+            "\t",
+            "  ",
+            "😀",
+            "a",
+        ];
+        let mut rng = 0x1234_5678_9ABC_DEF0u64;
+        for _ in 0..800 {
+            let mut s = String::new();
+            for _ in 0..24 {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                let idx = (rng as usize) % tokens.len();
+                s.push_str(tokens[idx]);
+            }
+            assert_eq!(clean_for_speech_str(&s), ref_clean(&s));
+        }
     }
 
     #[test]

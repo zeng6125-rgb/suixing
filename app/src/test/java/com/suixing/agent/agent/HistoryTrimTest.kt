@@ -1,10 +1,14 @@
 package com.suixing.agent.agent
 
+import com.suixing.agent.core.NativeCore
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
+import io.mockk.every
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
@@ -111,5 +115,47 @@ class HistoryTrimTest {
         // 预算只够 a2（1000 tokens 级）：kept=[a2]，没有 user ⇒ 原样返回 [a2]。
         val tight = HistoryTrim.apply(wire, 60)
         assertEquals(listOf("a2"), tight.map { it.id })
+    }
+
+    @Test
+    fun `long conversation with 100 messages survives full budget and mid-history trim`() {
+        val wire = (0 until 100).map { i ->
+            if (i % 2 == 0) user("u${i / 2}", "q".repeat(40))
+            else answer("a${i / 2}", "r".repeat(40))
+        }
+        // Within budget: >56 messages pushes nativeApply into the 64-item fourth batch (8 -> 16 -> 32 -> 64).
+        val keptAll = HistoryTrim.apply(wire, 100_000)
+        assertSame("100 messages within budget should return the same list", wire, keptAll)
+
+        // Trim into the 4th batch (>56 messages from end) and ensure start aligns on a user message.
+        val costPerMessage = TokenEstimates.of(wire[0])
+        val wantMessages = 70
+        val budgetFor70 = costPerMessage * wantMessages
+        val trimmed = HistoryTrim.apply(wire, budgetFor70)
+        assertEquals(wire.takeLast(wantMessages).map { it.id }, trimmed.map { it.id })
+        assertEquals(Roles.USER, trimmed.first().role)
+    }
+
+    @Test
+    fun `native 64-batch trim matches kotlin fallback on transcripts over 56 messages`() {
+        assumeTrue("Native library is unavailable", NativeCore.available)
+        val wire = (0 until 130).map { i ->
+            if (i % 2 == 0) user("u${i / 2}", "hello ".repeat(8))
+            else answer("a${i / 2}", "world ".repeat(8))
+        }
+        val nativeFull = HistoryTrim.apply(wire, 1_000_000)
+        assertSame(wire, nativeFull)
+        val costPerMessage = TokenEstimates.of(wire[0])
+        val nativeCut = HistoryTrim.apply(wire, costPerMessage * 75)
+
+        mockkObject(NativeCore)
+        try {
+            every { NativeCore.available } returns false
+            assertSame(wire, HistoryTrim.apply(wire, 1_000_000))
+            val fallbackCut = HistoryTrim.apply(wire, costPerMessage * 75)
+            assertEquals(fallbackCut.map { it.id }, nativeCut.map { it.id })
+        } finally {
+            unmockkObject(NativeCore)
+        }
     }
 }

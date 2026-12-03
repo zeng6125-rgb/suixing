@@ -3,6 +3,7 @@ package com.suixing.agent.agent
 import java.io.File
 
 private fun sanitizeToolFilename(tool: String): String {
+    NativeToolSpill.sanitizeToolFilename(tool)?.let { return it }
     if (tool.isBlank()) return "tool"
     val len = minOf(tool.length, 40)
     val chars = CharArray(len)
@@ -59,30 +60,35 @@ internal fun spillToolOutput(
 /** 只留最近 [keep] 个落盘文件，避免几十万字符的 dump 堆满存储。 */
 internal fun pruneOldSpills(dir: File, keep: Int) {
     if (keep <= 0) return
-    runCatching {
-        val files = dir.listFiles() ?: return@runCatching
-        if (files.size <= keep) return@runCatching
+    try {
+        val files = dir.listFiles() ?: return
+        if (files.size <= keep) return
+        val timestamps = LongArray(files.size) { files[it].lastModified() }
+        val nativeDrops = NativeToolSpill.planPruneDeleteIndices(timestamps, keep)
+        if (nativeDrops != null) {
+            for (idx in nativeDrops) files[idx].delete()
+            return
+        }
         if (files.size == keep + 1) {
             var oldest = files[files.lastIndex]
-            var oldestTime = oldest.lastModified()
+            var oldestTime = timestamps[files.lastIndex]
             for (i in files.lastIndex - 1 downTo 0) {
-                val candidate = files[i]
-                val modified = candidate.lastModified()
+                val modified = timestamps[i]
                 if (modified < oldestTime) {
-                    oldest = candidate
+                    oldest = files[i]
                     oldestTime = modified
                 }
             }
             oldest.delete()
-            return@runCatching
+            return
         }
         val stamped = ArrayList<Pair<File, Long>>(files.size)
-        for (file in files) stamped += file to file.lastModified()
+        for (i in files.indices) stamped += files[i] to timestamps[i]
         stamped.sortByDescending { it.second }
         for (i in keep until stamped.size) {
             stamped[i].first.delete()
         }
-    }
+    } catch (_: Throwable) {}
 }
 
 /** 落盘文件保留个数。 */

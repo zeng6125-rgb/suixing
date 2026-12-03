@@ -84,6 +84,22 @@ internal fun Modifier.bottomInsetPadding(insetPx: () -> Int): Modifier =
         layout(placeable.width, height) { placeable.place(0, 0) }
     }
 
+internal fun navBarExcludingImePx(navBarPx: Int, imePx: Int): Int =
+    (navBarPx.coerceAtLeast(0) - imePx.coerceAtLeast(0)).coerceAtLeast(0)
+
+/**
+ * 导航栏底部避让，扣除已被键盘覆盖的高度（布局期读数，键盘动画期间零重组）。
+ * 适用于外层已挂 [imePaddingBottom] 的固定底栏或 SnackbarHost，避免键盘弹出时留出额外手势条空带。
+ */
+@Composable
+internal fun Modifier.navBarPaddingExcludingIme(
+    ime: androidx.compose.runtime.State<Int> = LocalHeldImePx.current,
+): Modifier {
+    val density = LocalDensity.current
+    val navBars = WindowInsets.navigationBars
+    return bottomInsetPadding { navBarExcludingImePx(navBars.getBottom(density), ime.value) }
+}
+
 /**
  * 外壳的 IME clamp 冻结开关（0.8.107）：聊天页在「按下到抬手后守护窗」期间置 true，
  * 外壳就不接受任何 IME inset 变化 —— 抬手时选择手柄/菜单把高度报进 inset、输入框底垫暴涨，

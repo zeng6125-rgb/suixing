@@ -30,6 +30,7 @@ object ManifestValidator {
     private const val MAX_TOOL_NAME_LEN = 32
 
     private fun isOfficialId(id: String): Boolean {
+        NativePluginOps.isOfficialId(id)?.let { return it }
         if (id.isEmpty() || id.length > MAX_ID_LEN) return false
         if (id[0] !in 'a'..'z') return false
         for (i in 1 until id.length) {
@@ -40,6 +41,7 @@ object ManifestValidator {
     }
 
     private fun isValidToolName(name: String): Boolean {
+        NativePluginOps.isValidToolName(name)?.let { return it }
         if (name.isEmpty() || name.length > MAX_TOOL_NAME_LEN) return false
         if (name[0] !in 'a'..'z') return false
         for (i in 1 until name.length) {
@@ -50,6 +52,7 @@ object ManifestValidator {
     }
 
     private fun isValidEnvName(name: String): Boolean {
+        NativePluginOps.isValidEnvName(name)?.let { return it }
         if (name.isEmpty()) return false
         if (name[0] !in 'A'..'Z') return false
         for (i in 1 until name.length) {
@@ -58,6 +61,10 @@ object ManifestValidator {
         }
         return true
     }
+
+    private fun isAllowedHttpExecUrl(url: String): Boolean =
+        NativePluginOps.isAllowedHttpExecUrl(url)
+            ?: (url.startsWith("https://") || url.startsWith("{{") || url.startsWith("http://127.0.0.1"))
 
     /** `{{x}}` 与 `{{env.NAME}}`：变量名允许点号，`env.` 前缀由调用方区分。 */
     private val TEMPLATE_VAR = Regex("""\{\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\}\}""")
@@ -263,7 +270,7 @@ object ManifestValidator {
                         issues += issue(ReasonCode.SCHEMA_INVALID, Severity.ERROR, "工具「${tool.name}」的 method「${exec.method}」不认识")
                     }
                     // 模板变量可能让前缀在运行时才成形：只在字面量确定不是 https 时才拦。
-                    if (!url.startsWith("https://") && !url.startsWith("{{") && !url.startsWith("http://127.0.0.1")) {
+                    if (!isAllowedHttpExecUrl(url)) {
                         issues += issue(
                             ReasonCode.HTTPS_REQUIRED, Severity.ERROR,
                             "工具「${tool.name}」的 url 必须是 https://（本机例外 http://127.0.0.1）",
@@ -404,6 +411,12 @@ object ManifestValidator {
 
     /** 风险推断（§5）：http GET=low、http 其他=medium、shell=high、needsRoot 恒 high；decl.risk 只许调高。 */
     fun riskOf(tool: ToolDecl): String {
+        NativePluginOps.inferRisk(
+            needsRoot = tool.exec.needsRoot,
+            execType = tool.exec.type,
+            method = tool.exec.method,
+            declaredRisk = tool.risk,
+        )?.let { return it }
         val inferred = when {
             tool.exec.needsRoot -> "high"
             tool.exec.type == "shell" -> "high"

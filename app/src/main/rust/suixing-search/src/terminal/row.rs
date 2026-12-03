@@ -61,7 +61,7 @@ impl Row {
     pub fn clear(&mut self, style: i64) {
         self.text.fill(32);
         self.uniform_style = style;
-        self.styles = Vec::new();
+        self.styles.clear();
         self.used = self.columns as usize;
         self.complex = false;
     }
@@ -79,7 +79,8 @@ impl Row {
             if style == self.uniform_style {
                 return;
             }
-            self.styles = vec![self.uniform_style; self.columns as usize];
+            self.styles
+                .resize(self.columns as usize, self.uniform_style);
         }
         self.styles[column as usize] = style;
     }
@@ -89,7 +90,37 @@ impl Row {
             && self.styles.iter().all(|&style| style == first)
         {
             self.uniform_style = first;
-            self.styles = Vec::new();
+            self.styles.clear();
+        }
+    }
+
+    pub fn fill_row(&mut self, x: i32, columns: i32, cp: i32, style: i64) {
+        if columns <= 0 {
+            return;
+        }
+        if !self.complex && cp >= 0 && cp < 0x10000 && width(cp) == 1 {
+            let start = x as usize;
+            let end = (x + columns) as usize;
+            self.text[start..end].fill(cp as u16);
+            if x == 0 && columns == self.columns {
+                self.uniform_style = style;
+                self.styles.clear();
+            } else if self.styles.is_empty() {
+                if style != self.uniform_style {
+                    self.styles
+                        .resize(self.columns as usize, self.uniform_style);
+                    self.styles[start..end].fill(style);
+                }
+            } else {
+                self.styles[start..end].fill(style);
+            }
+            return;
+        }
+        for column in x..x + columns {
+            self.set_char(column, cp, style);
+        }
+        if x == 0 && columns == self.columns {
+            self.compress_style();
         }
     }
 

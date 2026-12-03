@@ -133,13 +133,13 @@ class GoalStore(private val file: File) {
         return runCatching { json.decodeCoreObject(Goal.serializer(), file.readText()) }.getOrElse {
             // A corrupt goal must not silently become a different objective: keep the bad
             // file for diagnosis and start clean rather than guessing at its text.
-            runCatching {
+            try {
                 java.nio.file.Files.move(
                     file.toPath(),
                     File(file.parentFile, "goal.corrupt.json").toPath(),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                 )
-            }
+            } catch (_: Throwable) {}
             Goal()
         }
     }

@@ -26,9 +26,14 @@ internal class TableInlineCache(
         if (caret || !cacheable) return parse()
         entries[source]?.let { return it.result }
         val result = parse()
+        val linksWeight = if (result.length > 0 && result.hasLinkAnnotations(0, result.length)) {
+            result.getLinkAnnotations(0, result.length).size * 96L
+        } else {
+            0L
+        }
         val weight = 96L + source.length * 2L + result.length * 2L +
             result.spanStyles.size * 64L + result.paragraphStyles.size * 64L +
-            result.getLinkAnnotations(0, result.length).size * 96L
+            linksWeight
         if (source.length > maxChars || weight > maxEstimatedBytes) return result
         entries[source] = Entry(result, weight)
         chars += source.length

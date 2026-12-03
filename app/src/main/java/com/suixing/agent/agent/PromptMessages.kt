@@ -22,6 +22,17 @@ internal class PromptMessages : AbstractMutableList<ChatMessage>(), RandomAccess
         modCount++
     }
 
+    override fun addAll(elements: Collection<ChatMessage>): Boolean {
+        if (elements.isEmpty()) return false
+        messages.ensureCapacity(messages.size + elements.size)
+        for (element in elements) {
+            messages.add(element)
+            account(element, 1)
+        }
+        modCount++
+        return true
+    }
+
     override fun removeAt(index: Int): ChatMessage = messages.removeAt(index).also {
         account(it, -1)
         modCount++

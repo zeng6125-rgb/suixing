@@ -150,7 +150,10 @@ object McpProtocol {
      * outside single quotes. stdio MCP servers are configured as one line, so
      * this keeps `node "/sdcard/my server.js"` working.
      */
-    fun splitCommand(line: String): List<String> {
+    fun splitCommand(line: String): List<String> =
+        NativeMcpOps.splitCommand(line) ?: splitCommandKotlin(line)
+
+    internal fun splitCommandKotlin(line: String): List<String> {
         val out = mutableListOf<String>()
         val current = StringBuilder()
         var quote: Char? = null
@@ -179,7 +182,10 @@ object McpProtocol {
     }
 
     /** `KEY=VALUE` lines into an environment map, ignoring blanks and comments. */
-    fun parseEnv(text: String): Map<String, String> = text.lineSequence()
+    fun parseEnv(text: String): Map<String, String> =
+        NativeMcpOps.parseKvLines(text, '=') ?: parseEnvKotlin(text)
+
+    internal fun parseEnvKotlin(text: String): Map<String, String> = text.lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains('=') }
         .associate { line ->
@@ -188,7 +194,10 @@ object McpProtocol {
         }
 
     /** `Name: value` lines into an HTTP header map. */
-    fun parseHeaders(text: String): Map<String, String> = text.lineSequence()
+    fun parseHeaders(text: String): Map<String, String> =
+        NativeMcpOps.parseKvLines(text, ':') ?: parseHeadersKotlin(text)
+
+    internal fun parseHeadersKotlin(text: String): Map<String, String> = text.lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains(':') }
         .associate { line ->

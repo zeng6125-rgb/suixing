@@ -103,6 +103,18 @@ class AppearancePaletteTest {
         assertEquals(miuixDarkScheme.onSurface, resolvedDrawerContentColor(miuixDarkScheme))
     }
 
+    @Test
+    fun `text field outlines maintain visible contrast against page and card surfaces`() {
+        for (palette in AppearancePalette.entries) {
+            for (dark in listOf(false, true)) {
+                val scheme = palette.scheme(dark)
+                val label = "$palette dark=$dark"
+                assertContrast("$label outline vs background", scheme.outline, scheme.background, minRatio = 2.0f)
+                assertContrast("$label outline vs card", scheme.outline, scheme.surfaceContainer, minRatio = 2.0f)
+            }
+        }
+    }
+
     private fun assertContrast(label: String, foreground: Color, background: Color, minRatio: Float = 4.5f) {
         val first = foreground.luminance()
         val second = background.luminance()

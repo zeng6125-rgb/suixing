@@ -4,6 +4,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
@@ -57,6 +59,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -179,6 +182,8 @@ private val SlashGlassExit = fadeOut(tween(100, easing = FastOutLinearInEasing))
     )
 
 
+private val DefaultSlashLabel: (String) -> String = { "/$it" }
+
 /**
  * The candidate card opens slightly upward from its bottom edge in its own window. Filtering
  * clears the outgoing text early while height settles; the window uses [popupPositionProvider].
@@ -191,7 +196,7 @@ internal fun SlashSuggestionPopup(
     onPick: (String) -> Unit,
     popupPositionProvider: PopupPositionProvider,
     width: Dp,
-    labelForItem: (String) -> String = { "/" + it },
+    labelForItem: (String) -> String = DefaultSlashLabel,
 ) {
     // Keep the transition state across rapid query changes. AnimatedVisibility retargets from its
     // current values when the user clears and retypes, then removes the popup after exit completes.
@@ -203,6 +208,7 @@ internal fun SlashSuggestionPopup(
     }
     val useGlass = LocalMiuixGlass.current
     val active = !(visibility.isIdle && !visibility.currentState && !visibility.targetState)
+    val listWidthModifier = remember(width) { Modifier.width(width) }
     val body: @Composable () -> Unit = {
         AnimatedVisibility(
             visibleState = visibility,
@@ -213,7 +219,7 @@ internal fun SlashSuggestionPopup(
                 items = if (visible) items else lastItems,
                 onPick = onPick,
                 interactive = visible,
-                modifier = Modifier.width(width),
+                modifier = listWidthModifier,
                 labelForItem = labelForItem,
             )
         }
@@ -234,6 +240,13 @@ internal fun SlashSuggestionPopup(
     )
 }
 
+private val SlashContentTransition: AnimatedContentTransitionScope<List<Pair<String, String>>>.() -> ContentTransform = {
+    (fadeIn(tween(130, delayMillis = 40, easing = LinearOutSlowInEasing)) togetherWith
+        fadeOut(tween(60, easing = FastOutLinearInEasing))).using(
+        SizeTransform(clip = true, sizeAnimationSpec = { _, _ -> SLASH_POPUP_RESIZE }),
+    )
+}
+
 /** One content/size transition inside the Surface, so its border follows the animated height. */
 @Composable
 internal fun AnimatedSlashSuggestions(
@@ -244,18 +257,19 @@ internal fun AnimatedSlashSuggestions(
     val selectable = rememberUpdatedState(transition.targetState.takeIf { interactive })
     transition.AnimatedContent(
         contentAlignment = Alignment.BottomStart,
-        transitionSpec = {
-            (fadeIn(tween(130, delayMillis = 40, easing = LinearOutSlowInEasing)) togetherWith
-                fadeOut(tween(60, easing = FastOutLinearInEasing))).using(
-                SizeTransform(clip = true, sizeAnimationSpec = { _, _ -> SLASH_POPUP_RESIZE }),
-            )
-        },
+        transitionSpec = SlashContentTransition,
     ) { shown ->
         content(shown, shown == selectable.value)
     }
 }
 
 private val SlashListShape = RoundedCornerShape(14.dp)
+private val DisabledSemanticsModifier = Modifier.clearAndSetSemantics { }
+private val SlashListScrollBoundsModifier = Modifier.heightIn(max = 280.dp)
+private val SlashLabelWidthModifier = Modifier.widthIn(max = 140.dp)
+private val SlashItemSpacerModifier = Modifier.width(10.dp)
+private val SlashMaterialItemBaseModifier = Modifier.fillMaxWidth()
+private val SlashMaterialItemPaddingModifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
 
 /**
  * The commands matching what has been typed; tapping one fills in `/<name> `.
@@ -269,7 +283,7 @@ private fun SlashSuggestionList(
     onPick: (String) -> Unit,
     interactive: Boolean,
     modifier: Modifier = Modifier,
-    labelForItem: (String) -> String = { "/" + it },
+    labelForItem: (String) -> String = DefaultSlashLabel,
 ) {
     val scheme = MaterialTheme.colorScheme
     val useMiuix = LocalUseMiuix.current
@@ -283,55 +297,40 @@ private fun SlashSuggestionList(
         useMiuix -> MIUIX_MENU_CONTAINER_VERTICAL_PADDING_DP.dp
         else -> 4.dp
     }
+    val listPaddingModifier = remember(verticalPadding) { Modifier.padding(vertical = verticalPadding) }
     val listContent: @Composable () -> Unit = {
         val transition = updateTransition(items, label = "slash-suggestions")
         AnimatedSlashSuggestions(transition, interactive) { shown, enabled ->
-            Column(
-                Modifier
-                    .then(if (enabled) Modifier else Modifier.clearAndSetSemantics { })
-                    .heightIn(max = 280.dp)
-                    .verticalScroll(rememberScrollState(), enabled = enabled)
-                    .padding(vertical = verticalPadding),
-            ) {
-                shown.forEach { (name, description) ->
-                    val onPickItem = remember(name, onPick) { { onPick(name) } }
-                    val text: @Composable () -> Unit = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = labelForItem(name),
-                                style = labelStyle,
-                                color = labelColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 140.dp),
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = description,
-                                style = descriptionStyle,
-                                color = descriptionColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (useMiuix) {
-                        ActionMenuItem(text = text, enabled = enabled, onClick = onPickItem)
-                    } else {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .menuRippleClickable(enabled = enabled, onClick = onPickItem)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                        ) { text() }
+            val scrollState = rememberScrollState()
+            val columnModifier = remember(enabled, scrollState, listPaddingModifier) {
+                (if (enabled) SlashListScrollBoundsModifier else DisabledSemanticsModifier.then(SlashListScrollBoundsModifier))
+                    .verticalScroll(scrollState, enabled = enabled)
+                    .then(listPaddingModifier)
+            }
+            Column(columnModifier) {
+                for (index in shown.indices) {
+                    val (name, description) = shown[index]
+                    key(name) {
+                        SlashSuggestionRow(
+                            name = name,
+                            description = description,
+                            enabled = enabled,
+                            useMiuix = useMiuix,
+                            onPick = onPick,
+                            labelForItem = labelForItem,
+                            labelStyle = labelStyle,
+                            descriptionStyle = descriptionStyle,
+                            labelColor = labelColor,
+                            descriptionColor = descriptionColor,
+                        )
                     }
                 }
             }
         }
     }
-    val panelModifier = modifier.then(if (interactive) Modifier else Modifier.clearAndSetSemantics { })
+    val panelModifier = remember(modifier, interactive) {
+        if (interactive) modifier else modifier.then(DisabledSemanticsModifier)
+    }
     when {
         useGlass -> {
             val corner = miuixScaledCorner(resolvedPopupCardCornerDp(useMiuix, useGlass), LocalMiuixCornerScale.current)
@@ -355,5 +354,50 @@ private fun SlashSuggestionList(
         ) {
             MenuRippleHost(content = listContent)
         }
+    }
+}
+
+@Composable
+private fun SlashSuggestionRow(
+    name: String,
+    description: String,
+    enabled: Boolean,
+    useMiuix: Boolean,
+    onPick: (String) -> Unit,
+    labelForItem: (String) -> String,
+    labelStyle: TextStyle,
+    descriptionStyle: TextStyle,
+    labelColor: Color,
+    descriptionColor: Color,
+) {
+    val onPickItem = remember(name, onPick) { { onPick(name) } }
+    val text: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = labelForItem(name),
+                style = labelStyle,
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = SlashLabelWidthModifier,
+            )
+            Spacer(SlashItemSpacerModifier)
+            Text(
+                text = description,
+                style = descriptionStyle,
+                color = descriptionColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+    if (useMiuix) {
+        ActionMenuItem(text = text, enabled = enabled, onClick = onPickItem)
+    } else {
+        Box(
+            SlashMaterialItemBaseModifier
+                .menuRippleClickable(enabled = enabled, onClick = onPickItem)
+                .then(SlashMaterialItemPaddingModifier),
+        ) { text() }
     }
 }

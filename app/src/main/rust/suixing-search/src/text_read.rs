@@ -1,12 +1,104 @@
 //! Windowed text scan: hash all original UTF-16 units, allocate only requested logical lines.
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, check_cancelled, task};
+use memchr::memchr2;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::atomic::AtomicBool;
 const COMPAT: i32 = 4;
 const MAGIC: u32 = 0x3154_5853;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+const POLL_CHARS: usize = 1024;
 
+#[inline]
+fn hash_str_utf16(
+    s: &str,
+    mut length: u32,
+    mut hash: u32,
+    cancelled: &AtomicBool,
+) -> Result<(u32, u32), i32> {
+    if s.is_ascii() {
+        for (idx, &b) in s.as_bytes().iter().enumerate() {
+            if idx & (POLL_CHARS - 1) == 0 {
+                check_cancelled(cancelled)?;
+            }
+            length += 1;
+            hash = hash.wrapping_mul(31).wrapping_add(u32::from(b));
+        }
+        return Ok((length, hash));
+    }
+    let mut chars_seen = 0usize;
+    let mut units = [0u16; 2];
+    for ch in s.chars() {
+        if chars_seen & (POLL_CHARS - 1) == 0 {
+            check_cancelled(cancelled)?;
+        }
+        chars_seen += 1;
+        for &unit in ch.encode_utf16(&mut units).iter() {
+            length += 1;
+            hash = hash.wrapping_mul(31).wrapping_add(u32::from(unit));
+        }
+    }
+    Ok((length, hash))
+}
+
+#[inline]
+fn utf16_len_of_str(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.encode_utf16().count()
+    }
+}
+
+fn append_str_utf16_le(response: &mut Vec<u8>, s: &str, cancelled: &AtomicBool) -> Result<(), i32> {
+    let unit_len = utf16_len_of_str(s);
+    response.extend_from_slice(&(unit_len as u32).to_le_bytes());
+    if unit_len == 0 {
+        return Ok(());
+    }
+    if s.is_ascii() {
+        let bytes = s.as_bytes();
+        response.reserve(bytes.len() * 2);
+        let mut buf = [0u8; 64];
+        for poll_chunk in bytes.chunks(POLL_CHARS) {
+            check_cancelled(cancelled)?;
+            for chunk in poll_chunk.chunks(32) {
+                for (i, &b) in chunk.iter().enumerate() {
+                    buf[i * 2] = b;
+                    buf[i * 2 + 1] = 0;
+                }
+                response.extend_from_slice(&buf[..chunk.len() * 2]);
+            }
+        }
+        return Ok(());
+    }
+    response.reserve(unit_len * 2);
+    let mut buf = [0u8; 64];
+    let mut buf_len = 0usize;
+    let mut emitted = 0usize;
+    for unit in s.encode_utf16() {
+        if emitted & (POLL_CHARS - 1) == 0 {
+            check_cancelled(cancelled)?;
+        }
+        emitted += 1;
+        let le = unit.to_le_bytes();
+        buf[buf_len] = le[0];
+        buf[buf_len + 1] = le[1];
+        buf_len += 2;
+        if buf_len == buf.len() {
+            response.extend_from_slice(&buf);
+            buf_len = 0;
+        }
+    }
+    if buf_len > 0 {
+        response.extend_from_slice(&buf[..buf_len]);
+    }
+    Ok(())
+}
+
+/// # Safety
+/// `output` is aligned writable SearchBuffer storage owned by caller until this call exits.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sx_text_read(
     id: u64,
@@ -38,54 +130,56 @@ pub unsafe extern "C" fn sx_text_read(
         check_cancelled(&cancelled)?;
         let bytes = read(fd, max_bytes as usize, &cancelled)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| COMPAT)?;
-        let mut lines: Vec<Vec<u16>> = Vec::new();
-        let mut current = Vec::new();
+        let mut selected_ranges: Vec<Range<usize>> = Vec::new();
         let mut number = 1u32;
         let mut length = 0u32;
         let mut hash = 0u32;
-        let mut previous_cr = false;
-        let selected = |n: u32| n >= offset && (n as u64) < offset as u64 + limit as u64;
-        for (index, ch) in text.chars().enumerate() {
-            if index % 1024 == 0 {
-                check_cancelled(&cancelled)?;
+        let end_offset = u64::from(offset) + u64::from(limit);
+        let selected = |n: u32| n >= offset && u64::from(n) < end_offset;
+
+        let mut pos = 0usize;
+        while let Some(rel) = memchr2(b'\r', b'\n', &bytes[pos..]) {
+            check_cancelled(&cancelled)?;
+            let stop = pos + rel;
+            let seg = &text[pos..stop];
+            (length, hash) = hash_str_utf16(seg, length, hash, &cancelled)?;
+            if selected(number) {
+                selected_ranges.push(pos..stop);
             }
-            let mut units = [0u16; 2];
-            let encoded = ch.encode_utf16(&mut units);
-            for &unit in encoded.iter() {
+            let term = bytes[stop];
+            length += 1;
+            hash = hash.wrapping_mul(31).wrapping_add(u32::from(term));
+            pos = stop + 1;
+            if term == b'\r' && bytes.get(pos) == Some(&b'\n') {
                 length += 1;
-                hash = hash.wrapping_mul(31).wrapping_add(unit as u32);
+                hash = hash.wrapping_mul(31).wrapping_add(10);
+                pos += 1;
             }
-            if ch == '\n' && previous_cr {
-                previous_cr = false;
-                continue;
-            }
-            previous_cr = ch == '\r';
-            if ch == '\r' || ch == '\n' {
-                if selected(number) {
-                    lines.push(std::mem::take(&mut current));
-                }
-                number += 1;
-            } else if selected(number) {
-                current.extend_from_slice(encoded);
-            }
-        }
-        if selected(number) {
-            lines.push(current);
+            number += 1;
         }
         check_cancelled(&cancelled)?;
-        let mut response = Vec::new();
-        for value in [MAGIC, number, lines.len() as u32, length, hash] {
-            response.extend_from_slice(&value.to_le_bytes());
+        let tail = &text[pos..];
+        (length, hash) = hash_str_utf16(tail, length, hash, &cancelled)?;
+        if selected(number) {
+            selected_ranges.push(pos..bytes.len());
         }
-        for line in lines {
+        check_cancelled(&cancelled)?;
+        let estimated_utf16_bytes: usize = selected_ranges
+            .iter()
+            .map(|r| 4 + utf16_len_of_str(&text[r.clone()]) * 2)
+            .sum();
+        let mut response = Vec::with_capacity(20 + estimated_utf16_bytes);
+        let mut header = [0u8; 20];
+        for (idx, value) in [MAGIC, number, selected_ranges.len() as u32, length, hash]
+            .into_iter()
+            .enumerate()
+        {
+            header[idx * 4..idx * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        response.extend_from_slice(&header);
+        for range in selected_ranges {
             check_cancelled(&cancelled)?;
-            response.extend_from_slice(&(line.len() as u32).to_le_bytes());
-            for (index, unit) in line.into_iter().enumerate() {
-                if index % 1024 == 0 {
-                    check_cancelled(&cancelled)?;
-                }
-                response.extend_from_slice(&unit.to_le_bytes());
-            }
+            append_str_utf16_le(&mut response, &text[range], &cancelled)?;
         }
         check_cancelled(&cancelled)?;
         let owned = response.into_boxed_slice();
@@ -115,7 +209,7 @@ fn read(fd: i32, max: usize, cancelled: &AtomicBool) -> Result<Vec<u8>, i32> {
     if !meta.is_file() || meta.len() > max as u64 {
         return Err(COMPAT);
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
     let mut block = [0u8; 8192];
     loop {
         check_cancelled(cancelled)?;
@@ -138,4 +232,55 @@ fn read(fd: i32, max: usize, cancelled: &AtomicBool) -> Result<Vec<u8>, i32> {
 fn read(_fd: i32, _max: usize, cancelled: &AtomicBool) -> Result<Vec<u8>, i32> {
     check_cancelled(cancelled)?;
     Err(COMPAT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_and_utf16_le_encoding_preserve_crlf_and_non_ascii_parity() {
+        let cancelled = AtomicBool::new(false);
+        let sample = "alpha\r\n中🙂beta\rgamma\n";
+        let bytes = sample.as_bytes();
+        let mut length = 0u32;
+        let mut hash = 0u32;
+        let mut pos = 0usize;
+        let mut line_slices = Vec::new();
+        while let Some(rel) = memchr2(b'\r', b'\n', &bytes[pos..]) {
+            let stop = pos + rel;
+            (length, hash) = hash_str_utf16(&sample[pos..stop], length, hash, &cancelled).unwrap();
+            line_slices.push(&sample[pos..stop]);
+            let term = bytes[stop];
+            length += 1;
+            hash = hash.wrapping_mul(31).wrapping_add(u32::from(term));
+            pos = stop + 1;
+            if term == b'\r' && bytes.get(pos) == Some(&b'\n') {
+                length += 1;
+                hash = hash.wrapping_mul(31).wrapping_add(10);
+                pos += 1;
+            }
+        }
+        (length, hash) = hash_str_utf16(&sample[pos..], length, hash, &cancelled).unwrap();
+        line_slices.push(&sample[pos..]);
+
+        let expected_units: Vec<u16> = sample.encode_utf16().collect();
+        let mut expected_hash = 0u32;
+        for &u in &expected_units {
+            expected_hash = expected_hash.wrapping_mul(31).wrapping_add(u32::from(u));
+        }
+        assert_eq!(length as usize, expected_units.len());
+        assert_eq!(hash, expected_hash);
+        assert_eq!(line_slices, vec!["alpha", "中🙂beta", "gamma", ""]);
+
+        let mut encoded = Vec::new();
+        append_str_utf16_le(&mut encoded, "中🙂beta", &cancelled).unwrap();
+        let unit_count = u32::from_le_bytes(encoded[0..4].try_into().unwrap()) as usize;
+        let decoded_units: Vec<u16> = encoded[4..]
+            .chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        assert_eq!(unit_count, decoded_units.len());
+        assert_eq!(String::from_utf16(&decoded_units).unwrap(), "中🙂beta");
+    }
 }

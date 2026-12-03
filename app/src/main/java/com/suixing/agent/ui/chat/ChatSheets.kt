@@ -148,19 +148,24 @@ internal fun PathActionSheet(
     }
 }
 
+private val TodoSheetRowModifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+private val TodoSheetRowIconModifier = Modifier.size(16.dp).padding(top = 2.dp)
+private val TodoSheetRowGapModifier = Modifier.width(10.dp)
+
 /** 清单里的一行：状态标记 + 事项；完成的划掉一点、进行中的用品牌色。 */
 @Composable
 internal fun TodoSheetRow(item: TodoItem) {
     val scheme = MaterialTheme.colorScheme
     val done = item.status == TODO_COMPLETED
     val active = item.status == TODO_IN_PROGRESS
+    val doneColor = remember(scheme.onSurfaceVariant) { scheme.onSurfaceVariant.copy(alpha = 0.6f) }
     val ink = when {
         active -> scheme.primary
-        done -> scheme.onSurfaceVariant.copy(alpha = 0.6f)
+        done -> doneColor
         else -> scheme.onSurface
     }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        modifier = TodoSheetRowModifier,
         verticalAlignment = Alignment.Top,
     ) {
         Icon(
@@ -175,12 +180,12 @@ internal fun TodoSheetRow(item: TodoItem) {
             contentDescription = null,
             tint = when {
                 active -> scheme.primary
-                done -> scheme.onSurfaceVariant.copy(alpha = 0.6f)
+                done -> doneColor
                 else -> scheme.onSurfaceVariant
             },
-            modifier = Modifier.size(16.dp).padding(top = 2.dp),
+            modifier = TodoSheetRowIconModifier,
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(TodoSheetRowGapModifier)
         Text(
             text = item.subject,
             style = MaterialTheme.typography.bodyMedium,
@@ -239,6 +244,8 @@ internal fun EditDialog(
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
+                    placeholder = { Text("输入消息内容") },
+                    minLines = 3,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 96.dp, max = 300.dp),

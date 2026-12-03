@@ -307,9 +307,9 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
                 }.onFailure {
                     Log.w(TAG, "totals backfill failed for $id", it)
                 }.getOrNull() ?: return@withLock meta.totals
-                runCatching {
+                try {
                     store.writeMeta(meta.copy(totals = totals, totalsAt = meta.messageCount))
-                }
+                } catch (_: Throwable) {}
                 totals
             }
         }
@@ -757,11 +757,11 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
             clearDraftMessages(id)
             // **顺带清掉它留下的坏草稿**（评审 10 的 S3）：删会话是用户的明确意图，
             // 而 `.live.json.<millis>.corrupt` 不会被任何清理路径碰到，会永久残留。
-            runCatching {
+            try {
                 liveFile(id).parentFile?.listFiles { f ->
                     f.name.startsWith("${liveFile(id).name}.") && f.name.endsWith(".corrupt")
                 }?.forEach { it.delete() }
-            }
+            } catch (_: Throwable) {}
             // A marker pointing at a chat that no longer exists would only send the next
             // launch down the fallback path anyway, so it is cleared rather than left lying.
             if (readLastOpenedMarker() == id) lastOpenedFile.delete()
@@ -810,7 +810,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
             // Only discard the prior payloads after the replacement manifest is durable.
             // 两个来源都收：内存缓存的（本次运行写过）与 manifest 记的（被淘汰过的那批）。
             val stale = setOfNotNull(previous?.name, storedPayloadName).filter { it != payload?.name }
-            stale.forEach { name -> runCatching { File(dir, name).delete() } }
+            stale.forEach { name -> try { File(dir, name).delete() } catch (_: Throwable) {} }
         }
     }
 
@@ -1088,7 +1088,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
 
     /** Log generations a crashed rewrite left behind. The one the meta names is never touched. */
     private fun pruneStaleGens(metas: List<ChatStore.ConversationMeta>) {
-        runCatching {
+        try {
             val live = metas.associate { it.id to "${it.id}.${it.gen}$LOG_SUFFIX" }
             storeDir.listFiles { f -> f.name.endsWith(LOG_SUFFIX) }
                 ?.forEach { file ->
@@ -1096,7 +1096,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
                     val keep = live[id] ?: return@forEach
                     if (file.name != keep) file.delete()
                 }
-        }
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -1124,9 +1124,9 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
         // **目录也要 sync**（评审 S-6）：只 sync 文件时，"rename 已经改了目录项"这件事
         // 仍在页缓存里；断电后可能出现"文件存在但名字没生效"，草稿就凭空消失。
         // `ChatStore.writeAtomically` 早就是这么做的，这份漏了。
-        runCatching {
+        try {
             FileChannel.open(target.parentFile!!.toPath(), StandardOpenOption.READ).use { it.force(true) }
-        }
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -1154,7 +1154,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
      * by hand, and the file no longer shows up in [load]'s listing.
      */
     private fun quarantine(file: File) {
-        runCatching { file.renameTo(File(dir, "${file.name}$CORRUPT_SUFFIX")) }
+        try { file.renameTo(File(dir, "${file.name}$CORRUPT_SUFFIX")) } catch (_: Throwable) {}
     }
 
     private companion object {

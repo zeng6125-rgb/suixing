@@ -135,9 +135,10 @@ internal fun groupRowsJvm(
 
     // The switcher hangs off the last reply a turn actually drew, so a text-less
     // turn of the model cannot swallow it.
-    val tail = HashMap<String, String>()
-    shown.forEach { message ->
-        if (pendingRun != null && message.runId == pendingRun) return@forEach
+    val tail = HashMap<String, String>(minOf(shown.size * 2, 64))
+    for (i in 0 until shown.size) {
+        val message = shown[i]
+        if (pendingRun != null && message.runId == pendingRun) continue
         val turn = turnOf[message.id].orEmpty()
         if (message.role == Roles.ASSISTANT && message.isVisible() && turn.isNotEmpty()) {
             tail[turn] = message.id
@@ -169,19 +170,19 @@ internal fun groupRowsJvm(
         var branch: Branch? = null,
     ) {
         val render = pendingRun == null || message.runId != pendingRun
-        val parts = ArrayList<Part>()
-        val rounds = arrayListOf(message)
+        val parts = ArrayList<Part>(4)
+        val rounds = ArrayList<StoredMessage>(2).apply { add(message) }
         private var tools: ArrayList<ToolLine>? = null
 
         fun addTool(message: StoredMessage) {
             if (!render) return
-            val calls = tools ?: ArrayList<ToolLine>().also { tools = it }
+            val calls = tools ?: ArrayList<ToolLine>(4).also { tools = it }
             calls += ToolLine.of(message)
         }
 
         fun finishTools() {
             val calls = tools ?: return
-            parts += Part.Tools(calls.toList())
+            parts += Part.Tools(calls)
             tools = null
         }
 
@@ -190,21 +191,22 @@ internal fun groupRowsJvm(
             return ChatRow(
                 message = message,
                 showTimeLabel = showTimeLabel,
-                parts = parts.toList(),
+                parts = parts,
                 branch = branch,
-                rounds = rounds.toList(),
+                rounds = rounds,
             )
         }
     }
 
-    val rows = mutableListOf<RowBuilder>()
+    val rows = ArrayList<RowBuilder>(shown.size)
     var previous: StoredMessage? = null
     // The bubble that is still collecting, and the run it belongs to. Another round
     // of that same run folds into it rather than starting a second bubble.
     var open: RowBuilder? = null
     var openRun: String? = null
 
-    shown.forEach { message ->
+    for (i in 0 until shown.size) {
+        val message = shown[i]
         when {
             message.role == Roles.TOOL -> {
                 val row = open
@@ -235,18 +237,7 @@ internal fun groupRowsJvm(
 
             message.role == Roles.ASSISTANT && message.isVisible() -> {
                 val run = message.runId.orEmpty()
-                // Thinking first, then the words: that is the order they arrived in, and
-                // a round that only thought contributes only a thinking part.
-                val arrived = if (pendingRun != null && message.runId == pendingRun) emptyList() else buildList {
-                    // 重试留痕在最前：它发生在这一轮产出任何字之前，排在思考/正文前面才是它真正的位置。
-                    message.traceNote?.takeIf { it.isNotBlank() }?.let { add(Part.Trace(it)) }
-                    // Preserve the same lines as the live block at hand-over. Trimming
-                    // here removed leading/trailing rows under an active reader.
-                    message.reasoning?.takeIf { it.isNotBlank() }?.let {
-                        add(Part.Thinking(it, message.reasoningTokens, message.elapsedMs, run))
-                    }
-                    if (message.text.isNotBlank()) add(Part.Text(message.text))
-                }
+                val hiddenPending = pendingRun != null && message.runId == pendingRun
                 val row = open
                 // A round folds into the bubble already open when its run is that row's run. The
                 // comparison used to demand a *non-empty* run as well, and that is the one thing it
@@ -260,13 +251,16 @@ internal fun groupRowsJvm(
                 // already carries the same run id and the plain comparison folds them all.
                 if (row != null && run == openRun) {
                     row.finishTools()
-                    // 相邻同文思考去重（用户截图：「两个一模一样的」）：重试/中断重落盘会把同一段
-                    // 思维链再写一次，同一张卡里就出现两个一字不差的思考块。相邻且文本相同只留
-                    // 第一个 —— 卡片表头的「思考 N 段」也跟着不再虚高。
-                    val previousThinking = row.parts.lastOrNull() as? Part.Thinking
-                    for (part in arrived) {
-                        if (part is Part.Thinking && previousThinking?.text == part.text) continue
-                        row.parts += part
+                    if (!hiddenPending) {
+                        // 相邻同文思考去重（用户截图：「两个一模一样的」）：重试/中断重落盘会把同一段
+                        // 思维链再写一次，同一张卡里就出现两个一字不差的思考块。相邻且文本相同只留
+                        // 第一个 —— 卡片表头的「思考 N 段」也跟着不再虚高。
+                        val previousThinking = row.parts.lastOrNull() as? Part.Thinking
+                        message.traceNote?.takeIf { it.isNotBlank() }?.let { row.parts += Part.Trace(it) }
+                        message.reasoning?.takeIf { it.isNotBlank() && previousThinking?.text != it }?.let {
+                            row.parts += Part.Thinking(it, message.reasoningTokens, message.elapsedMs, run)
+                        }
+                        if (message.text.isNotBlank()) row.parts += Part.Text(message.text)
                     }
                     row.message = message
                     if (row.render) row.rounds += message
@@ -279,7 +273,16 @@ internal fun groupRowsJvm(
                         showTimeLabel = needsTimeLabel(previous, message),
                         branch = branchFor(message),
                     )
-                    opened.parts.addAll(arrived)
+                    if (!hiddenPending) {
+                        // 重试留痕在最前：它发生在这一轮产出任何字之前，排在思考/正文前面才是它真正的位置。
+                        message.traceNote?.takeIf { it.isNotBlank() }?.let { opened.parts += Part.Trace(it) }
+                        // Preserve the same lines as the live block at hand-over. Trimming
+                        // here removed leading/trailing rows under an active reader.
+                        message.reasoning?.takeIf { it.isNotBlank() }?.let {
+                            opened.parts += Part.Thinking(it, message.reasoningTokens, message.elapsedMs, run)
+                        }
+                        if (message.text.isNotBlank()) opened.parts += Part.Text(message.text)
+                    }
                     rows += opened
                     open = opened
                     openRun = run
@@ -328,7 +331,12 @@ internal fun groupRowsJvm(
         }
     }
     // Keep hidden rows as grouping owners, without building a second copy of the live payload.
-    return rows.mapNotNull { if (it.render) it.build() else null }
+    val result = ArrayList<ChatRow>(rows.size)
+    for (i in 0 until rows.size) {
+        val builder = rows[i]
+        if (builder.render) result.add(builder.build())
+    }
+    return result
 }
 
 /**
@@ -463,14 +471,23 @@ internal fun todoBoard(todos: List<TodoItem>, limit: Int = TODO_ROWS_SHOWN): Pai
     val cap = limit.coerceAtLeast(0)
     val open = ArrayList<TodoItem>(minOf(cap, todos.size))
     var done = 0
-    for (todo in todos) {
+    for (index in todos.indices) {
+        val todo = todos[index]
         if (todo.status == TODO_COMPLETED) {
             done++
             continue
         }
         if (open.size < cap) open += todo
     }
-    return (if (open.isEmpty()) todos.takeLast(cap) else open) to done
+    val shown = when {
+        open.isNotEmpty() -> open
+        cap == 0 || todos.isEmpty() -> emptyList()
+        todos.size <= cap -> todos
+        else -> ArrayList<TodoItem>(cap).apply {
+            for (index in todos.size - cap until todos.size) add(todos[index])
+        }
+    }
+    return shown to done
 }
 
 /** 失败回执的固定前缀：写入方（ChatViewModel）与去重方（ChatScreen）共用，免得两处各写一遍。 */
@@ -496,7 +513,15 @@ internal fun latestContextPrompt(messages: List<StoredMessage>, checkpoint: Cont
     // A report before the most recent compression belongs to the old prompt. Newer records
     // have an exact transcript anchor, while legacy records only have the compression time.
     val anchor = checkpoint?.anchorId?.takeIf { it.isNotEmpty() }
-    val afterAnchor = anchor?.let { id -> messages.indexOfLast { it.id == id } } ?: -1
+    var afterAnchor = -1
+    if (anchor != null) {
+        for (index in messages.lastIndex downTo 0) {
+            if (messages[index].id == anchor) {
+                afterAnchor = index
+                break
+            }
+        }
+    }
     for (index in messages.lastIndex downTo afterAnchor + 1) {
         val message = messages[index]
         if (checkpoint != null && afterAnchor < 0 && message.timestamp <= checkpoint.at) continue

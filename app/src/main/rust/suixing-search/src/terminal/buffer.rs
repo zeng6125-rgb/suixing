@@ -186,13 +186,7 @@ impl Buffer {
 
     pub fn block_set(&mut self, x: i32, y: i32, columns: i32, rows: i32, cp: i32, style: i64) {
         for row in y..y + rows {
-            let line = self.line(row);
-            for column in x..x + columns {
-                line.set_char(column, cp, style);
-            }
-            if x == 0 && columns == line.columns {
-                line.compress_style();
-            }
+            self.line(row).fill_row(x, columns, cp, style);
         }
     }
 

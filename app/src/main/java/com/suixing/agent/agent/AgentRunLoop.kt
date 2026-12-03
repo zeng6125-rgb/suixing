@@ -35,7 +35,6 @@ import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
-import com.suixing.agent.agent.AgentRun.Companion.LIVE_LINE_CHARS
 import com.suixing.agent.agent.AgentRun.Companion.MAX_TOOL_OUTPUT
 import com.suixing.agent.agent.AgentRun.Companion.MIN_LIVE_TOKENS_PER_CHAR
 import com.suixing.agent.agent.AgentRun.Companion.MAX_LIVE_TOKENS_PER_CHAR
@@ -486,7 +485,6 @@ internal suspend fun AgentRun.runLoop(
                         }
                         outChars.addAndGet(piece.length)
                         appendLiveAnswer(streamed, piece)
-                        liveLine = streamed.substring((streamed.length - LIVE_LINE_CHARS).coerceAtLeast(0))
                         onEvent(AgentEvent.TextDelta(piece))
                     },
                     onReasoning = { piece ->

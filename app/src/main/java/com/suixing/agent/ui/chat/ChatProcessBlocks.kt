@@ -1,26 +1,8 @@
 package com.suixing.agent.ui.chat
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Easing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,65 +12,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
-import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.suixing.agent.ui.components.INLINE_ICON_BOX
-import com.suixing.agent.ui.components.InlineIconAction
 import com.suixing.agent.R
-import com.suixing.agent.agent.StreamStats
 import com.suixing.agent.data.ContextCheckpoint
-import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.ui.chat.markdown.MarkdownText
-import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.roundToInt
-import androidx.compose.ui.res.painterResource
-import kotlinx.coroutines.flow.collectLatest
+import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
+import com.suixing.agent.ui.components.SuixingHorizontalDivider
 
 /** 过程块：轮次卡、状态点、转圈、过程注记与压缩块。 */
 
@@ -126,32 +69,33 @@ internal fun ProcessCard(
     // （预览曾用 metaStyle()＝labelMedium×12/13，比标题小一档）。
     val headerStyle = MaterialTheme.typography.labelMedium
     // *折叠条切换后视口不动** —— 不在这里做任何事：这一项变高变矮会把上方内容推走，而 ChatScreen
-    Column(modifier.fillMaxWidth()) {
+    val cardModifier = remember(modifier) { modifier.fillMaxWidth() }
+    Column(cardModifier) {
+        val headerHeight = processHeaderHeight()
+        val headerBaseModifier = remember(headerHeight) { Modifier.fillMaxWidth().height(headerHeight) }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(processHeaderHeight())
-                // 整块按下反馈（见 blockPress）：这一行是折叠条的入口，涟漪是一颗小圆角矩形。
-                .then(
-                    if (expandable) Modifier.blockPress(ProcessHeaderShape, expanded, title) { onToggle() } else Modifier,
-                ),
+            modifier = if (expandable) {
+                headerBaseModifier.blockPress(ProcessHeaderShape, expanded, title, onClick = onToggle)
+            } else {
+                headerBaseModifier
+            },
             verticalAlignment = Alignment.CenterVertically,
         ) {
                 // One slot for all three card families: the icon sits centred in a
                 // 24dp box at 16dp, so Psychology, Build and Insights line up exactly
                 // instead of each header carrying its own size and tint.
                 Box(
-                    modifier = Modifier.size(24.dp),
+                    modifier = ProcessIconBoxModifier,
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
+                        modifier = ProcessIconGlyphModifier,
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(ProcessHeaderGapModifier)
                 Text(
                     text = title,
                     // 折叠块统一：标题一律 labelMedium（原来这里是 labelLarge×13/14）。三处
@@ -169,7 +113,7 @@ internal fun ProcessCard(
                     // ellipsize instead of the chip after it.
                     // 标题吃满剩余宽度 ⇒ 箭头贴行最右（有 preview 的卡片才收缩）。
                     modifier = if (preview != null) {
-                        Modifier.widthIn(max = PROCESS_TITLE_MAX)
+                        ProcessTitleMaxModifier
                     } else {
                         // **`fill = false`**（用户：「大总结条右侧折叠常驻icon改为贴内容右侧摆放」）：
                         // `weight(1f)` 会把标题撑满剩余宽度，箭头因此被顶到卡片右边缘；
@@ -184,11 +128,11 @@ internal fun ProcessCard(
                 if (trailing != null) {
                     // The title and the status are two different facts; without this gap
                     // they read as one word — 「run_shell1 个失败」.
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(ProcessHeaderGapModifier)
                     trailing()
                 }
                 if (preview != null) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(ProcessHeaderGapModifier)
                     Text(
                         text = preview,
                         // **与标题同一个变量**（用户：68 条消息 → 摘要 这个字体要和标题一致）。
@@ -212,6 +156,12 @@ internal fun ProcessCard(
             // 露出一帧位移；干脆不做高度动画＝不闪，但"啪"地出现，生硬（用户：「还是会闪一下
             // ……动画也生硬」）。这一版只做高度：逐帧把进度写进 progress，卡片底边由底锚
             // 钉住，长高只向上。
+            val contentPaddingModifier = when (contentBottomPadding) {
+                0.dp -> Modifier
+                6.dp -> ProcessBodySixDpPaddingModifier
+                12.dp -> ProcessBodyDefaultPaddingModifier
+                else -> remember(contentBottomPadding) { Modifier.padding(bottom = contentBottomPadding) }
+            }
             RevealHeight(visible = expanded, durationMs = PROCESS_EXPAND_MS) {
                 Column {
                     // Header and content are one card; the hairline is their only seam.
@@ -224,7 +174,7 @@ internal fun ProcessCard(
                         // **上方 0dp**（用户：「折叠条分割线下方还有一处空白，不能去掉吗」）：
                         // 那 8dp 就是分割线下面那道空白，所有折叠块共用这一处，所以在这里一次去掉。
                         // 下方仍留 8dp：展开内容与卡片下沿之间需要一点收尾空气。
-                        Modifier.padding(bottom = contentBottomPadding),
+                        contentPaddingModifier,
                         content = content,
                     )
                 }
@@ -238,8 +188,15 @@ internal fun ProcessCard(
  * Expressed off labelMedium rather than as a bare 12.sp so the user's 字号 still applies:
  * the theme scales every slot, and a hard size would opt this text out of it.
  */
-/** 折叠条表头统一圆角：文件级常量，避免每次组合分配。 */
+/** 折叠条表头统一圆角与静态修饰符：文件级常量，避免每次组合分配。 */
 private val ProcessHeaderShape = RoundedCornerShape(8.dp)
+private val ProcessIconBoxModifier = Modifier.size(24.dp)
+private val ProcessIconGlyphModifier = Modifier.size(16.dp)
+private val ProcessHeaderGapModifier = Modifier.width(8.dp)
+private val ProcessTitleMaxModifier = Modifier.widthIn(max = PROCESS_TITLE_MAX)
+private val ProcessBodySixDpPaddingModifier = Modifier.padding(bottom = 6.dp)
+private val ProcessBodyDefaultPaddingModifier = Modifier.padding(bottom = 12.dp)
+private val CompressionBodyBaseModifier = Modifier.fillMaxWidth().heightIn(max = 200.dp)
 @Composable
 internal fun metaStyle(): TextStyle {
     val base = MaterialTheme.typography.labelMedium
@@ -296,23 +253,23 @@ internal fun TraceBlock(note: String, modifier: Modifier = Modifier) {
     // 标题什么都没有对齐」）：36dp 行高、图标居中在 24dp 槽里（16dp）、8dp 之后接标题，
     // 标题用 labelMedium —— 与 ProcessCard 的表头逐项相同，所以思考块 / 工具块 / 重试留痕
     // 三者的图标和文字左边线在一条竖线上。
+    val headerHeight = processHeaderHeight()
+    val traceModifier = remember(modifier, headerHeight) { modifier.fillMaxWidth().height(headerHeight) }
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(processHeaderHeight()),
+        modifier = traceModifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+        Box(ProcessIconBoxModifier, contentAlignment = Alignment.Center) {
             Icon(
                 // `material-icons-extended` 的最后一个非必要用途（issue #57 P1-b）：
                 // 仓库现成的 Lucide `ic_rotate_cw` 就是同一个图形，去掉那 36MB 依赖。
                 painter = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_rotate_cw),
                 contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                modifier = ProcessIconGlyphModifier,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(ProcessHeaderGapModifier)
         Text(
             text = note,
             style = MaterialTheme.typography.labelMedium,
@@ -348,12 +305,9 @@ internal fun CompressionBlock(
         onToggle = onToggle,
         preview = preview,
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 200.dp)
-                .verticalScroll(remember(expansion, blockId) { expansion.viewport(blockId).scrollState }),
-        ) {
+        val scrollState = remember(expansion, blockId) { expansion.viewport(blockId).scrollState }
+        val bodyModifier = remember(scrollState) { CompressionBodyBaseModifier.verticalScroll(scrollState) }
+        Box(bodyModifier) {
             // 同样按 Markdown 渲染（摘要里有粗体与有序列表）
             MarkdownText(
                 text = checkpoint.summary,

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.ui.components.CircleIconAction
@@ -37,6 +35,7 @@ import com.suixing.agent.data.Schedule
 import com.suixing.agent.service.SchedulerService
 import com.suixing.agent.tools.describeSchedule
 import com.suixing.agent.tools.formatScheduleMoment
+import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SettingsSwitch
 import com.suixing.agent.ui.components.EmptyState
 import com.suixing.agent.ui.components.PageBackdropScaffold
@@ -111,21 +110,25 @@ fun SchedulesScreen(onBack: () -> Unit) {
     PageBackdropScaffold(
         title = "定时任务",
         onBack = onBack,
-        isContentScrolled = listState.canScrollBackward,
+        isContentScrolledProvider = { listState.canScrollBackward },
     ) { contentModifier, topPadding ->
+        val listPadding = remember(topPadding, bottomPadding) {
+            PaddingValues(start = 16.dp, top = topPadding, end = 16.dp, bottom = bottomPadding)
+        }
         LazyColumn(
             state = listState,
             modifier = contentModifier,
-            contentPadding = PaddingValues(start = 16.dp, top = topPadding, end = 16.dp, bottom = bottomPadding),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = listPadding,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             if (loaded && schedules.isEmpty()) {
-                item(key = "empty") {
+                item(key = "empty", contentType = "schedule-empty") {
                     EmptyState(
                         title = "还没有定时任务",
                         subtitle = "让JAgent帮你建就行，例如「每天早上八点提醒我把今天的待办念一遍」——" +
                             "到点它会在一个新会话里执行，并发一条通知。",
-                        modifier = Modifier.padding(top = 56.dp),
+                        modifier = ScheduleEmptyModifier,
                     )
                 }
             }
@@ -134,12 +137,16 @@ fun SchedulesScreen(onBack: () -> Unit) {
                 key = { it.id },
                 contentType = { "schedule-row" },
             ) { schedule ->
+                val onToggle = remember(schedule.id) {
+                    { on: Boolean ->
+                        apply { list -> list.map { if (it.id == schedule.id) it.copy(enabled = on) else it } }
+                    }
+                }
+                val onDelete = remember(schedule) { { pendingDelete = schedule } }
                 ScheduleRow(
                     schedule = schedule,
-                    onToggle = { on ->
-                        apply { list -> list.map { if (it.id == schedule.id) it.copy(enabled = on) else it } }
-                    },
-                    onDelete = { pendingDelete = schedule },
+                    onToggle = onToggle,
+                    onDelete = onDelete,
                 )
             }
         }
@@ -169,6 +176,10 @@ fun SchedulesScreen(onBack: () -> Unit) {
  * about it. The prompt itself is deliberately not shown — it is a sentence meant for the
  * model, and two lines of it per row would push the timing off the row it belongs to.
  */
+private val ScheduleEmptyModifier = Modifier.padding(top = 56.dp)
+private val ScheduleActionGapModifier = Modifier.width(8.dp)
+private val ScheduleRowPadding = PaddingValues(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+
 @Composable
 private fun ScheduleRow(
     schedule: Schedule,
@@ -180,7 +191,7 @@ private fun ScheduleRow(
     // 整条当 key 最省事也最稳：文案只由它的字段决定，字段没变就不必重算。文案本身完全不变。
     val line = remember(schedule) { scheduleLine(schedule) }
     SuixingCard(
-        contentPadding = PaddingValues(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+        contentPadding = ScheduleRowPadding,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -196,7 +207,7 @@ private fun ScheduleRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(SettingsStyle.SubtitleSpacerModifier)
                 Text(
                     text = line,
                     style = MaterialTheme.typography.labelSmall,
@@ -205,7 +216,7 @@ private fun ScheduleRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(ScheduleActionGapModifier)
             // 已过期的不给开关：这类行是 one-shot 错过了触发时间，下一次 arm 一定会把它重新
             // 关掉——用户打开又被关掉，看起来就是开关失灵。要恢复只能重新建一条。
             if (schedule.missedAt <= 0L) {

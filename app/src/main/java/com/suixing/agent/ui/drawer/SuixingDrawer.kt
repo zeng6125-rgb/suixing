@@ -110,22 +110,9 @@ internal fun drawerHomeCornerFraction(progress: Float): Float {
 }
 
 /**
- * 自建抽屉状态。
- *
- * **为什么要自建**：`material3 1.4.0` 的 `DrawerState` 内部控制松手回弹曲线的三个字段
- * 全是 `internal`，公开构造与 `rememberDrawerState` 都没有 anim spec 参数：
- * ```
- * NavigationDrawer.kt:127  class DrawerState(initialValue, internal val confirmStateChange)
- * NavigationDrawer.kt:132  internal var anchoredDraggableMotionSpec = …
- * NavigationDrawer.kt:253  internal var openDrawerMotionSpec  = snap()
- * NavigationDrawer.kt:255  internal var closeDrawerMotionSpec = snap()
- * NavigationDrawer.kt:303  fun rememberDrawerState(initialValue, confirmStateChange)
- * ```
- * ⇒ 手势松手后的回弹速度只能走库的 token（开 `spring(0.9, 700)` / 关 `spring(1.0, 3800)`），
- * App 改不了。这里改用 `Animatable` + 横向指针循环，
- * 回弹曲线由 [animateTo] 的调用方传入（与汉堡键共用临界阻尼弹簧 [DRAWER_SPEC]）。
- *
- * `isOpen` 表示已停靠端点；所有可见层与命中遮罩共用 [visualProgress]。
+ * Custom push-style drawer state driven by [Animatable] and direct pointer interpolation so
+ * swipe release and button triggers share [DRAWER_SPEC] while preserving release velocity.
+ * [isOpen] flips only on settle; visual layers and hit shields read [visualProgress].
  */
 @Stable
 internal class SuixingDrawerState(initialValue: DrawerValue) {
@@ -511,17 +498,22 @@ internal fun rememberSuixingDrawerState(
     initialValue: DrawerValue = DrawerValue.Closed,
 ): SuixingDrawerState = remember { SuixingDrawerState(initialValue) }
 
-/** Keep refresh-rate votes in a small scope and use Compose's platform-aware layer API. */
+private val DrawerPanelBaseModifier = Modifier
+    .width(DRAWER_SHEET_WIDTH.dp)
+    .fillMaxHeight()
+
+/**
+ * Isolates [SuixingDrawerState.isMoving] reads to the panel container's refresh-rate modifier while
+ * passing [content] directly (`@Composable () -> Unit`) so [content] skips on motion start/end.
+ */
 @Composable
 private fun DrawerPanelFrameRateHost(
     state: SuixingDrawerState,
     modifier: Modifier,
-    content: @Composable BoxScope.() -> Unit,
+    content: @Composable () -> Unit,
 ) {
-    // A category lets Android choose an appropriate supported rate. Return to the default
-    // as soon as motion ends, instead of holding the whole app at a fixed 90/120 Hz.
     val frameRateCategory = if (state.isMoving) FrameRateCategory.High else FrameRateCategory.Default
-    Box(modifier.preferredFrameRate(frameRateCategory), content = content)
+    Box(modifier.preferredFrameRate(frameRateCategory)) { content() }
 }
 
 /** Keep the window exclusion update out of the drawer's gesture and content scope. */
@@ -763,22 +755,17 @@ internal fun SuixingDrawer(
                 }
             },
     ) {
-        // Reuse the panel's display list for translation without allocating a full panel
-        // texture at motion start. Keep the layer's bounds clip during the slide.
-        // The panel's vote is enough for the window. Restrict propagation to this small
-        // subtree instead of walking every Markdown/text layer in the home page.
+        // Translate the panel's display list in graphicsLayer and pass drawerContent directly so motion flips skip it.
+        val panelModifier = remember(state, panelPx) {
+            DrawerPanelBaseModifier.graphicsLayer {
+                translationX = -panelPx * (1f - state.visualProgress.value)
+            }
+        }
         DrawerPanelFrameRateHost(
             state = state,
-            modifier = Modifier
-                .width(DRAWER_SHEET_WIDTH.dp)
-                .fillMaxHeight()
-                .graphicsLayer {
-                    translationX = -panelPx * (1f - state.visualProgress.value)
-                    clip = state.isMoving
-                },
-        ) {
-            drawerContent()
-        }
+            modifier = panelModifier,
+            content = drawerContent,
+        )
         // 主页：后画 ⇒ 在上层。
         CompositionLocalProvider(
             LocalDrawerGestureState provides state,

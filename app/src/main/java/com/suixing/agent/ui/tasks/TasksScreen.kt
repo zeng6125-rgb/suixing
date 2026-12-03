@@ -127,16 +127,19 @@ fun TasksScreen(onBack: () -> Unit) {
     PageBackdropScaffold(
         title = "任务",
         onBack = onBack,
-        isContentScrolled = listState.canScrollBackward,
+        isContentScrolledProvider = { listState.canScrollBackward },
     ) { contentModifier, topPadding ->
+        val listPadding = remember(topPadding, bottomPadding) {
+            PaddingValues(start = 16.dp, top = topPadding, end = 16.dp, bottom = bottomPadding)
+        }
         LazyColumn(
             state = listState,
             modifier = contentModifier,
-            contentPadding = PaddingValues(start = 16.dp, top = topPadding, end = 16.dp, bottom = bottomPadding),
+            contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (loaded && items.isEmpty()) {
-                item(key = "empty") {
+                item(key = "empty", contentType = "todo-empty") {
                     Text(
                         text = "任务板是空的。在对话里让模型做多步任务，它会把步骤记到这里；" +
                             "出现之后点一下切换状态，长按删除。",
@@ -171,6 +174,8 @@ fun TasksScreen(onBack: () -> Unit) {
     }
 }
 
+private val TodoCardPadding = PaddingValues(0.dp)
+
 /** One status section: a header with its count, then that status' lines. */
 private fun LazyListScope.todoGroup(
     title: String,
@@ -180,7 +185,7 @@ private fun LazyListScope.todoGroup(
     onToggle: (TodoItem) -> Unit,
     onDelete: (TodoItem) -> Unit,
 ) {
-    item(key = "head-$status") {
+    item(key = "head-$status", contentType = "todo-head") {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -209,16 +214,19 @@ private fun LazyListScope.todoGroup(
         contentType = { _, _ -> "todo-row" },
     ) { _, row ->
         val useMiuix = LocalUseMiuix.current
-        SuixingCard(contentPadding = PaddingValues(0.dp)) {
+        val indication = if (useMiuix) LocalIndication.current else remember { ripple() }
+        val handleToggle = remember(row, onToggle) { { onToggle(row) } }
+        val handleDelete = remember(row, onDelete) { { onDelete(row) } }
+        SuixingCard(contentPadding = TodoCardPadding) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .combinedClickable(
                         interactionSource = null,
-                        indication = if (useMiuix) LocalIndication.current else ripple(),
-                        onClick = { onToggle(row) },
+                        indication = indication,
+                        onClick = handleToggle,
                         // 长按只发请求，真正写回要等确认弹窗点「删除」。
-                        onLongClick = { onDelete(row) },
+                        onLongClick = handleDelete,
                     )
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,

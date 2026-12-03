@@ -66,7 +66,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -172,6 +171,7 @@ fun SettingsScreen(
     /** 「重新看一遍引导」：把首启那五页再放出来一次（走的是外壳上的覆盖层，不是路由）。 */
     onOpenOnboarding: () -> Unit = {},
 ) {
+    LaunchedEffect(Unit) { runCatching { Core.settings.warmDecryptedCache() } }
     SettingsRoot(
         onBack = onBack,
         onOpen = onOpen,
@@ -331,7 +331,7 @@ internal fun SettingsStatusCard() {
     // 设置（主题/字号/开关）都把整个 SettingsRoot + LazyColumn 拖进重组，而这份状态只有
     // 这张卡读。下沉后改设置只重组这张卡。
     val capabilities by Core.capabilities.state.collectAsStateWithLifecycle()
-    val settings by Core.settings.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val settings by Core.settings.flow.collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
     // 三个推导串 remember：只在状态真变时重拼（原来每次重组都 buildString）。
     val tier = remember(capabilities) {
         when {
@@ -397,8 +397,8 @@ internal class SettingsGroupRow(
 )
 
 private val ZeroMiuixCardPadding = PaddingValues(0.dp)
-private val SettingsGroupRowPadding = PaddingValues(horizontal = SettingsStyle.PageMargin)
-private val SettingsGroupDividerModifier = Modifier.padding(horizontal = SettingsStyle.PageMargin)
+private val SettingsGroupRowPadding = PaddingValues(horizontal = SettingsStyle.CardPadding)
+private val SettingsGroupDividerModifier = Modifier.padding(horizontal = SettingsStyle.CardPadding)
 
 /** A group name over one rounded card that holds all of that group's rows. */
 @Composable
@@ -566,6 +566,7 @@ internal fun ConversationRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Spacer(SettingsStyle.SubtitleSpacerModifier)
                 Text(
                     text = subtitle,
                     style = SettingsStyle.badge,
@@ -808,9 +809,10 @@ internal fun AdvancedSection(content: @Composable ColumnScope.() -> Unit) {
 internal fun LabeledBlock(
     label: String,
     hint: String? = null,
+    topPadding: androidx.compose.ui.unit.Dp = SettingsStyle.RowPadding,
     content: @Composable () -> Unit,
 ) {
-    Column(Modifier.padding(top = SettingsStyle.RowPadding)) {
+    Column(Modifier.padding(top = topPadding)) {
         Text(label, style = SettingsStyle.rowTitle)
         if (hint != null) {
             Spacer(Modifier.height(SettingsStyle.RowGap))
@@ -933,6 +935,7 @@ internal fun AddModelDialog(
                     value = value,
                     onValueChange = { value = it },
                     label = { Text("模型 id") },
+                    placeholder = { Text("例如：gpt-4o / deepseek-chat") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
@@ -999,16 +1002,22 @@ internal fun SettingsLink(
     )
 }
 
+private val SectionHeaderFirstPadding = PaddingValues(start = SettingsStyle.SectionIndent, top = 0.dp, bottom = 0.dp)
+private val SectionHeaderPadding = PaddingValues(start = SettingsStyle.SectionIndent, top = SettingsStyle.SectionTop, bottom = 0.dp)
+private val MiuixSectionHeaderFirstPadding = PaddingValues(start = SettingsStyle.MiuixSectionIndent, top = 0.dp, end = SettingsStyle.MiuixSectionIndent, bottom = 0.dp)
+private val MiuixSectionHeaderPadding = PaddingValues(start = SettingsStyle.MiuixSectionIndent, top = SettingsStyle.MiuixSectionVertical, end = SettingsStyle.MiuixSectionIndent, bottom = 0.dp)
+
 /** Controls already own their top inset; avoid adding a second gap below the heading. */
 @Composable
 internal fun SectionHeader(text: String, first: Boolean = false) {
+    val padding = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        if (first) MiuixSectionHeaderFirstPadding else MiuixSectionHeaderPadding
+    } else {
+        if (first) SectionHeaderFirstPadding else SectionHeaderPadding
+    }
     com.suixing.agent.ui.components.SettingSectionTitle(
         text,
-        contentPadding = PaddingValues(
-            start = SettingsStyle.SectionIndent,
-            top = if (first) 0.dp else SettingsStyle.SectionTop,
-            bottom = 0.dp,
-        ),
+        contentPadding = padding,
     )
 }
 
@@ -1020,10 +1029,12 @@ internal fun LabeledSlider(
     steps: Int,
     onValueChange: (Float) -> Unit,
     hint: String? = null,
+    topPadding: androidx.compose.ui.unit.Dp = SettingsStyle.RowPadding,
 ) {
-    Column(Modifier.padding(top = SettingsStyle.RowPadding)) {
+    Column(Modifier.padding(top = topPadding)) {
         Text(label, style = SettingsStyle.rowTitle)
         if (hint != null) {
+            Spacer(SettingsStyle.SubtitleSpacerModifier)
             Text(
                 text = hint,
                 style = SettingsStyle.description,

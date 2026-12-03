@@ -86,17 +86,14 @@ internal fun foldTotals(messages: List<StoredMessage>, initial: ChatTotals = Cha
     var runPrompt = initial.trailingRunPromptTokens
     var runCompletion = initial.trailingRunCompletionTokens
     var longest = acc.longestTurnTokens
-    fun settle() {
-        if (runId.isNotEmpty()) {
-            val turn = runPrompt + runCompletion
-            if (turn > longest) longest = turn
-        }
-    }
     for (message in messages) {
         acc += totalsOfMessage(message)
         val id = message.runId.orEmpty()
         if (id != runId) {
-            settle()
+            if (runId.isNotEmpty()) {
+                val turn = runPrompt + runCompletion
+                if (turn > longest) longest = turn
+            }
             runId = id
             runPrompt = 0L
             runCompletion = 0L
@@ -104,7 +101,10 @@ internal fun foldTotals(messages: List<StoredMessage>, initial: ChatTotals = Cha
         if (message.promptTokens > 0) runPrompt = message.promptTokens.toLong()
         runCompletion += message.completionTokens.toLong()
     }
-    settle()
+    if (runId.isNotEmpty()) {
+        val turn = runPrompt + runCompletion
+        if (turn > longest) longest = turn
+    }
     return foldWallElapsed(messages, initial, acc.copy(longestTurnTokens = maxOf(longest, acc.longestTurnTokens),
         trailingRunId = runId, trailingRunPromptTokens = runPrompt,
         trailingRunCompletionTokens = runCompletion))
@@ -461,7 +461,7 @@ internal class ChatStore(private val root: File) {
             } catch (e: Throwable) {
                 // Put the log back the way the meta describes it, so the next attempt starts
                 // from a boundary instead of from a half-written line.
-                runCatching { raf.setLength(committed.logBytes) }
+                try { raf.setLength(committed.logBytes) } catch (_: Throwable) {}
                 throw e
             }
         }
@@ -727,16 +727,20 @@ internal class ChatStore(private val root: File) {
         val log = logFile(meta)
         if (!log.isFile || meta.logBytes <= 0) return null
         RandomAccessFile(log, "r").use { raf ->
-            val head = ByteArray(minOf(4096L, meta.logBytes).toInt())
+            val headLen = minOf(4096L, meta.logBytes).toInt()
+            val head = ByteArray(headLen)
             raf.readFully(head)
-            val lineEnd = head.indexOf(NEWLINE.toByte()).let { if (it < 0) head.size else it }
-            val line = String(head, 0, lineEnd, Charsets.UTF_8)
-            // Every line starts with {"id":"<uuid>", — the encoder writes the id first.
-            val prefix = "{\"id\":\""
-            if (!line.startsWith(prefix)) return null
-            val end = line.indexOf('"', prefix.length)
-            if (end <= prefix.length) return null
-            return line.substring(prefix.length, end)
+            var lineEnd = 0
+            while (lineEnd < headLen && head[lineEnd] != NEWLINE) lineEnd++
+            val prefix = FIRST_ID_PREFIX
+            if (lineEnd <= prefix.size) return null
+            for (i in prefix.indices) {
+                if (head[i] != prefix[i]) return null
+            }
+            var end = prefix.size
+            while (end < lineEnd && head[end] != QUOTE_BYTE) end++
+            if (end <= prefix.size || end >= lineEnd) return null
+            return String(head, prefix.size, end - prefix.size, Charsets.UTF_8)
         }
     }
 
@@ -761,20 +765,22 @@ internal class ChatStore(private val root: File) {
         val overlap = needles.maxOf { it.size } - 1
         var pending = found.size
         var end = limit
+        val maxReadLen = (minOf(SEARCH_CHUNK.toLong(), limit) + 1 + overlap).toInt()
+        val buf = ByteArray(maxReadLen)
         while (end > 0) {
             val from = (end - SEARCH_CHUNK).coerceAtLeast(0)
             // Preserve the preceding byte for the line-start check and overlap split IDs.
             val readFrom = (from - 1).coerceAtLeast(0)
             val readEnd = minOf(limit, end + overlap)
-            val buf = ByteArray((readEnd - readFrom).toInt())
+            val readLen = (readEnd - readFrom).toInt()
             raf.seek(readFrom)
-            raf.readFully(buf)
+            raf.readFully(buf, 0, readLen)
             val first = (from - readFrom).toInt()
             for (i in (end - readFrom - 1).toInt() downTo first) {
-                if (buf[i] != '{'.code.toByte() || !isLineStart(readFrom, i, buf, null)) continue
+                if (buf[i] != OPEN_BRACE_BYTE || !isLineStart(readFrom, i, buf, null)) continue
                 for (slot in needles.indices) {
                     val needle = needles[slot]
-                    if (found[slot] < 0 && i <= buf.size - needle.size && regionMatches(buf, i, needle)) {
+                    if (found[slot] < 0 && i <= readLen - needle.size && regionMatches(buf, i, needle)) {
                         found[slot] = readFrom + i
                         if (--pending == 0) return found
                     }
@@ -909,7 +915,7 @@ internal class ChatStore(private val root: File) {
     private fun startOfNextLine(raf: RandomAccessFile, from: Long, end: Long): Long {
             NativeChatLog.nextLine(raf, from, end, SKIP_PROBE)?.let { return it }
             raf.seek(from)
-            val probe = ByteArray(minOf(SKIP_PROBE.toLong(), end - from).toInt())
+            val probe = ByteArray(minOf(SKIP_PROBE, end - from).toInt())
             raf.readFully(probe)
             val index = probe.indexOf(NEWLINE)
             return if (index < 0) end else from + index + 1
@@ -1008,9 +1014,9 @@ internal class ChatStore(private val root: File) {
      */
     private fun syncDirectory(directory: File?) {
         if (directory == null) return
-        runCatching {
+        try {
             FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) }
-        }
+        } catch (_: Throwable) {}
     }
 
     private companion object {
@@ -1024,6 +1030,12 @@ internal class ChatStore(private val root: File) {
         const val SEARCH_CHUNK = 1 shl 20
 
         val NEWLINE = '\n'.code.toByte()
+
+        val QUOTE_BYTE = '"'.code.toByte()
+
+        val OPEN_BRACE_BYTE = '{'.code.toByte()
+
+        val FIRST_ID_PREFIX = "{\"id\":\"".toByteArray(Charsets.UTF_8)
 
         val chatJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     }

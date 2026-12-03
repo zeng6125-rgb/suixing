@@ -90,11 +90,20 @@ internal class AgentRun(
      * running, that the model is thinking, or the tail of the text it is writing.
      *
      * Deliberately not part of [state]: that flows at its own pace, and this changes on
-     * every tool and every delta.
+     * every tool and every delta. During text streaming, [liveLineFixed] is cleared to null so
+     * the tail substring is sliced lazily only when a reader actually queries [liveLine].
      */
     @Volatile
-    var liveLine: String = ""
-        internal set
+    private var liveLineFixed: String? = ""
+
+    var liveLine: String
+        get() = liveLineFixed ?: synchronized(liveAnswerLock) {
+            val source = liveAnswerSource ?: return@synchronized ""
+            source.substring((source.length - LIVE_LINE_CHARS).coerceAtLeast(0))
+        }
+        internal set(value) {
+            liveLineFixed = value
+        }
 
     internal var currentAssistantMessageId = UUID.randomUUID().toString()
     private val liveAnswerLock = Any()
@@ -109,6 +118,7 @@ internal class AgentRun(
             if (text.isNotEmpty()) {
                 liveAnswerSource = buffer
                 liveAnswerMessageId = currentAssistantMessageId
+                liveLineFixed = null
             }
         }
     }

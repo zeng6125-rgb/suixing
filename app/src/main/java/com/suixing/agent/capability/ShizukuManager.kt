@@ -31,14 +31,14 @@ object ShizukuManager {
     }.getOrDefault(false)
 
     fun addPermissionResultListener(listener: Shizuku.OnRequestPermissionResultListener) {
-        runCatching { Shizuku.addRequestPermissionResultListener(listener) }
+        try { Shizuku.addRequestPermissionResultListener(listener) } catch (_: Throwable) {}
     }
 
     fun addBinderAliveListener(listener: Shizuku.OnBinderReceivedListener) {
-        runCatching { Shizuku.addBinderReceivedListenerSticky(listener) }
+        try { Shizuku.addBinderReceivedListenerSticky(listener) } catch (_: Throwable) {}
     }
 
     fun addBinderDeadListener(listener: Shizuku.OnBinderDeadListener) {
-        runCatching { Shizuku.addBinderDeadListener(listener) }
+        try { Shizuku.addBinderDeadListener(listener) } catch (_: Throwable) {}
     }
 }

@@ -140,7 +140,7 @@ class InterruptPersistenceTest {
             coEvery { complete(any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
                 wires += secondArg<List<ChatMessage>>()
                 // The round streams its thinking, then sits on the wire until the stop cuts it.
-                (invocation.args[4] as (String) -> Unit)("想了一半")
+                arg<(String) -> Unit>(4)("想了一半")
                 reasoningSeen.complete(Unit)
                 withTimeout(5_000) { hold.await() }
                 if (cut) throw IOException("Canceled")
@@ -181,7 +181,7 @@ class InterruptPersistenceTest {
         val client = mockk<LlmClient> {
             coEvery { complete(any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
                 wires += secondArg<List<ChatMessage>>()
-                (invocation.args[4] as (String) -> Unit)("想了一半")
+                arg<(String) -> Unit>(4)("想了一半")
                 reasoningSeen.complete(Unit)
                 // No cut(): the run's own job is cancelled, which is what the chat screen does.
                 withTimeout(5_000) { hold.await() }

@@ -211,7 +211,7 @@ object Core {
             )
             appScope.launch(Dispatchers.IO) {
                 // Construct TLS in the background before the usual first send; no network request.
-                startup.maintenance { runCatching { llm.prepare() } }
+                startup.maintenance { try { llm.prepare() } catch (_: Throwable) {} }
             }
             val appearance = appContext.getSharedPreferences("startup_appearance", Context.MODE_PRIVATE)
             themeMode = appearance.getInt("theme_mode", 0)
@@ -252,7 +252,8 @@ object Core {
                     { com.suixing.agent.plugins.ManifestValidator.rank("low") },
                     { com.suixing.agent.plugins.PluginRuntime.probeClinit() },
                 )) {
-                    runCatching { probe() }.exceptionOrNull()?.let { error ->
+                    val error = runCatching { probe() }.exceptionOrNull()
+                    if (error != null) {
                         val chain = buildString {
                             append(error::class.java.simpleName)
                             error.message?.let { append("(").append(it).append(")") }
@@ -265,7 +266,7 @@ object Core {
                                 depth++
                             }
                         }
-                        runCatching { com.suixing.agent.plugins.appendPluginTrace("clinit 探针失败：$chain") }
+                        try { com.suixing.agent.plugins.appendPluginTrace("clinit 探针失败：$chain") } catch (_: Throwable) {}
                     }
                   }
                 }

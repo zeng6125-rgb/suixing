@@ -2,9 +2,8 @@
 
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, check_cancelled, task};
 use memchr::memchr_iter;
-use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -89,7 +88,8 @@ fn read_project(fd: i32, start: u64, end: u64, cancelled: &AtomicBool) -> Result
             return Err(STATUS_COMPATIBILITY);
         }
     }
-    let mut projector = LineProjector::new();
+    let mut projector =
+        LineProjector::with_capacity_hint(((end - start) / 8).clamp(256, 128 * 1024) as usize);
     let mut buffer = [0u8; READ_BYTES];
     let mut at = start;
     while at < end {
@@ -133,8 +133,12 @@ struct LineProjector {
 
 impl LineProjector {
     fn new() -> Self {
+        Self::with_capacity_hint(256)
+    }
+
+    fn with_capacity_hint(capacity_hint: usize) -> Self {
         Self {
-            response: ProjectionResponse::new(),
+            response: ProjectionResponse::with_capacity(capacity_hint),
             line: Vec::new(),
         }
     }
@@ -172,7 +176,11 @@ struct ProjectionResponse {
 
 impl ProjectionResponse {
     fn new() -> Self {
-        let mut bytes = Vec::with_capacity(256);
+        Self::with_capacity(256)
+    }
+
+    fn with_capacity(capacity: usize) -> Self {
+        let mut bytes = Vec::with_capacity(capacity.max(256));
         bytes.resize(20, 0);
         Self {
             bytes,
@@ -211,17 +219,17 @@ impl ProjectionResponse {
             {
                 return Err(STATUS_COMPATIBILITY);
             }
-            let start = self.bytes.len();
-            self.bytes.resize(start + added, 0);
-            let out = &mut self.bytes[start..];
-            out[0..4].copy_from_slice(&self.messages.to_le_bytes());
-            out[4..12].copy_from_slice(&message.timestamp.to_le_bytes());
-            out[12..16].copy_from_slice(&message.prompt.to_le_bytes());
-            out[16..20].copy_from_slice(&message.completion.to_le_bytes());
-            out[20..24].copy_from_slice(&message.reasoning.to_le_bytes());
-            out[24..28].copy_from_slice(&message.cached.to_le_bytes());
-            out[28..32].copy_from_slice(&(model.len() as u32).to_le_bytes());
-            out[32..].copy_from_slice(model);
+            let mut header = [0u8; 32];
+            header[0..4].copy_from_slice(&self.messages.to_le_bytes());
+            header[4..12].copy_from_slice(&message.timestamp.to_le_bytes());
+            header[12..16].copy_from_slice(&message.prompt.to_le_bytes());
+            header[16..20].copy_from_slice(&message.completion.to_le_bytes());
+            header[20..24].copy_from_slice(&message.reasoning.to_le_bytes());
+            header[24..28].copy_from_slice(&message.cached.to_le_bytes());
+            header[28..32].copy_from_slice(&(model.len() as u32).to_le_bytes());
+            self.bytes.reserve(added);
+            self.bytes.extend_from_slice(&header);
+            self.bytes.extend_from_slice(model);
             self.assistants += 1;
         }
         self.messages += 1;
@@ -240,6 +248,21 @@ impl ProjectionResponse {
 
 fn contains_surrogate_escape(bytes: &[u8], cancelled: &AtomicBool) -> Result<bool, i32> {
     let starts = &bytes[..bytes.len().saturating_sub(5)];
+    if starts.len() <= READ_BYTES {
+        check_cancelled(cancelled)?;
+        for slash in memchr_iter(b'\\', starts) {
+            let part = &bytes[slash + 1..][..5];
+            if part[0] == b'u'
+                && part[1].eq_ignore_ascii_case(&b'd')
+                && matches!(part[2].to_ascii_lowercase(), b'8'..=b'f')
+                && part[3].is_ascii_hexdigit()
+                && part[4].is_ascii_hexdigit()
+            {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
     for (index, chunk) in starts.chunks(READ_BYTES).enumerate() {
         check_cancelled(cancelled)?;
         let start = index * READ_BYTES;
@@ -317,10 +340,123 @@ struct ProjectedMessage<'de> {
     cached: i32,
 }
 
-impl<'de> Deserialize<'de> for ProjectedMessage<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct MessageVisitor;
-        impl<'de> Visitor<'de> for MessageVisitor {
+/// Reject any non-string JSON value while ignoring string contents without allocation.
+struct ValidateStringSeed;
+impl<'de> DeserializeSeed<'de> for ValidateStringSeed {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct StringOnlyVisitor;
+        impl<'de> Visitor<'de> for StringOnlyVisitor {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a JSON string")
+            }
+            #[inline]
+            fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<(), E> {
+                Ok(())
+            }
+            #[inline]
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
+                Ok(())
+            }
+            #[inline]
+            fn visit_string<E: de::Error>(self, _: String) -> Result<(), E> {
+                Ok(())
+            }
+        }
+        deserializer.deserialize_any(StringOnlyVisitor)
+    }
+}
+
+struct ValidateOptStringSeed;
+impl<'de> DeserializeSeed<'de> for ValidateOptStringSeed {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct OptStringVisitor;
+        impl<'de> Visitor<'de> for OptStringVisitor {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("null or a JSON string")
+            }
+            #[inline]
+            fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
+            #[inline]
+            fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<(), E> {
+                Ok(())
+            }
+            #[inline]
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
+                Ok(())
+            }
+            #[inline]
+            fn visit_string<E: de::Error>(self, _: String) -> Result<(), E> {
+                Ok(())
+            }
+        }
+        deserializer.deserialize_any(OptStringVisitor)
+    }
+}
+
+struct ValidateStringSeqSeed;
+impl<'de> DeserializeSeed<'de> for ValidateStringSeqSeed {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct SeqVisitor;
+        impl<'de> Visitor<'de> for SeqVisitor {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a JSON array of strings")
+            }
+            fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
+                let mut count = 0usize;
+                while seq.next_element_seed(ValidateStringSeed)?.is_some() {
+                    count += 1;
+                    if count > MAX_NESTED_ITEMS {
+                        return Err(de::Error::custom("nested list budget"));
+                    }
+                }
+                Ok(())
+            }
+        }
+        deserializer.deserialize_seq(SeqVisitor)
+    }
+}
+
+struct SchemaSeqSeed(SchemaKind);
+impl<'de> DeserializeSeed<'de> for SchemaSeqSeed {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct SeqVisitor(SchemaKind);
+        impl<'de> Visitor<'de> for SeqVisitor {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a stored list")
+            }
+            fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
+                let mut count = 0usize;
+                while seq.next_element_seed(SchemaSeed(self.0))?.is_some() {
+                    count += 1;
+                    if count > MAX_NESTED_ITEMS {
+                        return Err(de::Error::custom("nested list budget"));
+                    }
+                }
+                Ok(())
+            }
+        }
+        deserializer.deserialize_seq(SeqVisitor(self.0))
+    }
+}
+
+struct ProjectedMessageSeed<const KEEP_FIELDS: bool>;
+
+impl<'de, const KEEP_FIELDS: bool> DeserializeSeed<'de> for ProjectedMessageSeed<KEEP_FIELDS> {
+    type Value = ProjectedMessage<'de>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        struct MessageVisitor<const KEEP_FIELDS: bool>;
+        impl<'de, const KEEP_FIELDS: bool> Visitor<'de> for MessageVisitor<KEEP_FIELDS> {
             type Value = ProjectedMessage<'de>;
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
                 formatter.write_str("a stored message")
@@ -332,62 +468,52 @@ impl<'de> Deserialize<'de> for ProjectedMessage<'de> {
                 let mut steer = false;
                 let mut model = Cow::Borrowed("");
                 let (mut prompt, mut completion, mut reasoning, mut cached) = (0, 0, 0, 0);
-                let parse_error = || <M::Error as de::Error>::custom("incompatible message field");
-                // RawValue borrows each serialized value. Large text/image/tool bodies are scanned
-                // for JSON syntax without materializing owned Strings on unescaped keys or values.
-                while let Some((key, raw)) = map.next_entry::<BorrowedStr<'de>, &'de RawValue>()? {
-                    let value = raw.get();
+                // Decode known scalars and validate optional nested payloads in one streaming pass.
+                while let Some(key) = map.next_key::<BorrowedStr<'de>>()? {
                     match key.0.as_ref() {
                         "id" => {
-                            if !string(value) {
-                                return Err(parse_error());
-                            }
+                            map.next_value_seed(ValidateStringSeed)?;
                             id = true;
                         }
-                        "role" => {
-                            if !string(value) {
-                                return Err(parse_error());
-                            }
-                            role = Some(
-                                serde_json::from_str::<BorrowedStr<'de>>(value)
-                                    .map_err(|_| parse_error())?
-                                    .0,
-                            );
-                        }
-                        "steer" => {
-                            if !boolean(value) {
-                                return Err(parse_error());
-                            }
-                            steer = value == "true";
-                        }
-                        "timestamp" => {
-                            timestamp =
-                                Some(serde_json::from_str(value).map_err(|_| parse_error())?);
-                        }
+                        "role" => role = Some(map.next_value::<BorrowedStr<'de>>()?.0),
+                        "steer" => steer = map.next_value::<bool>()?,
+                        "timestamp" => timestamp = Some(map.next_value::<i64>()?),
                         "model" => {
-                            if !string(value) {
-                                return Err(parse_error());
+                            if KEEP_FIELDS {
+                                model = map.next_value::<BorrowedStr<'de>>()?.0;
+                            } else {
+                                map.next_value_seed(ValidateStringSeed)?;
                             }
-                            model = serde_json::from_str::<BorrowedStr<'de>>(value)
-                                .map_err(|_| parse_error())?
-                                .0;
                         }
-                        "promptTokens" => {
-                            prompt = serde_json::from_str(value).map_err(|_| parse_error())?;
+                        "promptTokens" => prompt = map.next_value::<i32>()?,
+                        "completionTokens" => completion = map.next_value::<i32>()?,
+                        "reasoningTokens" => reasoning = map.next_value::<i32>()?,
+                        "cachedTokens" => cached = map.next_value::<i32>()?,
+                        "text" => map.next_value_seed(ValidateStringSeed)?,
+                        "reasoning" | "toolName" | "toolArgs" | "toolOutput" | "toolCallId"
+                        | "imageBase64" | "runId" | "traceNote" => {
+                            map.next_value_seed(ValidateOptStringSeed)?;
                         }
-                        "completionTokens" => {
-                            completion = serde_json::from_str(value).map_err(|_| parse_error())?;
+                        "toolOk" => {
+                            let _ = map.next_value::<Option<bool>>()?;
                         }
-                        "reasoningTokens" => {
-                            reasoning = serde_json::from_str(value).map_err(|_| parse_error())?;
+                        "edited" => {
+                            let _ = map.next_value::<bool>()?;
                         }
-                        "cachedTokens" => {
-                            cached = serde_json::from_str(value).map_err(|_| parse_error())?;
+                        "elapsedMs" | "firstTokenMs" => {
+                            let _ = map.next_value::<i64>()?;
                         }
-                        other => {
-                            if !extra_message_field_valid(other, value) {
-                                return Err(parse_error());
-                            }
+                        "runElapsedMs" => {
+                            let _ = map.next_value::<Option<i64>>()?;
+                        }
+                        "imagesBase64" => map.next_value_seed(ValidateStringSeqSeed)?,
+                        "toolCalls" => map.next_value_seed(SchemaSeqSeed(SchemaKind::ToolCall))?,
+                        "fileActivities" => {
+                            map.next_value_seed(SchemaSeqSeed(SchemaKind::FileActivity))?;
+                        }
+                        // ChatStore's ignoreUnknownKeys=true remains supported without interpreting future fields.
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
@@ -407,7 +533,13 @@ impl<'de> Deserialize<'de> for ProjectedMessage<'de> {
                 })
             }
         }
-        deserializer.deserialize_map(MessageVisitor)
+        deserializer.deserialize_map(MessageVisitor::<KEEP_FIELDS>)
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectedMessage<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        ProjectedMessageSeed::<true>.deserialize(deserializer)
     }
 }
 
@@ -416,46 +548,16 @@ pub(super) fn message_starts_turn(bytes: &[u8], cancelled: &AtomicBool) -> Resul
     if contains_surrogate_escape(bytes, cancelled)? {
         return Err(STATUS_COMPATIBILITY);
     }
-    let message: ProjectedMessage<'_> =
-        serde_json::from_str(text).map_err(|_| STATUS_COMPATIBILITY)?;
+    let mut de = serde_json::Deserializer::from_str(text);
+    let message = ProjectedMessageSeed::<false>
+        .deserialize(&mut de)
+        .map_err(|_| STATUS_COMPATIBILITY)?;
+    de.end().map_err(|_| STATUS_COMPATIBILITY)?;
     Ok(message.role == "user" && !message.steer)
-}
-
-fn string(value: &str) -> bool {
-    value.starts_with('"')
-}
-fn optional_string(value: &str) -> bool {
-    value == "null" || string(value)
-}
-fn integer(value: &str) -> bool {
-    serde_json::from_str::<i32>(value).is_ok()
-}
-fn long(value: &str) -> bool {
-    serde_json::from_str::<i64>(value).is_ok()
-}
-fn boolean(value: &str) -> bool {
-    matches!(value, "true" | "false")
-}
-
-fn extra_message_field_valid(key: &str, value: &str) -> bool {
-    match key {
-        "text" => string(value),
-        "reasoning" | "toolName" | "toolArgs" | "toolOutput" | "toolCallId" | "imageBase64"
-        | "runId" | "traceNote" => optional_string(value),
-        "toolOk" => value == "null" || boolean(value),
-        "edited" => boolean(value),
-        "elapsedMs" | "firstTokenMs" => long(value),
-        "imagesBase64" => validate_sequence(value, SchemaKind::String),
-        "toolCalls" => validate_sequence(value, SchemaKind::ToolCall),
-        "fileActivities" => validate_sequence(value, SchemaKind::FileActivity),
-        // ChatStore's ignoreUnknownKeys=true remains supported without interpreting future fields.
-        _ => true,
-    }
 }
 
 #[derive(Clone, Copy)]
 enum SchemaKind {
-    String,
     ToolCall,
     FileActivity,
 }
@@ -472,50 +574,54 @@ impl<'de> DeserializeSeed<'de> for SchemaSeed {
             }
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
                 let mut required = 0u8;
-                while let Some((key, raw)) = map.next_entry::<BorrowedStr<'de>, &'de RawValue>()? {
-                    let value = raw.get();
-                    let valid = match self.0 {
+                while let Some(key) = map.next_key::<BorrowedStr<'de>>()? {
+                    match self.0 {
                         SchemaKind::ToolCall => match key.0.as_ref() {
                             "id" => {
+                                map.next_value_seed(ValidateStringSeed)?;
                                 required |= 1;
-                                string(value)
                             }
                             "name" => {
+                                map.next_value_seed(ValidateStringSeed)?;
                                 required |= 2;
-                                string(value)
                             }
-                            "arguments" => string(value),
-                            _ => true,
+                            "arguments" => map.next_value_seed(ValidateStringSeed)?,
+                            _ => {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
                         },
                         SchemaKind::FileActivity => match key.0.as_ref() {
                             "path" => {
+                                map.next_value_seed(ValidateStringSeed)?;
                                 required |= 1;
-                                string(value)
                             }
                             "kind" => {
+                                let kind = map.next_value::<BorrowedStr<'de>>()?;
+                                if !matches!(
+                                    kind.0.as_ref(),
+                                    "CREATED"
+                                        | "MODIFIED"
+                                        | "DOWNLOADED"
+                                        | "DELIVERED"
+                                        | "DELETED"
+                                        | "MOVED"
+                                ) {
+                                    return Err(de::Error::custom("incompatible nested field"));
+                                }
                                 required |= 2;
-                                serde_json::from_str::<BorrowedStr<'de>>(value).is_ok_and(|kind| {
-                                    matches!(
-                                        kind.0.as_ref(),
-                                        "CREATED"
-                                            | "MODIFIED"
-                                            | "DOWNLOADED"
-                                            | "DELIVERED"
-                                            | "DELETED"
-                                            | "MOVED"
-                                    )
-                                })
                             }
-                            "addedLines" | "removedLines" => value == "null" || integer(value),
-                            "sizeBytes" => value == "null" || long(value),
-                            "description" => string(value),
-                            "previousPath" => optional_string(value),
-                            _ => true,
+                            "addedLines" | "removedLines" => {
+                                let _ = map.next_value::<Option<i32>>()?;
+                            }
+                            "sizeBytes" => {
+                                let _ = map.next_value::<Option<i64>>()?;
+                            }
+                            "description" => map.next_value_seed(ValidateStringSeed)?,
+                            "previousPath" => map.next_value_seed(ValidateOptStringSeed)?,
+                            _ => {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
                         },
-                        SchemaKind::String => false,
-                    };
-                    if !valid {
-                        return Err(de::Error::custom("incompatible nested field"));
                     }
                 }
                 if required != 3 {
@@ -526,37 +632,6 @@ impl<'de> DeserializeSeed<'de> for SchemaSeed {
         }
         deserializer.deserialize_map(ObjectVisitor(self.0))
     }
-}
-
-fn validate_sequence(value: &str, kind: SchemaKind) -> bool {
-    struct SequenceVisitor(SchemaKind);
-    impl<'de> Visitor<'de> for SequenceVisitor {
-        type Value = ();
-        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("a stored list")
-        }
-        fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
-            let mut count = 0;
-            while let Some(raw) = seq.next_element::<&'de RawValue>()? {
-                count += 1;
-                if count > MAX_NESTED_ITEMS {
-                    return Err(de::Error::custom("nested list budget"));
-                }
-                let valid = if matches!(self.0, SchemaKind::String) {
-                    string(raw.get())
-                } else {
-                    let mut nested = serde_json::Deserializer::from_str(raw.get());
-                    SchemaSeed(self.0).deserialize(&mut nested).is_ok() && nested.end().is_ok()
-                };
-                if !valid {
-                    return Err(de::Error::custom("incompatible nested item"));
-                }
-            }
-            Ok(())
-        }
-    }
-    let mut deserializer = serde_json::Deserializer::from_str(value);
-    deserializer.deserialize_seq(SequenceVisitor(kind)).is_ok() && deserializer.end().is_ok()
 }
 
 #[cfg(test)]
@@ -669,5 +744,110 @@ mod projection_tests {
             ),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn projection_validates_all_optional_nulls_duplicates_nested_and_run_elapsed_ms() {
+        let cancelled = AtomicBool::new(false);
+
+        // Full valid payload exercising nullable nulls, escaped keys/strings, nested items, future keys, and duplicate last-wins.
+        let full_valid = concat!(
+            r#"{"id":"m1","role":"user","role":"assistant","timestamp":10,"timestamp":250,"#,
+            r#""model":"gpt-4o","model":"claude-\"sonnet\"\\4","promptTokens":3,"completionTokens":7,"#,
+            r#""reasoningTokens":1,"cachedTokens":2,"text":"ok\nline","reasoning":null,"toolName":null,"#,
+            r#""toolArgs":null,"toolOutput":null,"toolOk":null,"toolCallId":null,"imageBase64":null,"#,
+            r#""imagesBase64":["a","b\\c"],"toolCalls":[{"id":"t1","name":"read","arguments":"{}"}],"#,
+            r#""fileActivities":[{"path":"src/main.rs","kind":"CREATED","addedLines":null,"removedLines":0,"sizeBytes":42,"description":"new","previousPath":null}],"#,
+            r#""runId":null,"elapsedMs":100,"firstTokenMs":20,"edited":true,"traceNote":"retry","steer":false,"#,
+            r#""runElapsedMs":null,"runElapsedMs":9876,"futureUnknown":{"deep":[1,true,null]}}"#
+        );
+        let resp = push_test_chunks(&[full_valid.as_bytes()], 0, full_valid.len() as u64).unwrap();
+        assert_eq!(u32::from_le_bytes(resp[4..8].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(resp[8..12].try_into().unwrap()), 1);
+        assert_eq!(i64::from_le_bytes(resp[24..32].try_into().unwrap()), 250);
+        let model_len = u32::from_le_bytes(resp[48..52].try_into().unwrap()) as usize;
+        assert_eq!(&resp[52..52 + model_len], br#"claude-"sonnet"\4"#);
+
+        // Null vs missing behavior: missing defaulted non-null fields are valid; explicit null on non-null fields fails.
+        let nullable_nulls_ok = br#"{"id":"m2","role":"user","timestamp":1,"runElapsedMs":null,"toolOk":true,"traceNote":null}"#;
+        assert!(push_test_chunks(&[nullable_nulls_ok], 0, 1).is_ok());
+
+        let invalid_cases: &[&[u8]] = &[
+            // Invalid runElapsedMs type must trigger Kotlin compatibility fallback instead of IgnoredAny.
+            br#"{"id":"1","role":"user","timestamp":1,"runElapsedMs":"fast"}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"runElapsedMs":12.5}"#,
+            // Non-nullable fields must reject explicit null.
+            br#"{"id":null,"role":"user","timestamp":1}"#,
+            br#"{"id":"1","role":null,"timestamp":1}"#,
+            br#"{"id":"1","role":"user","timestamp":null}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"text":null}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"model":null}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"edited":null}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"steer":null}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"elapsedMs":null}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"firstTokenMs":null}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"imagesBase64":null}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"imagesBase64":[null]}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"toolCalls":null}"#,
+            br#"{"id":"1","role":"user","timestamp":1,"fileActivities":null}"#,
+            // Duplicate key with invalid value (even before or after valid one) must fail.
+            br#"{"id":"1","role":"user","timestamp":1,"promptTokens":"bad","promptTokens":5}"#,
+            br#"{"id":"1","role":"assistant","timestamp":1,"fileActivities":[{"path":"a","kind":"BOGUS","kind":"CREATED","description":"x"}]}"#,
+            // Nested missing required fields.
+            br#"{"id":"1","role":"assistant","timestamp":1,"toolCalls":[{"id":"t1"}]}"#,
+            br#"{"id":"1","role":"assistant","timestamp":1,"fileActivities":[{"path":"a","description":"d"}]}"#,
+            // Escaped lone/paired surrogate fallback (checked on message_starts_turn too).
+            br#"{"id":"1","role":"user","timestamp":1,"text":"x\ud83d\ude00"}"#,
+        ];
+        for raw in invalid_cases {
+            let mut single = ProjectionResponse::new();
+            assert_eq!(
+                single.line(raw, &cancelled),
+                Err(STATUS_COMPATIBILITY),
+                "expected fallback on {}",
+                String::from_utf8_lossy(raw)
+            );
+            assert_eq!(
+                message_starts_turn(raw, &cancelled),
+                Err(STATUS_COMPATIBILITY),
+                "expected message_starts_turn fallback on {}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn usage_projection_timing_probe() {
+        use std::time::Instant;
+
+        let mut jsonl = Vec::new();
+        for i in 0..1000 {
+            let line = if i % 2 == 0 {
+                format!(
+                    "{{\"id\":\"u{i}\",\"role\":\"user\",\"text\":\"question {i}\",\"timestamp\":{}}}\n",
+                    1000 + i
+                )
+            } else {
+                format!(
+                    "{{\"id\":\"a{i}\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4\",\"promptTokens\":{},\"completionTokens\":{},\"reasoningTokens\":{},\"cachedTokens\":{},\"elapsedMs\":1200,\"firstTokenMs\":150,\"runElapsedMs\":1400,\"text\":\"answer text payload {i}\",\"toolCalls\":[{{\"id\":\"tc{i}\",\"name\":\"read_file\",\"arguments\":\"{{\\\"path\\\":\\\"a.kt\\\"}}\"}}],\"timestamp\":{}}}\n",
+                    100 + i,
+                    50 + (i % 40),
+                    10,
+                    20,
+                    1000 + i
+                )
+            };
+            jsonl.extend_from_slice(line.as_bytes());
+        }
+        let start = Instant::now();
+        let mut total = 0usize;
+        for _ in 0..50 {
+            let resp = push_test_chunks(&[&jsonl], 0, jsonl.len() as u64).unwrap();
+            total += resp.len();
+        }
+        let elapsed = start.elapsed();
+        println!("usage_projection_timing_probe: 50x1000 msgs bytes={total} elapsed={elapsed:?}");
+        assert!(total > 0);
     }
 }
