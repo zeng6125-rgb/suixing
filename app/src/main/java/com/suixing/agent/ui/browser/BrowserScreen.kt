@@ -99,6 +99,7 @@ private val BrowserTarget.inputAddress: String
         is BrowserTarget.Document -> path
     }
 
+@androidx.compose.runtime.Stable
 internal class BrowserSession(private var saved: Bundle? = null) {
     val openingDrawn = CompletableDeferred<Unit>()
 

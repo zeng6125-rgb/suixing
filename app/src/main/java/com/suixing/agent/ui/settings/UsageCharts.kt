@@ -49,6 +49,7 @@ internal fun usageHeatWeeks(days: List<DayUsage>): List<List<DayUsage?>> {
     return (cells + List<DayUsage?>((7 - cells.size % 7) % 7) { null }).chunked(7)
 }
 
+@androidx.compose.runtime.Immutable
 internal data class UsageHeatWeekColumn(
     val monthLabel: String,
     val days: List<DayUsage?>,

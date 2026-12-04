@@ -310,6 +310,7 @@ private fun TurnScrubberTick(
 private val ScrubLabelShape = RoundedCornerShape(8.dp)
 
 /** Only touched/chosen rows and rows still shrinking own animation state. */
+@androidx.compose.runtime.Stable
 private class ScrubberScales(private val scope: CoroutineScope) {
     private class Entry {
         val animation: Animatable<Float, AnimationVector1D> = Animatable(1f)

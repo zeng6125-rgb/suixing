@@ -588,14 +588,14 @@ fun SuixingApp() {
                 state = drawerState,
                 gesturesEnabled = route == "empty",
                 drawerContent = {
-                    var drawerUpdatesAllowed by remember(drawerState) { mutableStateOf(!drawerState.isMoving) }
+                    val drawerUpdatesAllowed = remember(drawerState) { mutableStateOf(!drawerState.isMoving) }
                     LaunchedEffect(drawerState, route) {
                         if (route == "empty") {
-                            drawerState.observeContentUpdates { drawerUpdatesAllowed = it }
+                            drawerState.observeContentUpdates { drawerUpdatesAllowed.value = it }
                         }
                     }
                     val drawerLifecycle = com.suixing.agent.ui.chat.rememberChatUiLifecycleOwner {
-                        route == "empty" && !drawerState.isMoving && drawerUpdatesAllowed
+                        route == "empty" && !drawerState.isMoving && drawerUpdatesAllowed.value
                     }
                     val drawerConversations by chat.conversations.collectAsStateWithLifecycle(
                         lifecycleOwner = drawerLifecycle,
@@ -683,8 +683,8 @@ fun SuixingApp() {
                             darkTheme = darkShell,
                         ),
                 ) {
-                    Box(
-                        modifier = Modifier
+                    val homeCardModifier = remember(drawerProgress, panelWidthPx, darkShell) {
+                        Modifier
                             .fillMaxSize()
                             .graphicsLayer {
                                 val progress = drawerProgress.value
@@ -697,21 +697,26 @@ fun SuixingApp() {
                                 clip = progress > 0f
                             }
                             .let { base ->
-                                if (!darkShell) base else base.drawWithContent {
-                                    drawContent()
-                                    val progress = drawerProgress.value
-                                    if (progress > 0f) {
-                                        val step = drawerHomeCornerStep(progress)
-                                        val cornerPx = SCREEN_CORNER_DP.dp.toPx() * (step.toFloat() / HOME_CORNER_STEPS)
-                                        drawRoundRect(
-                                            color = Color.White.copy(alpha = 0.04f * progress),
-                                            cornerRadius = CornerRadius(cornerPx, cornerPx),
-                                            style = Stroke(width = 1.dp.toPx()),
-                                        )
+                                if (!darkShell) base else base.drawWithCache {
+                                    val rimStroke = Stroke(width = 1.dp.toPx())
+                                    val maxCornerPx = SCREEN_CORNER_DP.dp.toPx()
+                                    onDrawWithContent {
+                                        drawContent()
+                                        val progress = drawerProgress.value
+                                        if (progress > 0f) {
+                                            val step = drawerHomeCornerStep(progress)
+                                            val cornerPx = maxCornerPx * (step.toFloat() / HOME_CORNER_STEPS)
+                                            drawRoundRect(
+                                                color = Color.White.copy(alpha = 0.04f * progress),
+                                                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                                style = rimStroke,
+                                            )
+                                        }
                                     }
                                 }
-                            },
-                    ) {
+                            }
+                    }
+                    Box(modifier = homeCardModifier) {
                         // Keep chat permanently mounted underneath overlay routes; IME is consumed inside chat layout/draw.
                         Box(Modifier.fillMaxSize().then(chatDrawing)) {
                             if (!(showOnboarding && onboardingIsFirstRun)) {

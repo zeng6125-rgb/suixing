@@ -46,7 +46,9 @@ internal class DrawerPointerVelocity(private val touchSlop: Float) {
         }
         // Positions within this event share the shield's current coordinate system.
         var previousX = change.previousPosition.x
-        for (sample in change.historical) {
+        val historical = change.historical
+        for (i in 0 until historical.size) {
+            val sample = historical[i]
             recordSample(sample.uptimeMillis, sample.position.x - previousX)
             previousX = sample.position.x
         }

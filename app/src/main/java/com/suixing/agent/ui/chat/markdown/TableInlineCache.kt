@@ -3,6 +3,7 @@ package com.suixing.agent.ui.chat.markdown
 import androidx.compose.ui.text.AnnotatedString
 
 /** Owned by one table and one palette/callback scope; never retains a screen globally. */
+@androidx.compose.runtime.Stable
 internal class TableInlineCache(
     private val maxEntries: Int = 192,
     private val maxChars: Int = 32 * 1024,

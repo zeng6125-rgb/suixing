@@ -79,6 +79,7 @@ const val PROTOCOL_OPENAI = ""
 const val PROTOCOL_ANTHROPIC = "anthropic"
 const val PROTOCOL_RESPONSES = "openai-responses"
 
+@androidx.compose.runtime.Immutable
 @Serializable
 data class ProviderConfig(    val id: String,
     val name: String = "",

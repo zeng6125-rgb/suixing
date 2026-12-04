@@ -37,6 +37,7 @@ import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.time.LocalDate
 
+@androidx.compose.runtime.Immutable
 internal data class UsageViewData(
     val snapshot: UsageSnapshot, val today: LocalDate, val windows: Map<Int, UsageWindow>,
     val heatmap: UsageWindow, val all: UsageBucket,

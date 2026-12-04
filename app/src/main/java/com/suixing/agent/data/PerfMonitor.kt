@@ -11,6 +11,7 @@ import java.util.Arrays
  * 一轮请求的实测记录。字段都是**已经发生的事实**，不是估算：
  * 首字延迟、整轮耗时、端点回报的 token 与缓存命中、工具轮数、请求体大小。
  */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class PerfRecord(
     /** 记录时间（墙钟）。 */
@@ -44,6 +45,7 @@ data class PerfRecord(
 }
 
 /** 监测页顶部的几个大数字：最近一轮 + 一段时间的均值。 */
+@androidx.compose.runtime.Immutable
 data class PerfSummary(
     val latest: PerfRecord? = null,
     val count: Int = 0,
@@ -175,6 +177,7 @@ class PerfMonitor(private val file: File) {
  * 所以这一组数字里既有 p50/p90，也有 [jitter]（p90/p50）：1.0 说明这一段的耗时很平，
  * 2.0 说明有一半的轮次拖到了中位数的两倍。
  */
+@androidx.compose.runtime.Immutable
 data class PerfHealth(
     val runs: Int = 0,
     val ttftP50: Long = 0,

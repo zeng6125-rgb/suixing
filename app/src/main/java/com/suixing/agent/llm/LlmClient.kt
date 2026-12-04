@@ -107,6 +107,7 @@ data class ToolCallRequest(val id: String, val name: String, val arguments: Stri
  * this when `stream_options.include_usage` is honoured, and most Chinese gateways
  * send it unprompted; a few send nothing at all, hence the null in [AssistantTurn].
  */
+@androidx.compose.runtime.Immutable
 data class Usage(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,

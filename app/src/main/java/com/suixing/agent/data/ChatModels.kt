@@ -119,6 +119,7 @@ data class StoredToolCall(
  * would compress — and pay for — the same messages on every following turn, and the user
  * would have no way to see what was folded away or that the original text is still on disk.
  */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class ContextCheckpoint(
     val id: String,

@@ -257,6 +257,7 @@ internal fun shortTokens(tokens: Int): String = when {
 internal fun fullTokens(tokens: Long): String = formatGroupedUs(tokens)
 
 /** The three parts of a conversation's spend, as the endpoint itself reports them. */
+@androidx.compose.runtime.Immutable
 data class SessionSplit(val uncached: Long, val cached: Long, val output: Long)
 
 /**

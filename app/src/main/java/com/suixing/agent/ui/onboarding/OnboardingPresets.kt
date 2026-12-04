@@ -21,6 +21,7 @@ import com.suixing.agent.data.PROTOCOL_OPENAI
  * 见 [com.suixing.agent.llm.LlmClient] 的 endpoint 规则：OpenAI 兼容补 `/chat/completions`，
  * Anthropic 补 `/v1/messages`。
  */
+@androidx.compose.runtime.Immutable
 data class ProviderPreset(
     val id: String,
     val name: String,

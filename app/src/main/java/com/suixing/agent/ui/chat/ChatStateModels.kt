@@ -6,6 +6,7 @@ import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.data.TodoItem
 
 /** Conversation metadata and configuration; independent of incoming token text. */
+@androidx.compose.runtime.Immutable
 data class ChatSessionState(
     val conversationId: String = "",
     val title: String = "新会话",
@@ -19,6 +20,7 @@ data class ChatSessionState(
 )
 
 /** Stored window and its revision. Collection identity avoids walking screenshots in equals. */
+@androidx.compose.runtime.Immutable
 data class ChatTranscriptState(
     val messages: List<StoredMessage> = emptyList(),
     val messagesRevision: Long = 0,
@@ -56,6 +58,7 @@ data class ChatRunState(
 )
 
 /** Unsent and queued input, plus the conversation's retained todo board. */
+@androidx.compose.runtime.Immutable
 data class ChatInputState(
     val draft: Draft = Draft(),
     val pendingSteers: List<PendingSteer> = emptyList(),

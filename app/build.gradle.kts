@@ -249,3 +249,7 @@ androidComponents {
         (variant as? com.android.build.api.variant.HasUnitTestBuilder)?.enableUnitTest = true
     }
 }
+
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+}

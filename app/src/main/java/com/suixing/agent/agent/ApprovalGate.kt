@@ -29,7 +29,9 @@ class ApprovalGate(
     private val settings: SettingsRepository? = null,
     private val scope: CoroutineScope? = null,
 ) {
+    @androidx.compose.runtime.Immutable
     data class Question(val text: String, val options: List<String> = emptyList())
+    @androidx.compose.runtime.Immutable
     data class Request(val id: String, val toolName: String, val args: String, val sequence: Long = 0,
         val sourceTitle: String? = null, val rememberDecisions: Boolean = true, val question: Question? = null)
 

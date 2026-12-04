@@ -15,7 +15,7 @@ import kotlin.coroutines.resumeWithException
  * TerminalSessionManager enforces that ownership.
  */
 internal object TerminalNative {
-    init { System.loadLibrary("suixing_terminal") }
+    init { System.loadLibrary("suixing_search") }
 
     external fun nativeOpenProcess(argv: Array<String>, environment: Array<String>, cwd: String, columns: Int, rows: Int): LongArray
     fun nativeOpen(shell: String, cwd: String, columns: Int, rows: Int): LongArray = nativeOpenProcess(

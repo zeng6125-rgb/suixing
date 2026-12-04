@@ -96,6 +96,7 @@ sealed interface AgentEvent {
  * arrive once, with the last chunk. Counting decoded text instead means the speed
  * readout moves while the model is still talking, which is the whole point of it.
  */
+@androidx.compose.runtime.Immutable
 data class StreamStats(
     val tokensOut: Int,
     val thinkingTokens: Int,

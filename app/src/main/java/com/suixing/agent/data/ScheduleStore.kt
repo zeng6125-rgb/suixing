@@ -22,6 +22,7 @@ const val SCHEDULE_DAILY = "daily"
  * 「下一次什么时候响」, and it has to survive the app being killed: the alarm itself lives in
  * the system's AlarmManager, and this is the record of what was asked of it.
  */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class Schedule(
     val id: String,

@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 /** Snapshot reads stay in gestures/effects; pressing does not subscribe the whole screen. */
+@androidx.compose.runtime.Stable
 internal class ChatReadingGesture {
     val pressedState = mutableStateOf(false)
     var pressed by pressedState

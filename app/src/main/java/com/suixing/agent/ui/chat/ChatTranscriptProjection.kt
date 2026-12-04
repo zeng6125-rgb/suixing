@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /** Immutable projection identities, per-chat window state, and the shared markdown/navigation cache. */
+@androidx.compose.runtime.Stable
 internal class ChatTranscriptProjection(
     val displayedChat: State<String>,
     val windowState: MutableState<Map<String, Int>>,

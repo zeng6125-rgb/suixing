@@ -7,6 +7,7 @@ import com.suixing.agent.data.Tps
 import com.suixing.agent.data.foldTotals
 
 /** Whole-conversation statistics from persisted metadata, independently of the loaded window. */
+@androidx.compose.runtime.Immutable
 data class SessionStats(
     val turns: Int,
     val steps: Int,

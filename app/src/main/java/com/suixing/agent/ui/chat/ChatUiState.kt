@@ -11,6 +11,7 @@ import com.suixing.agent.data.Transcript
  * Lifecycle groups share unchanged snapshots. The flat constructor/copy keep existing callers
  * atomic while session, transcript, run and input can be collected independently.
  */
+@androidx.compose.runtime.Stable
 class ChatUiState(
     val session: ChatSessionState,
     val transcript: ChatTranscriptState,

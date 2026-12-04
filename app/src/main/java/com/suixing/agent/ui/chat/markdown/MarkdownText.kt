@@ -88,6 +88,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 // so the whole thing is exercised by plain JUnit tests.
 // ---------------------------------------------------------------------------
 
+@androidx.compose.runtime.Immutable
 sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Paragraph(val text: String) : MdBlock

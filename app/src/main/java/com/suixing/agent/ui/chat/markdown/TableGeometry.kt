@@ -41,6 +41,7 @@ internal class TableColumns(val width: Int, val count: Int, val divider: Int) {
 }
 
 /** Geometry has no text/font dependency; only a small set of widths/counts is retained per table. */
+@androidx.compose.runtime.Stable
 internal class TableColumnCache {
     private val entries = ArrayList<TableColumns>(8)
     private var last: TableColumns? = null

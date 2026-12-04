@@ -103,6 +103,7 @@ import java.util.Date
 import java.util.Locale
 import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
 
+@androidx.compose.runtime.Immutable
 internal class FileListingEntry(
     val file: File,
     private val metadata: FileListingMetadata,

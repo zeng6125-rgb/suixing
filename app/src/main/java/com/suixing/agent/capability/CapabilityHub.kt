@@ -85,6 +85,7 @@ object CapabilityTiers {
     const val ROOT = "root"
 }
 
+@androidx.compose.runtime.Immutable
 data class CapabilityState(
     val accessibility: Boolean = false,
     val shizukuInstalled: Boolean = false,

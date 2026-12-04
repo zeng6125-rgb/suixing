@@ -29,6 +29,7 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 enum class McpStatus { DISCONNECTED, CONNECTING, RECONNECTING, READY, FAILED }
 
+@androidx.compose.runtime.Immutable
 data class McpServerState(
     val config: McpServerConfig,
     val status: McpStatus = McpStatus.DISCONNECTED,

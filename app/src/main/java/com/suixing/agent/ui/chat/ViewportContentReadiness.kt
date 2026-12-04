@@ -12,6 +12,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.flow.first
 
 /** Initial preparations belong to this mounted viewport and end with their leaf's lifetime. */
+@androidx.compose.runtime.Stable
 internal class ViewportContentReadiness {
     private var pending by mutableIntStateOf(0)
 

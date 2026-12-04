@@ -3,6 +3,7 @@ package com.suixing.agent.ui.chat
 import com.suixing.agent.core.Core
 
 /** Screen boundary: children receive immutable streams and bound events, not a ViewModel. */
+@androidx.compose.runtime.Stable
 internal class ChatScreenActions(viewModel: ChatViewModel) {
     val state = viewModel.state
     val screenState = viewModel.screenState

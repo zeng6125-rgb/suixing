@@ -13,6 +13,7 @@ import kotlinx.serialization.Serializable
 /** 旧版本写进每个助手的默认形象（羽毛）。读取时不算「自定义」——见 [Assistant.face]。 */
 internal const val LEGACY_FEATHER = "🪶"
 
+@androidx.compose.runtime.Immutable
 @Serializable
 data class Assistant(
     val id: String,

@@ -23,6 +23,7 @@ import kotlinx.coroutines.ensureActive
  * because a heavy user's cumulative prompt tokens pass Int range well before the
  * cache is ever cleared.
  */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class TokenTally(
     val prompt: Long = 0,
@@ -48,6 +49,7 @@ data class TokenTally(
 }
 
 /** One day's usage, shaped to feed a bar chart straight in: an x label and heights. */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class DayUsage(
     val date: String,
@@ -57,6 +59,7 @@ data class DayUsage(
 )
 
 /** One model's share of the total. */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class ModelUsage(
     val model: String,
@@ -66,6 +69,7 @@ data class ModelUsage(
 )
 
 /** Counts describe requests, including requests for which the endpoint reported no tokens. */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class UsageBucket(
     val tokens: TokenTally = TokenTally(),
@@ -123,6 +127,7 @@ data class ChatUsage(
  * The persisted cache: per-chat detail only. The day and model charts are folds over
  * it, including the final summaries of conversations that were deleted.
  */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class UsageSnapshot(
     // **缓存格式版本**（issue #41）：读缓存时版本不匹配就整份丢弃重建。一次性成本
@@ -530,6 +535,7 @@ internal fun byModelOf(snapshot: UsageSnapshot): List<ModelUsage> =
         .sortedByDescending { it.value.total }
         .map { (model, tally) -> ModelUsage(model, tally) }
 
+@androidx.compose.runtime.Immutable
 data class UsageWindow(val days: List<DayUsage>, val models: List<ModelUsage>, val usage: UsageBucket)
 
 /** Calendar days, including gaps; all charts and totals use exactly the same inclusive range. */

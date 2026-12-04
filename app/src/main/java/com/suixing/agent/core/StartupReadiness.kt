@@ -45,6 +45,11 @@ internal class StartupReadiness(private val fallbackMillis: Long = 5_000L) {
         }
     }
 
+    /** Wait until real chat content is presented or the launch fallback expires (e.g. onboarding). */
+    suspend fun awaitContentOrFallback() {
+        withTimeoutOrNull(fallbackMillis) { content.await() }
+    }
+
     suspend fun <T> maintenance(block: suspend () -> T): T {
         awaitMaintenance()
         return maintenance.withLock { block() }

@@ -86,6 +86,123 @@ internal fun drawerHomeCornerStep(progress: Float): Int {
     return (rounding * HOME_CORNER_STEPS + 0.5f).toInt().coerceIn(0, HOME_CORNER_STEPS)
 }
 
+private fun fillShadowDrawRects(
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    cornerRadiusPx: Float,
+    spreadPx: Float,
+    viewportW: Float,
+    viewportH: Float,
+    out: FloatArray,
+): Int {
+    val drawLeft = (left - spreadPx).coerceAtLeast(0f)
+    val drawTop = (top - spreadPx).coerceAtLeast(0f)
+    val drawRight = (right + spreadPx).coerceAtMost(viewportW)
+    val drawBottom = (bottom + spreadPx).coerceAtMost(viewportH)
+    if (drawLeft >= drawRight || drawTop >= drawBottom) return 0
+
+    val innerLeft = (left + cornerRadiusPx + 1f).coerceIn(drawLeft, drawRight)
+    val innerRight = (right - cornerRadiusPx - 1f).coerceIn(innerLeft, drawRight)
+    val innerTop = (top + cornerRadiusPx + 1f).coerceIn(drawTop, drawBottom)
+    val innerBottom = (bottom - cornerRadiusPx - 1f).coerceIn(innerTop, drawBottom)
+    if (innerLeft >= innerRight || innerTop >= innerBottom) {
+        out[0] = drawLeft
+        out[1] = drawTop
+        out[2] = drawRight
+        out[3] = drawBottom
+        return 1
+    }
+
+    var count = 0
+    if (drawLeft < innerLeft) {
+        out[0] = drawLeft
+        out[1] = drawTop
+        out[2] = innerLeft
+        out[3] = drawBottom
+        count = 1
+    }
+    if (innerRight < drawRight) {
+        val base = count * 4
+        out[base] = innerRight
+        out[base + 1] = drawTop
+        out[base + 2] = drawRight
+        out[base + 3] = drawBottom
+        count++
+    }
+    if (innerLeft < innerRight && drawTop < innerTop) {
+        val base = count * 4
+        out[base] = innerLeft
+        out[base + 1] = drawTop
+        out[base + 2] = innerRight
+        out[base + 3] = innerTop
+        count++
+    }
+    if (innerLeft < innerRight && innerBottom < drawBottom) {
+        val base = count * 4
+        out[base] = innerLeft
+        out[base + 1] = innerBottom
+        out[base + 2] = innerRight
+        out[base + 3] = drawBottom
+        count++
+    }
+    return count
+}
+
+internal fun drawerHomeShadowDrawRects(
+    bounds: DrawerHomeCardBounds,
+    viewportW: Float,
+    viewportH: Float,
+    out: FloatArray,
+): Int = fillShadowDrawRects(
+    bounds.left, bounds.top, bounds.right, bounds.bottom,
+    bounds.cornerRadiusPx, bounds.spreadPx, viewportW, viewportH, out,
+)
+
+private class ScratchCardBounds {
+    var left = 0f
+    var top = 0f
+    var right = 0f
+    var bottom = 0f
+    var cornerRadiusPx = 0f
+    var spreadPx = 0f
+}
+
+private fun fillCardBounds(
+    out: ScratchCardBounds,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    panelWidthPx: Float,
+    cornerMaxPx: Float,
+    spreadBasePx: Float,
+    progress: Float,
+) {
+    val p = progress.coerceIn(0f, 1f)
+    val scale = 1f - 0.05f * p
+    val halfW = viewportWidthPx * 0.5f * scale
+    val halfH = viewportHeightPx * 0.5f * scale
+    val tx = panelWidthPx * p
+    val step = drawerHomeCornerStep(p)
+    val maxCorner = minOf(halfW, halfH).coerceAtLeast(0f)
+    out.left = viewportWidthPx * 0.5f - halfW + tx
+    out.top = viewportHeightPx * 0.5f - halfH
+    out.right = viewportWidthPx * 0.5f + halfW + tx
+    out.bottom = viewportHeightPx * 0.5f + halfH
+    out.cornerRadiusPx = (cornerMaxPx * (step.toFloat() / HOME_CORNER_STEPS) * scale).coerceIn(0f, maxCorner)
+    out.spreadPx = (spreadBasePx * scale).coerceAtLeast(1f)
+}
+
+private fun drawerHomeShadowDrawRects(
+    bounds: ScratchCardBounds,
+    viewportW: Float,
+    viewportH: Float,
+    out: FloatArray,
+): Int = fillShadowDrawRects(
+    bounds.left, bounds.top, bounds.right, bounds.bottom,
+    bounds.cornerRadiusPx, bounds.spreadPx, viewportW, viewportH, out,
+)
+
 internal fun drawerHomeCardBounds(
     viewportWidthPx: Float,
     viewportHeightPx: Float,
@@ -94,26 +211,15 @@ internal fun drawerHomeCardBounds(
     spreadBasePx: Float,
     progress: Float,
 ): DrawerHomeCardBounds {
-    val p = progress.coerceIn(0f, 1f)
-    val scale = 1f - 0.05f * p
-    val halfW = viewportWidthPx * 0.5f * scale
-    val halfH = viewportHeightPx * 0.5f * scale
-    val tx = panelWidthPx * p
-    val left = viewportWidthPx * 0.5f - halfW + tx
-    val top = viewportHeightPx * 0.5f - halfH
-    val right = viewportWidthPx * 0.5f + halfW + tx
-    val bottom = viewportHeightPx * 0.5f + halfH
-    val step = drawerHomeCornerStep(p)
-    val maxCorner = minOf(halfW, halfH).coerceAtLeast(0f)
-    val cornerRadiusPx = (cornerMaxPx * (step.toFloat() / HOME_CORNER_STEPS) * scale).coerceIn(0f, maxCorner)
-    val spreadPx = (spreadBasePx * scale).coerceAtLeast(1f)
+    val scratch = ScratchCardBounds()
+    fillCardBounds(scratch, viewportWidthPx, viewportHeightPx, panelWidthPx, cornerMaxPx, spreadBasePx, progress)
     return DrawerHomeCardBounds(
-        left = left,
-        top = top,
-        right = right,
-        bottom = bottom,
-        cornerRadiusPx = cornerRadiusPx,
-        spreadPx = spreadPx,
+        left = scratch.left,
+        top = scratch.top,
+        right = scratch.right,
+        bottom = scratch.bottom,
+        cornerRadiusPx = scratch.cornerRadiusPx,
+        spreadPx = scratch.spreadPx,
     )
 }
 
@@ -161,25 +267,32 @@ private class HomeCardShadowRuntimeRenderer(shadowRgb: Int) {
         style = Paint.Style.FILL
         shader = runtimeShader
     }
+    private val stripRects = FloatArray(16)
 
     fun draw(
         nc: Canvas,
-        bounds: DrawerHomeCardBounds,
+        bounds: ScratchCardBounds,
         viewportW: Float,
         viewportH: Float,
         alpha: Float,
     ) {
-        val drawLeft = (bounds.left - bounds.spreadPx).coerceAtLeast(0f)
-        val drawTop = (bounds.top - bounds.spreadPx).coerceAtLeast(0f)
-        val drawRight = (bounds.right + bounds.spreadPx).coerceAtMost(viewportW)
-        val drawBottom = (bounds.bottom + bounds.spreadPx).coerceAtMost(viewportH)
-        if (drawLeft >= drawRight || drawTop >= drawBottom) return
+        val count = drawerHomeShadowDrawRects(bounds, viewportW, viewportH, stripRects)
+        if (count == 0) return
 
         runtimeShader.setFloatUniform("uRect", bounds.left, bounds.top, bounds.right, bounds.bottom)
         runtimeShader.setFloatUniform("uRadius", bounds.cornerRadiusPx)
         runtimeShader.setFloatUniform("uSpread", bounds.spreadPx)
         runtimeShader.setFloatUniform("uAlpha", alpha)
-        nc.drawRect(drawLeft, drawTop, drawRight, drawBottom, paint)
+        for (i in 0 until count) {
+            val base = i * 4
+            nc.drawRect(
+                stripRects[base],
+                stripRects[base + 1],
+                stripRects[base + 2],
+                stripRects[base + 3],
+                paint,
+            )
+        }
     }
 }
 
@@ -198,6 +311,7 @@ internal fun Modifier.drawHomeCardShadow(
     val spreadBasePx = HOME_SHADOW_SPREAD_DP.toPx()
     val peakAlpha = if (darkTheme) DARK_PEAK_ALPHA else LIGHT_PEAK_ALPHA
     val shadowRgb = if (darkTheme) DARK_SHADOW_RGB else LIGHT_SHADOW_RGB
+    val bounds = ScratchCardBounds()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val runtimeRenderer = HomeCardShadowRuntimeRenderer(shadowRgb)
         return@drawWithCache onDrawBehind {
@@ -208,7 +322,7 @@ internal fun Modifier.drawHomeCardShadow(
 
             val w = size.width
             val h = size.height
-            val bounds = drawerHomeCardBounds(w, h, panelWidthPx, cornerMaxPx, spreadBasePx, progress)
+            fillCardBounds(bounds, w, h, panelWidthPx, cornerMaxPx, spreadBasePx, progress)
             drawIntoCanvas { canvas ->
                 runtimeRenderer.draw(canvas.nativeCanvas, bounds, w, h, alpha)
             }
@@ -237,7 +351,7 @@ internal fun Modifier.drawHomeCardShadow(
 
         val w = size.width
         val h = size.height
-        val bounds = drawerHomeCardBounds(w, h, panelWidthPx, cornerMaxPx, spreadBasePx, progress)
+        fillCardBounds(bounds, w, h, panelWidthPx, cornerMaxPx, spreadBasePx, progress)
         val left = bounds.left
         val top = bounds.top
         val right = minOf(bounds.right, w)

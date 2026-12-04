@@ -69,6 +69,7 @@ import kotlinx.coroutines.withContext
 import com.suixing.agent.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+@androidx.compose.runtime.Immutable
 data class Attachment(
     val base64: String,
     val label: String,

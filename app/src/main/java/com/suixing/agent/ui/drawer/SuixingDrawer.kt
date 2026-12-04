@@ -60,6 +60,7 @@ import kotlinx.coroutines.launch
 /** One pointer gesture's ownership token. A newer token permanently invalidates this one. */
 internal class DrawerGestureSession internal constructor(internal val generation: Long)
 
+@androidx.compose.runtime.Immutable
 internal class DrawerMotion(val target: DrawerValue, val spec: AnimationSpec<Float>)
 
 private const val DRAG_INTERPOLATION_NANOS = 8_333_333L
@@ -316,7 +317,16 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
     ) {
         val history = if (hasDragFrame) change.historical else emptyList()
         var previousX = change.previousPosition.x
-        if (deltaPx == 0f && history.none { it.position.x != previousX }) return
+        if (deltaPx == 0f) {
+            var moved = false
+            for (i in 0 until history.size) {
+                if (history[i].position.x != previousX) {
+                    moved = true
+                    break
+                }
+            }
+            if (!moved) return
+        }
 
         fun present(delta: Float, time: Long) {
             val next = accumulator.dragBy(generation, delta)
@@ -325,7 +335,8 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
 
         // Once the first frame is visible, keep turns and pauses inside a delivered batch.
         var remaining = deltaPx
-        for (sample in history) {
+        for (i in 0 until history.size) {
+            val sample = history[i]
             val delta = sample.position.x - previousX
             present(delta, sample.uptimeMillis)
             previousX = sample.position.x
@@ -516,15 +527,38 @@ private fun DrawerPanelFrameRateHost(
     Box(modifier.preferredFrameRate(frameRateCategory)) { content() }
 }
 
+private fun findPointerChange(changes: List<PointerInputChange>, id: PointerId): PointerInputChange? {
+    for (i in 0 until changes.size) {
+        val candidate = changes[i]
+        if (candidate.id == id) return candidate
+    }
+    return null
+}
+
+private fun findFirstPressedChange(changes: List<PointerInputChange>): PointerInputChange? {
+    for (i in 0 until changes.size) {
+        val candidate = changes[i]
+        if (candidate.pressed) return candidate
+    }
+    return null
+}
+
+private fun anyChangePressed(changes: List<PointerInputChange>): Boolean {
+    for (i in 0 until changes.size) {
+        if (changes[i].pressed) return true
+    }
+    return false
+}
+
 /** Keep the window exclusion update out of the drawer's gesture and content scope. */
 @Composable
 private fun BoxScope.DrawerEdgeGestureExclusion(state: SuixingDrawerState, widthPx: Float) {
-    val bounds = Modifier.matchParentSize()
-    Box(
-        if (state.homeShieldActive) bounds else bounds.systemGestureExclusion { coordinates ->
+    val exclusionModifier = remember(widthPx) {
+        Modifier.matchParentSize().systemGestureExclusion { coordinates ->
             Rect(0f, 0f, widthPx, coordinates.size.height.toFloat())
-        },
-    )
+        }
+    }
+    Box(if (state.homeShieldActive) Modifier.matchParentSize() else exclusionModifier)
 }
 
 /**
@@ -625,7 +659,7 @@ internal fun SuixingDrawer(
                     try {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            val change = findPointerChange(event.changes, pointerId) ?: break
                             val childFirst = !isDrag && !childOwnsGesture &&
                                 change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
                             if (childFirst) {
@@ -710,7 +744,7 @@ internal fun SuixingDrawer(
                                 }
                             }
                             if (change.changedToUpIgnoreConsumed()) {
-                                val replacement = event.changes.firstOrNull { it.pressed }
+                                val replacement = findFirstPressedChange(event.changes)
                                 if (replacement != null) {
                                     pointerId = replacement.id
                                     tracker.trackDrawerPointer(replacement)
@@ -776,7 +810,7 @@ internal fun SuixingDrawer(
         if (gesturesEnabled) DrawerEdgeGestureExclusion(state, edgeExclusionPx)
         // Keep the shield ready while closed, outside the viewport. During motion its clipped
         // hit region starts at the panel edge, leaving drawer rows and their gestures exposed.
-        Box(
+        val shieldLayerModifier = remember(state, panelPx, conversationSwitch) {
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -787,6 +821,9 @@ internal fun SuixingDrawer(
                         size.width
                     }
                 }
+        }
+        Box(
+            shieldLayerModifier
                 // **一个手势处理器，不要拆成两个 detector**：
                 // `detectHorizontalDragGestures` 与 `detectTapGestures` 各自独立消费指针，
                 // 轻点很可能先被拖动那边吃掉 ⇒ "点一下关闭"不稳定。
@@ -815,11 +852,14 @@ internal fun SuixingDrawer(
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                val change = findPointerChange(event.changes, pointerId) ?: break
                                 tracker.trackDrawerPointer(change)
                                 horizontal += change.position.x - change.previousPosition.x
                                 vertical += change.position.y - change.previousPosition.y
-                                event.changes.forEach { it.consume() }
+                                val eventChanges = event.changes
+                                for (i in 0 until eventChanges.size) {
+                                    eventChanges[i].consume()
+                                }
                                 if (!isDrag && !ignoreSwipe) {
                                     val slop = viewConfiguration.touchSlop
                                     movedPastSlop = movedPastSlop || maxOf(abs(horizontal), abs(vertical)) > slop
@@ -834,7 +874,7 @@ internal fun SuixingDrawer(
                                             canStartDrawerDrag(state.visualProgress.value, horizontal))
                                     // A rejected or undecided swipe must not become a shield tap.
                                     ignoreSwipe = !isDrag && (axis != null ||
-                                        (movedPastSlop && !change.pressed && event.changes.none { it.pressed }))
+                                        (movedPastSlop && !change.pressed && !anyChangePressed(eventChanges)))
                                     if (isDrag && ownedSession == null) {
                                         ownedSession = state.beginGesture()
                                         ownedGeneration = dragAccumulator.begin(state.visualProgress.value, panelPx)
@@ -862,7 +902,7 @@ internal fun SuixingDrawer(
                                     appliedHorizontal = horizontal
                                 }
                                 if (change.changedToUpIgnoreConsumed()) {
-                                    val replacement = event.changes.firstOrNull { it.pressed }
+                                    val replacement = findFirstPressedChange(eventChanges)
                                     if (replacement != null) {
                                         pointerId = replacement.id
                                         tracker.trackDrawerPointer(replacement)

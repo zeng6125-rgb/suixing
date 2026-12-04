@@ -10,6 +10,7 @@ import com.suixing.agent.ui.chat.markdown.MessageSegment
 internal typealias RowMarkdownDocuments = Map<String, List<MdBlock>>
 
 /** Preparing one message must not invalidate every visible message's document lookup. */
+@androidx.compose.runtime.Stable
 internal class RowMarkdownCache {
     private val rows = HashMap<String, MutableState<RowMarkdownDocuments>>()
     private val imageSegments = HashMap<String, MutableState<Map<String, List<MessageSegment>>>>()

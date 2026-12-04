@@ -11,6 +11,7 @@ const val TODO_IN_PROGRESS = "in_progress"
 const val TODO_COMPLETED = "completed"
 
 /** One line of the board: what is being done, and how far along it is. */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class TodoItem(
     val id: String,

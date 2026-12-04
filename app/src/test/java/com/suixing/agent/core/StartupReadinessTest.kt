@@ -70,4 +70,14 @@ class StartupReadinessTest {
         withTimeout(1_000) { second.await() }
         assertTrue(secondStarted)
     }
+
+    @Test fun `content readiness for ReportDrawn completes on content or timeout`() = runBlocking {
+        val ready = StartupReadiness(fallbackMillis = 60_000)
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) { ready.awaitContentOrFallback() }
+        assertFalse(waiting.isCompleted)
+        ready.contentPresented()
+        withTimeout(1_000) { waiting.await() }
+
+        withTimeout(1_000) { StartupReadiness(fallbackMillis = 1).awaitContentOrFallback() }
+    }
 }

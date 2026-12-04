@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 /** Endpoint resolution and context estimates are independent of transcript rendering. */
+@androidx.compose.runtime.Stable
 internal class ChatContextReadout(
     val assistant: Assistant?,
     val activeChoice: LlmChoice,

@@ -13,6 +13,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -45,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
@@ -410,72 +412,89 @@ internal fun Drawer(
             val drawerRow: @Composable (Conversation, Modifier) -> Unit = remember(
                 context, exporter, exitSortMode,
             ) { { conversation, anim ->
+                    val menuOpen = menuFor == conversation.id
                     // 把手的拖动手势建一次就固定住：手势进行中如果 block 换实例，Compose 会把
                     // 这次拖动取消，于是「拖到一半断了」。
-                    val dragHandle = remember(conversation.id) {
-                        Modifier.pointerInput(conversation.id) {
-                            try {
-                                detectDragGestures(
-                                onDragStart = {
-                                    val row = listState.layoutInfo.visibleItemsInfo
-                                        .firstOrNull { it.key == conversation.id }
-                                    if (row != null) {
-                                        draggingState.value = conversation.id
-                                        dragPreview.value = sectionsNow.value
-                                        lastDragTarget[0] = null
-                                        dragTracker.pointerY = row.offset + row.size / 2f
-                                    }
-                                },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    val dragging = draggingState.value
-                                    if (dragging != null) {
-                                        dragTracker.pointerY += amount.y
-                                        val hit = listState.layoutInfo.visibleItemsInfo
-                                            .firstOrNull {
-                                                dragTracker.pointerY >= it.offset &&
-                                                    dragTracker.pointerY <= it.offset + it.size
+                    val dragHandle = if (sortMode) {
+                        remember(conversation.id) {
+                            Modifier.pointerInput(conversation.id) {
+                                try {
+                                    detectDragGestures(
+                                    onDragStart = {
+                                        val visible = listState.layoutInfo.visibleItemsInfo
+                                        var row: androidx.compose.foundation.lazy.LazyListItemInfo? = null
+                                        for (i in 0 until visible.size) {
+                                            val candidate = visible[i]
+                                            if (candidate.key == conversation.id) {
+                                                row = candidate
+                                                break
                                             }
-                                            ?.key as? String
-                                        // **只在跨行时重算预览**（issue #59 B3）：`onDrag` 在拖动期间
-                                        // 每帧都跑，而 `previewDrawerReorder` 里是两次线性查找 +
-                                        // `toMutableList()` 复制；命中的目标没变时，这份复制完全是白做。
-                                        // 目标行变化、拖动开始、外部列表变化时才需要重算。
-                                        if (hit != null && hit != lastDragTarget[0]) {
-                                            lastDragTarget[0] = hit
-                                            val reordered = previewDrawerReorder(
-                                                sections = dragPreview.value ?: sectionsNow.value,
-                                                dragging = dragging,
-                                                target = hit,
-                                            )
-                                            if (reordered != null) dragPreview.value = reordered
                                         }
+                                        if (row != null) {
+                                            draggingState.value = conversation.id
+                                            dragPreview.value = sectionsNow.value
+                                            lastDragTarget[0] = null
+                                            dragTracker.pointerY = row.offset + row.size / 2f
+                                        }
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        val dragging = draggingState.value
+                                        if (dragging != null) {
+                                            dragTracker.pointerY += amount.y
+                                            val visible = listState.layoutInfo.visibleItemsInfo
+                                            var hit: String? = null
+                                            for (i in 0 until visible.size) {
+                                                val item = visible[i]
+                                                if (dragTracker.pointerY >= item.offset &&
+                                                    dragTracker.pointerY <= item.offset + item.size
+                                                ) {
+                                                    hit = item.key as? String
+                                                    break
+                                                }
+                                            }
+                                            // **只在跨行时重算预览**（issue #59 B3）：`onDrag` 在拖动期间
+                                            // 每帧都跑，而 `previewDrawerReorder` 里是两次线性查找 +
+                                            // `toMutableList()` 复制；命中的目标没变时，这份复制完全是白做。
+                                            // 目标行变化、拖动开始、外部列表变化时才需要重算。
+                                            if (hit != null && hit != lastDragTarget[0]) {
+                                                lastDragTarget[0] = hit
+                                                val reordered = previewDrawerReorder(
+                                                    sections = dragPreview.value ?: sectionsNow.value,
+                                                    dragging = dragging,
+                                                    target = hit,
+                                                )
+                                                if (reordered != null) dragPreview.value = reordered
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        lastDragTarget[0] = null
+                                        if (draggingState.value != null) dragPreview.value?.let { preview ->
+                                            orderState.value = DrawerOrder(
+                                                pinned = preview.pinned.map { it.id },
+                                                normal = preview.normal.map { it.id },
+                                            ).prunedTo(conversationIdSet(conversationsNow.value))
+                                            persistOrder()
+                                        }
+                                        dragPreview.value = null
+                                        draggingState.value = null
+                                    },
+                                    onDragCancel = {
+                                        dragPreview.value = null
+                                        draggingState.value = null
+                                    },
+                                    )
+                                } finally {
+                                    if (draggingState.value == conversation.id) {
+                                        draggingState.value = null
+                                        dragPreview.value = null
                                     }
-                                },
-                                onDragEnd = {
-                                    lastDragTarget[0] = null
-                                    if (draggingState.value != null) dragPreview.value?.let { preview ->
-                                        orderState.value = DrawerOrder(
-                                            pinned = preview.pinned.map { it.id },
-                                            normal = preview.normal.map { it.id },
-                                        ).prunedTo(conversationIdSet(conversationsNow.value))
-                                        persistOrder()
-                                    }
-                                    dragPreview.value = null
-                                    draggingState.value = null
-                                },
-                                onDragCancel = {
-                                    dragPreview.value = null
-                                    draggingState.value = null
-                                },
-                                )
-                            } finally {
-                                if (draggingState.value == conversation.id) {
-                                    draggingState.value = null
-                                    dragPreview.value = null
                                 }
                             }
                         }
+                    } else {
+                        Modifier
                     }
                     val rowRunning = conversation.id in runningIdNow.value
                     val onRowClick = remember(conversation) {
@@ -496,60 +515,72 @@ internal fun Drawer(
                             menuFor = null
                         }
                     }
-                    val onRowRename = remember(conversation) {
-                        {
-                            exitSortMode()
-                            menuFor = null
-                            pendingRename = conversation
+                    val onRowRename = if (menuOpen) {
+                        remember(conversation) {
+                            {
+                                exitSortMode()
+                                menuFor = null
+                                pendingRename = conversation
+                            }
                         }
-                    }
-                    val onRowDelete = remember(conversation) {
-                        {
-                            exitSortMode()
-                            menuFor = null
-                            pendingDelete = conversation
+                    } else NoOpDrawerMenuAction
+                    val onRowDelete = if (menuOpen) {
+                        remember(conversation) {
+                            {
+                                exitSortMode()
+                                menuFor = null
+                                pendingDelete = conversation
+                            }
                         }
-                    }
-                    val onRowTogglePin = remember(conversation) {
-                        {
-                            exitSortMode()
-                            menuFor = null
-                            // 置顶就追加到置顶表末尾（置顶区有自己的顺序）；取消置顶只从置顶表
-                            // 摘掉，于是它按 updatedAt 回到普通区该在的位置。
-                            orderState.value = pinToggled(orderState.value, conversation)
-                            persistOrder()
-                            latestTogglePin.value(conversation)
+                    } else NoOpDrawerMenuAction
+                    val onRowTogglePin = if (menuOpen) {
+                        remember(conversation) {
+                            {
+                                exitSortMode()
+                                menuFor = null
+                                // 置顶就追加到置顶表末尾（置顶区有自己的顺序）；取消置顶只从置顶表
+                                // 摘掉，于是它按 updatedAt 回到普通区该在的位置。
+                                orderState.value = pinToggled(orderState.value, conversation)
+                                persistOrder()
+                                latestTogglePin.value(conversation)
+                            }
                         }
-                    }
-                    val onRowToggleArchive = remember(conversation) {
-                        {
-                            exitSortMode()
-                            menuFor = null
-                            latestToggleArchive.value(conversation)
+                    } else NoOpDrawerMenuAction
+                    val onRowToggleArchive = if (menuOpen) {
+                        remember(conversation) {
+                            {
+                                exitSortMode()
+                                menuFor = null
+                                latestToggleArchive.value(conversation)
+                            }
                         }
-                    }
-                    val onRowCopyTitle = remember(conversation.title) {
-                        {
-                            exitSortMode()
-                            menuFor = null
-                            copyTitle(context, conversation.title)
+                    } else NoOpDrawerMenuAction
+                    val onRowCopyTitle = if (menuOpen) {
+                        remember(conversation.title) {
+                            {
+                                exitSortMode()
+                                menuFor = null
+                                copyTitle(context, conversation.title)
+                            }
                         }
-                    }
-                    val onRowExport = remember(conversation) {
-                        {
-                            exitSortMode()
-                            menuFor = null
-                            pendingExport = conversation
-                            exporter.launch(exportName(conversation.title))
+                    } else NoOpDrawerMenuAction
+                    val onRowExport = if (menuOpen) {
+                        remember(conversation) {
+                            {
+                                exitSortMode()
+                                menuFor = null
+                                pendingExport = conversation
+                                exporter.launch(exportName(conversation.title))
+                            }
                         }
-                    }
+                    } else NoOpDrawerMenuAction
                     ConversationRow(
                         conversation = conversation,
                         selected = conversation.id == activeIdNow.value,
                         running = rowRunning,
                         runningAnimationActive = rowAnimationActive,
                         completedUnread = conversation.id in unreadCompleted,
-                        menuOpen = menuFor == conversation.id,
+                        menuOpen = menuOpen,
                         sortMode = sortMode,
                         dragging = draggingState.value == conversation.id,
                         dragHandleModifier = dragHandle,
@@ -567,6 +598,7 @@ internal fun Drawer(
                         onExport = onRowExport,
                     )
             } }
+            CompositionLocalProvider(LocalDrawerRippleScope provides scope) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f),
@@ -611,6 +643,7 @@ internal fun Drawer(
                     }
                     drawerRow(it, rowAnimModifier)
                 }
+            }
             }
 
             Spacer(DrawerSmallSpacerModifier)
@@ -874,22 +907,19 @@ private fun DrawerAction(
     val scheme = MaterialTheme.colorScheme
     val selectedBg = remember(scheme.primary) { scheme.primary.copy(alpha = 0.16f) }
     val shape = MaterialTheme.shapes.medium
-    Surface(
-        modifier = DrawerActionOuterModifier,
-        shape = shape,
-        color = if (selected) selectedBg else Color.Transparent,
+    Row(
+        modifier = DrawerActionOuterModifier
+            .clip(shape)
+            .let { base -> if (selected) base.background(selectedBg) else base }
+            .clickable(role = Role.Button, onClick = onClick)
+            .let { row ->
+                if (trailing == null) row.clearAndSetSemantics { contentDescription = label }
+                else row.semantics(mergeDescendants = true) { contentDescription = label }
+            }
+            .then(DrawerActionInnerModifier)
+            .then(DrawerActionPaddingModifier),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = DrawerActionInnerModifier
-                .clip(shape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .let { row ->
-                    if (trailing == null) row.clearAndSetSemantics { contentDescription = label }
-                    else row.semantics(mergeDescendants = true) { contentDescription = label }
-                }
-                .then(DrawerActionPaddingModifier),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
             Icon(
                 painter = icon,
                 contentDescription = null,
@@ -910,9 +940,10 @@ private fun DrawerAction(
                 modifier = Modifier.weight(1f),
             )
             trailing?.invoke()
-        }
     }
 }
+
+private val NoOpDrawerMenuAction: () -> Unit = {}
 
 private val DrawerModalSheetModifier = Modifier
     .fillMaxHeight()

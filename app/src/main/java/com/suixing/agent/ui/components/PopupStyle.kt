@@ -57,6 +57,7 @@ internal fun resolvedPopupCardCornerDp(useMiuix: Boolean, useGlass: Boolean): Dp
 internal fun resolvedMenuItemInnerHorizontalDp(totalHorizontal: Dp, pressInset: Dp): Dp =
     (totalHorizontal - pressInset).coerceAtLeast(0.dp)
 
+@androidx.compose.runtime.Immutable
 internal sealed interface GlassPopupAnchorMode {
     data object AutoSide : GlassPopupAnchorMode
     data class TriggerLeft(val nudge: Dp = 0.dp) : GlassPopupAnchorMode

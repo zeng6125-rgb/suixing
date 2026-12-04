@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Global sheets retain their lifetime; message editing and todos are keyed to the displayed chat. */
+@androidx.compose.runtime.Stable
 internal class ChatDialogState(
     val editingState: MutableState<StoredMessage?>,
     val todoSheetOpenState: MutableState<Boolean>,

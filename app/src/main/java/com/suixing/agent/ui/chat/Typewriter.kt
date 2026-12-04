@@ -16,6 +16,7 @@ import kotlinx.coroutines.currentCoroutineContext
 private const val COMPLETED_REVEAL_BUDGET_NS = 240_000_000L
 
 /** Run/part identity retains progress through live-to-stored handoff. */
+@androidx.compose.runtime.Stable
 internal class TextRevealState {
     var revealed by mutableIntStateOf(-1)
     var everStreamed = false

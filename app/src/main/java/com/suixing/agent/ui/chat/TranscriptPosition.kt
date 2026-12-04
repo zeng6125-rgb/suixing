@@ -29,6 +29,7 @@ internal val LocalReadingTextKey = compositionLocalOf<String?> { null }
 internal val LocalReadingRowKey = compositionLocalOf<String?> { null }
 
 /** Layout owns positioning. No coroutine observes a drawn frame and then pulls it back. */
+@androidx.compose.runtime.Stable
 internal class TranscriptPosition(private val list: LazyListState) {
     var following: () -> Boolean = { false }
     var reading: () -> Boolean = { false }

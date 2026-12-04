@@ -31,6 +31,7 @@ internal const val SKILL_LINE_CHARS = 60
  * stay on disk untouched, and where a skill came from is app state rather than part of
  * the document, so both live in side tables (see [SkillStore]).
  */
+@androidx.compose.runtime.Immutable
 data class Skill(
     val id: String,
     val name: String,

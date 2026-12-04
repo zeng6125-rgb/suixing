@@ -15,6 +15,7 @@ import java.util.UUID
 enum class GoalStatus { ACTIVE, PAUSED, BLOCKED, COMPLETED }
 
 /** The persistent objective the agent should keep in view across runs. */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class Goal(
     val text: String = "",

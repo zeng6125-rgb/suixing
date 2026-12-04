@@ -125,6 +125,7 @@ data class DepDecl(
     val remove: String? = null,
 )
 
+@androidx.compose.runtime.Immutable
 @Serializable
 data class PluginSpec(
     val schemaVersion: Int,
@@ -225,6 +226,7 @@ data class ManifestSummary(
  * [execTemplates] 是**全部 exec 模板原文**（不是渲染后的）：白盒页要把「这条工具到底会执行什么」
  * 原样摆给用户看，而任何加工过的版本都可能藏住真正的命令 —— 这正是白盒的意义。
  */
+@androidx.compose.runtime.Immutable
 data class InstallResult(
     val spec: PluginSpec?,
     val level: PluginLevel?,

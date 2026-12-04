@@ -220,6 +220,7 @@ internal sealed interface Part {
  * Context size is cumulative, so only the newest round knows the real prompt size and
  * only its cache count is meaningful; tokens and time add up across rounds instead.
  */
+@androidx.compose.runtime.Immutable
 internal data class Usage(
     val prompt: Int = 0,
     val completion: Int = 0,
@@ -274,6 +275,7 @@ internal data class Usage(
  * [index] is where [runs] the user is looking at, so the arrows are pure
  * navigation and never rewrite the transcript.
  */
+@androidx.compose.runtime.Immutable
 internal data class Branch(
     val turnId: String,
     val runs: List<String>,

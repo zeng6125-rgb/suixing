@@ -115,6 +115,7 @@ internal class ChatInputController(
 
 }
 
+@androidx.compose.runtime.Stable
 internal class ChatInputBindings(
     val controller: ChatInputController,
     val pickImage: () -> Unit,

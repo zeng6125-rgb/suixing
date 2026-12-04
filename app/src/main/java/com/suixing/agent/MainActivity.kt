@@ -10,9 +10,11 @@ import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.ReportDrawnAfter
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,6 +35,17 @@ import com.suixing.agent.service.ChatCompletionNotifications
 import com.suixing.agent.ui.SuixingApp
 import com.suixing.agent.ui.theme.SuixingTheme
 import kotlinx.coroutines.launch
+
+@Immutable
+private data class RootAppearance(
+    val uiTheme: Int = 0,
+    val miuixGlass: Boolean = false,
+    val themeMode: Int = 0,
+    val paletteMode: Int = 2,
+    val fontScale: Int = 1,
+    val fontPreset: Int = com.suixing.agent.data.FONT_PRESET_JAGENT,
+    val cornerScale: Int = 1,
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -106,36 +119,29 @@ class MainActivity : ComponentActivity() {
         }
         consumeNavigationIntent()
         setContent {
-            // **按字段订阅**（性能审计 P0.2）：整份 `AppSettings` 订阅 ⇒ 任何一次写设置都让
-            // 根重组，而根一重组，下面那份 ColorScheme 也跟着重建（见 Theme 的 remember）。
-            // 这里只订阅根真正用到的外观字段。
-            val uiTheme by remember {
-                Core.settings.flow.map { it.uiTheme }.distinctUntilChanged()
-            }.collectAsStateWithLifecycle(initialValue = 0)
-            val miuixGlass by remember {
-                Core.settings.flow.map { it.miuixGlass }.distinctUntilChanged()
-            }.collectAsStateWithLifecycle(initialValue = false)
-            val themeMode by remember {
-                Core.settings.flow.map { it.themeMode }.distinctUntilChanged()
-            }.collectAsStateWithLifecycle(initialValue = 0)
-            val paletteMode by remember {
-                Core.settings.flow.map { it.paletteMode }.distinctUntilChanged()
-            }.collectAsStateWithLifecycle(initialValue = 2)
-            val fontScale by remember {
-                Core.settings.flow.map { it.fontScale }.distinctUntilChanged()
-            }.collectAsStateWithLifecycle(initialValue = 1)
-            val fontPreset by remember {
-                Core.settings.flow.map { it.fontPreset }.distinctUntilChanged()
-            }.collectAsStateWithLifecycle(initialValue = com.suixing.agent.data.FONT_PRESET_JAGENT)
-            val cornerScale by remember {
-                Core.settings.flow.map { it.cornerScale }.distinctUntilChanged()
-            }.collectAsStateWithLifecycle(initialValue = 1)
+            // **合并外观快照收集器**：原来 7 个独立 `collectAsStateWithLifecycle` 会在冷启动 DataStore
+            // 首帧与变更时触发多次根重组，合并为一个 `@Immutable` 快照后冷启动只发射 1 次，
+            // 仅在根真正关心的 7 个外观字段变动时才重建主题。
+            val appearance by remember {
+                Core.settings.flow.map {
+                    RootAppearance(
+                        uiTheme = it.uiTheme,
+                        miuixGlass = it.miuixGlass,
+                        themeMode = it.themeMode,
+                        paletteMode = it.paletteMode,
+                        fontScale = it.fontScale,
+                        fontPreset = it.fontPreset,
+                        cornerScale = it.cornerScale,
+                    )
+                }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = RootAppearance(themeMode = Core.themeMode))
             val systemDark = isSystemInDarkTheme()
-            val dark = when (themeMode) {
+            val dark = when (appearance.themeMode) {
                 1 -> false
                 2 -> true
                 else -> systemDark
             }
+            ReportDrawnAfter { Core.startup.awaitContentOrFallback() }
             // The bars have to follow the theme, and the theme is a setting the user can
             // change while the app is running — deciding once in onCreate would freeze
             // whichever value was stored at launch. Transparent scrims either way: the
@@ -162,12 +168,12 @@ class MainActivity : ComponentActivity() {
             }
             SuixingTheme(
                 darkTheme = dark,
-                uiTheme = uiTheme,
-                miuixGlass = miuixGlass,
-                paletteMode = paletteMode,
-                fontPreset = fontPreset,
-                fontScale = fontScale,
-                cornerScale = cornerScale,
+                uiTheme = appearance.uiTheme,
+                miuixGlass = appearance.miuixGlass,
+                paletteMode = appearance.paletteMode,
+                fontPreset = appearance.fontPreset,
+                fontScale = appearance.fontScale,
+                cornerScale = appearance.cornerScale,
             ) {
                 SuixingApp()
             }

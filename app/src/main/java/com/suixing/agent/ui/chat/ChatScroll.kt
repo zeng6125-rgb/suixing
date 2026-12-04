@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 
 /** One scroll policy for one conversation. Durable positions belong to ConversationViewport. */
+@androidx.compose.runtime.Stable
 class ChatScroll internal constructor(
     internal val listState: LazyListState,
     val conversationId: String,

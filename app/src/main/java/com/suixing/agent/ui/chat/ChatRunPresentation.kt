@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /** One shared elapsed clock and expansion ledger span live-to-stored handover. */
+@androidx.compose.runtime.Stable
 internal class ChatRunPresentation(
     val liveStatusText: String,
     val runStartedAt: SnapshotStateMap<String, Long>,

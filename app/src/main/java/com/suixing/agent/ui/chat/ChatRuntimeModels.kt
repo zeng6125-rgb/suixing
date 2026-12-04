@@ -7,6 +7,7 @@ import com.suixing.agent.data.StoredMessage
  * what carried half a sentence from one conversation into the next when the drawer
  * switched; keyed by chat id, each conversation restores its own on the way back.
  */
+@androidx.compose.runtime.Immutable
 data class Draft(
     val text: String = "",
     /** 文件附件的标记（单个）：路径注入正文，见 ChatScreen.withAttachment。 */

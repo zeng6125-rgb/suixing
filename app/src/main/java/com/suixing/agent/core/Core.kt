@@ -54,6 +54,10 @@ object Core {
     var themeMode: Int = 0
         private set
 
+    @Volatile
+    var initDurationNanos: Long = 0L
+        private set
+
     lateinit var appContext: Context
         private set
 
@@ -81,29 +85,29 @@ object Core {
         private set
     lateinit var skills: SkillStore
         private set
-    lateinit var speaker: Speaker
-        private set
+    val speaker: Speaker by lazy { Speaker(appContext) }
 
     /** Background shell jobs; their logs live under `filesDir/jobs`. */
-    lateinit var jobs: JobStore
-        private set
+    val jobs: JobStore by lazy {
+        JobStore(File(appContext.filesDir, "jobs"), appScope) { listOf(com.suixing.agent.tools.workspaceDir(appContext)) }
+    }
 
-    internal lateinit var linux: com.suixing.agent.terminal.LinuxInstaller
-        private set
-    internal lateinit var terminals: com.suixing.agent.terminal.TerminalSessionManager
-        private set
+    internal val linux: com.suixing.agent.terminal.LinuxInstaller by lazy {
+        com.suixing.agent.terminal.LinuxInstaller(appContext, appScope)
+    }
+    internal val terminals: com.suixing.agent.terminal.TerminalSessionManager by lazy {
+        com.suixing.agent.terminal.TerminalSessionManager(appContext, appScope, linux)
+    }
 
     /** The task board: `filesDir/todos.json`, shared with the UI. */
-    lateinit var todos: TodoStore
-        private set
+    val todos: TodoStore by lazy { TodoStore(File(appContext.filesDir, "todos.json")) }
 
     /** The persistent objective: `filesDir/goal.json`, shared with the UI and the prompt. */
     lateinit var goals: GoalStore
         private set
 
     /** Reminders: `filesDir/schedules.json`. */
-    lateinit var schedules: ScheduleStore
-        private set
+    val schedules: ScheduleStore by lazy { ScheduleStore(File(appContext.filesDir, "schedules.json")) }
 
     /** Serialized reminder mutation + arm, shared by UI, tools and SchedulerService. */
     internal val scheduleWriter: ScheduleWriter by lazy {
@@ -117,17 +121,19 @@ object Core {
      * do. Nothing here is wired into the tool table or the prompt yet, which is why the UI is a
      * white-box view of the manifest rather than a switch that changes behaviour.
      */
-    lateinit var plugins: PluginStore
-        private set
+    val plugins: PluginStore by lazy { PluginStore(File(appContext.filesDir, "plugins")) }
 
     /** Token usage aggregated from the chat transcripts; shared so one watermark serves all readers. */
     lateinit var usage: UsageStore
         private set
 
-    lateinit var tools: ToolRegistry
-        private set
-    lateinit var mcp: McpManager
-        private set
+    val tools: ToolRegistry by lazy {
+        ToolRegistry(
+            appContext, capabilities, skills, speaker, settings, memory, profile, jobs, todos,
+            goals, schedules, scheduleWriter,
+        )
+    }
+    val mcp: McpManager by lazy { McpManager(McpStore(appContext), tools) }
 
     /** Outlives any screen: MCP servers keep running while the UI is gone. */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -161,6 +167,7 @@ object Core {
         if (initialized) return
         synchronized(this) {
             if (initialized) return
+            val initStartNanos = System.nanoTime()
             appContext = context.applicationContext
             // 自带 bash/busybox 的目录（见 Shell.initBinaries 的注释）：只读一次，工具里同步取用。
             Shell.initBinaries(appContext.applicationInfo.nativeLibraryDir)
@@ -185,23 +192,11 @@ object Core {
             profile = UserProfileStore(appContext)
             capabilities = CapabilityHub(appContext, settings, beforeInitialProbe = startup::awaitMaintenance)
             skills = SkillStore(appContext)
-            speaker = Speaker(appContext)
-            jobs = JobStore(File(appContext.filesDir, "jobs"), appScope) { listOf(com.suixing.agent.tools.workspaceDir(appContext)) }
-            linux = com.suixing.agent.terminal.LinuxInstaller(appContext, appScope)
-            terminals = com.suixing.agent.terminal.TerminalSessionManager(appContext, appScope, linux)
-            todos = TodoStore(File(appContext.filesDir, "todos.json"))
             goals = GoalStore(File(appContext.filesDir, "goal.json"))
-            schedules = ScheduleStore(File(appContext.filesDir, "schedules.json"))
-            plugins = PluginStore(File(appContext.filesDir, "plugins"))
             perf = PerfMonitor(File(appContext.filesDir, "perf.json"))
             appScope.launch(Dispatchers.IO) {
                 startup.maintenance { perf.load() }
             }
-            tools = ToolRegistry(
-                appContext, capabilities, skills, speaker, settings, memory, profile, jobs, todos,
-                goals, schedules, scheduleWriter,
-            )
-            mcp = McpManager(McpStore(appContext), tools)
             gate = ApprovalGate(settings, appScope)
             engine = AgentEngine(
                 llm = llm,
@@ -271,6 +266,7 @@ object Core {
                   }
                 }
             }
+            initDurationNanos = (System.nanoTime() - initStartNanos).coerceAtLeast(0L)
             initialized = true
         }
     }

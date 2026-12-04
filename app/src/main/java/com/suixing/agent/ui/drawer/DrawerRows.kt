@@ -3,6 +3,7 @@ package com.suixing.agent.ui.drawer
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -20,12 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
@@ -61,10 +62,12 @@ import com.suixing.agent.ui.components.CompletionDot
 import com.suixing.agent.ui.components.suixingIconPainter
 import com.suixing.agent.ui.theme.LocalUseMiuix
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
+internal val LocalDrawerRippleScope = staticCompositionLocalOf<CoroutineScope?> { null }
 private val NoOpDrawerClick: () -> Unit = {}
 
 /** Isolates [SuixingDrawerState.homeShieldActive] read so settle never recomposes the app shell. */
@@ -99,7 +102,7 @@ private fun Modifier.drawerRowTap(
     // `rememberCoroutineScope()`，把手势里的事件通过它转手发出去：视觉与以前一致。
     val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val indication = androidx.compose.foundation.LocalIndication.current
-    val rippleScope = rememberCoroutineScope()
+    val rippleScope = LocalDrawerRippleScope.current ?: rememberCoroutineScope()
     val latestClick by androidx.compose.runtime.rememberUpdatedState(onClick)
     val latestLongClick by androidx.compose.runtime.rememberUpdatedState(onLongClick)
     return this
@@ -225,12 +228,19 @@ internal fun ConversationRow(
         }
     }
     val selectedBg = remember(scheme.primary) { scheme.primary.copy(alpha = 0.16f) }
+    val rowShape = MaterialTheme.shapes.medium
+    val rowBackground = when {
+        selected -> selectedBg
+        dragging -> scheme.surfaceContainerHighest
+        else -> Color.Transparent
+    }
     Box(
         modifier = modifier.then(ConversationRowOuterPadding).onPlaced { coordinates[0] = it },
     ) {
-        Surface(
+        Row(
             modifier = ConversationRowSurfaceBaseModifier
-                .clip(MaterialTheme.shapes.medium)
+                .clip(rowShape)
+                .let { base -> if (rowBackground == Color.Transparent) base else base.background(rowBackground) }
                 // 排序模式下这一行没有长按：把手上的拖动和行上的长按是同一只手指上的两个
                 // handler，按住把手超过 500ms 会先被判成长按（用户：「拖把手容易误触菜单」）。
                 // 见 `drawerRowTap` 的说明：不能用 `combinedClickable`（抬手时会因节点位移
@@ -242,19 +252,10 @@ internal fun ConversationRow(
                 .let { row ->
                     if (!sortMode && !selected) row.clearAndSetSemantics { contentDescription = conversation.title }
                     else row.semantics(mergeDescendants = true) { contentDescription = conversation.title }
-                },
-            shape = MaterialTheme.shapes.medium,
-            // 拖动中被拎起来的那一行给一层浅底：否则「行在跟手」只能靠相邻行换位去猜。
-            color = when {
-                selected -> selectedBg
-                dragging -> scheme.surfaceContainerHighest
-                else -> Color.Transparent
-            },
+                }
+                .then(ConversationRowInnerModifier),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = ConversationRowInnerModifier,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
                 if (running) {
                     // 运行中的会话可能在用户看不见的那一屏里跑，抽屉里得有个标记，
                     // 否则「谁在占着那个 run」只能靠猜。标记本身在转：静止的点看不出
@@ -338,11 +339,10 @@ internal fun ConversationRow(
                             ConversationMoreIconModifier
                         }
                         DrawerMoreIcon(tint = scheme.onSurfaceVariant, modifier = iconModifier)
-                    }
                 }
             }
         }
-        BackHandler(enabled = menuOpen) { onMenuDismiss() }
+        if (menuOpen) BackHandler(onBack = onMenuDismiss)
         val trigger = menuAnchor ?: return@Box
         val anchor = trigger.bounds
         val anchorModifier = Modifier.align(AbsoluteAlignment.TopLeft)

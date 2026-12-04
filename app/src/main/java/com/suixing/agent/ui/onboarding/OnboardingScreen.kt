@@ -87,6 +87,7 @@ private const val PAGE_FADE_MS = 140
  * 它是**引导页自己的草稿**，不是 [AppSettings]：AppSettings 有上百个字段，而引导页只碰
  * 接口、Key、模型、思考强度这四样。离开这一页时由 [mergeOnboarding] 一次性并回去。
  */
+@androidx.compose.runtime.Immutable
 data class OnboardingDraft(
     /** 选中的预设 id；空＝自定义（自己填的地址）。 */
     val presetId: String = "",

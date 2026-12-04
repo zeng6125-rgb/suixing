@@ -6,10 +6,6 @@ set_property(GLOBAL APPEND PROPERTY JOB_POOLS sx_native=${SX_NATIVE_JOBS})
 set(CMAKE_JOB_POOL_COMPILE sx_native)
 set(CMAKE_JOB_POOL_LINK sx_native)
 
-add_library(suixing_terminal SHARED terminal_rust_jni.cpp terminal_core_jni.cpp)
-target_compile_features(suixing_terminal PRIVATE cxx_std_17)
-target_compile_options(suixing_terminal PRIVATE -Wall -Wextra -Werror -fwrapv)
-
 # The JNI libraries share one locked Rust archive, built once per ABI.
 set(SX_RUST_TOOLCHAIN "1.100.0")
 get_filename_component(SX_RUST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../rust/suixing-search" ABSOLUTE)
@@ -108,10 +104,10 @@ add_library(suixing_search SHARED
     file_observe_jni.cpp run_ledger_jni.cpp tool_preview_jni.cpp plugin_ops_jni.cpp
     profile_ops_jni.cpp shell_inspect_jni.cpp compaction_plan_jni.cpp
     perf_stats_jni.cpp domain_rules_jni.cpp glob_match_jni.cpp tool_batch_jni.cpp
-    wire_sanitize_jni.cpp mcp_ops_jni.cpp)
+    wire_sanitize_jni.cpp mcp_ops_jni.cpp
+    terminal_rust_jni.cpp terminal_core_jni.cpp)
+set_source_files_properties(terminal_rust_jni.cpp terminal_core_jni.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
 target_compile_features(suixing_search PRIVATE cxx_std_17)
-target_compile_options(suixing_search PRIVATE -Wall -Wextra -Werror)
+target_compile_options(suixing_search PRIVATE -Wall -Wextra -Werror -ffunction-sections -fdata-sections -fvisibility=hidden -fvisibility-inlines-hidden)
 target_link_libraries(suixing_search PRIVATE suixing_search_rust android log ${CMAKE_DL_LIBS} m)
-target_link_options(suixing_search PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
-target_link_libraries(suixing_terminal PRIVATE suixing_search_rust android log ${CMAKE_DL_LIBS} m)
-target_link_options(suixing_terminal PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
+target_link_options(suixing_search PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL" "-Wl,--gc-sections" "-Wl,--icf=safe")

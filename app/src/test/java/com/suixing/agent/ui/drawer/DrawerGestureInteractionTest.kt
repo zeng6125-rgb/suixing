@@ -199,6 +199,32 @@ class DrawerGestureInteractionTest {
         assertEquals(2400f * 0.025f, open.top, 0.01f)
         assertEquals(172f * 0.95f, open.cornerRadiusPx, 0.01f)
         assertEquals(90f * 0.95f, open.spreadPx, 0.01f)
+
+        val out = FloatArray(16)
+        val offScreen = DrawerHomeCardBounds(1200f, 0f, 2200f, 2400f, 10f, 20f)
+        assertEquals(0, drawerHomeShadowDrawRects(offScreen, 1080f, 2400f, out))
+
+        val half = drawerHomeCardBounds(1080f, 2400f, 900f, 172f, 90f, progress = 0.5f)
+        val halfCount = drawerHomeShadowDrawRects(half, 1080f, 2400f, out)
+        assertEquals(3, halfCount)
+        var area = 0f
+        val innerLeft = half.left + half.cornerRadiusPx + 1f
+        val innerRight = minOf(half.right - half.cornerRadiusPx - 1f, 1080f)
+        val innerTop = half.top + half.cornerRadiusPx + 1f
+        val innerBottom = half.bottom - half.cornerRadiusPx - 1f
+        for (i in 0 until halfCount) {
+            val l = out[i * 4]
+            val t = out[i * 4 + 1]
+            val r = out[i * 4 + 2]
+            val b = out[i * 4 + 3]
+            assertTrue(r > l && b > t)
+            area += (r - l) * (b - t)
+            val overlapsCore = l < innerRight && r > innerLeft && t < innerBottom && b > innerTop
+            assertFalse(overlapsCore)
+        }
+        val viewportArea = 1080f * 2400f
+        assertTrue(area < viewportArea * 0.35f)
+        assertEquals(1, drawerHomeShadowDrawRects(open, 1080f, 2400f, out))
     }
 
     @Test

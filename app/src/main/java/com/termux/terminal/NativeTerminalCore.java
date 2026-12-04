@@ -6,7 +6,7 @@ import java.nio.ByteOrder;
 
 /** Native terminal state; Java owns callbacks and the visible row cache. */
 final class NativeTerminalCore implements AutoCloseable {
-    static { System.loadLibrary("suixing_terminal"); }
+    static { System.loadLibrary("suixing_search"); }
     private long handle;
     long revision;
     NativeTerminalCore(int columns, int rows, int width, int height, int history, int cursor) {

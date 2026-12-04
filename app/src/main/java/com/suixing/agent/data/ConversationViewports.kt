@@ -21,6 +21,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** UI-only bookmark. It never participates in chat-log or live-draft persistence. */
+@androidx.compose.runtime.Immutable
 @Serializable
 internal data class ViewportBookmark(
     val conversationId: String,

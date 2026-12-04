@@ -15,6 +15,7 @@ import java.io.File
  * (optionally with extra environment variables); an http server is a URL with
  * optional headers.
  */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class McpServerConfig(
     val name: String,

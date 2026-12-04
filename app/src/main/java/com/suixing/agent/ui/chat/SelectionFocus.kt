@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.TextToolbar
 
 /** Track only message selection, so dismissing it never blurs the composer. */
+@androidx.compose.runtime.Stable
 internal class SelectionFocusTracker {
     private val owners = HashSet<Any>()
     private data class Selection(val selected: () -> Boolean, val clear: () -> Unit)

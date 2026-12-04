@@ -19,6 +19,6 @@ serde = "=1.0.229"
 serde_json = { version = "=1.0.151", features = ["raw_value", "arbitrary_precision", "preserve_order"] }
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 panic = "unwind"
