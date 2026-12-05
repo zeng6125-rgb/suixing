@@ -5,9 +5,17 @@ import java.util.Locale
 
 private const val MAX_FAST_FIXED_VALUE = 1e13
 
+private data class LocaleDecimalSeparator(val locale: Locale, val separator: Char)
+
+@Volatile
+private var cachedLocaleSeparator: LocaleDecimalSeparator? = null
+
 private fun decimalSeparator(locale: Locale): Char {
     if (locale === Locale.US || locale === Locale.ROOT || locale.language == "en") return '.'
-    return DecimalFormatSymbols.getInstance(locale).decimalSeparator
+    cachedLocaleSeparator?.let { if (it.locale == locale) return it.separator }
+    val separator = DecimalFormatSymbols.getInstance(locale).decimalSeparator
+    cachedLocaleSeparator = LocaleDecimalSeparator(locale, separator)
+    return separator
 }
 
 /**
@@ -48,7 +56,7 @@ internal fun formatFixed1(value: Double, locale: Locale = Locale.US, suffix: Str
     if (!value.isFinite() || value < 0.0 || value > MAX_FAST_FIXED_VALUE) {
         return "%.1f".format(locale, value) + suffix
     }
-    return buildString(16) {
+    return buildString(14 + suffix.length) {
         appendFixed1(value, locale)
         append(suffix)
     }
@@ -58,7 +66,7 @@ internal fun formatFixed2(value: Double, locale: Locale = Locale.US, suffix: Str
     if (!value.isFinite() || value < 0.0 || value > MAX_FAST_FIXED_VALUE) {
         return "%.2f".format(locale, value) + suffix
     }
-    return buildString(16) {
+    return buildString(14 + suffix.length) {
         appendFixed2(value, locale)
         append(suffix)
     }

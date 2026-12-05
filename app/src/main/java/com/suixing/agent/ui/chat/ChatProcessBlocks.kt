@@ -69,10 +69,10 @@ internal fun ProcessCard(
     // （预览曾用 metaStyle()＝labelMedium×12/13，比标题小一档）。
     val headerStyle = MaterialTheme.typography.labelMedium
     // *折叠条切换后视口不动** —— 不在这里做任何事：这一项变高变矮会把上方内容推走，而 ChatScreen
-    val cardModifier = remember(modifier) { modifier.fillMaxWidth() }
+    val cardModifier = remember(modifier) { modifier.then(ProcessFillWidthModifier) }
     Column(cardModifier) {
         val headerHeight = processHeaderHeight()
-        val headerBaseModifier = remember(headerHeight) { Modifier.fillMaxWidth().height(headerHeight) }
+        val headerBaseModifier = remember(headerHeight) { ProcessFillWidthModifier.height(headerHeight) }
         Row(
             modifier = if (expandable) {
                 headerBaseModifier.blockPress(ProcessHeaderShape, expanded, title, onClick = onToggle)
@@ -81,6 +81,8 @@ internal fun ProcessCard(
             },
             verticalAlignment = Alignment.CenterVertically,
         ) {
+                val summaryTitleWeightModifier = remember(this) { Modifier.weight(1f, fill = false) }
+                val previewWeightModifier = remember(this) { Modifier.weight(1f) }
                 // One slot for all three card families: the icon sits centred in a
                 // 24dp box at 16dp, so Psychology, Build and Insights line up exactly
                 // instead of each header carrying its own size and tint.
@@ -122,7 +124,7 @@ internal fun ProcessCard(
                         //
                         // 只有**大总结条**走这个分支（`preview == null` 的 ProcessCard 调用点只有它）；
                         // 思考过程 / 工具 / 压缩卡都传了 preview，走上面那支，位置不变。
-                        Modifier.weight(1f, fill = false)
+                        summaryTitleWeightModifier
                     },
                 )
                 if (trailing != null) {
@@ -145,7 +147,7 @@ internal fun ProcessCard(
                         // the chevron leave, so the chevron stays on the card's right edge and
                         // nothing is left over behind it. It used to be `fill = false` as well,
                         // which is what left that leftover band sitting after the chevron.
-                        modifier = Modifier.weight(1f),
+                        modifier = previewWeightModifier,
                     )
                     previewTail?.invoke()
                 }
@@ -190,6 +192,7 @@ internal fun ProcessCard(
  */
 /** 折叠条表头统一圆角与静态修饰符：文件级常量，避免每次组合分配。 */
 private val ProcessHeaderShape = RoundedCornerShape(8.dp)
+private val ProcessFillWidthModifier = Modifier.fillMaxWidth()
 private val ProcessIconBoxModifier = Modifier.size(24.dp)
 private val ProcessIconGlyphModifier = Modifier.size(16.dp)
 private val ProcessHeaderGapModifier = Modifier.width(8.dp)
@@ -254,7 +257,7 @@ internal fun TraceBlock(note: String, modifier: Modifier = Modifier) {
     // 标题用 labelMedium —— 与 ProcessCard 的表头逐项相同，所以思考块 / 工具块 / 重试留痕
     // 三者的图标和文字左边线在一条竖线上。
     val headerHeight = processHeaderHeight()
-    val traceModifier = remember(modifier, headerHeight) { modifier.fillMaxWidth().height(headerHeight) }
+    val traceModifier = remember(modifier, headerHeight) { modifier.then(ProcessFillWidthModifier).height(headerHeight) }
     Row(
         modifier = traceModifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -294,7 +297,12 @@ internal fun CompressionBlock(
     blockId: String,
 ) {
     val expanded = expansion.stored(blockId) ?: false
-    val onToggle = remember(expansion, blockId, expanded) { { expansion.set(blockId, !expanded) } }
+    val onToggle = remember(expansion, blockId) {
+        {
+            val current = expansion.stored(blockId) ?: false
+            expansion.set(blockId, !current)
+        }
+    }
     val preview = remember(checkpoint.messages, checkpoint.promptTokens) {
         "${checkpoint.messages} 条消息 → 摘要 · 压缩前约 ${shortTokens(checkpoint.promptTokens)}"
     }

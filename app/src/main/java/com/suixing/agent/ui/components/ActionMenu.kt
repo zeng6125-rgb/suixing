@@ -21,10 +21,12 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -51,6 +53,8 @@ private val MiuixActionMenuItemPadding = PaddingValues(
     vertical = 8.dp,
 )
 private val ActionMenuCheckModifier = Modifier.size(16.dp)
+private val ActionMenuHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val ActionMenuColumnModifier = Modifier.fillMaxWidth()
 private val SelectedActionMenuCheck: @Composable () -> Unit = {
     Icon(suixingIcon(R.drawable.ic_check), "已选中", ActionMenuCheckModifier)
 }
@@ -100,14 +104,14 @@ internal fun ActionMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        modifier = widthModifier.heightIn(max = maxHeight).then(modifier),
+        modifier = widthModifier.heightIn(max = maxHeight).then(ActionMenuHighFrameRateModifier).then(modifier),
         shape = PopupCardShape,
         containerColor = colors.surfaceContainerHighest,
         tonalElevation = 0.dp,
         shadowElevation = 10.dp,
         border = border,
     ) {
-        MenuRippleHost { Column(Modifier.fillMaxWidth(), content = content) }
+        MenuRippleHost { Column(ActionMenuColumnModifier, content = content) }
     }
 }
 
@@ -147,6 +151,11 @@ internal fun ActionMenuItem(
         .background(if (selected) selectedBg else Color.Transparent)
     val selectionModifier = if (selected) rowModifier.semantics { this.selected = true } else rowModifier
     val check: (@Composable () -> Unit)? = trailingIcon ?: if (selected) SelectedActionMenuCheck else null
+    val itemColors = MenuDefaults.itemColors(
+        textColor = if (destructive) colors.error else colors.onSurface,
+        leadingIconColor = if (destructive) colors.error else colors.onSurfaceVariant,
+        trailingIconColor = if (selected) colors.primary else colors.onSurfaceVariant,
+    )
     CompositionLocalProvider(LocalRippleConfiguration provides configuration) {
         DropdownMenuItem(
             text = { ProvideTextStyle(SettingsStyle.body, content = text) },
@@ -155,11 +164,7 @@ internal fun ActionMenuItem(
             leadingIcon = leadingIcon,
             trailingIcon = check,
             enabled = enabled,
-            colors = MenuDefaults.itemColors(
-                textColor = if (destructive) colors.error else colors.onSurface,
-                leadingIconColor = if (destructive) colors.error else colors.onSurfaceVariant,
-                trailingIconColor = if (selected) colors.primary else colors.onSurfaceVariant,
-            ),
+            colors = itemColors,
             contentPadding = contentPadding ?: DefaultActionMenuItemPadding,
             interactionSource = feedback?.interactionSource,
         )

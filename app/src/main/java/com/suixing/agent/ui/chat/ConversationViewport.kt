@@ -123,6 +123,7 @@ internal class ViewportTranscriptRows(state: ChatUiState, private val from: Int)
 internal object ConversationEntrance {
     const val DURATION_MS = 160
     val EASING = CubicBezierEasing(0.25f, 0f, 0.25f, 1f)
+    val SPEC = tween<Float>(DURATION_MS, easing = EASING)
     const val RISE_DP = 0f
 
     fun alpha(progress: Float): Float = progress.coerceIn(0f, 1f)
@@ -367,7 +368,7 @@ internal fun BindConversationViewport(
             return@LaunchedEffect
         }
         var acknowledged = false
-        viewport.entrance.animateTo(1f, tween(ConversationEntrance.DURATION_MS, easing = ConversationEntrance.EASING)) {
+        viewport.entrance.animateTo(1f, ConversationEntrance.SPEC) {
             if (!acknowledged && value > 0f) {
                 actions.presentViewport(viewport.conversationId)
                 acknowledged = true

@@ -305,6 +305,14 @@ internal data class Branch(
  * Every model the user ticked used to live in a dropdown here; the 生成设置 sheet
  * owns the list now, so this menu is gone with its last caller.
  */
+private val EmptyHeroColumnModifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp)
+private val EmptyHeroGap6Modifier = Modifier.height(6.dp)
+private val EmptyHeroGap16Modifier = Modifier.height(16.dp)
+private val EmptyHeroGap24Modifier = Modifier.height(24.dp)
+private val EmptyHeroFlowHorizontal = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+private val EmptyHeroFlowVertical = Arrangement.spacedBy(8.dp)
+private val FullWidthModifier = Modifier.fillMaxWidth()
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EmptyHero(
@@ -314,7 +322,7 @@ internal fun EmptyHero(
     onOpenSettings: (() -> Unit)? = null,
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp),
+        modifier = EmptyHeroColumnModifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // The app's own mark on its gradient disc: the launcher asset is pure white for
@@ -326,23 +334,24 @@ internal fun EmptyHero(
         } else {
             AssistantAvatar(assistant = assistant, size = 92.dp)
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(EmptyHeroGap6Modifier)
         Text("我们开始吧", style = MaterialTheme.typography.headlineSmall)
-        Spacer(Modifier.height(6.dp))
+        Spacer(EmptyHeroGap6Modifier)
         Text(
             text = "说一句话，它就能读屏、点击、翻文件、跑命令。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(EmptyHeroGap24Modifier)
         // A short screen with the keyboard up must not let the suggestions push the
         // hero off: the chip column scrolls inside 40% of the display height.
         val chipMax = with(LocalConfiguration.current) { screenHeightDp.dp } * 0.4f
+        val scrollState = rememberScrollState()
+        val chipColumnModifier = remember(chipMax, scrollState) {
+            FullWidthModifier.heightIn(max = chipMax).verticalScroll(scrollState)
+        }
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = chipMax)
-                .verticalScroll(rememberScrollState()),
+            modifier = chipColumnModifier,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
@@ -351,13 +360,13 @@ internal fun EmptyHero(
             val chipTextStyle = MaterialTheme.typography.labelLarge
             val chipTextColor = MaterialTheme.colorScheme.onSurfaceVariant
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = FullWidthModifier,
+                horizontalArrangement = EmptyHeroFlowHorizontal,
+                verticalArrangement = EmptyHeroFlowVertical,
             ) {
-                SUGGESTIONS.forEach { suggestion ->
+                for (i in SUGGESTIONS.indices) {
                     EmptySuggestionChip(
-                        suggestion = suggestion,
+                        suggestion = SUGGESTIONS[i],
                         onPick = onPick,
                         useMiuix = useMiuix,
                         chipBorder = chipBorder,
@@ -367,7 +376,7 @@ internal fun EmptyHero(
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(EmptyHeroGap16Modifier)
         Text(
             text = if (modelConfigured) "建议会先填入输入框，手机操作权限按需开启。"
                 else "先在设置中添加模型，即可开始聊天。",
@@ -453,7 +462,7 @@ internal fun MessageRow(
 ) {
     when (row.message.role) {
         Roles.USER -> Column(
-            modifier = Modifier.fillMaxWidth().readingRowContent(),
+            modifier = FullWidthModifier.readingRowContent(),
             horizontalAlignment = Alignment.End,
         ) {
             UserBubble(message = row.message, onEdit = onEdit)
@@ -537,18 +546,22 @@ internal fun MessageRow(
  */
 /** 气泡统一圆角：文件级常量，避免每次组合分配。 */
 private val BubbleShape = RoundedCornerShape(24.dp)
+private val UserBubbleMaxWidthModifier = Modifier.widthIn(max = 300.dp)
+private val UserBubblePaddingModifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+private val SteerBadgePaddingModifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+private val SteerBadgeGapModifier = Modifier.height(5.dp)
+private val MessageActionsArrangement = Arrangement.spacedBy(1.dp)
 
 @Composable
 internal fun UserBubble(message: StoredMessage, onEdit: (StoredMessage) -> Unit) {
     Surface(
-        modifier = Modifier
-            .widthIn(max = 300.dp),
+        modifier = UserBubbleMaxWidthModifier,
         shape = BubbleShape,
         // Claude 浅色用截图里的暖米色；其余配色（含深色 Claude）仍走 primaryContainer。
         color = LocalUserBubbleColor.current ?: MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(UserBubblePaddingModifier) {
             // 插话 was typed mid-answer, not as a new question; the badge is how the
             // transcript stays honest about that after the run is over.
             if (message.steer) {
@@ -562,12 +575,20 @@ internal fun UserBubble(message: StoredMessage, onEdit: (StoredMessage) -> Unit)
                     Text(
                         text = "插话",
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        modifier = SteerBadgePaddingModifier,
                     )
                 }
-                Spacer(Modifier.height(5.dp))
+                Spacer(SteerBadgeGapModifier)
             }
-            if (message.imageCount > 0) message.allImages.forEach { ImageBlock(it) }
+            if (message.imageCount > 0) {
+                if (message.imagesBase64.isEmpty()) {
+                    message.imageBase64?.let { ImageBlock(it) }
+                } else {
+                    for (i in message.imagesBase64.indices) {
+                        ImageBlock(message.imagesBase64[i])
+                    }
+                }
+            }
             if (message.text.isNotBlank()) {
                 // The user's own words are plain text, never parsed as Markdown — someone typing
                 // "1. do this" means the list item, not a heading. The style is still the
@@ -611,11 +632,14 @@ internal fun UserBubble(message: StoredMessage, onEdit: (StoredMessage) -> Unit)
     }
 }
 
+private val NoOpRegenerate: () -> Unit = {}
+private val NoOpBranch: (String, String) -> Unit = { _, _ -> }
+
 /** The small 复制 / 编辑 row under a bubble. */
 @Composable
 internal fun MessageActions(message: StoredMessage, onEdit: (StoredMessage) -> Unit) {
     if (LocalAccessibleChatActions.current || LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.3f) {
-        ReplyActionsMenu(message, null, onEdit, {}, { _, _ -> })
+        ReplyActionsMenu(message, null, onEdit, NoOpRegenerate, NoOpBranch)
         return
     }
     val copy = rememberCopyToClipboard()
@@ -623,7 +647,7 @@ internal fun MessageActions(message: StoredMessage, onEdit: (StoredMessage) -> U
     val onEditClick = remember(onEdit, message) { { onEdit(message) } }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(1.dp),
+        horizontalArrangement = MessageActionsArrangement,
     ) {
         InlineIconAction(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_copy), "复制", onCopy)
         if (!LocalChatReadOnly.current) {
@@ -689,6 +713,13 @@ internal fun MetricButton(
     }
 }
 
+private fun hasNonEmptySelection(selectedTexts: List<androidx.compose.ui.text.AnnotatedString>): Boolean {
+    for (index in selectedTexts.indices) {
+        if (selectedTexts[index].isNotEmpty()) return true
+    }
+    return false
+}
+
 /** Prevents nested [SelectionContainer] toolbars inside a card that already mounted an outer owner. */
 internal val LocalInSelectable = androidx.compose.runtime.compositionLocalOf { false }
 
@@ -706,11 +737,11 @@ internal fun SelectableWhenArmed(enabled: Boolean = true, content: @Composable (
     val selection = rememberSelectionState()
     val parentToolbar = LocalTextToolbar.current
     val toolbar = remember(selection, parentToolbar) {
-        SelectionTextToolbar(parentToolbar) { selection.selectedTexts.any { it.isNotEmpty() } }
+        SelectionTextToolbar(parentToolbar) { hasNonEmptySelection(selection.selectedTexts) }
     }
     androidx.compose.runtime.DisposableEffect(tracker, selectionOwner) {
         tracker?.register(selectionOwner,
-            selected = { selection.selectedTexts.any { it.isNotEmpty() } },
+            selected = { hasNonEmptySelection(selection.selectedTexts) },
             clear = selection::clear,
         )
         onDispose {
@@ -718,22 +749,27 @@ internal fun SelectableWhenArmed(enabled: Boolean = true, content: @Composable (
             tracker?.remove(selectionOwner)
         }
     }
+    val selectionContainerModifier = remember(tracker, selectionOwner, selection) {
+        Modifier
+            .onFocusChanged { tracker?.update(selectionOwner, it.hasFocus) }
+            .filterTextContextMenuComponents {
+                // A released text owner must not reopen a select-all-only toolbar.
+                // New long-press selection repopulates selectedTexts before showing it.
+                hasNonEmptySelection(selection.selectedTexts)
+            }
+    }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalInSelectable provides true,
         LocalTextToolbar provides toolbar,
     ) {
         SelectionContainer(
             state = selection,
-            modifier = Modifier
-                .onFocusChanged { tracker?.update(selectionOwner, it.hasFocus) }
-                .filterTextContextMenuComponents {
-                    // A released text owner must not reopen a select-all-only toolbar.
-                    // New long-press selection repopulates selectedTexts before showing it.
-                    selection.selectedTexts.any { it.isNotEmpty() }
-                },
+            modifier = selectionContainerModifier,
         ) { content() }
     }
 }
+
+private val AssistantCardBodyPaddingModifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp)
 
 @Composable
 internal fun AssistantRow(
@@ -809,18 +845,13 @@ internal fun AssistantRow(
     // **扁平模式的上下也设 0**（用户：「扁平模式下的，上边距和下边距统一为 0dp 试试」）：
     // 没有容器之后轮次之间的间隔只剩列表自己的 item 间距，先试 0 看会不会糊成一片。
     // 卡片模式保持 16 / 10 —— 那是卡片内的边距，去掉文字就贴住卡片边了。
-    val horizontalPad = if (card) 16.dp else flatPad
     val cardWidthModifier = remember(bubbleMaxWidth) {
         Modifier.widthIn(max = bubbleMaxWidth).fillMaxWidth()
     }
-    val bodyPaddingModifier = remember(horizontalPad, card) {
-        Modifier.padding(
-            start = horizontalPad,
-            end = horizontalPad,
-            top = if (card) 16.dp else 0.dp,
-            bottom = if (card) 10.dp else 0.dp,
-        )
+    val flatPaddingModifier = remember(flatPad) {
+        if (flatPad == 0.dp) Modifier else Modifier.padding(horizontal = flatPad)
     }
+    val bodyPaddingModifier = if (card) AssistantCardBodyPaddingModifier else flatPaddingModifier
     val cardBody: @Composable () -> Unit = {
         Column(bodyPaddingModifier) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1080,9 +1111,9 @@ private fun ProseWithImages(
     part: Part.Text,
 ) {
     val readingKey = LocalReadingTextKey.current
-    Column(Modifier.fillMaxWidth()) {
-        segments.forEachIndexed { index, segment ->
-            when (segment) {
+    Column(FullWidthModifier) {
+        for (index in segments.indices) {
+            when (val segment = segments[index]) {
                 is MessageSegment.Text -> if (segment.text.isNotBlank()) {
                     val segmentKey = remember(readingKey, index) { readingKey?.let { imageSegmentReadingKey(it, index) } }
                     androidx.compose.runtime.CompositionLocalProvider(LocalReadingTextKey provides segmentKey) {

@@ -54,6 +54,9 @@ internal val SUGGESTIONS = listOf(
     "打开设置看看还剩多少存储空间",
 )
 
+private val ChatScreenHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val ZeroWindowInsets = WindowInsets(0, 0, 0, 0)
+
 /** 聊天页：常驻的会话正文、输入区与右侧回合导航条。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -105,7 +108,9 @@ fun ChatScreen(
     val inputBindings = rememberChatInputBindings(state, actions, scope, snackbarHostState, dialogs)
     var editing by dialogs.editingState
     val editMessage = rememberStableCallback1<StoredMessage> { editing = it }
-    var composerH by remember { mutableStateOf(0.dp) }
+    val composerHState = remember { mutableStateOf(0.dp) }
+    var composerH by composerHState
+    val composerHeightProvider = remember(composerHState) { { composerHState.value } }
     // Pass IME height as State so bottom-avoiding layout/draw nodes read it without recomposing ChatScreen.
     val imePxState = LocalHeldImePx.current
     val navBarPx = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this) }
@@ -155,12 +160,14 @@ fun ChatScreen(
     val overscrollActiveNow: () -> Boolean = remember(overscrollHost) {
         { overscrollHost?.active == true }
     }
+    val gesturePressedNow = remember(gesture) { { gesture.pressed } }
+    val gestureGuardNow = remember(gesture) { { gesture.pressGuardOn } }
     val scroll = rememberChatScroll(
         // 内容版本：消息条数 + 流式/思考字符数。只在真正"长高"时变，滚动本身不会触发。
         listState = listState,
         autoFollow = settings.autoFollow,
-        pressedNow = { gesture.pressed },
-        guardNow = { gesture.pressGuardOn },
+        pressedNow = gesturePressedNow,
+        guardNow = gestureGuardNow,
         conversationId = state.conversationId,
         initialFollowing = openingBookmark?.followLatest != false,
         overscrollActiveNow = overscrollActiveNow,
@@ -273,12 +280,12 @@ fun ChatScreen(
     } }
     CompositionLocalProvider(LocalPathClick provides onPathMenu, LocalAccessibleChatActions provides accessibleActions) {
     Scaffold(
-        modifier = Modifier.preferredFrameRate(FrameRateCategory.High),
+        modifier = ChatScreenHighFrameRateModifier,
         containerColor = MaterialTheme.colorScheme.background,
         // No topBar slot: the header floats over the transcript as three discs, so the
         // scaffold must not reserve a strip for it — content scrolling behind the
         // buttons is the whole point of the floating header.
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = ZeroWindowInsets,
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         val pageBackground = MaterialTheme.colorScheme.background
@@ -334,7 +341,7 @@ fun ChatScreen(
                 JumpToLatestButton(
                     scroll = scroll,
                     loading = state.loading,
-                    composerHeight = { composerH },
+                    composerHeight = composerHeightProvider,
                     imePxState = imePxState,
                     navBarPx = navBarPx,
                     onClick = onJumpToLatest,

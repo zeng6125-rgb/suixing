@@ -118,4 +118,21 @@ class MemoryStoreTest {
         assertTrue(file("memory.corrupt.json").isFile)
         assertFalse(file("memory.json").exists())
     }
+
+    @Test
+    fun `unpaired surrogates survive mutation without poisoning cached snapshot`() = runBlocking {
+        val writer = store()
+        assertTrue(writer.put("k\uD800", "v\uDC00"))
+        assertEquals("v\uDC00", writer.entries.value["k\uD800"]?.value)
+        assertTrue(writer.put("plain", "ok"))
+        assertEquals(setOf("k?", "plain"), writer.entries.value.keys)
+        assertEquals("v?", writer.entries.value["k?"]?.value)
+        assertEquals("ok", writer.entries.value["plain"]?.value)
+
+        val reloaded = store()
+        reloaded.load()
+        assertEquals(setOf("k?", "plain"), reloaded.entries.value.keys)
+        assertEquals("v?", reloaded.entries.value["k?"]?.value)
+        assertEquals("ok", reloaded.entries.value["plain"]?.value)
+    }
 }

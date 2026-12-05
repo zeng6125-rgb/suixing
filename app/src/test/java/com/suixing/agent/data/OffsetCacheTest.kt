@@ -54,4 +54,24 @@ class OffsetCacheTest {
     fun `an empty cache never hits`() {
         assertNull(OffsetCache().get("c1", 0, "m1"))
     }
+
+    @Test
+    fun `put update promotes slot handles large gens negative offsets and zero capacity`() {
+        val cache = OffsetCache(capacity = 2)
+        cache.put("a", 10_000, "m1", 10L)
+        cache.put("b", 10_001, "m2", 20L)
+        cache.put("a", 10_000, "m1-next", 11L)
+        cache.put("c", 10_002, "m3", 30L)
+        assertEquals(11L, cache.get("a", 10_000, "m1-next"))
+        assertNull(cache.get("b", 10_001, "m2"))
+        assertEquals(30L, cache.get("c", 10_002, "m3"))
+
+        cache.put("neg", 0, "m", -5L)
+        assertNull(cache.get("neg", 0, "m"))
+
+        val disabled = OffsetCache(capacity = 0)
+        disabled.put("x", 0, "m", 100L)
+        assertEquals(0, disabled.sizeForTest())
+        assertNull(disabled.get("x", 0, "m"))
+    }
 }

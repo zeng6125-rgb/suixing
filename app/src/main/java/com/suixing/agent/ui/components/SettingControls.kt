@@ -3,7 +3,6 @@ package com.suixing.agent.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -71,7 +70,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
@@ -79,6 +81,7 @@ import androidx.compose.ui.util.lerp as fLerp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -110,6 +113,13 @@ import kotlin.math.roundToInt
  *    的链接卡）把 16dp 从自己的内边距挪进 [contentPadding]，并把 [shape] 换成与卡片同形。
  */
 private val ZeroRowPadding = PaddingValues(0.dp)
+private val RowChevronIconModifier = Modifier.size(18.dp)
+private val SegmentedPillFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val SwitchTouchMinModifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+private val SwitchTrackSizeModifier = Modifier
+    .size(width = 46.dp, height = 28.dp)
+    .preferredFrameRate(FrameRateCategory.High)
+private val SwitchThumbHaloSizeModifier = Modifier.size(20.dp)
 
 @Composable
 fun SettingRow(
@@ -207,7 +217,7 @@ fun RowChevron() {
         painter = suixingIconPainter(R.drawable.ic_chevron_right),
         contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.size(18.dp),
+        modifier = RowChevronIconModifier,
     )
 }
 
@@ -408,31 +418,37 @@ fun SegmentedPill(
     ) {
         // M3 uses a 40dp visible track inside a 48dp touch target; MIUIX aligns to 42dp TabRowDefaults inside 50dp touch.
         val minSegmentHeight = if (useMiuix) 50.dp else 48.dp
+        val trackBorderModifier = remember(useMiuix, useGlass, colors.outlineVariant, shape) {
+            when {
+                useGlass -> Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = 0.45f), shape)
+                useMiuix -> Modifier
+                else -> Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = 0.5f), shape)
+            }
+        }
+        val thumbBorderModifier = remember(useMiuix, isDark, colors.outlineVariant, thumbShape) {
+            if (useMiuix) {
+                Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = if (isDark) 0.30f else 0.22f), thumbShape)
+            } else {
+                Modifier.border(1.dp, colors.outlineVariant.copy(alpha = 0.5f), thumbShape)
+            }
+        }
         Box(
             Modifier.matchParentSize().padding(vertical = 4.dp)
                 // 0.06 → 0.08（用户先要更明显，再看整体觉得 0.12 偏深，定为 0.08）：
                 // 只把槽提亮一档，不改变选中块的对比；边线另外收到 0.5dp。
                 .clip(shape).background(trackColor)
-                .then(
-                    when {
-                        useGlass -> Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = 0.45f), shape)
-                        useMiuix -> Modifier
-                        else -> Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = 0.5f), shape)
-                    },
-                ),
+                .then(trackBorderModifier),
         ) {
             if (options.isNotEmpty() && showHighlight) Box(
                 Modifier.align(Alignment.CenterStart).fillMaxHeight().fillMaxWidth(1f / options.size)
+                    .then(SegmentedPillFrameRateModifier)
                     .graphicsLayer {
                         translationX = (dragPosition ?: highlight.value) * size.width * if (rtl) -1f else 1f
                     }
                     .padding(3.dp)
                     .shadow(if (useMiuix) 0.5.dp else 1.dp, thumbShape)
                     .background(pillColor, thumbShape)
-                    .then(
-                        if (useMiuix) Modifier.border(0.5.dp, colors.outlineVariant.copy(alpha = if (isDark) 0.30f else 0.22f), thumbShape)
-                        else Modifier.border(1.dp, colors.outlineVariant.copy(alpha = 0.5f), thumbShape),
-                    ),
+                    .then(thumbBorderModifier),
             )
         }
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
@@ -450,6 +466,12 @@ fun SegmentedPill(
                         }
                     }
                 }
+                val onClickOption = remember(index, selectedIndex, onSelect, onReselect) {
+                    {
+                        if (index != selectedIndex) onSelect(index) else onReselect?.invoke()
+                        Unit
+                    }
+                }
                 Box(
                     modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = minSegmentHeight)
                         // Foundation expands this 40dp visual node's touch target to
@@ -461,9 +483,7 @@ fun SegmentedPill(
                             // Only a confirmed click starts Material's complete ripple.
                             indication = rippleIndication,
                             role = role,
-                            onClick = {
-                                if (index != selectedIndex) onSelect(index) else onReselect?.invoke()
-                            },
+                            onClick = onClickOption,
                         )
                         .clearAndSetSemantics { contentDescription = label },
                 ) {
@@ -482,7 +502,10 @@ fun SegmentedPill(
     }
 }
 
-/** Isolates label color animation and drag-crossing reads to one cell so SegmentedPill stays skipped. */
+private val SegmentLabelPaddingMiuix = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)
+private val SegmentLabelPaddingMaterial = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 7.dp)
+
+/** Isolates label color animation to the draw phase via BasicText ColorProducer so transitions never recompose. */
 @Composable
 private fun SegmentedPillLabel(
     label: String,
@@ -499,28 +522,33 @@ private fun SegmentedPillLabel(
         !enabled -> remember(onSurfaceVariant) { onSurfaceVariant.copy(alpha = 0.45f) }
         else -> onSurfaceVariant
     }
-    val labelColor by animateColorAsState(
+    val labelColorState = animateColorAsState(
         targetValue = targetLabelColor,
         animationSpec = SegmentLabelColorTween,
         label = "segmentLabelColor",
     )
     val labelStyle = SettingsStyle.controlLabel
-    val resolvedStyle = if (useMiuix && active) {
-        remember(labelStyle) { labelStyle.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) }
-    } else {
-        labelStyle
+    val resolvedStyle = remember(labelStyle, useMiuix, active) {
+        if (useMiuix && active) {
+            labelStyle.copy(
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+        } else {
+            labelStyle.copy(textAlign = TextAlign.Center)
+        }
+    }
+    val colorProducer = remember(labelColorState) {
+        androidx.compose.ui.graphics.ColorProducer { labelColorState.value }
     }
     Box(
-        Modifier
-            .fillMaxSize()
-            .padding(horizontal = 8.dp, vertical = if (useMiuix) 6.dp else 7.dp),
+        if (useMiuix) SegmentLabelPaddingMiuix else SegmentLabelPaddingMaterial,
         contentAlignment = Alignment.Center,
     ) {
-        Text(
+        androidx.compose.foundation.text.BasicText(
             text = label,
             style = resolvedStyle,
-            color = labelColor,
-            textAlign = TextAlign.Center,
+            color = colorProducer,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -657,13 +685,16 @@ fun SettingsSwitch(
 
     Box(
         modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .then(SwitchTouchMinModifier)
             .then(drag)
             .then(interaction),
         contentAlignment = Alignment.Center,
     ) {
-        val trackOff = lerp(colors.surface, colors.onSurface, offTrackTint)
+        val trackOff = remember(colors.surface, colors.onSurface, offTrackTint) {
+            lerp(colors.surface, colors.onSurface, offTrackTint)
+        }
         val thumbColor = if (com.suixing.agent.ui.theme.LocalDarkTheme.current) Color(0xFFF5F4EF) else colors.surface
+        val thumbOutline = remember(colors.outlineVariant) { colors.outlineVariant.copy(alpha = 0.55f) }
         val alpha = if (enabled && onCheckedChange != null) 1f else 0.38f
         val thumbPressed by source.collectIsPressedAsState()
         val thumbExpand = animateFloatAsState(
@@ -671,33 +702,40 @@ fun SettingsSwitch(
             animationSpec = SuixingMotion.PressSpring,
             label = "switchThumbExpand",
         )
-        Canvas(
-            Modifier
-                .size(width = 46.dp, height = 28.dp)
-                .graphicsLayer { this.alpha = alpha },
-        ) {
-            val progress = progressNow()
-            val trackColor = lerp(trackOff, colors.primary, progress)
-            val h = size.height
-            val w = size.width
-            val radius = h / 2f
-            drawRoundRect(color = trackColor, cornerRadius = CornerRadius(radius, radius))
-            val inset = 4.dp.toPx()
-            val baseThumbR = radius - inset
-            val thumbR = baseThumbR + 1.25.dp.toPx() * thumbExpand.value
-            val cx = if (rtl) fLerp(w - baseThumbR - inset, baseThumbR + inset, progress)
-            else fLerp(baseThumbR + inset, w - baseThumbR - inset, progress)
-            // 圆点：浅色始终用明亮面色，深色提亮为暖白（避免随近黑 surface 一起沉成黑圆），配 0.5dp 描边。
-            drawCircle(color = thumbColor, radius = thumbR, center = Offset(cx, h / 2f))
-            drawCircle(
-                color = colors.outlineVariant.copy(alpha = 0.55f),
-                radius = thumbR,
-                center = Offset(cx, h / 2f),
-                style = Stroke(width = 0.5.dp.toPx()),
-            )
-        }
+        Spacer(
+            SwitchTrackSizeModifier
+                .graphicsLayer { this.alpha = alpha }
+                .drawWithCache {
+                    val h = size.height
+                    val w = size.width
+                    val radius = h / 2f
+                    val trackCornerRadius = CornerRadius(radius, radius)
+                    val inset = 4.dp.toPx()
+                    val baseThumbR = radius - inset
+                    val expandDelta = 1.25.dp.toPx()
+                    val stroke = Stroke(width = 0.5.dp.toPx())
+                    val startX = if (rtl) w - baseThumbR - inset else baseThumbR + inset
+                    val endX = if (rtl) baseThumbR + inset else w - baseThumbR - inset
+                    val cy = h / 2f
+                    onDrawBehind {
+                        val progress = progressNow()
+                        val trackColor = lerp(trackOff, colors.primary, progress)
+                        drawRoundRect(color = trackColor, cornerRadius = trackCornerRadius)
+                        val thumbR = baseThumbR + expandDelta * thumbExpand.value
+                        val center = Offset(fLerp(startX, endX, progress), cy)
+                        // 圆点：浅色始终用明亮面色，深色提亮为暖白（避免随近黑 surface 一起沉成黑圆），配 0.5dp 描边。
+                        drawCircle(color = thumbColor, radius = thumbR, center = center)
+                        drawCircle(
+                            color = thumbOutline,
+                            radius = thumbR,
+                            center = center,
+                            style = stroke,
+                        )
+                    }
+                },
+        )
         if (interactive) Box(
-            Modifier.size(20.dp)
+            SwitchThumbHaloSizeModifier
                 .graphicsLayer {
                     translationX = (progressNow() - 0.5f) * 18.dp.toPx() * if (rtl) -1f else 1f
                 }

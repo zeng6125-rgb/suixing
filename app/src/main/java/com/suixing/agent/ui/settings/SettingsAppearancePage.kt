@@ -16,7 +16,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.R
@@ -48,6 +50,34 @@ private val BannerSecondsValues = intArrayOf(5, 10, 30, 0)
 internal fun AppearanceSettingsPage(onBack: () -> Unit) {
     val stored by Core.settings.flow.collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
     val scope = rememberCoroutineScope()
+    val onUiThemeSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(uiTheme = index) } } }
+    val onGlassToggle: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(miuixGlass = on) } } }
+    val onThemeModeSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(themeMode = index) } } }
+    val onPaletteSelect: (Int) -> Unit = remember(scope) {
+        { index ->
+            val palette = AppearancePalette.entries[index]
+            scope.persist { it.copy(paletteMode = palette.id) }
+        }
+    }
+    val onFontPresetSelect: (Int) -> Unit = remember(scope) {
+        { index ->
+            val nextPreset = if (index == 0) {
+                com.suixing.agent.data.FONT_PRESET_SYSTEM
+            } else {
+                com.suixing.agent.data.FONT_PRESET_JAGENT
+            }
+            scope.persist { it.copy(fontPreset = nextPreset) }
+        }
+    }
+    val onFontScaleSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(fontScale = index) } } }
+    val onCornerScaleSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(cornerScale = index) } } }
+    val onAssistantStyleSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(assistantCard = index == 0) } } }
+    val onFlatPaddingSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(flatPadding = index) } } }
+    val onBubbleWidthSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(bubbleWidth = index) } } }
+    val onTypewriterSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(typewriter = index == 0) } } }
+    val onBannerSecondsSelect: (Int) -> Unit = remember(scope) {
+        { index -> scope.persist { it.copy(bannerSeconds = BannerSecondsValues[index]) } }
+    }
 
     SettingsListScaffold(
         title = SettingsPage.APPEARANCE.title,
@@ -55,16 +85,17 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
     ) { listModifier, listPadding, listState ->
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(AppearanceListFrameRateModifier),
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = AppearanceListSpacing,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             item(key = "section-theme", contentType = "section-header") { SectionHeader("主题与配色", first = true) }
             item(key = "card-theme", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = AppearanceCardColumnModifier,
+                        verticalArrangement = AppearanceCardColumnSpacing,
                     ) {
                         LabeledBlock(
                             label = "主题",
@@ -74,7 +105,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = UiThemeOptions,
                                 selectedIndex = if (stored.uiTheme == UI_THEME_MIUIX) 1 else 0,
-                                onSelect = { index -> scope.persist { it.copy(uiTheme = index) } },
+                                onSelect = onUiThemeSelect,
                             )
                         }
                         if (stored.uiTheme == UI_THEME_MIUIX) {
@@ -87,7 +118,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                                 control = {
                                     SettingsSwitch(
                                         checked = glassSupported && stored.miuixGlass,
-                                        onCheckedChange = { on -> scope.persist { it.copy(miuixGlass = on) } },
+                                        onCheckedChange = onGlassToggle,
                                         enabled = glassSupported,
                                     )
                                 },
@@ -98,7 +129,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = ThemeModeOptions,
                                 selectedIndex = stored.themeMode.coerceIn(0, 2),
-                                onSelect = { index -> scope.persist { it.copy(themeMode = index) } },
+                                onSelect = onThemeModeSelect,
                             )
                         }
                         SuixingHorizontalDivider()
@@ -110,10 +141,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = AppearancePalette.labels,
                                 selectedIndex = AppearancePalette.fromId(stored.paletteMode).ordinal,
-                                onSelect = { index ->
-                                    val palette = AppearancePalette.entries[index]
-                                    scope.persist { it.copy(paletteMode = palette.id) }
-                                },
+                                onSelect = onPaletteSelect,
                             )
                         }
                     }
@@ -123,8 +151,8 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
             item(key = "card-typography", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = AppearanceCardColumnModifier,
+                        verticalArrangement = AppearanceCardColumnSpacing,
                     ) {
                         LabeledBlock(
                             label = "字体",
@@ -134,14 +162,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = FontPresetOptions,
                                 selectedIndex = if (stored.fontPreset == com.suixing.agent.data.FONT_PRESET_SYSTEM) 0 else 1,
-                                onSelect = { index ->
-                                    val nextPreset = if (index == 0) {
-                                        com.suixing.agent.data.FONT_PRESET_SYSTEM
-                                    } else {
-                                        com.suixing.agent.data.FONT_PRESET_JAGENT
-                                    }
-                                    scope.persist { it.copy(fontPreset = nextPreset) }
-                                },
+                                onSelect = onFontPresetSelect,
                             )
                         }
                         SuixingHorizontalDivider()
@@ -149,7 +170,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = FontScaleOptions,
                                 selectedIndex = stored.fontScale.coerceIn(0, 3),
-                                onSelect = { index -> scope.persist { it.copy(fontScale = index) } },
+                                onSelect = onFontScaleSelect,
                             )
                         }
                         SuixingHorizontalDivider()
@@ -157,7 +178,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = CornerScaleOptions,
                                 selectedIndex = stored.cornerScale.coerceIn(0, 2),
-                                onSelect = { index -> scope.persist { it.copy(cornerScale = index) } },
+                                onSelect = onCornerScaleSelect,
                             )
                         }
                         SuixingHorizontalDivider()
@@ -173,7 +194,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = AssistantStyleOptions,
                                 selectedIndex = if (stored.assistantCard) 0 else 1,
-                                onSelect = { index -> scope.persist { it.copy(assistantCard = index == 0) } },
+                                onSelect = onAssistantStyleSelect,
                             )
                         }
                         SuixingHorizontalDivider()
@@ -186,7 +207,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = FlatPaddingOptions,
                                 selectedIndex = stored.flatPadding.coerceIn(0, 2),
-                                onSelect = { index -> scope.persist { it.copy(flatPadding = index) } },
+                                onSelect = onFlatPaddingSelect,
                             )
                         }
                         SuixingHorizontalDivider()
@@ -194,7 +215,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = BubbleWidthOptions,
                                 selectedIndex = stored.bubbleWidth.coerceIn(0, 2),
-                                onSelect = { index -> scope.persist { it.copy(bubbleWidth = index) } },
+                                onSelect = onBubbleWidthSelect,
                             )
                         }
                     }
@@ -204,8 +225,8 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
             item(key = "card-motion", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = AppearanceCardColumnModifier,
+                        verticalArrangement = AppearanceCardColumnSpacing,
                     ) {
                         LabeledBlock(
                             label = "打字机效果",
@@ -215,7 +236,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = TypewriterOptions,
                                 selectedIndex = if (stored.typewriter) 0 else 1,
-                                onSelect = { index -> scope.persist { it.copy(typewriter = index == 0) } },
+                                onSelect = onTypewriterSelect,
                             )
                         }
                         SuixingHorizontalDivider()
@@ -235,9 +256,7 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
                                     0 -> 3
                                     else -> 1
                                 },
-                                onSelect = { index ->
-                                    scope.persist { it.copy(bannerSeconds = BannerSecondsValues[index]) }
-                                },
+                                onSelect = onBannerSecondsSelect,
                             )
                         }
                     }
@@ -283,6 +302,10 @@ internal fun AppearanceSettingsPage(onBack: () -> Unit) {
     }
 }
 
+private val AppearanceListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val AppearanceListSpacing = Arrangement.spacedBy(10.dp)
+private val AppearanceCardColumnModifier = Modifier.fillMaxWidth()
+private val AppearanceCardColumnSpacing = Arrangement.spacedBy(14.dp)
 private val AppearanceResetButtonModifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight)
 private val AppearanceResetIconModifier = Modifier.size(16.dp)
 private val AppearanceResetIconGapModifier = Modifier.width(6.dp)

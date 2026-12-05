@@ -128,4 +128,15 @@ class WireReplayToolResultsTest {
     @Test fun responseOutputsPrecedeTheReplayedScreenshotNotice() = responses(imageInput = false)
     @Test fun anthropicResultsPrecedeTheReplayedScreenshot() = anthropic(imageInput = true)
     @Test fun anthropicResultsPrecedeTheReplayedScreenshotNotice() = anthropic(imageInput = false)
+
+    @Test fun summaryBatchAndTraceNotesPreserveFormatWithoutNative() {
+        val messages = replay(AppSettings(imageInput = false))
+        assertEquals(messages.sumOf { promptMessageChars(it) }, wireChars(messages))
+        val summary = renderSummaryBatch(messages)
+        assertTrue(summary.contains("[调用工具 run_shell {\"command\":\"pwd\"}]"))
+        assertEquals(null, traceNoteOf(0, "ignored", null))
+        assertEquals("cut", traceNoteOf(0, "", "cut"))
+        assertEquals("自动重试 2 次 · 429", traceNoteOf(2, "429", null))
+        assertEquals("自动重试 1 次 · timeout；已截断", traceNoteOf(1, "timeout", "已截断"))
+    }
 }

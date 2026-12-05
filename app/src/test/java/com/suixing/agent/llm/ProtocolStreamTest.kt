@@ -1,10 +1,19 @@
 package com.suixing.agent.llm
 
+import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.PROTOCOL_ANTHROPIC
 import com.suixing.agent.data.PROTOCOL_RESPONSES
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -171,5 +180,76 @@ class ProtocolStreamTest {
         assertEquals("stop", turn.finishReason)
         assertTrue(turn.toolCalls.isEmpty())
         assertNull(turn.usage)
+    }
+
+    @Test
+    fun `chat completions decodes structured content arrays null tool_calls and nested usage`() {
+        val (text, _, turn) = feed(
+            "",
+            """{"choices":[{"delta":{"content":[],"tool_calls":null}}]}""",
+            """{"choices":[{"delta":{"content":[{"type":"text","text":"单条"}]}}]}""",
+            """{"choices":[{"delta":{"content":[{"type":"text","text":"第一"},{"type":"text","text":"第二"}]},"finish_reason":"stop"}]}""",
+            """{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30,"completion_tokens_details":{"reasoning_tokens":7},"prompt_tokens_details":{"cached_tokens":50}}}""",
+        )
+        assertEquals("单条第一第二", text)
+        assertEquals("stop", turn.finishReason)
+        assertEquals(120, turn.usage?.promptTokens)
+        assertEquals(30, turn.usage?.completionTokens)
+        assertEquals(7, turn.usage?.reasoningTokens)
+        assertEquals(50, turn.usage?.cachedTokens)
+    }
+
+    @Test
+    fun `kotlin sse client parses single-line and multiline chunks with headers and sampling`() = runBlocking {
+        val sse = buildString {
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n")
+            append("data: {\n")
+            append("data:   \"choices\": [{\"delta\": {\"content\": \"，世界\"}, \"finish_reason\": \"stop\"}]\n")
+            append("data: }\n\n")
+            append("data: [DONE]\n")
+        }
+        var capturedHeader: String? = null
+        var capturedBody: JsonObject? = null
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            capturedHeader = chain.request().header("X-Custom")
+            val buf = Buffer()
+            chain.request().body!!.writeTo(buf)
+            capturedBody = Json.parseToJsonElement(buf.readUtf8()).jsonObject
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                .build()
+        }.build()
+        try {
+            val deltas = mutableListOf<String>()
+            val settings = AppSettings(
+                baseUrl = "https://example.test/v1",
+                model = "test-model",
+                sendTemperature = true,
+                temperature = 0.5,
+                sendTopP = true,
+                topP = 0.9f,
+                requestHeaders = mapOf("X-Custom" to "plain-hdr"),
+                retryOnFailure = false,
+            )
+            val turn = LlmClient(http).complete(
+                settings = settings,
+                messages = listOf(ChatMessage.user("hi")),
+                tools = emptyList(),
+                onDelta = { deltas += it },
+            )
+            assertEquals("plain-hdr", capturedHeader)
+            assertEquals("0.5", capturedBody!!["temperature"]!!.jsonPrimitive.content)
+            assertTrue(capturedBody!!["top_p"]!!.jsonPrimitive.content.startsWith("0.9"))
+            assertEquals("你好，世界", deltas.joinToString(""))
+            assertEquals("你好，世界", turn.text)
+            assertEquals("stop", turn.finishReason)
+        } finally {
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+        }
     }
 }

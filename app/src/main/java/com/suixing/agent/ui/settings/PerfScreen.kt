@@ -19,8 +19,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -57,10 +59,12 @@ import kotlin.coroutines.resume
  * 所以它显示为「—」而不是 0 —— 0 会被读成"测得是零"，那是另一种撒谎。
  */
 
+private val PerfListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val PerfListSpacing = Arrangement.spacedBy(10.dp)
 private val PerfCardColumnModifier = Modifier.fillMaxWidth()
 private val PerfCardSpacing = Arrangement.spacedBy(8.dp)
 private val PerfMetricRowModifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+private val PerfMetricLabelEndPadding = Modifier.padding(end = 12.dp)
 private val PerfRecordSpacerModifier = Modifier.height(6.dp)
 private val PerfRecordMetricsSpacing = Arrangement.spacedBy(8.dp)
 private val PerfPssLabel = "内存（PSS · ${LiveSampler.PSS_INTERVAL_SECONDS} 秒一采）"
@@ -90,7 +94,7 @@ internal fun PerfScreen(onBack: () -> Unit) {
     ) { listModifier, listPadding, listState ->
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(PerfListFrameRateModifier),
             contentPadding = listPadding,
             verticalArrangement = PerfListSpacing,
             cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
@@ -292,7 +296,7 @@ private fun MetricRow(label: String, value: String) {
             text = label,
             style = baseBody,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            modifier = Modifier.weight(1f).then(PerfMetricLabelEndPadding),
         )
         Text(
             text = value,

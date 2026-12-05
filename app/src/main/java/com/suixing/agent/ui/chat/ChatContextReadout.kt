@@ -61,11 +61,11 @@ internal fun rememberChatContextReadout(
     // 每次重组都要扫 provider×model（流式期 12.5 Hz），而这三个输入很少变 —— 记住它。
     // 同一个 remember 里把**生效的模型名**一并取出：圆环面板要用它说明"这个窗口属于谁"
     // （issue #49 修法 2：切 provider 后分母变了，用户需要看出变的是窗口）。
-    val activeChoice = remember(IdentityKey(settings), state.providerId, state.model, assistant) {
+    val activeChoice = remember(IdentityKey(settings), state.providerId, state.model) {
         settings.choiceFor(state.providerId, state.model)
     }
     val activeModel = activeChoice.model
-    val contextWindow = remember(IdentityKey(settings), state.providerId, state.model, assistant) {
+    val contextWindow = remember(IdentityKey(settings), activeModel) {
         settings.contextWindowFor(activeModel)
     }
     // Which endpoint a stored round ran on. A message keeps its model id and nothing else, so
@@ -74,10 +74,14 @@ internal fun rememberChatContextReadout(
     // First endpoint wins, so the user's own order settles an id two of them both list.
     val providerOfModel = remember(IdentityKey(settings.providers)) {
         val owners = mutableMapOf<String, ProviderConfig>()
-        settings.providers.forEach { provider ->
-            (provider.enabled + provider.models + provider.aliases.keys).forEach { id ->
-                owners.putIfAbsent(id, provider)
-            }
+        val providers = settings.providers
+        for (p in providers.indices) {
+            val provider = providers[p]
+            val enabled = provider.enabled
+            for (i in enabled.indices) owners.putIfAbsent(enabled[i], provider)
+            val models = provider.models
+            for (i in models.indices) owners.putIfAbsent(models[i], provider)
+            for (aliasKey in provider.aliases.keys) owners.putIfAbsent(aliasKey, provider)
         }
         owners
     }
@@ -93,7 +97,8 @@ internal fun rememberChatContextReadout(
     // 圆环读数会停在旧数字。revision 是 ViewModel 在每次发布时统一盖的章。
     // 消息不可变，组合期只按实例读取进程级缓存，不计算全文指纹或比较长字段。
     // 新实例在后台核对并估算；切会话只使用完整缓存，更新期间保留本会话的上次估算。
-    val estimateInput = remember(state.conversationId, state.messagesRevision, state.checkpoints) {
+    val checkpointKey = IdentityKey(state.checkpoints)
+    val estimateInput = remember(state.conversationId, state.messagesRevision, checkpointKey) {
         val last = state.checkpoints.lastOrNull()
         // issue #53 B-2：同一次建表里查 id（firstPositions 保留首个重复 id 的语义）。
         val positions = messagePositions
@@ -112,17 +117,21 @@ internal fun rememberChatContextReadout(
     var transcriptEstimate by remember(state.conversationId, checkpoint?.id) {
         if (state.loading) return@remember mutableStateOf<Int?>(null)
         var cached = estimateSummaryChars
-        for (message in estimateMessages) {
-            val tokens = TokenEstimateCache.peek(message)
+        for (i in estimateMessages.indices) {
+            val tokens = TokenEstimateCache.peek(estimateMessages[i])
                 ?: return@remember mutableStateOf<Int?>(null)
             cached += tokens
         }
         mutableStateOf<Int?>(cached)
     }
-    LaunchedEffect(state.conversationId, state.messagesRevision, state.checkpoints, state.loading) {
+    LaunchedEffect(state.conversationId, state.messagesRevision, checkpointKey, state.loading) {
         if (state.loading) return@LaunchedEffect
         transcriptEstimate = withContext(Dispatchers.Default) {
-            estimateMessages.sumOf { TokenEstimateCache.tokensFor(it) } + estimateSummaryChars
+            var total = estimateSummaryChars
+            for (i in estimateMessages.indices) {
+                total += TokenEstimateCache.tokensFor(estimateMessages[i])
+            }
+            total
         }
     }
     val transcriptTokens = transcriptEstimate ?: 0

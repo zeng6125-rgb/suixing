@@ -16,6 +16,12 @@ import android.os.Build
 import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,11 +57,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
+import com.suixing.agent.ui.components.SuixingMotion
 import com.suixing.agent.capability.allFilesAccessIntents
 import com.suixing.agent.capability.CapabilityState
 import com.suixing.agent.capability.ShizukuManager
@@ -127,7 +137,8 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = CapabilityListSpacing,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             item(key = "capability-0", contentType = "capability-hero") {
                 CapabilityHero(state)
@@ -136,6 +147,11 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
             if (notice != null) item(key = "capability-1", contentType = "capability-notice") {
                 notice?.let { text ->
                     Surface(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = CapabilityFadeInSpec,
+                            placementSpec = CapabilityPlacementSpec,
+                            fadeOutSpec = CapabilityFadeOutSpec,
+                        ),
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -401,41 +417,92 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
             }
 
             item(key = "capability-10", contentType = "capability-explainer") {
+                val explainerChevronRotation = animateFloatAsState(
+                    targetValue = if (explainerOpen) 180f else 0f,
+                    animationSpec = CapabilityChevronTween,
+                    label = "capability-explainer-chevron",
+                )
                 SectionCard(
                     title = "这四档权限分别能做什么",
                     icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_question_mark),
                     subtitle = if (explainerOpen) "点右侧按钮收起" else "点右侧按钮展开",
+                    modifier = Modifier
+                        .animateItem(
+                            fadeInSpec = null,
+                            placementSpec = CapabilityPlacementSpec,
+                            fadeOutSpec = null,
+                        )
+                        .animateContentSize(animationSpec = CapabilityExplainerSizeSpec),
                     trailing = {
                         SuixingTextButton(onClick = { explainerOpen = !explainerOpen }) {
                             Text(if (explainerOpen) "收起" else "展开")
+                            Spacer(CapabilityChevronGapModifier)
+                            Icon(
+                                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down),
+                                contentDescription = null,
+                                modifier = CapabilityChevronIconModifier.graphicsLayer {
+                                    rotationZ = explainerChevronRotation.value
+                                },
+                            )
                         }
                     },
                 ) {
-                    if (explainerOpen) {
-                        ExplainerRow("标准档", "默认就在这一档：聊天、记忆与文件工具，只能碰应用私有目录。")
-                        SuixingHorizontalDivider()
-                        ExplainerRow("无障碍", "看得见屏幕、点得动按钮，但碰不到命令与系统目录。")
-                        SuixingHorizontalDivider()
-                        ExplainerRow("Shizuku", "相当于把手机连上电脑用 adb：能执行 shell、装卸应用、读写 Android/data，重启后要重新启动服务。")
-                        SuixingHorizontalDivider()
-                        ExplainerRow("Root", "最稳也最危险，系统分区可写。不开也能正常用。")
-                    } else {
-                        Text(
-                            text = "四档权限是叠加的：标准档人人都有，拿到 Shizuku 就自动拥有无障碍的能力，root 又覆盖前两档。",
-                            style = SettingsStyle.description,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    AnimatedContent(
+                        targetState = explainerOpen,
+                        transitionSpec = { SuixingMotion.IconSwapTransition },
+                        label = "capability-explainer-body",
+                    ) { expanded ->
+                        if (expanded) {
+                            Column {
+                                ExplainerRow("标准档", "默认就在这一档：聊天、记忆与文件工具，只能碰应用私有目录。")
+                                SuixingHorizontalDivider()
+                                ExplainerRow("无障碍", "看得见屏幕、点得动按钮，但碰不到命令与系统目录。")
+                                SuixingHorizontalDivider()
+                                ExplainerRow("Shizuku", "相当于把手机连上电脑用 adb：能执行 shell、装卸应用、读写 Android/data，重启后要重新启动服务。")
+                                SuixingHorizontalDivider()
+                                ExplainerRow("Root", "最稳也最危险，系统分区可写。不开也能正常用。")
+                            }
+                        } else {
+                            Text(
+                                text = "四档权限是叠加的：标准档人人都有，拿到 Shizuku 就自动拥有无障碍的能力，root 又覆盖前两档。",
+                                style = SettingsStyle.description,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
 
             item(key = "capability-11", contentType = "spacer") {
-                Spacer(Modifier.height(10.dp))
+                Spacer(
+                    Modifier
+                        .animateItem(
+                            fadeInSpec = null,
+                            placementSpec = CapabilityPlacementSpec,
+                            fadeOutSpec = null,
+                        )
+                        .height(10.dp),
+                )
             }
         }
     }
 }
 
+private val CapabilityListSpacing = Arrangement.spacedBy(10.dp)
+private val CapabilityPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val CapabilityFadeInSpec = tween<Float>(180)
+private val CapabilityFadeOutSpec = tween<Float>(120)
+private val CapabilityChevronTween = tween<Float>(220)
+private val CapabilityExplainerSizeSpec = spring<IntSize>(dampingRatio = 0.88f, stiffness = 560f)
+private val CapabilityChevronGapModifier = Modifier.width(2.dp)
+private val CapabilityChevronIconModifier = Modifier.size(16.dp)
+private val CapabilityHeroIconModifier = Modifier.size(42.dp)
+private val CapabilityHeroGlyphModifier = Modifier.size(22.dp)
+private val CapabilityHeroGapModifier = Modifier.width(12.dp)
 private val CapabilitySectionTitlePadding = PaddingValues(
     start = SettingsStyle.SectionIndent,
     top = SettingsStyle.SectionTop,
@@ -457,14 +524,15 @@ private fun CapabilityHero(state: CapabilityState) {
     val scheme = MaterialTheme.colorScheme
     val miuixScheme = if (LocalUseMiuix.current) MiuixTheme.colorScheme else null
     val heroBackground = if (miuixScheme != null) {
-        Modifier.background(miuixScheme.primaryContainer)
+        remember(miuixScheme.primaryContainer) { Modifier.background(miuixScheme.primaryContainer) }
     } else {
-        val heroBrush = remember(scheme.primary, scheme.secondary) {
-            Brush.linearGradient(
-                listOf(scheme.primary.copy(alpha = 0.85f), scheme.secondary.copy(alpha = 0.45f)),
+        remember(scheme.primary, scheme.secondary) {
+            Modifier.background(
+                Brush.linearGradient(
+                    listOf(scheme.primary.copy(alpha = 0.85f), scheme.secondary.copy(alpha = 0.45f)),
+                ),
             )
         }
-        Modifier.background(heroBrush)
     }
     val heroInk = miuixScheme?.onPrimaryContainer ?: scheme.onPrimary
     val iconSurfaceBg = remember(heroInk) { heroInk.copy(alpha = 0.18f) }
@@ -499,7 +567,7 @@ private fun CapabilityHero(state: CapabilityState) {
             Column(Modifier.padding(SettingsStyle.CardPadding)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
-                        modifier = Modifier.size(42.dp),
+                        modifier = CapabilityHeroIconModifier,
                         shape = CapabilityHeroIconShape,
                         color = iconSurfaceBg,
                     ) {
@@ -508,11 +576,11 @@ private fun CapabilityHero(state: CapabilityState) {
                                 com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_shield_alert),
                                 contentDescription = null,
                                 tint = heroInk,
-                                modifier = Modifier.size(22.dp),
+                                modifier = CapabilityHeroGlyphModifier,
                             )
                         }
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(CapabilityHeroGapModifier)
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = "当前权限",

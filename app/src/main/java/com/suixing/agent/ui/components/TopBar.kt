@@ -36,10 +36,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.Velocity
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
@@ -359,6 +361,19 @@ private class HorizontalOnlyOverscrollEffect(
  * still bounce upward beneath [GlassTopAppBar] and report vertical overscroll offsets for the
  * floating circular top-bar buttons, while horizontal scrollers keep native MIUIX overscroll.
  */
+private object GlassOverscrollDefaults {
+    val horizontalOnly: OverscrollFactory by lazy(LazyThreadSafetyMode.NONE) {
+        HorizontalOnlyOverscrollFactory(MiuixOverscrollFactory)
+    }
+}
+private val TopBarHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val MaterialPageTopBarRowModifier = Modifier
+    .fillMaxWidth()
+    .statusBarsPadding()
+    .heightIn(min = 72.dp)
+    .padding(horizontal = 12.dp)
+    .offset(y = 16.dp)
+
 @Composable
 internal fun GlassBackdropOverscrollHost(
     backdrop: LayerBackdrop?,
@@ -369,8 +384,7 @@ internal fun GlassBackdropOverscrollHost(
         content(Modifier)
         return
     }
-    val horizontalOnlyFactory = remember { HorizontalOnlyOverscrollFactory(MiuixOverscrollFactory) }
-    CompositionLocalProvider(LocalOverscrollFactory provides horizontalOnlyFactory) {
+    CompositionLocalProvider(LocalOverscrollFactory provides GlassOverscrollDefaults.horizontalOnly) {
         content(
             Modifier
                 .layerBackdrop(backdrop)
@@ -435,6 +449,7 @@ internal fun PageBackdropScaffold(
     val heldImePx = LocalHeldImePx.current
     Scaffold(
         modifier = modifier
+            .then(TopBarHighFrameRateModifier)
             .background(pageColor)
             .then(if (imeAvoidance) Modifier.imePaddingBottom(heldImePx) else Modifier),
         containerColor = pageColor,
@@ -545,25 +560,8 @@ internal fun PageTopBar(
     Surface(color = MaterialTheme.colorScheme.background) {
         Column {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    // 56 → 64dp：标题 25sp + 副标题 18sp 的行盒只占 43dp，56 的高度把
-                    // 两行挤成了紧贴的一坨。min 而非固定高度，字号调到「特大」时这栏
-                    // 跟着长，而不是把标题裁掉一半。
-                    .heightIn(min = 72.dp)
-                    // 12dp 是这一栏自己的「栏内 inset」，不是页面 gutter——页面横向留白全站
-                    // 统一 16dp，两者不是同一层，所以这里故意不跟 16dp 走。别当违规改掉。
-                    .padding(horizontal = 12.dp)
-                    // 内容整体下移：用户原话「顶栏高度保持不变，icon 和标题向下移一点」。
-                    // **用 offset 而不是 top padding**：这一行是垂直居中的，padding 只给一半
-                    // 位移（P ⇒ P/2），而 P 一大就出事 —— 返回键那枚 disc 的触控盒是
-                    // `minimumInteractiveComponentSize()` 的 48dp，48 + P > 64 时这一行会**长高**
-                    // （heightIn 只是下限），栏高就跟着变了。P = 10 时净位移只有 5dp，用户看不出
-                    // （原话「根本没变化」）。offset 不参与布局 ⇒ 栏高**证明不变**，位移可以给足：
-                    // 16dp 之后内容中心从居中的 32dp 落到 48dp（比上一版的 37dp 再 +11dp），
-                    // 内容底沿 72dp 仍在栏（64dp）+ 栏下 12dp 空隙之内，不裁、不压到页面内容。
-                    .offset(y = 16.dp),
+                // 56 → 64dp / min 72dp + 12dp bar inset + 16dp vertical offset (without changing bar height).
+                modifier = MaterialPageTopBarRowModifier,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // No disc behind the glyph on purpose: this bar is a filled surface of its

@@ -181,7 +181,23 @@ fun ToolsScreen(onBack: () -> Unit) {
     }
 
     val tabStates = remember { List(TABS.size) { LazyListState() } }
-    val onSelectTab = remember { { next: Int -> tab = next } }
+    val onSelectTab = remember(tabStates, scope) {
+        { next: Int ->
+            val switched = tab != next
+            tab = next
+            if (switched && tabStates[next].canScrollBackward) {
+                scope.launch { tabStates[next].scrollToItem(0) }
+            }
+        }
+    }
+    val tabStripHeader: @Composable () -> Unit = {
+        SegmentedPill(
+            options = TABS,
+            selectedIndex = tab,
+            onSelect = onSelectTab,
+            role = androidx.compose.ui.semantics.Role.Tab,
+        )
+    }
 
     PageBackdropScaffold(
         title = "工具",
@@ -263,16 +279,6 @@ fun ToolsScreen(onBack: () -> Unit) {
                 }
             }
         },
-        topBarBottomContent = {
-            Column(if (com.suixing.agent.ui.theme.LocalUseMiuix.current) MiuixToolsTabStripModifier else ToolsTabStripModifier) {
-                SegmentedPill(
-                    options = TABS,
-                    selectedIndex = tab,
-                    onSelect = onSelectTab,
-                    role = androidx.compose.ui.semantics.Role.Tab,
-                )
-            }
-        },
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbar,
@@ -289,6 +295,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                 listModifier = contentModifier,
                 contentPadding = listPadding,
                 listState = activeState,
+                header = tabStripHeader,
             )
             1 -> SkillsSection(
                 refresh = skillRefresh,
@@ -304,6 +311,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                 listModifier = contentModifier,
                 contentPadding = listPadding,
                 listState = activeState,
+                header = tabStripHeader,
             )
 
             2 -> McpSection(
@@ -316,6 +324,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                 listModifier = contentModifier,
                 contentPadding = listPadding,
                 listState = activeState,
+                header = tabStripHeader,
             )
 
             else -> PluginsSection(
@@ -323,6 +332,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                 listModifier = contentModifier,
                 contentPadding = listPadding,
                 listState = activeState,
+                header = tabStripHeader,
             )
         }
     }
@@ -430,6 +440,7 @@ private fun ToolsTab(
     listModifier: Modifier = Modifier.fillMaxSize(),
     contentPadding: PaddingValues = settingsPagePadding(),
     listState: LazyListState = remember { LazyListState() },
+    header: (@Composable () -> Unit)? = null,
 ) {
     // MCP tools appear and disappear with their server, so the snapshot is re-taken whenever
     // the MCP state changes; the builtin half never changes after Core.init.
@@ -470,6 +481,9 @@ private fun ToolsTab(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (header != null) {
+            item(key = "tools-tabs", contentType = "tools-tabs") { header() }
+        }
         item(key = "tools-header", contentType = "tools-header") {
             Column {
                 OutlinedTextField(
@@ -538,8 +552,6 @@ private fun ToolsTab(
 }
 
 private val ToolsMenuIconModifier = Modifier.size(20.dp)
-private val ToolsTabStripModifier = Modifier.padding(horizontal = SettingsStyle.PageMargin).padding(bottom = 8.dp)
-private val MiuixToolsTabStripModifier = Modifier.padding(horizontal = SettingsStyle.MiuixPageMargin).padding(bottom = 8.dp)
 private val ToolsSnackbarPaddingModifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
 private val ToolsSearchFieldModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
 

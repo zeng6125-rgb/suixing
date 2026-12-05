@@ -25,6 +25,8 @@ import kotlinx.coroutines.launch
  * ([com.suixing.agent.ui.settings.ToolsScreen])，这一页只剩记忆，所以没有标签栏了。
  * 路由名与函数名仍叫 extension：它们是内部字符串，改名要动的地方比它留下的信息多。
  */
+private val ExtensionSnackbarPaddingModifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+
 @Composable
 fun ExtensionScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -39,21 +41,24 @@ fun ExtensionScreen(onBack: () -> Unit) {
             Unit
         }
     }
+    val onRefresh: () -> Unit = remember { { memoryRefresh++ } }
+    val onNewMemory: () -> Unit = remember { { memoryNew++ } }
+    val isScrolledProvider: () -> Boolean = remember(listState) { { listState.canScrollBackward } }
 
     PageBackdropScaffold(
         title = "记忆",
         onBack = onBack,
-        isContentScrolledProvider = { listState.canScrollBackward },
+        isContentScrolledProvider = isScrolledProvider,
         actions = {
             PageTopBarAction(
                 icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
                 contentDescription = "刷新",
-                onClick = { memoryRefresh++ },
+                onClick = onRefresh,
             )
             PageTopBarAction(
                 icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
                 contentDescription = "新增记忆",
-                onClick = { memoryNew++ },
+                onClick = onNewMemory,
             )
         },
         snackbarHost = {
@@ -61,7 +66,7 @@ fun ExtensionScreen(onBack: () -> Unit) {
                 hostState = snackbar,
                 modifier = Modifier
                     .navBarPaddingExcludingIme()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .then(ExtensionSnackbarPaddingModifier),
             )
         },
     ) { contentModifier, topPadding ->

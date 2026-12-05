@@ -45,34 +45,50 @@ import kotlin.math.max
 import com.suixing.agent.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+private val SheetColumnModifier = Modifier
+    .fillMaxWidth()
+    .padding(horizontal = 20.dp)
+    .padding(bottom = 28.dp)
+private val SheetTitleGapModifier = Modifier.height(2.dp)
+private val SheetListTopGapModifier = Modifier.height(10.dp)
+private val TodoSheetListModifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+private val TodoSheetListArrangement = Arrangement.spacedBy(2.dp)
+private val TodoContentType: (TodoItem) -> Any = { "todo" }
+private val PathSheetGapModifier = Modifier.height(12.dp)
+private val EditDialogFieldModifier = Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 300.dp)
+private val EditDialogNoteGapModifier = Modifier.height(8.dp)
+private val EditDialogButtonArrangement = Arrangement.spacedBy(4.dp)
+
 /** 完整任务清单：输入框上方那一行点开就是它。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TodoSheet(todos: List<TodoItem>, onDismiss: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val done = todos.count { it.status == TODO_COMPLETED }
+    val done = remember(todos) {
+        var count = 0
+        for (i in todos.indices) {
+            if (todos[i].status == TODO_COMPLETED) count++
+        }
+        count
+    }
     val sheetContent: @Composable () -> Unit = {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-        ) {
+        Column(modifier = SheetColumnModifier) {
             Text("任务清单", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(2.dp))
+            Spacer(SheetTitleGapModifier)
             Text(
                 text = "已完成 $done/${todos.size}",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(SheetListTopGapModifier)
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = TodoSheetListModifier,
+                verticalArrangement = TodoSheetListArrangement,
+                cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
             ) {
                 // 清单由 `todo_write` 整体重写，可能中途插删：按稳定 id 作 key，
                 // 否则后续行按位置错位、行内 remember 状态串到邻行（审计 5.51）。
-                items(todos, key = { it.id }, contentType = { "todo" }) { item -> TodoSheetRow(item) }
+                items(todos, key = { it.id }, contentType = TodoContentType) { item -> TodoSheetRow(item) }
             }
         }
     }
@@ -106,22 +122,19 @@ internal fun PathActionSheet(
     onAskModel: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val labelSmall = MaterialTheme.typography.labelSmall
+    val pathStyle = remember(labelSmall) { labelSmall.copy(fontFamily = FontFamily.Monospace) }
     val sheetContent: @Composable () -> Unit = {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-        ) {
+        Column(modifier = SheetColumnModifier) {
             // 路径本体：等宽、可换行、不截断——用户要核对的就是这串。
             Text(
                 text = path,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = pathStyle,
                 color = scheme.onSurfaceVariant,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(PathSheetGapModifier)
             MenuItemRow(
                 icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_copy),
                 label = "复制路径",
@@ -246,13 +259,11 @@ internal fun EditDialog(
                     onValueChange = { draft = it },
                     placeholder = { Text("输入消息内容") },
                     minLines = 3,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 96.dp, max = 300.dp),
+                    modifier = EditDialogFieldModifier,
                     textStyle = MaterialTheme.typography.bodyMedium,
                 )
                 if (message.role == Roles.USER) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(EditDialogNoteGapModifier)
                     Text(
                         text = "「重新发送」会丢掉这条之后的所有内容，让模型重新回答。",
                         style = MaterialTheme.typography.bodySmall,
@@ -272,7 +283,7 @@ internal fun EditDialog(
             }
         },
         dismissButton = { scope ->
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = EditDialogButtonArrangement) {
                 if (onResend != null) {
                     SuixingTextButton(onClick = { scope.closeThen { onSave(draft) } }, enabled = draft.isNotBlank()) {
                         Text("只保存")

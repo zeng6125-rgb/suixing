@@ -55,8 +55,11 @@ fun rememberChatScroll(
     LaunchedEffect(scroll, drawer) {
         if (drawer == null) return@LaunchedEffect
         snapshotFlow {
-            drawer.gestureGeneration to (drawer.homeShieldActive && !scroll.stickToBottom)
-        }.collect { (generation, readingBehindDrawer) ->
+            val readingBehind = drawer.homeShieldActive && !scroll.stickToBottom
+            (drawer.gestureGeneration shl 1) or if (readingBehind) 1L else 0L
+        }.collect { packed ->
+            val generation = packed ushr 1
+            val readingBehindDrawer = (packed and 1L) != 0L
             // Drawer/IME geometry cannot turn reading into following. The next vertical
             // transcript gesture or explicit latest request re-enables bottom resume.
             // The generation retains an open/close that finishes before the next frame.

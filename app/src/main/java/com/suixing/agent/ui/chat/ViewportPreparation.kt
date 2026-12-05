@@ -48,13 +48,23 @@ private inline fun forEachRenderedText(
     segments: List<MessageSegment>?,
     onText: (String) -> Unit,
 ) {
-    if (segments != null && segments.any { it is MessageSegment.Image }) {
-        for (segment in segments) {
-            if (segment is MessageSegment.Text && segment.text.isNotBlank()) onText(segment.text)
+    if (segments != null) {
+        var hasImage = false
+        for (index in segments.indices) {
+            if (segments[index] is MessageSegment.Image) {
+                hasImage = true
+                break
+            }
         }
-    } else {
-        onText(part.text)
+        if (hasImage) {
+            for (index in segments.indices) {
+                val segment = segments[index]
+                if (segment is MessageSegment.Text && segment.text.isNotBlank()) onText(segment.text)
+            }
+            return
+        }
     }
+    onText(part.text)
 }
 
 private fun cachedSegmentKeysMatch(
@@ -62,9 +72,18 @@ private fun cachedSegmentKeysMatch(
     cachedSegments: Map<String, List<MessageSegment>>,
 ): Boolean {
     if (cachedSegments.size <= 1) return true
-    return cachedSegments.keys.all { key ->
-        parts.any { it is Part.Text && it.text == key && (it.hasImageMarker ?: it.text.contains("![")) }
+    for (key in cachedSegments.keys) {
+        var matched = false
+        for (index in parts.indices) {
+            val part = parts[index]
+            if (part is Part.Text && part.text == key && (part.hasImageMarker ?: part.text.contains("!["))) {
+                matched = true
+                break
+            }
+        }
+        if (!matched) return false
     }
+    return true
 }
 
 private fun partsNeedMarkdownPreparation(
@@ -72,7 +91,8 @@ private fun partsNeedMarkdownPreparation(
     current: Map<String, *>,
     imageSegments: Map<String, List<MessageSegment>>,
 ): Boolean {
-    for (part in parts) {
+    for (index in parts.indices) {
+        val part = parts[index]
         if (part !is Part.Text) continue
         val hasMarker = part.hasImageMarker ?: part.text.contains("![")
         val segments = if (hasMarker) imageSegments[part.text] ?: return true else null
@@ -96,7 +116,8 @@ internal inline fun planRowMarkdown(
     var matchedMarkers = 0
     var needsPublish = currentDocuments == null
     var resolved: HashMap<String, List<MdBlock>>? = null
-    for (part in parts) {
+    for (index in parts.indices) {
+        val part = parts[index]
         if (part !is Part.Text) continue
         val hasMarker = part.hasImageMarker ?: part.text.contains("![")
         val segments = if (hasMarker) {
@@ -136,13 +157,16 @@ internal fun markdownTextsToPrepare(
 ): List<String>? {
     if (current != null && !partsNeedMarkdownPreparation(parts, current, imageSegments)) return null
     val texts = buildList {
-        for (part in parts) if (part is Part.Text) {
-            val segments = if (part.hasImageMarker ?: part.text.contains("![")) {
-                imageSegments[part.text] ?: splitImageSegments(part.text)
-            } else {
-                null
+        for (index in parts.indices) {
+            val part = parts[index]
+            if (part is Part.Text) {
+                val segments = if (part.hasImageMarker ?: part.text.contains("![")) {
+                    imageSegments[part.text] ?: splitImageSegments(part.text)
+                } else {
+                    null
+                }
+                forEachRenderedText(part, segments) { add(it) }
             }
-            forEachRenderedText(part, segments) { add(it) }
         }
     }
     return texts.takeIf { current == null || texts.any { it.length >= SettledBlocks.MIN_CHARS && it !in current } }
@@ -154,13 +178,14 @@ internal fun imageSegmentsToPrepare(
 ): Map<String, List<MessageSegment>> {
     var result: LinkedHashMap<String, List<MessageSegment>>? = null
     var matchedMarkers = 0
-    for (part in parts) {
+    for (index in parts.indices) {
+        val part = parts[index]
         if (part !is Part.Text || !(part.hasImageMarker ?: part.text.contains("!["))) continue
         val cached = current[part.text]
         if (cached == null) {
             val built = result ?: LinkedHashMap<String, List<MessageSegment>>(current.size + 1).apply {
-                for (prior in parts) {
-                    if (prior === part) break
+                for (priorIndex in 0 until index) {
+                    val prior = parts[priorIndex]
                     if (prior is Part.Text && (prior.hasImageMarker ?: prior.text.contains("!["))) {
                         current[prior.text]?.let { put(prior.text, it) }
                     }

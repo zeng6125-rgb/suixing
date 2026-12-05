@@ -22,11 +22,20 @@ import com.suixing.agent.core.encodeCoreBytes
 data class MemoryEntry(val value: String = "", val updatedAt: Long = 0L)
 
 /** Owned immutable snapshot; its prompt fragment is reused until the notes change. */
-internal class MemorySnapshot(source: Map<String, MemoryEntry>) : AbstractMap<String, MemoryEntry>() {
+internal class MemorySnapshot private constructor(
+    owned: LinkedHashMap<String, MemoryEntry>,
+) : AbstractMap<String, MemoryEntry>() {
+    constructor(source: Map<String, MemoryEntry>) : this(LinkedHashMap(source))
+
     override val entries: Set<Map.Entry<String, MemoryEntry>> =
-        Collections.unmodifiableMap(LinkedHashMap(source)).entries
+        Collections.unmodifiableMap(owned).entries
     val promptBody: String by lazy {
         NativeMemoryPrompt.build(entries) ?: kotlinMemoryPromptBody(entries)
+    }
+
+    companion object {
+        /** Wraps a caller-owned mutable map without defensive copying; caller must drop references. */
+        fun wrapping(owned: LinkedHashMap<String, MemoryEntry>): MemorySnapshot = MemorySnapshot(owned)
     }
 }
 
@@ -57,7 +66,7 @@ class MemoryStore(private val context: Context) {
         const val MAX_VALUE_LENGTH = 4000
     }
 
-    private val file: File get() = File(context.filesDir, "memory.json")
+    private val file: File = File(context.filesDir, "memory.json")
 
     /**
      * Serialises the read-modify-write in [put] / [remove] / [clear]: the tool layer and
@@ -80,28 +89,31 @@ class MemoryStore(private val context: Context) {
         // to say which limit was hit.
         if (value.length > MAX_VALUE_LENGTH) return@withContext false
         lock.withLock {
-            val next = read().toMutableMap()
+            val next = LinkedHashMap(read())
             next[key] = MemoryEntry(value, System.currentTimeMillis())
-            val ok = write(next)
-            if (ok) _entries.value = parsed?.entries ?: MemorySnapshot(next)
+            val snapshot = MemorySnapshot.wrapping(next)
+            val ok = write(next, snapshot)
+            if (ok) _entries.value = parsed?.entries ?: snapshot
             ok
         }
     }
 
     suspend fun remove(key: String): Boolean = withContext(Dispatchers.IO) {
         lock.withLock {
-            val next = read().toMutableMap()
+            val next = LinkedHashMap(read())
             next.remove(key)
-            val ok = write(next)
-            if (ok) _entries.value = parsed?.entries ?: MemorySnapshot(next)
+            val snapshot = MemorySnapshot.wrapping(next)
+            val ok = write(next, snapshot)
+            if (ok) _entries.value = parsed?.entries ?: snapshot
             ok
         }
     }
 
     suspend fun clear(): Boolean = withContext(Dispatchers.IO) {
         lock.withLock {
-            val ok = write(emptyMap())
-            if (ok) _entries.value = parsed?.entries ?: MemorySnapshot(emptyMap())
+            val snapshot = MemorySnapshot(emptyMap())
+            val ok = write(emptyMap(), snapshot)
+            if (ok) _entries.value = parsed?.entries ?: snapshot
             ok
         }
     }
@@ -123,26 +135,31 @@ class MemoryStore(private val context: Context) {
             parsed = null
             return emptyMap()
         }
-        val snapshot = MemorySnapshot(root.entries.mapNotNull { (key, element) ->
+        val decoded = LinkedHashMap<String, MemoryEntry>(root.size + (root.size + 2) / 3)
+        for ((key, element) in root.entries) {
             when (element) {
                 is JsonObject -> {
-                    val value = (element["value"] as? JsonPrimitive)?.content
-                        ?: return@mapNotNull null
+                    val value = (element["value"] as? JsonPrimitive)?.content ?: continue
                     val at = (element["updatedAt"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
-                    key to MemoryEntry(value, at)
+                    decoded[key] = MemoryEntry(value, at)
                 }
                 // Written by 0.7.0 and earlier: {"key": "value"}.
-                is JsonPrimitive -> key to MemoryEntry(element.content, 0L)
-                else -> null
+                is JsonPrimitive -> decoded[key] = MemoryEntry(element.content, 0L)
+                else -> Unit
             }
-        }.toMap())
+        }
+        val snapshot = MemorySnapshot.wrapping(decoded)
         parsed = ParsedMemory(digest, snapshot)
         return snapshot
     }
 
-    private fun write(map: Map<String, MemoryEntry>): Boolean {
+    private fun write(map: Map<String, MemoryEntry>, snapshot: MemorySnapshot): Boolean {
+        var hasUnpaired = false
         val json = buildJsonObject {
             map.forEach { (key, entry) ->
+                if (!hasUnpaired && (hasUnpairedSurrogate(key) || hasUnpairedSurrogate(entry.value))) {
+                    hasUnpaired = true
+                }
                 put(
                     key,
                     buildJsonObject {
@@ -152,7 +169,6 @@ class MemoryStore(private val context: Context) {
                 )
             }
         }
-        val snapshot = MemorySnapshot(map)
         val bytes = Json.encodeCoreBytes(JsonObject.serializer(), json)
         val digest = NativeCore.sha256Digest(bytes)
         return runCatching {
@@ -162,9 +178,7 @@ class MemoryStore(private val context: Context) {
             com.suixing.agent.core.AtomicFiles.writeBytes(file, bytes)
             // UTF-8 replacement can change lone-surrogate input. Publish the original snapshot
             // as before, but force a real disk decode on the next read instead of caching it.
-            parsed = if (map.any { (key, entry) ->
-                hasUnpairedSurrogate(key) || hasUnpairedSurrogate(entry.value)
-            }) null else ParsedMemory(digest, snapshot)
+            parsed = if (hasUnpaired) null else ParsedMemory(digest, snapshot)
         }.isSuccess
     }
 

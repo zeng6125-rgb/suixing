@@ -33,6 +33,15 @@ class SseFramesTest {
         assertEquals(null, readSseLine(source))
     }
 
+    @Test fun `bounded line reader handles LF empty separators cleanly`() {
+        val source = Buffer().writeUtf8("data: one\n\n\ndata: two\r\n")
+        assertEquals("data: one", readSseLine(source))
+        assertEquals("", readSseLine(source))
+        assertEquals("", readSseLine(source))
+        assertEquals("data: two", readSseLine(source))
+        assertEquals(null, readSseLine(source))
+    }
+
     @Test fun `newline-less gateway fails after bounded reading instead of buffering indefinitely`() {
         var bytesRead = 0L
         val source = object : Source {

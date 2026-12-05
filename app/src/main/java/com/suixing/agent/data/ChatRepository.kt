@@ -59,8 +59,16 @@ class ChatRepository(
     private val beforeDeleted: suspend (String) -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val dir: File get() = File(context.filesDir, "chats").apply { if (!exists()) mkdirs() }
+    private val chatsDir: File = File(context.filesDir, "chats")
+    private val storeDir: File = File(chatsDir, STORE_DIR)
+    /**
+     * `filesDir/chats/last-opened` — which conversation was on screen when the app went away.
+     * No extension on purpose; see [saveLastOpened].
+     */
+    private val lastOpenedFile: File = File(chatsDir, "last-opened")
     private val lock = Mutex()
+
+    private fun ensureDir(): File = chatsDir.apply { if (!exists()) mkdirs() }
     private data class DraftMessages(
         val runId: String,
         var messages: java.lang.ref.WeakReference<List<StoredMessage>>,
@@ -89,7 +97,7 @@ class ChatRepository(
     private fun readSavedPayload(name: String): List<StoredMessage>? = runCatching {
         json.decodeCoreValue(
             kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()),
-            File(dir, name).readText(),
+            File(chatsDir, name).readText(),
         )
     }.getOrNull()
 
@@ -109,37 +117,67 @@ class ChatRepository(
     private val checkpointStartOffsets = OffsetCache()
 
     /** The new format, keyed under the same `chats` directory but in its own `store/` child. */
-    private val store = ChatStore(File(context.filesDir, "chats"))
+    private val store = ChatStore(chatsDir)
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
 
     suspend fun load() = withContext(Dispatchers.IO) {
         lock.withLock {
-            val byId = LinkedHashMap<String, Conversation>()
             // **旧格式（`<id>.json`）不再加载**（issue #40）：写路径自 0.8.317 起全在 `store/`，
             // 兼容层删掉之后没有任何读路径能解析它们。**但也不能静默消失** ——
             // 机器上若还有未迁移的文件，说明升级路径被跳过了；打一条 ERROR 让排查有线索，
             // 数据本身仍在磁盘上（可以用外部工具读出）。
             warnAboutLegacyFiles()
-            val metas = storeMetas()
-            store.retainCommitted(metas.mapTo(HashSet()) { it.id })
-            for (meta in metas) {
-                if (byId.containsKey(meta.id)) continue
-                // **列表页只读 meta，不读日志**（#30 的核心收益）：原来这里走
-                // `store.all(meta)` 把整份记录解析进内存 —— 10 个会话 54 MB，列表就常驻 54 MB
-                // 的字符串树（实测 RSS 413 MB）。现在只要 meta，`messages` 留空、
-                // `messageCount` 带上去给"只要条数"的调用方。
-                //
-                // **谁需要全文，谁自己读**：打开会话走 `readTail()`（只读尾部 N 轮），
-                // 喂给模型的历史走 `readWire()`（从最后一个 checkpoint 往后），
-                // 导出/详情走 `readAll()`。调用方不改成这些，就会拿到空 messages ——
-                // 这是有意的：宁可让漏改的地方立刻暴露，也不要它悄悄把空历史写回盘。
-                byId[meta.id] = meta.toConversation()
+            val storeFiles = storeDir.listFiles()
+            if (storeFiles == null) {
+                store.retainCommitted(emptySet())
+                _conversations.value = emptyList()
+                return@withLock
             }
-            _conversations.value = byId.values.sortedByDescending { it.updatedAt }
-            // Quarantined originals stay recoverable; they are excluded by storeMetas().
-            pruneStaleGens(metas)
+            val retainedIds = HashSet<String>(storeFiles.size)
+            val liveLogs = HashMap<String, String>(storeFiles.size)
+            val conversations = ArrayList<Conversation>(storeFiles.size)
+            var logFiles: ArrayList<File>? = null
+            for (file in storeFiles) {
+                val name = file.name
+                if (name.endsWith(META_SUFFIX)) {
+                    val id = name.removeSuffix(META_SUFFIX)
+                    val meta = runCatching { store.readMetaFromFile(id, file) }
+                        .onFailure { cause ->
+                            Log.e(TAG, "meta for $id does not parse; quarantining it", cause)
+                            quarantine(file)
+                        }
+                        .getOrNull()
+                        ?: continue
+                    if (!retainedIds.add(meta.id)) continue
+                    // **列表页只读 meta，不读日志**（#30 的核心收益）：原来这里走
+                    // `store.all(meta)` 把整份记录解析进内存 —— 10 个会话 54 MB，列表就常驻 54 MB
+                    // 的字符串树（实测 RSS 413 MB）。现在只要 meta，`messages` 留空、
+                    // `messageCount` 带上去给"只要条数"的调用方。
+                    //
+                    // **谁需要全文，谁自己读**：打开会话走 `readTail()`（只读尾部 N 轮），
+                    // 喂给模型的历史走 `readWire()`（从最后一个 checkpoint 往后），
+                    // 导出/详情走 `readAll()`。调用方不改成这些，就会拿到空 messages ——
+                    // 这是有意的：宁可让漏改的地方立刻暴露，也不要它悄悄把空历史写回盘。
+                    conversations.add(meta.toConversation())
+                    liveLogs[meta.id] = "${meta.id}.${meta.gen}$LOG_SUFFIX"
+                } else if (name.endsWith(LOG_SUFFIX)) {
+                    var logs = logFiles
+                    if (logs == null) {
+                        logs = ArrayList(storeFiles.size)
+                        logFiles = logs
+                    }
+                    logs.add(file)
+                }
+            }
+            store.retainCommitted(retainedIds)
+            conversations.sortByDescending { it.updatedAt }
+            _conversations.value = conversations
+            // Quarantined originals stay recoverable; they are excluded from liveLogs.
+            if (logFiles != null) {
+                pruneStaleGens(logFiles, liveLogs)
+            }
         }
     }
 
@@ -184,8 +222,14 @@ class ChatRepository(
             )
             store.writeMeta(next)
             val updated = next.toConversation()
-            _conversations.value = _conversations.value
-                .map { if (it.id == id) updated.copy(messages = it.messages) else it }
+            val current = _conversations.value
+            val index = current.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                val nextList = ArrayList<Conversation>(current)
+                val existing = nextList[index]
+                nextList[index] = if (existing.messages.isEmpty()) updated else updated.copy(messages = existing.messages)
+                _conversations.value = nextList
+            }
             updated
         }
     }
@@ -590,11 +634,11 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
             // 直接覆盖掉几百条历史（真机实测：85 条覆盖 400+ 条）。
             //
             // 现在改成：**只要盘上有日志（logBytes > 0），就必须核对首条 id**。
-            var diskMeta = runCatching { store.readMeta(conversation.id) }.getOrNull()
+            val diskMeta = if (onDisk == null) unindexedMeta else runCatching { store.readMeta(conversation.id) }.getOrNull()
             if (diskMeta == null && logExists(conversation.id)) {
                 return@withLock SaveResult.Refused("会话元数据无法读取；为保护已有历史没有写入")
             }
-            var diskHasLog = diskMeta != null && diskMeta.logBytes > 0
+            val diskHasLog = diskMeta != null && diskMeta.logBytes > 0
 
             // ─── **allowShrink 不许当后门**（评审 M1：#33 的原形状）──────────────────
             //
@@ -695,12 +739,9 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
             } else {
                 write(stamped, allowShrink, diskMeta)
             }
-            val rest = _conversations.value.filterNot { it.id == stored.id }
             // Preserve unchanged item identities and ordering, including future-dated imports
             // and clock changes. Only the saved item needs insertion into the sorted index.
-            val insertion = rest.indexOfFirst { it.updatedAt <= stored.updatedAt }
-                .let { if (it < 0) rest.size else it }
-            _conversations.value = rest.toMutableList().apply { add(insertion, stored) }
+            _conversations.value = insertUpdatedConversation(_conversations.value, stored)
             SaveResult.Written
         }
     }
@@ -748,18 +789,19 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         lock.withLock {
             beforeDeleted(id)
-            File(dir, "$id.json").delete()
+            File(chatsDir, "$id.json").delete()
             // The transcript itself, its metadata, and whatever a crashed rewrite left behind.
             store.discard(id)
             // A deleted chat's draft is garbage nobody will ever read: the conversation it
             // belongs to is gone from the list, so nothing will look for it again.
-            liveFile(id).delete()
+            val live = liveFile(id)
+            live.delete()
             clearDraftMessages(id)
             // **顺带清掉它留下的坏草稿**（评审 10 的 S3）：删会话是用户的明确意图，
             // 而 `.live.json.<millis>.corrupt` 不会被任何清理路径碰到，会永久残留。
             try {
-                liveFile(id).parentFile?.listFiles { f ->
-                    f.name.startsWith("${liveFile(id).name}.") && f.name.endsWith(".corrupt")
+                chatsDir.listFiles { f ->
+                    f.name.startsWith("${live.name}.") && f.name.endsWith(".corrupt")
                 }?.forEach { it.delete() }
             } catch (_: Throwable) {}
             // A marker pointing at a chat that no longer exists would only send the next
@@ -788,6 +830,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
                 json.decodeCoreValue(LiveDraft.serializer(), liveFile(draft.chatId).readText())
                     .messageSnapshot
             }.getOrNull()
+            val root = ensureDir()
             val payload = if (draft.messages.isEmpty()) null else {
                 previous?.takeIf { it.sameContentAs(draft.runId, draft.messages) }
                     ?: run {
@@ -798,19 +841,19 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
                             "${draft.chatId}.live-${UUID.randomUUID()}.messages").also {
                             // Immutable payload first, then the small manifest. A crash can only
                             // leave an unused payload; it cannot invalidate the preceding draft.
-                            writeAtomically(File(dir, it.name), json.encodeCoreBytes(
+                            writeAtomically(File(root, it.name), json.encodeCoreBytes(
                                 kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()), snapshot))
                         }
                     }
             }
             val bytes = json.encodeCoreBytes(LiveDraft.serializer(),
                 draft.copy(messages = emptyList(), messageSnapshot = payload?.name))
-            writeAtomically(liveFile(draft.chatId), bytes)
+            writeAtomically(File(root, "${draft.chatId}$LIVE_SUFFIX"), bytes)
             if (payload != null) draftMessages[draft.chatId] = payload else draftMessages.remove(draft.chatId)
             // Only discard the prior payloads after the replacement manifest is durable.
             // 两个来源都收：内存缓存的（本次运行写过）与 manifest 记的（被淘汰过的那批）。
             val stale = setOfNotNull(previous?.name, storedPayloadName).filter { it != payload?.name }
-            stale.forEach { name -> try { File(dir, name).delete() } catch (_: Throwable) {} }
+            stale.forEach { name -> try { File(chatsDir, name).delete() } catch (_: Throwable) {} }
         }
     }
 
@@ -840,7 +883,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
             require(name.startsWith("$chatId.live-") && name.endsWith(".messages") &&
                 name == File(name).name) { "invalid draft message snapshot" }
             val messages = json.decodeCoreValue(
-                kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()), File(dir, name).readText())
+                kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()), File(chatsDir, name).readText())
             draft.copy(messages = messages, messageSnapshot = null)
         }
             .getOrElse {
@@ -872,8 +915,8 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
         // `listFiles` 全量遍历，会话多时是无谓的 IO 与分配）。名字不在缓存里（被 LRU 淘汰过）
         // 才回退到前缀扫描，兼作清理孤儿 payload 的兜底。
         val known = draftMessages.remove(chatId)?.name
-        if (known != null && runCatching { File(dir, known).delete() }.getOrDefault(false)) return
-        dir.listFiles { f -> f.name.startsWith("$chatId.live-") && f.name.endsWith(".messages") }
+        if (known != null && runCatching { File(chatsDir, known).delete() }.getOrDefault(false)) return
+        chatsDir.listFiles { f -> f.name.startsWith("$chatId.live-") && f.name.endsWith(".messages") }
             ?.forEach { it.delete() }
     }
 
@@ -893,6 +936,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
             if (id.isEmpty()) {
                 lastOpenedFile.delete()
             } else {
+                ensureDir()
                 writeAtomically(lastOpenedFile, id)
             }
         }
@@ -900,26 +944,25 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
 
     /** The conversation that was on screen last, or null when there is none to restore. */
     suspend fun readLastOpened(): String? = withContext(Dispatchers.IO) {
-        val id = readLastOpenedMarker()
+        val file = lastOpenedFile
+        if (!file.exists()) return@withContext null
+        val id = readMarkerText(file)
         // Missing, empty and unreadable all mean the same thing: nothing to restore. The
         // marker holds no history worth rescuing, so it goes rather than being re-reported
         // at every launch.
-        if (id == null) lastOpenedFile.delete()
+        if (id == null) file.delete()
         id
     }
 
     private fun readLastOpenedMarker(): String? =
-        runCatching { lastOpenedFile.takeIf { it.exists() }?.readText()?.trim() }
+        lastOpenedFile.takeIf { it.exists() }?.let(::readMarkerText)
+
+    private fun readMarkerText(file: File): String? =
+        runCatching { file.readText().trim() }
             .getOrNull()
             ?.takeIf { it.isNotEmpty() }
 
-    private fun liveFile(chatId: String): File = File(dir, "$chatId$LIVE_SUFFIX")
-
-    /**
-     * `filesDir/chats/last-opened` — which conversation was on screen when the app went away.
-     * No extension on purpose; see [saveLastOpened].
-     */
-    private val lastOpenedFile: File get() = File(dir, "last-opened")
+    private fun liveFile(chatId: String): File = File(chatsDir, "$chatId$LIVE_SUFFIX")
 
     /**
      * 一次保存：按水位**只追加尾部**，不能追加（编辑重答/中段插入）才换代重写（#31）。
@@ -978,7 +1021,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
 
     /** 这个会话在 store 里是否**已经有日志文件**（不管 meta 读不读得出来）。 */
     private fun logExists(id: String): Boolean =
-        File(dir, STORE_DIR).listFiles { file ->
+        storeDir.listFiles { file ->
             file.name.startsWith("$id.") && file.name.endsWith(LOG_SUFFIX)
         }?.isNotEmpty() == true
 
@@ -1055,47 +1098,48 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
      * 而"消失"与"数据真的没了"在用户眼里没有区别。一条 ERROR 至少说明原因是升级路径被跳过，
      * 而不是数据丢失 —— 文件仍在 `files/chats/` 下。
      */
+    /** Returns [current] with [stored] placed in descending [Conversation.updatedAt] order. */
+    private fun insertUpdatedConversation(
+        current: List<Conversation>,
+        stored: Conversation,
+    ): List<Conversation> {
+        val result = ArrayList<Conversation>(current.size + 1)
+        var inserted = false
+        for (item in current) {
+            if (item.id == stored.id) continue
+            if (!inserted && item.updatedAt <= stored.updatedAt) {
+                result.add(stored)
+                inserted = true
+            }
+            result.add(item)
+        }
+        if (!inserted) result.add(stored)
+        return result
+    }
+
     private fun warnAboutLegacyFiles() {
-        val legacy = dir.listFiles { f -> f.extension == "json" && !f.name.endsWith(LIVE_SUFFIX) }
-        if (legacy.isNullOrEmpty()) return
+        val names = chatsDir.list() ?: return
+        var legacyCount = 0
+        for (name in names) {
+            if (name.endsWith(".json") && !name.endsWith(LIVE_SUFFIX)) legacyCount++
+        }
+        if (legacyCount == 0) return
         Log.e(
             TAG,
-            "${legacy.size} 个旧格式会话文件（<id>.json）未迁移，不会出现在列表中。" +
+            "$legacyCount 个旧格式会话文件（<id>.json）未迁移，不会出现在列表中。" +
                 "它们需要 0.8.316~0.8.340 的版本打开过一次才能搬进 store/；" +
                 "文件本身仍在 files/chats/ 下，没有被删除。",
         )
     }
 
-    private val storeDir: File get() = File(dir, STORE_DIR)
-
-
-    private fun storeMetas(): List<ChatStore.ConversationMeta> =
-        storeDir.listFiles { f -> f.name.endsWith(META_SUFFIX) }
-            ?.mapNotNull { file ->
-                val id = file.name.removeSuffix(META_SUFFIX)
-                runCatching { store.readMeta(id) }
-                    .onFailure { cause ->
-                        Log.e(TAG, "meta for $id does not parse; quarantining it", cause)
-                        quarantine(file)
-                    }
-                    .getOrNull()
-            }
-            ?: emptyList()
-
-
-
-
-
     /** Log generations a crashed rewrite left behind. The one the meta names is never touched. */
-    private fun pruneStaleGens(metas: List<ChatStore.ConversationMeta>) {
+    private fun pruneStaleGens(logFiles: List<File>, liveLogs: Map<String, String>) {
         try {
-            val live = metas.associate { it.id to "${it.id}.${it.gen}$LOG_SUFFIX" }
-            storeDir.listFiles { f -> f.name.endsWith(LOG_SUFFIX) }
-                ?.forEach { file ->
-                    val id = file.name.removeSuffix(LOG_SUFFIX).substringBeforeLast('.')
-                    val keep = live[id] ?: return@forEach
-                    if (file.name != keep) file.delete()
-                }
+            for (file in logFiles) {
+                val id = file.name.removeSuffix(LOG_SUFFIX).substringBeforeLast('.')
+                val keep = liveLogs[id] ?: continue
+                if (file.name != keep) file.delete()
+            }
         } catch (_: Throwable) {}
     }
 
@@ -1154,7 +1198,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
      * by hand, and the file no longer shows up in [load]'s listing.
      */
     private fun quarantine(file: File) {
-        try { file.renameTo(File(dir, "${file.name}$CORRUPT_SUFFIX")) } catch (_: Throwable) {}
+        try { file.renameTo(File(ensureDir(), "${file.name}$CORRUPT_SUFFIX")) } catch (_: Throwable) {}
     }
 
     private companion object {

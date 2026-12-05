@@ -729,14 +729,16 @@ class SettingsRepository internal constructor(private val dataStore: DataStore<P
 
     suspend fun save(settings: AppSettings): Boolean = persist {
         dataStore.edit { prefs ->
-            prefs[key] = json.encodeToString(AppSettings.serializer(), settings.encryptedForStorage())
+            val encoded = json.encodeToString(AppSettings.serializer(), settings.encryptedForStorage())
+            if (prefs[key] != encoded) prefs[key] = encoded
         }
     }
 
     suspend fun update(block: (AppSettings) -> AppSettings): Boolean = persist {
         dataStore.edit { prefs ->
             val stored = decode(prefs[key])
-            prefs[key] = json.encodeToString(AppSettings.serializer(), block(stored).encryptedForStorage())
+            val encoded = json.encodeToString(AppSettings.serializer(), block(stored).encryptedForStorage())
+            if (prefs[key] != encoded) prefs[key] = encoded
         }
     }
 
@@ -794,21 +796,97 @@ class SettingsRepository internal constructor(private val dataStore: DataStore<P
  */
 private val secretMigrationJson = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
+private fun String.isPlainSecret(): Boolean = isNotBlank() && !SecretBox.isEncrypted(this)
+
 internal fun hasPlainSecret(raw: String): Boolean {
     val settings = runCatching { secretMigrationJson.decodeCoreObject(AppSettings.serializer(), raw) }.getOrNull() ?: return false
-    return (sequenceOf(settings.apiKey, settings.searchApiKey, settings.asrApiKey) +
-        settings.providers.asSequence().map { it.apiKey } + settings.requestHeaders.values.asSequence())
-        .any { it.isNotBlank() && !SecretBox.isEncrypted(it) }
+    if (settings.apiKey.isPlainSecret() || settings.searchApiKey.isPlainSecret() || settings.asrApiKey.isPlainSecret()) {
+        return true
+    }
+    for (provider in settings.providers) {
+        if (provider.apiKey.isPlainSecret()) return true
+    }
+    for (value in settings.requestHeaders.values) {
+        if (value.isPlainSecret()) return true
+    }
+    return false
+}
+
+private inline fun transformProviderKeys(
+    providers: List<ProviderConfig>,
+    transform: (String) -> String,
+): List<ProviderConfig> {
+    var updated: ArrayList<ProviderConfig>? = null
+    for (i in providers.indices) {
+        val provider = providers[i]
+        val nextKey = transform(provider.apiKey)
+        if (nextKey != provider.apiKey) {
+            var list = updated
+            if (list == null) {
+                list = ArrayList(providers.size)
+                for (j in 0 until i) list.add(providers[j])
+                updated = list
+            }
+            list.add(provider.copy(apiKey = nextKey))
+        } else {
+            updated?.add(provider)
+        }
+    }
+    return updated ?: providers
+}
+
+private inline fun transformHeaderValues(
+    headers: Map<String, String>,
+    transform: (String) -> String,
+): Map<String, String> {
+    if (headers.isEmpty()) return headers
+    var updated: LinkedHashMap<String, String>? = null
+    for ((key, value) in headers) {
+        val nextValue = transform(value)
+        var map = updated
+        if (map == null) {
+            if (nextValue != value) {
+                map = LinkedHashMap(headers.size)
+                for ((prevKey, prevValue) in headers) {
+                    if (prevKey == key) break
+                    map[prevKey] = prevValue
+                }
+                map[key] = nextValue
+                updated = map
+            }
+        } else {
+            map[key] = nextValue
+        }
+    }
+    return updated ?: headers
+}
+
+private inline fun AppSettings.transformCredentials(transform: (String) -> String): AppSettings {
+    val nextApiKey = transform(apiKey)
+    val nextProviders = transformProviderKeys(providers, transform)
+    val nextSearchKey = transform(searchApiKey)
+    val nextAsrKey = transform(asrApiKey)
+    val nextHeaders = transformHeaderValues(requestHeaders, transform)
+    if (nextApiKey == apiKey &&
+        nextProviders === providers &&
+        nextSearchKey == searchApiKey &&
+        nextAsrKey == asrApiKey &&
+        nextHeaders === requestHeaders
+    ) {
+        return this
+    }
+    return copy(
+        apiKey = nextApiKey,
+        providers = nextProviders,
+        searchApiKey = nextSearchKey,
+        asrApiKey = nextAsrKey,
+        requestHeaders = nextHeaders,
+    )
 }
 
 /** Encrypt every credential before DataStore commits; one failure aborts the entire update. */
-internal fun AppSettings.encryptedForStorage(): AppSettings = copy(
-    apiKey = SecretBox.requireEncrypted(apiKey),
-    providers = providers.map { it.copy(apiKey = SecretBox.requireEncrypted(it.apiKey)) },
-    searchApiKey = SecretBox.requireEncrypted(searchApiKey),
-    asrApiKey = SecretBox.requireEncrypted(asrApiKey),
-    requestHeaders = requestHeaders.mapValues { (_, value) -> SecretBox.requireEncrypted(value) },
-)
+internal fun AppSettings.encryptedForStorage(): AppSettings =
+    transformCredentials { SecretBox.requireEncrypted(it) }
 
 /**
  * 读回后：把密文换回明文。解不开（换机 / 密钥失效）⇒ 当成「没填」，让用户重填。
@@ -816,15 +894,8 @@ internal fun AppSettings.encryptedForStorage(): AppSettings = copy(
  * **不在设置流的读取路径上调用**（见 [SettingsRepository.decode] 的说明）：Keystore 每次冷
  * 启动要 ~150ms，放在读路径上会拖住整个首屏。要用明文的地方自己调 [SecretBox.decrypt]。
  */
-internal fun AppSettings.decrypted(): AppSettings = copy(
-    apiKey = SecretBox.decrypt(apiKey),
-    providers = providers.map { it.copy(apiKey = SecretBox.decrypt(it.apiKey)) },
-    // 与 encrypted() 对称（issue #58 #4）。旧文件里的明文值不带 `enc1:` 前缀，
-    // `SecretBox.decrypt` 原样返回 ⇒ 不需要单独的迁移步骤。
-    searchApiKey = SecretBox.decrypt(searchApiKey),
-    asrApiKey = SecretBox.decrypt(asrApiKey),
-    requestHeaders = requestHeaders.mapValues { (_, value) -> SecretBox.decrypt(value) },
-)
+internal fun AppSettings.decrypted(): AppSettings =
+    transformCredentials { SecretBox.decrypt(it) }
 
 /**
  * Settings written before providers existed only have the flat `baseUrl` /
@@ -840,14 +911,24 @@ private fun AppSettings.migrated(): AppSettings =
  * 键不被覆盖（自定义赢过迁移）。provider 级字段本身保留作回退，不再有新写入。
  */
 private fun AppSettings.withMaxTokensMigration(): AppSettings {
-    val moved = providers.fold(modelMaxTokens) { acc, provider ->
-        val value = provider.maxTokens ?: return@fold acc
-        if (value <= 0) return@fold acc
-        provider.enabled.fold(acc) { inner, model ->
-            if (model.isBlank() || model in inner) inner else inner + (model to value)
+    var moved: MutableMap<String, Int>? = null
+    for (provider in providers) {
+        val value = provider.maxTokens ?: continue
+        if (value <= 0) continue
+        for (model in provider.enabled) {
+            if (model.isBlank()) continue
+            val current = moved ?: modelMaxTokens
+            if (model in current) continue
+            var map = moved
+            if (map == null) {
+                map = LinkedHashMap(modelMaxTokens.size + provider.enabled.size)
+                map.putAll(modelMaxTokens)
+                moved = map
+            }
+            map[model] = value
         }
     }
-    return if (moved === modelMaxTokens) this else copy(modelMaxTokens = moved)
+    return if (moved == null) this else copy(modelMaxTokens = moved)
 }
 
 internal fun AppSettings.withProviders(): AppSettings {

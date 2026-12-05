@@ -32,6 +32,8 @@ import com.suixing.agent.ui.components.navBarContentPadding
  * 返回键交给导航（NavHost 的默认行为），顶栏的返回按钮也走同一个 [onBack]；编辑助手时
  * 那个全屏对话框自己吃掉 BACK，于是「先关编辑、再退页面」是两级，不会一步跳出整页。
  */
+private val NoOpAssistantPicked: () -> Unit = {}
+
 @Composable
 fun AssistantScreen(
     assistants: List<Assistant>,
@@ -54,11 +56,13 @@ fun AssistantScreen(
     var lastEditing by remember { mutableStateOf<Assistant?>(null) }
     SideEffect { if (editing != null) lastEditing = editing }
     val scrollState = rememberScrollState()
+    val isContentScrolled = remember(scrollState) { { scrollState.canScrollBackward } }
+    val onOpenEditor = remember { { id: String -> editingId = id } }
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
         PageBackdropScaffold(
             title = "助手",
             onBack = onBack,
-            isContentScrolledProvider = { scrollState.canScrollBackward },
+            isContentScrolledProvider = isContentScrolled,
         ) { contentModifier, topPadding ->
             AssistantListContent(
                 assistants = assistants,
@@ -66,10 +70,10 @@ fun AssistantScreen(
                 settings = settings,
                 onUse = onUse,
                 onSetDefault = onSetDefault,
-                onOpenEditor = { editingId = it },
+                onOpenEditor = onOpenEditor,
                 // 整页不因为选中就退出：用户是来管理助手的，卡片上移到「当前」的那个勾就是
                 // 回执；要回聊天页，返回键就在顶上。半屏的表必须关，否则挡住对话又说不清选没选中。
-                onPicked = {},
+                onPicked = NoOpAssistantPicked,
                 // 顶栏已经写着「助手」，列表里不再重复一遍标题（副标题留着，它说明这些卡片是什么）。
                 title = null,
                 modifier = contentModifier.padding(horizontal = SettingsStyle.pageMargin),

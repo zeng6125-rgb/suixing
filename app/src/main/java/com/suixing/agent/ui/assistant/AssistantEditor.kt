@@ -55,10 +55,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.selected
@@ -227,7 +229,9 @@ fun AssistantEditor(
         }
         Surface(Modifier.fillMaxSize(), color = pageColor) {
             Scaffold(
-                modifier = Modifier.imePaddingBottom(LocalHeldImePx.current),
+                modifier = Modifier
+                    .preferredFrameRate(FrameRateCategory.High)
+                    .imePaddingBottom(LocalHeldImePx.current),
                 containerColor = pageColor,
                 // 系统栏内边距交给顶栏自己吃（SuixingTopBar 内部就是 statusBarsPadding()），
                 // Scaffold 不再算一份：默认的 contentWindowInsets 会把这套 inset 消费掉，顶栏那句

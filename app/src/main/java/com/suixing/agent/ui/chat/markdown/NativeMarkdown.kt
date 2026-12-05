@@ -55,11 +55,15 @@ internal object NativeMarkdown {
         }
         return NativeMarkdownTail(blocks, stable, count, continuation)
     }
-    fun parseInline(source: String): List<NativeInlineRun>? {
+    fun parseInline(source: String): List<NativeInlineRun>? =
+        decodeInline(source)?.also { rememberInline(source, it) }
+
+    internal fun parseInlineUnretained(source: String): List<NativeInlineRun>? =
+        decodeInline(source)
+
+    private fun decodeInline(source: String): List<NativeInlineRun>? {
         val reader = runtime(2, source) ?: return null
-        val runs = List(reader.count()) { NativeInlineRun(reader.string(), reader.integer(), reader.optionalString()) }
-        rememberInline(source, runs)
-        return runs
+        return List(reader.count()) { NativeInlineRun(reader.string(), reader.integer(), reader.optionalString()) }
     }
 
     /** Pre-warms cold long inline runs off the main thread before row mounting. */

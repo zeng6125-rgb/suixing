@@ -4,11 +4,13 @@ package com.suixing.agent.ui
 
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
@@ -38,6 +40,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,19 +48,24 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -71,6 +79,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -103,6 +112,7 @@ import com.suixing.agent.ui.browser.browserOpenRequests
 import com.suixing.agent.ui.automation.UI_AUTOMATION_ROUTE
 import com.suixing.agent.ui.automation.UiAutomationScreen
 import com.suixing.agent.ui.chat.ChatScreen
+import com.suixing.agent.ui.chat.REVEAL_EASING
 import com.suixing.agent.ui.chat.SubagentListScreen
 import com.suixing.agent.ui.chat.SubagentConversationScreen
 import com.suixing.agent.ui.chat.ChatViewModel
@@ -113,6 +123,7 @@ import com.suixing.agent.ui.components.LocalDrawerBusy
 import com.suixing.agent.ui.components.LocalHeldImePx
 import com.suixing.agent.ui.components.LocalOpenSidebar
 import com.suixing.agent.ui.components.LocalSetSelectionActive
+import com.suixing.agent.ui.components.OnboardingOverlay
 import com.suixing.agent.ui.components.imePaddingBottom
 import com.suixing.agent.ui.drawer.DRAWER_SHEET_WIDTH
 import com.suixing.agent.ui.drawer.DRAWER_CLOSE_SPEC
@@ -177,7 +188,20 @@ private val SETTINGS_SUBROUTES = listOf(
     "settings/perf",
 )
 
+private val FullSizeModifier = Modifier.fillMaxSize()
 private val OverlayTapShieldModifier = Modifier.pointerInput(Unit) { detectTapGestures { } }
+private val NavHostCoveredModifier = FullSizeModifier.then(
+    OverlayTapShieldModifier.preferredFrameRate(FrameRateCategory.High),
+)
+private val OnboardingRevealSpec = tween<Float>(420, easing = REVEAL_EASING)
+private val NavEnterSlide = slideInHorizontally(animationSpec = PageMotion.intOffsetSpec(entering = true)) { fullWidth -> fullWidth }
+private val NavExitSlide = slideOutHorizontally(animationSpec = PageMotion.intOffsetSpec(entering = true)) { fullWidth ->
+    -(fullWidth * PageMotion.DEPTH_FRACTION).toInt()
+}
+private val NavPopEnterSlide = slideInHorizontally(animationSpec = PageMotion.intOffsetSpec(entering = false)) { fullWidth ->
+    -(fullWidth * PageMotion.DEPTH_FRACTION).toInt()
+}
+private val NavPopExitSlide = slideOutHorizontally(animationSpec = PageMotion.intOffsetSpec(entering = false)) { fullWidth -> fullWidth }
 
 /**
  * Root app shell hosting the persistent chat layer, left conversation drawer, and overlay NavHost.
@@ -196,7 +220,7 @@ fun SuixingApp() {
     // Keep as State and read inside graphicsLayer so 300ms route transitions never recompose the shell.
     val baseShiftState = animateFloatAsState(
         targetValue = if (route == "empty") 0f else 1f,
-        animationSpec = PageMotion.spec(entering = route != "empty"),
+        animationSpec = PageMotion.floatSpec(entering = route != "empty"),
         label = "baseShift",
     )
 
@@ -219,12 +243,21 @@ fun SuixingApp() {
     var shellAssistants by remember { mutableStateOf(false) }
     var editorAssistantId by remember { mutableStateOf<String?>(null) }
     var showOnboarding by remember { mutableStateOf(false) }
+    var onboardingLaunching by remember { mutableStateOf(false) }
+    val onboardingPortalReveal = remember { mutableFloatStateOf(1f) }
     // Only suppress initial chat composition on cold first-run onboarding, never when replaying from settings.
     var onboardingIsFirstRun by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (!Core.settings.current().onboardingSeen) {
             onboardingIsFirstRun = true
+            onboardingPortalReveal.floatValue = 0f
             showOnboarding = true
+        }
+    }
+    LaunchedEffect(showOnboarding) {
+        if (showOnboarding) {
+            onboardingPortalReveal.floatValue = 0f
+            onboardingLaunching = false
         }
     }
     // Observe only floatingConsole here; full AppSettings subscriptions are isolated to leaf hosts below.
@@ -253,6 +286,7 @@ fun SuixingApp() {
     val homeView = LocalView.current
     val frozenConversation = remember { mutableStateOf<Pair<Int, ImageBitmap>?>(null) }
     val conversationSwitchJob = remember { mutableStateOf<Job?>(null) }
+    val capturingFrozenToken = remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(drawerState) {
         snapshotFlow { drawerState.gestureSession }.filterNotNull().collect {
             if (drawerBusyState.value) switchIntents.invalidate()
@@ -334,56 +368,7 @@ fun SuixingApp() {
         }
         showChat()
     } }
-    // Keep the source conversation visible until the target draws once, then close the drawer.
-    val switchFromDrawer: (Conversation) -> Unit = remember(
-        chat, chatFromDrawer, switchIntents, scope, conversationHandoff, conversationLayer, showChat, drawerState,
-    ) {
-        switch@{ conversation ->
-            if (chat.state.value.conversationId == conversation.id &&
-                chat.presentedConversation.value == conversation.id
-            ) {
-                conversationSwitchJob.value?.cancel()
-                frozenConversation.value = null
-                chat.openConversation(conversation)
-                chatFromDrawer()
-                return@switch
-            }
-            val previousImage = frozenConversation.value?.second
-            val token = switchIntents.begin()
-            frozenConversation.value = previousImage?.let { token to it }
-            conversationSwitchJob.value?.cancel()
-            conversationSwitchJob.value = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    conversationHandoff.close(
-                        prepare = prepare@{
-                            val image = previousImage ?: run {
-                                conversationHandoff.awaitDraw(capture = true)
-                                if (!switchIntents.isCurrent(token)) return@prepare false
-                                conversationLayer.toImageBitmap()
-                            }
-                            if (!switchIntents.isCurrent(token)) return@prepare false
-                            frozenConversation.value = token to image
-                            showChat()
-                            chat.openConversation(conversation)
-                            combine(
-                                chat.presentedConversation,
-                                snapshotFlow { !switchIntents.isCurrent(token) },
-                            ) { presented, obsolete -> obsolete || presented == conversation.id }.first { it }
-                            if (!switchIntents.isCurrent(token)) return@prepare false
-                            conversationHandoff.awaitDraw(closeToken = token)
-                            switchIntents.isCurrent(token)
-                        },
-                    ) {
-                        frozenConversation.value = null
-                        drawerState.animateTo(DrawerValue.Closed, DRAWER_CLOSE_SPEC)
-                    }
-                } finally {
-                    if (frozenConversation.value?.first == token) frozenConversation.value = null
-                    switchIntents.finish(token)
-                }
-            }
-        }
-    }
+    val freezeCache = remember { DrawerFreezeCache() }
     LaunchedEffect(chat) {
         ChatCompletionNotifications.openRequested.collectLatest { id ->
             if (id == null) return@collectLatest
@@ -444,13 +429,77 @@ fun SuixingApp() {
             if (source == target || raw == target) heldImeState.value else 0
         }
     }
-    val chatFrozen = remember(drawerState, drawerBusyState, heldImeState) {
+    val chatFrozen = remember(drawerState, drawerBusyState, heldImeState, capturingFrozenToken) {
         derivedStateOf(structuralEqualityPolicy()) {
-            drawerState.freezesChat(drawerBusyState.value) && heldImeState.value == 0
+            (drawerState.freezesChat(drawerBusyState.value) || capturingFrozenToken.value != null) &&
+                heldImeState.value == 0
         }
     }
     val homeFreezeLayer = rememberGraphicsLayer()
-    val freezeCache = remember { DrawerFreezeCache() }
+    // Keep the source conversation visible until the target draws once, then close the drawer.
+    val switchFromDrawer: (Conversation) -> Unit = remember(
+        chat, chatFromDrawer, switchIntents, scope, conversationHandoff, conversationLayer, showChat, drawerState, freezeCache, heldImeState, homeFreezeLayer,
+    ) {
+        switch@{ conversation ->
+            if (chat.state.value.conversationId == conversation.id &&
+                chat.presentedConversation.value == conversation.id
+            ) {
+                conversationSwitchJob.value?.cancel()
+                frozenConversation.value = null
+                chat.openConversation(conversation)
+                chatFromDrawer()
+                return@switch
+            }
+            val previousImage = frozenConversation.value?.second
+            val canReuseHomeFreeze = previousImage == null &&
+                drawerState.freezesChat(drawerBusyState.value) &&
+                freezeCache.hasFrame() &&
+                heldImeState.value == 0
+            if (canReuseHomeFreeze) capturingFrozenToken.value = -1
+            val token = switchIntents.begin()
+            if (canReuseHomeFreeze) capturingFrozenToken.value = token
+            frozenConversation.value = previousImage?.let { token to it }
+            conversationSwitchJob.value?.cancel()
+            conversationSwitchJob.value = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    conversationHandoff.close(
+                        prepare = prepare@{
+                            val image = try {
+                                when {
+                                    previousImage != null -> previousImage
+                                    canReuseHomeFreeze -> homeFreezeLayer.toImageBitmap()
+                                    else -> {
+                                        conversationHandoff.awaitDraw(capture = true)
+                                        if (!switchIntents.isCurrent(token)) return@prepare false
+                                        conversationLayer.toImageBitmap()
+                                    }
+                                }
+                            } finally {
+                                if (capturingFrozenToken.value == token) capturingFrozenToken.value = null
+                            }
+                            if (!switchIntents.isCurrent(token)) return@prepare false
+                            frozenConversation.value = token to image
+                            showChat()
+                            chat.openConversation(conversation)
+                            combine(
+                                chat.presentedConversation,
+                                snapshotFlow { !switchIntents.isCurrent(token) },
+                            ) { presented, obsolete -> obsolete || presented == conversation.id }.first { it }
+                            if (!switchIntents.isCurrent(token)) return@prepare false
+                            conversationHandoff.awaitDraw(closeToken = token)
+                            switchIntents.isCurrent(token)
+                        },
+                    ) {
+                        frozenConversation.value = null
+                        drawerState.animateTo(DrawerValue.Closed, DRAWER_CLOSE_SPEC)
+                    }
+                } finally {
+                    if (frozenConversation.value?.first == token) frozenConversation.value = null
+                    switchIntents.finish(token)
+                }
+            }
+        }
+    }
     val chatDrawing = remember(
         chatFrozen, homeFreezeLayer, freezeCache, conversationLayer, conversationHandoff,
         homeView, heldImeState, switchIntents,
@@ -541,14 +590,70 @@ fun SuixingApp() {
         val darkShell = LocalDarkTheme.current
         val drawerSurfaceColor = LocalDrawerSurfaceColor.current ?: MaterialTheme.colorScheme.surfaceContainerHigh
         val drawerProgress = drawerState.visualProgress
-        Surface(
-            color = Color.Transparent,
-            modifier = Modifier
-                .fillMaxSize()
+        val onboardingAppReveal = animateFloatAsState(
+            targetValue = if (showOnboarding) 0f else 1f,
+            animationSpec = OnboardingRevealSpec,
+            label = "onboarding-app-reveal",
+        )
+        val blurCache = remember { BlurEffectCache() }
+        val onUseAssistant = remember(chat) { { assistant: Assistant -> chat.useAssistant(assistant) } }
+        val onSetDefaultAssistant = remember(chat) { { assistant: Assistant -> chat.setDefaultAssistant(assistant) } }
+        val onSaveAssistant = remember(chat) { { assistant: Assistant -> chat.saveAssistant(assistant) } }
+        val onDeleteAssistant = remember(chat) { { assistant: Assistant -> chat.deleteAssistant(assistant) } }
+        val shellSurfaceModifier = remember(
+            onboardingAppReveal,
+            onboardingPortalReveal,
+            blurCache,
+            screenHeightPx,
+            useMiuix,
+            darkShell,
+            surfaceColor,
+            canvasTint,
+            heldImeState,
+            drawerState,
+            drawerSurfaceColor,
+        ) {
+            FullSizeModifier
+                .graphicsLayer {
+                    val p = maxOf(onboardingAppReveal.value, onboardingPortalReveal.floatValue)
+                    if (p < 0.999f) {
+                        val s = 0.90f + 0.10f * p
+                        scaleX = s
+                        scaleY = s
+                        translationY = (1f - p) * 20.dp.toPx()
+                        alpha = 0.72f + 0.28f * p
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            val blurPx = (1f - p) * 14.dp.toPx()
+                            if (blurPx > 0.5f) {
+                                // 按 1px 步进缓存 BlurEffect，避免动画每帧反复构造 RenderEffect 对象。
+                                val step = blurPx.toInt().coerceAtLeast(1)
+                                if (step != blurCache.step || blurCache.effect == null) {
+                                    blurCache.step = step
+                                    val q = step.toFloat()
+                                    blurCache.effect = BlurEffect(q, q, TileMode.Clamp)
+                                }
+                                renderEffect = blurCache.effect
+                            } else {
+                                renderEffect = null
+                            }
+                        }
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        renderEffect = null
+                    }
+                }
                 .drawWithCache {
                     // Only the strip behind the IME can show the shell gradient; read heldImeState
                     // inside onDrawBehind so IME animation frames never rebuild this cache block.
-                    val colors = if (!useMiuix && !darkShell) listOf(surfaceColor, canvasTint) else null
+                    val fullHeight = screenHeightPx.coerceAtLeast(1f)
+                    val imeBrush = if (!useMiuix && !darkShell) {
+                        Brush.verticalGradient(
+                            colors = listOf(surfaceColor, canvasTint),
+                            startY = 0f,
+                            endY = fullHeight,
+                        )
+                    } else {
+                        null
+                    }
                     onDrawBehind {
                         val keyboard = heldImeState.value
                         val canvasHeight = (size.height - keyboard).coerceAtLeast(0f)
@@ -560,30 +665,38 @@ fun SuixingApp() {
                             drawRect(color = backing, size = canvasSize)
                         }
                         if (canvasHeight < size.height) {
-                            if (colors == null) {
+                            if (imeBrush == null) {
                                 drawRect(color = surfaceColor, topLeft = keyboardTop, size = keyboardSize)
                             } else {
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = colors,
-                                        startY = 0f,
-                                        endY = (screenHeightPx - keyboard).coerceAtLeast(1f),
-                                    ),
-                                    topLeft = keyboardTop,
-                                    size = keyboardSize,
-                                )
+                                val scaleY = ((screenHeightPx - keyboard).coerceAtLeast(1f)) / fullHeight
+                                clipRect(top = canvasHeight) {
+                                    withTransform({
+                                        scale(scaleX = 1f, scaleY = scaleY, pivot = Offset.Zero)
+                                    }) {
+                                        drawRect(
+                                            brush = imeBrush,
+                                            topLeft = Offset.Zero,
+                                            size = Size(size.width, (size.height / scaleY).coerceAtLeast(fullHeight)),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
-                },
+                }
+        }
+        val baseShiftModifier = remember(baseShiftState) {
+            FullSizeModifier.graphicsLayer {
+                translationX = -size.width * PageMotion.DEPTH_FRACTION * baseShiftState.value
+            }
+        }
+        Surface(
+            color = Color.Transparent,
+            modifier = shellSurfaceModifier,
         ) {
             // Match the route underneath a nested page: same depth, duration and easing. Layers
             // remain opaque so text from two different pages never crossfades together.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = -size.width * PageMotion.DEPTH_FRACTION * baseShiftState.value },
-            ) {
+            Box(baseShiftModifier) {
             SuixingDrawer(
                 state = drawerState,
                 gesturesEnabled = route == "empty",
@@ -716,10 +829,11 @@ fun SuixingApp() {
                                 }
                             }
                     }
+                    val chatLayerModifier = remember(chatDrawing) { FullSizeModifier.then(chatDrawing) }
                     Box(modifier = homeCardModifier) {
                         // Keep chat permanently mounted underneath overlay routes; IME is consumed inside chat layout/draw.
-                        Box(Modifier.fillMaxSize().then(chatDrawing)) {
-                            if (!(showOnboarding && onboardingIsFirstRun)) {
+                        Box(chatLayerModifier) {
+                            if (!(showOnboarding && onboardingIsFirstRun && !onboardingLaunching)) {
                                 val chatVisible = route == "empty" && !showOnboarding && editorAssistantId == null
                                 val chatResumed = overlaySettledOnChat && !showOnboarding && editorAssistantId == null
                                 val chatLifecycle = com.suixing.agent.ui.chat.rememberChatUiLifecycleOwner {
@@ -762,26 +876,12 @@ fun SuixingApp() {
             NavHost(
                 navController = navController,
                 startDestination = "empty",
-                modifier = Modifier
-                    .fillMaxSize()
-                    // Keep transparent so pop reveals chat immediately; block stray taps onto chat when covered.
-                    .then(if (route == "empty") Modifier else OverlayTapShieldModifier),
-                enterTransition = {
-                    slideInHorizontally(animationSpec = PageMotion.spec(entering = true)) { fullWidth -> fullWidth }
-                },
-                exitTransition = {
-                    slideOutHorizontally(animationSpec = PageMotion.spec(entering = true)) { fullWidth ->
-                        -(fullWidth * PageMotion.DEPTH_FRACTION).toInt()
-                    }
-                },
-                popEnterTransition = {
-                    slideInHorizontally(animationSpec = PageMotion.spec(entering = false)) { fullWidth ->
-                        -(fullWidth * PageMotion.DEPTH_FRACTION).toInt()
-                    }
-                },
-                popExitTransition = {
-                    slideOutHorizontally(animationSpec = PageMotion.spec(entering = false)) { fullWidth -> fullWidth }
-                },
+                // Keep transparent so pop reveals chat immediately; block stray taps onto chat when covered.
+                modifier = if (route == "empty") FullSizeModifier else NavHostCoveredModifier,
+                enterTransition = { NavEnterSlide },
+                exitTransition = { NavExitSlide },
+                popEnterTransition = { NavPopEnterSlide },
+                popExitTransition = { NavPopExitSlide },
             ) {
                 composable("empty") { }
                 composable(
@@ -809,7 +909,10 @@ fun SuixingApp() {
                 }
                 composable("subagents/{chatId}") { entry ->
                     val parentId = checkNotNull(entry.arguments?.getString("chatId"))
-                    SubagentListScreen(parentId, goBack, { id -> openSubagentDetail(parentId, id) })
+                    val onOpenChild = remember(openSubagentDetail, parentId) {
+                        { id: String -> openSubagentDetail(parentId, id) }
+                    }
+                    SubagentListScreen(parentId, goBack, onOpenChild)
                 }
                 composable("subagents/{chatId}/{id}") { entry ->
                     SubagentConversationScreen(
@@ -854,10 +957,10 @@ fun SuixingApp() {
                 composable("assistants") {
                     AssistantsRoute(
                         activeId = assistantId,
-                        onUse = { chat.useAssistant(it) },
-                        onSetDefault = { chat.setDefaultAssistant(it) },
-                        onSave = { chat.saveAssistant(it) },
-                        onDelete = { chat.deleteAssistant(it) },
+                        onUse = onUseAssistant,
+                        onSetDefault = onSetDefaultAssistant,
+                        onSave = onSaveAssistant,
+                        onDelete = onDeleteAssistant,
                         onBack = goBack,
                     )
                 }
@@ -870,26 +973,40 @@ fun SuixingApp() {
         // user is on another screen — the agent is blocked until it is answered.
         PendingApprovals(chat.conversations)
 
-        // 首次启动引导：与助手编辑器同一个位置——盖在导航宿主与抽屉之上的一切。
-        // AnimatedVisibility 只在 visible 为真（或退场那 200ms）时组合内容，所以引导页
-        // 不显示的时候它一行代码都不跑。
-        FullScreenOverlay(visible = showOnboarding) {
-            OnboardingHost(onClose = { showOnboarding = false })
+        // 首次启动引导：覆盖在主应用 Surface 之上，「开始使用」触发中心星环汇聚 + 虹膜揭开动效。
+        val onCloseOnboarding = remember {
+            {
+                showOnboarding = false
+                onboardingLaunching = false
+                onboardingIsFirstRun = false
+            }
+        }
+        val onLaunchOnboarding = remember { { onboardingLaunching = true } }
+        OnboardingOverlay(visible = showOnboarding) {
+            OnboardingHost(
+                onClose = onCloseOnboarding,
+                onLaunchStart = onLaunchOnboarding,
+                portalReveal = onboardingPortalReveal,
+            )
         }
 
         // 抽屉里那张半屏表。挂在外壳、不在任何一页里：抽屉是外壳自己的面板，表跟着它走，
         // 与聊天页那张共用同一个 AssistantSheet（回调也同一套）。
         if (shellAssistants) {
-            ShellAssistantSheet(
-                activeId = assistantId,
-                onUse = { chat.useAssistant(it) },
-                onSetDefault = { chat.setDefaultAssistant(it) },
-                // 编辑/新建：收掉半屏表，编辑器画在主窗口的全屏覆盖层（结构路，0.8.105）。
-                onOpenEditor = { id ->
+            val onOpenAssistantEditor = remember {
+                { id: String ->
                     shellAssistants = false
                     editorAssistantId = id
-                },
-                onDismiss = { shellAssistants = false },
+                }
+            }
+            val onDismissShellAssistants = remember { { shellAssistants = false } }
+            ShellAssistantSheet(
+                activeId = assistantId,
+                onUse = onUseAssistant,
+                onSetDefault = onSetDefaultAssistant,
+                // 编辑/新建：收掉半屏表，编辑器画在主窗口的全屏覆盖层（结构路，0.8.105）。
+                onOpenEditor = onOpenAssistantEditor,
+                onDismiss = onDismissShellAssistants,
             )
         }
 
@@ -900,21 +1017,28 @@ fun SuixingApp() {
         LaunchedEffect(editorAssistantId) {
             if (editorAssistantId != null) lastEditorId = editorAssistantId
         }
+        val onSaveEditorAssistant = remember(chat) {
+            { assistant: Assistant ->
+                chat.saveAssistant(assistant)
+                editorAssistantId = null
+            }
+        }
+        val onDeleteEditorAssistant = remember(chat) {
+            { assistant: Assistant ->
+                chat.deleteAssistant(assistant)
+                editorAssistantId = null
+            }
+        }
+        val onDismissEditorAssistant = remember { { editorAssistantId = null } }
         FullScreenOverlay(visible = editorAssistantId != null) {
             val id = editorAssistantId ?: lastEditorId
             if (id != null) {
                 AssistantEditorHost(
                     id = id,
                     backEnabled = editorAssistantId != null,
-                    onSave = {
-                        chat.saveAssistant(it)
-                        editorAssistantId = null
-                    },
-                    onDelete = {
-                        chat.deleteAssistant(it)
-                        editorAssistantId = null
-                    },
-                    onDismiss = { editorAssistantId = null },
+                    onSave = onSaveEditorAssistant,
+                    onDelete = onDeleteEditorAssistant,
+                    onDismiss = onDismissEditorAssistant,
                 )
             }
         }
@@ -925,7 +1049,7 @@ fun SuixingApp() {
 @Composable
 private fun FrozenConversation(snapshot: State<Pair<Int, ImageBitmap>?>) {
     snapshot.value?.second?.let { image ->
-        Image(bitmap = image, contentDescription = null, modifier = Modifier.fillMaxSize())
+        Image(bitmap = image, contentDescription = null, modifier = FullSizeModifier)
     }
 }
 
@@ -1004,4 +1128,9 @@ private fun AssistantEditorHost(
         onDelete = if (settings.assistants.size > 1) { { onDelete(target) } } else null,
         onDismiss = onDismiss,
     )
+}
+
+private class BlurEffectCache {
+    var step: Int = -1
+    var effect: BlurEffect? = null
 }

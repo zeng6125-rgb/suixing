@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.components.SuixingOutlinedButton
+import com.suixing.agent.ui.components.MaskPasswordTransformation
 import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import com.suixing.agent.ui.components.SettingsSwitch
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
@@ -52,7 +53,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.draw.alpha
@@ -62,7 +65,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -198,6 +200,16 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
 
     var searchKeyRevealed by remember { mutableStateOf(false) }
     var asrKeyRevealed by remember { mutableStateOf(false) }
+    val onToggleSearchKey = remember { { searchKeyRevealed = !searchKeyRevealed } }
+    val onToggleAsrKey = remember { { asrKeyRevealed = !asrKeyRevealed } }
+    val onToggleSpeakReplies: (Boolean) -> Unit = remember(scope) {
+        { on -> scope.persist { it.copy(speakReplies = on) } }
+    }
+    val onToggleVoiceInput: (Boolean) -> Unit = remember(scope) {
+        { on -> scope.persist { it.copy(voiceInput = on) } }
+    }
+    val onSampleSpeak: () -> Unit = remember { { Core.speaker.speak("你好，我是 JAgent。") } }
+    val onStopSpeak: () -> Unit = remember { { Core.speaker.stop() } }
 
     SettingsListScaffold(
         title = SettingsPage.NETWORK.title,
@@ -205,16 +217,17 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
     ) { listModifier, listPadding, listState ->
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(NetworkListFrameRateModifier),
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = NetworkListSpacing,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             item(key = "sec-search", contentType = "section") { SectionHeader("联网搜索", first = true) }
             item(key = "card-search", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = NetworkCardColumnModifier,
+                        verticalArrangement = NetworkCardSpacing12,
                     ) {
                         OutlinedTextField(
                             textStyle = settingsFieldText,
@@ -224,7 +237,7 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
                                 searchEndpoint = value
                                 pendingFields.put("search-endpoint") { it.copy(searchEndpoint = value) }
                             },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            modifier = NetworkFieldModifier,
                             label = { Text("搜索接口（可留空）") },
                             placeholder = { Text("https://api.tavily.com/search") },
                             singleLine = true,
@@ -241,18 +254,18 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
                                 searchApiKey = value
                                 pendingFields.put("search-api-key") { it.copy(searchApiKey = value) }
                             },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            modifier = NetworkFieldModifier,
                             label = { Text("搜索接口 Key（可留空）") },
                             placeholder = { Text("输入搜索服务 API Key") },
                             singleLine = true,
                             shape = MaterialTheme.shapes.small,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            visualTransformation = if (searchKeyRevealed) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = NetworkPasswordKeyboardOptions,
+                            visualTransformation = if (searchKeyRevealed) VisualTransformation.None else MaskPasswordTransformation,
                             trailingIcon = {
                                 KeyVisibilityToggle(
                                     revealed = searchKeyRevealed,
                                     enabled = searchApiKey.isNotEmpty(),
-                                    onToggle = { searchKeyRevealed = !searchKeyRevealed },
+                                    onToggle = onToggleSearchKey,
                                 )
                             },
                         )
@@ -265,8 +278,8 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
                 LaunchedEffect(Unit) { Core.speaker.prepare() }
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = NetworkCardColumnModifier,
+                        verticalArrangement = NetworkCardSpacing10,
                     ) {
                         SettingRow(
                             title = "朗读回复",
@@ -276,25 +289,25 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.speakReplies,
-                                    onCheckedChange = { on -> scope.persist { it.copy(speakReplies = on) } },
+                                    onCheckedChange = onToggleSpeakReplies,
                                 )
                             },
                         )
                         if (stored.speakReplies) {
                             SuixingHorizontalDivider()
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = NetworkCardColumnModifier,
+                                horizontalArrangement = NetworkCardSpacing10,
                             ) {
                                 SuixingOutlinedButton(
-                                    onClick = { Core.speaker.speak("你好，我是 JAgent。") },
+                                    onClick = onSampleSpeak,
                                     modifier = Modifier.weight(1f).heightIn(min = SettingsStyle.ControlHeight),
                                     shape = MaterialTheme.shapes.small,
                                 ) {
                                     Text("试听")
                                 }
                                 SuixingOutlinedButton(
-                                    onClick = { Core.speaker.stop() },
+                                    onClick = onStopSpeak,
                                     modifier = Modifier.weight(1f).heightIn(min = SettingsStyle.ControlHeight),
                                     shape = MaterialTheme.shapes.small,
                                 ) {
@@ -309,8 +322,8 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
             item(key = "card-asr", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = NetworkCardColumnModifier,
+                        verticalArrangement = NetworkCardSpacing12,
                     ) {
                         SettingRow(
                             title = "语音输入",
@@ -320,7 +333,7 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.voiceInput,
-                                    onCheckedChange = { on -> scope.persist { it.copy(voiceInput = on) } },
+                                    onCheckedChange = onToggleVoiceInput,
                                 )
                             },
                         )
@@ -334,7 +347,7 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
                                 asrEndpointText = value
                                 pendingFields.put("asr-endpoint") { it.copy(asrBaseUrl = value) }
                             },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            modifier = NetworkFieldModifier,
                             label = { Text("语音转写接口（可留空）") },
                             placeholder = { Text("https://api.example.com/v1") },
                             singleLine = true,
@@ -349,7 +362,7 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
                                 asrModelText = value
                                 pendingFields.put("asr-model") { it.copy(asrModel = value) }
                             },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            modifier = NetworkFieldModifier,
                             label = { Text("语音转写模型") },
                             placeholder = { Text("whisper-1") },
                             singleLine = true,
@@ -366,18 +379,18 @@ internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
                                 asrKeyText = value
                                 pendingFields.put("asr-api-key") { it.copy(asrApiKey = value) }
                             },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            modifier = NetworkFieldModifier,
                             label = { Text("语音转写 Key（可留空）") },
                             placeholder = { Text("留空则沿用当前聊天 Key") },
                             singleLine = true,
                             shape = MaterialTheme.shapes.small,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            visualTransformation = if (asrKeyRevealed) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = NetworkPasswordKeyboardOptions,
+                            visualTransformation = if (asrKeyRevealed) VisualTransformation.None else MaskPasswordTransformation,
                             trailingIcon = {
                                 KeyVisibilityToggle(
                                     revealed = asrKeyRevealed,
                                     enabled = asrKeyText.isNotEmpty(),
-                                    onToggle = { asrKeyRevealed = !asrKeyRevealed },
+                                    onToggle = onToggleAsrKey,
                                 )
                             },
                             supportingText = {
@@ -407,7 +420,16 @@ private fun KeyVisibilityToggle(
                 if (revealed) R.drawable.ic_eye_off else R.drawable.ic_eye,
             ),
             contentDescription = if (revealed) "隐藏 Key" else "显示 Key",
-            modifier = Modifier.size(18.dp),
+            modifier = NetworkEyeIconModifier,
         )
     }
 }
+
+private val NetworkListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val NetworkListSpacing = Arrangement.spacedBy(10.dp)
+private val NetworkCardColumnModifier = Modifier.fillMaxWidth()
+private val NetworkCardSpacing12 = Arrangement.spacedBy(12.dp)
+private val NetworkCardSpacing10 = Arrangement.spacedBy(10.dp)
+private val NetworkFieldModifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+private val NetworkPasswordKeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+private val NetworkEyeIconModifier = Modifier.size(18.dp)

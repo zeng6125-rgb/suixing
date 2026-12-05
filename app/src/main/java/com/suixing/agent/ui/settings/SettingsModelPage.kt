@@ -57,7 +57,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.draw.alpha
@@ -390,8 +392,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                     color = if (useMiuix) MiuixTheme.colorScheme.background else MaterialTheme.colorScheme.surface,
                 ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
+                        modifier = ModelPageCardColumnModifier
                             // The bar is the bottom-most thing on the page, so it is what
                             // has to clear the navigation bar.
                             .navBarPaddingExcludingIme()
@@ -400,18 +401,18 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                     ) {
                         outcome?.let { current ->
                             OutcomeCard(current) { outcome = null }
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(ModelPageMediumGapModifier)
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = ModelPageCardColumnModifier,
+                            horizontalArrangement = ModelPageBottomRowSpacing,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val statusColor = if (dirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             val statusDotColor = remember(statusColor) { statusColor.copy(alpha = 0.65f) }
-                            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            Row(Modifier.weight(1f), horizontalArrangement = ModelPageStatusRowSpacing,
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(5.dp).background(statusDotColor, CircleShape))
+                                Box(ModelPageStatusDotModifier.background(statusDotColor, CircleShape))
                                 Text(when {
                                     saving -> "保存中"
                                     !seeded && initialDisplay == null -> "读取中"
@@ -469,9 +470,10 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
     ) { listModifier, listPadding, listState ->
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(ModelPageListFrameRateModifier),
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = ModelPageListSpacing,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             item(key = "sec-provider", contentType = "section") {
                 SectionHeader("供应商", first = true)
@@ -523,15 +525,19 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                         text = "地址填到 /v1 即可，/messages 会自动补上。",
                         style = SettingsStyle.description,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = SettingsStyle.sectionIndent, top = 6.dp),
+                        modifier = if (LocalUseMiuix.current) {
+                            ModelPageMiuixAnthropicHintPadding
+                        } else {
+                            ModelPageAnthropicHintPadding
+                        },
                     )
                 }
             }
             item(key = "endpoint-card", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = ModelPageCardColumnModifier,
+                        verticalArrangement = ModelPageCardSpacing12,
                     ) {
                         OutlinedTextField(
                             // 15sp 走比例式而不是 `15.sp`：写死 sp 会关掉「外观 → 字号」的缩放（规范第 6 条），
@@ -556,7 +562,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                             },
                             singleLine = true,
                             shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight),
+                            modifier = ModelPageFieldModifier,
                         )
                         // The provider's own name, editable in place: the chip row's long-press
                         // rename stays, but the name is read every day and typed once a month.
@@ -573,7 +579,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                             placeholder = { Text("例如：DeepSeek / OpenAI") },
                             singleLine = true,
                             shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight),
+                            modifier = ModelPageFieldModifier,
                         )
                         // **Key 存在哪**（用户要求「更加保密化」后新增）：现在是 Android Keystore 加密后
                         // 落盘，密钥在系统里、不随应用数据走 ⇒ 换机后解不开，用户要在这里重填一次。
@@ -606,7 +612,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
             }
             item(key = "sec-models", contentType = "section") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = ModelPageCardColumnModifier,
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     Box(Modifier.weight(1f)) { SectionHeader("模型") }
@@ -614,15 +620,15 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                         text = "已启用 ${selected?.enabled?.size ?: 0} 个",
                         style = SettingsStyle.description,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(end = 4.dp, bottom = 2.dp),
+                        modifier = ModelPageCountEndPadding,
                     )
                 }
             }
             item(key = "model-actions", contentType = "actions") {
-                Column(Modifier.fillMaxWidth()) {
+                Column(ModelPageCardColumnModifier) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = ModelPageCardColumnModifier,
+                        horizontalArrangement = ModelPageActionRowSpacing,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SuixingOutlinedButton(
@@ -679,34 +685,39 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                                 Icon(
                                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = ModelPageButtonIconModifier,
                                 )
                             }
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(ModelPageButtonGapModifier)
                             Text(if (loadingModels) "获取中…" else "获取模型", style = SettingsStyle.metadata)
                         }
+                        val onAddCustomModel = remember { { addingModel = true } }
                         SuixingOutlinedButton(
                             enabled = seeded && !loadingModels,
                             modifier = Modifier.weight(1f).heightIn(min = SettingsStyle.ControlHeight),
                             contentPadding = FetchModelsButtonPadding,
                             shape = MaterialTheme.shapes.small,
-                            onClick = { addingModel = true },
+                            onClick = onAddCustomModel,
                         ) {
                             Icon(
                                 imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                modifier = ModelPageButtonIconModifier,
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(ModelPageButtonGapModifier)
                             Text("添加自定义", style = SettingsStyle.metadata)
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(ModelPageSmallGapModifier)
                     Text(
                         text = "从接口获取后在弹窗勾选启用；或手动添加自定义模型 ID。",
                         style = SettingsStyle.description,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = SettingsStyle.sectionIndent),
+                        modifier = if (LocalUseMiuix.current) {
+                            ModelPageMiuixIndentPadding
+                        } else {
+                            ModelPageIndentPadding
+                        },
                     )
                 }
             }
@@ -723,25 +734,35 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
             }
             items(selected?.enabled.orEmpty(), key = { "enabled:${selected?.id}:$it" },
                 contentType = { "enabled-model" }) { id ->
-                EnabledModelCard(
-                    id = id, alias = selected?.aliases?.get(id).orEmpty(),
-                    contextWindow = form.modelContexts[id] ?: 0, maxTokens = form.modelMaxTokens[id] ?: 0,
-                    testModel = testModel == id,
-                    onTest = { testModelText = id },
-                    onEdit = { alias, contextWindow, output ->
-                        form = form.mapProvider(selected?.id) {
+                val activeProviderId = selected?.id
+                val onTestItem = remember(id) { { testModelText = id } }
+                val onEditItem = remember(id, activeProviderId) {
+                    { alias: String, contextWindow: Int, output: Int ->
+                        form = form.mapProvider(activeProviderId) {
                             it.copy(aliases = if (alias.isBlank()) it.aliases - id else it.aliases + (id to alias))
                         }.let { updated -> updated.copy(
                             modelContexts = updated.modelContexts.withContextWindow(id, contextWindow),
                             modelMaxTokens = updated.modelMaxTokens.withMaxTokens(id, output),
                         ) }
-                    },
-                    onRemove = { form = form.mapProvider(selected?.id) { it.withModelEnabled(id, false) } },
+                    }
+                }
+                val onRemoveItem = remember(id, activeProviderId) {
+                    { form = form.mapProvider(activeProviderId) { it.withModelEnabled(id, false) } }
+                }
+                EnabledModelCard(
+                    id = id, alias = selected?.aliases?.get(id).orEmpty(),
+                    contextWindow = form.modelContexts[id] ?: 0, maxTokens = form.modelMaxTokens[id] ?: 0,
+                    testModel = testModel == id,
+                    onTest = onTestItem,
+                    onEdit = onEditItem,
+                    onRemove = onRemoveItem,
                 )
             }
             item(key = "test-model-picker", contentType = "selector") {
                 // **测试用的模型只属于测试**（用户：「下拉只给测试用，不动全局模型」）：
                 // 选项只列当前供应商已启用的模型；这里选什么都不会改写全局聊天模型。
+                val onToggleTestMenu = remember(selected?.id) { { open: Boolean -> testModelMenuOpen = open } }
+                val onPickTestModel = remember { { picked: String -> testModelText = picked } }
                 EnabledModelDropdown(
                     provider = selected,
                     selectedId = testModel,
@@ -749,19 +770,20 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                     subtitle = "仅用于测试连接",
                     enabled = seeded && !testing && !saving && !loadingModels,
                     expanded = testModelMenuOpen,
-                    onExpandedChange = { testModelMenuOpen = it },
-                    onPick = { testModelText = it },
+                    onExpandedChange = onToggleTestMenu,
+                    onPick = onPickTestModel,
                 )
             }
             item(key = "image-input-card", contentType = "card") {
-                SuixingCard(contentPadding = PaddingValues(horizontal = SettingsStyle.CardPadding, vertical = 4.dp)) {
+                val onToggleImageInput = remember { { enabled: Boolean -> form = form.copy(imageInput = enabled) } }
+                SuixingCard(contentPadding = ModelPageCompactCardPadding) {
                     SettingRow(
                         title = "支持图片输入",
                         subtitle = "截图会随消息发给模型，需要视觉模型；纯文字模型开着会直接报错。",
                         control = {
                             SettingsSwitch(
                                 checked = form.imageInput,
-                                onCheckedChange = { form = form.copy(imageInput = it) },
+                                onCheckedChange = onToggleImageInput,
                             )
                         },
                     )
@@ -834,7 +856,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                         },
                     )
                     if (!com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(ModelPageLargeGapModifier)
                     }
                     val own = selected?.takeIf { it.ownSampling }
                     LabeledSlider(
@@ -866,7 +888,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                         },
                     )
                     if (!com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(ModelPageLargeGapModifier)
                     }
                     LabeledSlider(
                         label = if (!form.sendTopP) {
@@ -892,7 +914,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                             }
                         },
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(ModelPageLargeGapModifier)
                     // 自定义请求头（用户：「模型与生成要加入请求头的设置有些需要，加到高级参数」）：
                     // 一行一条 `Name: Value`，随每个请求发出（对话与模型列表都带）。raw 文本跟手指
                     // 走、form 解析后单向写 —— 与最大输出输入框同一条教训：value 从 form 反推会在
@@ -1065,3 +1087,23 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
 }
 
 private val FetchModelsButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+private val ModelPageListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val ModelPageListSpacing = Arrangement.spacedBy(10.dp)
+private val ModelPageCardColumnModifier = Modifier.fillMaxWidth()
+private val ModelPageCardSpacing12 = Arrangement.spacedBy(12.dp)
+private val ModelPageFieldModifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight)
+private val ModelPageStatusRowSpacing = Arrangement.spacedBy(5.dp)
+private val ModelPageStatusDotModifier = Modifier.size(5.dp)
+private val ModelPageBottomRowSpacing = Arrangement.spacedBy(8.dp)
+private val ModelPageActionRowSpacing = Arrangement.spacedBy(10.dp)
+private val ModelPageButtonIconModifier = Modifier.size(16.dp)
+private val ModelPageButtonGapModifier = Modifier.width(6.dp)
+private val ModelPageSmallGapModifier = Modifier.height(6.dp)
+private val ModelPageMediumGapModifier = Modifier.height(8.dp)
+private val ModelPageLargeGapModifier = Modifier.height(12.dp)
+private val ModelPageCountEndPadding = Modifier.padding(end = 4.dp, bottom = 2.dp)
+private val ModelPageIndentPadding = Modifier.padding(start = SettingsStyle.SectionIndent)
+private val ModelPageMiuixIndentPadding = Modifier.padding(start = SettingsStyle.MiuixSectionIndent)
+private val ModelPageAnthropicHintPadding = Modifier.padding(start = SettingsStyle.SectionIndent, top = 6.dp)
+private val ModelPageMiuixAnthropicHintPadding = Modifier.padding(start = SettingsStyle.MiuixSectionIndent, top = 6.dp)
+private val ModelPageCompactCardPadding = PaddingValues(horizontal = SettingsStyle.CardPadding, vertical = 4.dp)

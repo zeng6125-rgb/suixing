@@ -2,6 +2,9 @@ package com.suixing.agent.ui.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.core.Core
@@ -36,6 +40,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private val ConversationEmptyModifier = Modifier.padding(top = 56.dp)
+private val ConversationListSpacing = Arrangement.spacedBy(10.dp)
+private val ConversationPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val ConversationFadeInSpec = tween<Float>(180)
+private val ConversationFadeOutSpec = tween<Float>(120)
 
 @Composable
 internal fun ConversationManagerScreen(
@@ -106,7 +118,7 @@ internal fun ConversationManagerScreen(
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = ConversationListSpacing,
             cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             // 与抽屉共用同一套排序（drawerSections）：置顶在前、置顶区按手动顺序、普通区按
@@ -117,7 +129,11 @@ internal fun ConversationManagerScreen(
                     EmptyState(
                         title = "还没有会话",
                         subtitle = "聊过一次之后，会话会出现在这里，可以打开、导出或删除。",
-                        modifier = ConversationEmptyModifier,
+                        modifier = ConversationEmptyModifier.animateItem(
+                            fadeInSpec = ConversationFadeInSpec,
+                            placementSpec = ConversationPlacementSpec,
+                            fadeOutSpec = ConversationFadeOutSpec,
+                        ),
                     )
                 }
             } else {
@@ -161,6 +177,11 @@ internal fun ConversationManagerScreen(
                             onInfo = onInfo,
                             onExport = onExport,
                             onDelete = onDelete,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = ConversationFadeInSpec,
+                                placementSpec = ConversationPlacementSpec,
+                                fadeOutSpec = ConversationFadeOutSpec,
+                            ),
                         )
                     }
                 }
@@ -213,6 +234,11 @@ internal fun ConversationManagerScreen(
                             onExport = onExport,
                             onDelete = onDelete,
                             onUnarchive = onUnarchive,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = ConversationFadeInSpec,
+                                placementSpec = ConversationPlacementSpec,
+                                fadeOutSpec = ConversationFadeOutSpec,
+                            ),
                         )
                     }
                 }

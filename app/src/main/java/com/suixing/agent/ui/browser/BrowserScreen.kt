@@ -13,15 +13,23 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -29,7 +37,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import com.suixing.agent.ui.components.SuixingLinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,15 +56,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusState
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -81,6 +93,7 @@ import com.suixing.agent.ui.components.PageTopBarTextAction
 import com.suixing.agent.ui.components.rememberGlassTopBarBackdrop
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -386,6 +399,8 @@ private fun BrowserLifecycleObserver(session: BrowserSession) {
     }
 }
 
+private val BrowserToolbarBaseModifier = Modifier.fillMaxWidth().zIndex(1f)
+
 @Composable
 private fun BrowserToolbar(
     session: BrowserSession,
@@ -394,12 +409,16 @@ private fun BrowserToolbar(
     onReload: () -> Unit,
     onNavigate: (BrowserTarget) -> Unit,
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).zIndex(1f).drawWithContent {
-            drawContent()
-            if (!session.openingDrawn.isCompleted) session.openingDrawn.complete(Unit)
-        },
-    ) {
+    val pageBg = MaterialTheme.colorScheme.background
+    val toolbarModifier = remember(session, pageBg) {
+        BrowserToolbarBaseModifier
+            .background(pageBg)
+            .drawWithContent {
+                drawContent()
+                if (!session.openingDrawn.isCompleted) session.openingDrawn.complete(Unit)
+            }
+    }
+    Column(modifier = toolbarModifier) {
         BrowserTopBar(session, onBack, backdrop, onReload)
         BrowserAddressBar(session, onNavigate)
     }
@@ -447,8 +466,14 @@ private fun BrowserTopBar(
 
 private val BrowserUrlKeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go)
 private val BrowserAddressRowPadding = Modifier.padding(start = 16.dp, end = 4.dp, bottom = 8.dp)
+private val BrowserAddressRowPlainModifier = Modifier.fillMaxWidth().then(BrowserAddressRowPadding)
 private val BrowserErrorOuterModifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
 private val BrowserErrorInnerModifier = Modifier.fillMaxWidth().padding(12.dp)
+private val BrowserOpeningFadeIn = fadeIn(tween(140))
+private val BrowserOpeningFadeOut = fadeOut(tween(180))
+private val BrowserProgressTween = tween<Float>(durationMillis = 160, easing = FastOutSlowInEasing)
+private val BrowserProgressFadeTween = tween<Float>(durationMillis = 160, easing = FastOutSlowInEasing)
+private val BrowserProgressTrackHeight = 3.dp
 
 @Composable
 private fun BrowserAddressBar(
@@ -464,17 +489,16 @@ private fun BrowserAddressBar(
     val onAddressChange = remember(session) { { value: String -> session.address = value } }
     val onAddressFocus = remember(session) { { state: FocusState -> session.editing = state.isFocused } }
     val keyboardActions = remember(onSubmit) { KeyboardActions(onGo = { onSubmit() }) }
-    Row(
+    val rowModifier = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         Modifier
             .fillMaxWidth()
-            .then(
-                if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-                    Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                } else {
-                    Modifier
-                },
-            )
-            .then(BrowserAddressRowPadding),
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .then(BrowserAddressRowPadding)
+    } else {
+        BrowserAddressRowPlainModifier
+    }
+    Row(
+        rowModifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CompactOutlinedTextField(
@@ -498,7 +522,6 @@ private fun BrowserContent(
     navigate: (BrowserTarget) -> Unit,
     modifier: Modifier,
 ) {
-    val loading by remember(session) { derivedStateOf { session.progress < 100 } }
     Column(modifier.clipToBounds()) {
         session.error?.let {
             Surface(
@@ -596,15 +619,80 @@ private fun BrowserContent(
                 },
                 onRelease = { session.release(it) },
             )
-            if (session.showOpening) {
-                Text("正在打开网页…", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.align(Alignment.Center))
-            }
-            if (loading && session.error == null) SuixingLinearProgressIndicator(
-                progress = { session.progress / 100f },
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
-                height = 3.dp,
-            )
+            BrowserOpeningIndicator(session = session, modifier = Modifier.align(Alignment.Center))
+            BrowserLoadingProgressBar(session = session, modifier = Modifier.align(Alignment.TopCenter))
         }
     }
+}
+
+@Composable
+private fun BrowserOpeningIndicator(
+    session: BrowserSession,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = session.showOpening,
+        enter = BrowserOpeningFadeIn,
+        exit = BrowserOpeningFadeOut,
+        modifier = modifier,
+    ) {
+        Text(
+            "正在打开网页…",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@Composable
+private fun BrowserLoadingProgressBar(
+    session: BrowserSession,
+    modifier: Modifier = Modifier,
+) {
+    val loading by remember(session) { derivedStateOf { session.progress < 100 } }
+    val visible = loading && session.error == null
+    val rawProgress = when {
+        session.error != null -> 0f
+        loading -> session.progress.coerceIn(0, 100) / 100f
+        else -> 1f
+    }
+    val progressAnim = remember(session) { Animatable(0f) }
+    val alphaAnim = remember(session) { Animatable(0f) }
+    LaunchedEffect(visible) {
+        if (visible && progressAnim.value >= 0.99f) progressAnim.snapTo(0f)
+        alphaAnim.animateTo(if (visible) 1f else 0f, BrowserProgressFadeTween)
+    }
+    LaunchedEffect(rawProgress, visible) {
+        if (rawProgress < progressAnim.value) {
+            progressAnim.snapTo(rawProgress)
+        } else {
+            progressAnim.animateTo(rawProgress, BrowserProgressTween)
+        }
+    }
+    val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
+    val indicatorColor = if (useMiuix) MiuixTheme.colorScheme.primary else MaterialTheme.colorScheme.primary
+    val trackColor = if (useMiuix) {
+        MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+    }
+    Spacer(
+        modifier
+            .fillMaxWidth()
+            .height(BrowserProgressTrackHeight)
+            .preferredFrameRate(FrameRateCategory.High)
+            .drawBehind {
+                val alpha = alphaAnim.value
+                if (alpha <= 0.001f) return@drawBehind
+                val fraction = progressAnim.value.coerceIn(0f, 1f)
+                drawRect(color = trackColor.copy(alpha = trackColor.alpha * alpha))
+                if (fraction > 0f) {
+                    drawRoundRect(
+                        color = indicatorColor.copy(alpha = alpha),
+                        size = Size(width = size.width * fraction, height = size.height),
+                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                    )
+                }
+            },
+    )
 }

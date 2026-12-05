@@ -101,6 +101,22 @@ class JsonStreamingBodyTest {
         verify(exactly = 0) { native.write(any(), any()) }
     }
 
+    @Test fun `fallback uploads measure surrogate pairs and unpaired surrogates accurately`() {
+        every { NativeCore.available } returns false
+        every { NativeJsonDocument.prepare(any(), any(), any()) } returns null
+        val payload = buildJsonObject {
+            put("emoji", JsonPrimitive("hi 😀 中文"))
+            put("lone", JsonPrimitive("a\uD800b\uDC00c"))
+            put("num", JsonPrimitive(42))
+        }
+        val body = JsonStreamingBody(payload)
+        val buffer = Buffer()
+        body.writeTo(buffer)
+        val written = buffer.readByteArray()
+        assertEquals(written.size.toLong(), body.contentLength())
+        assertEquals(written.decodeToString().length.toLong(), body.characterLength)
+    }
+
     private fun prepared(encoded: String): NativeJsonDocument = mockk<NativeJsonDocument>().also { native ->
         val bytes = encoded.toByteArray(Charsets.UTF_8)
         every { native.byteLength } returns bytes.size.toLong()

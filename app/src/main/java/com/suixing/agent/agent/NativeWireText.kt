@@ -43,11 +43,18 @@ internal object NativeWireText {
         if (!NativeCore.available || sources.size > REPLAY_BATCH_SIZE) return null
         val builder = Builder(1, sources.size)
         // Only JVM references are retained. Even large image/base64 Strings never cross JNI.
-        val images = sources.map { it.allImages.takeIf { settings.imageInput }.orEmpty() }
-        for ((index, message) in sources.withIndex()) {
+        val images = if (settings.imageInput) {
+            Array(sources.size) { i ->
+                val msg = sources[i]
+                if (msg.imageCount > 0) msg.allImages else emptyList()
+            }
+        } else null
+        for (index in sources.indices) {
+            val message = sources[index]
             checkpoint?.invoke()
             val role = when (message.role) { Roles.USER -> 1; Roles.SYSTEM -> 2; Roles.ASSISTANT -> 3; Roles.TOOL -> 4; else -> 0 }
-            val flags = (if (message.steer) 1 else 0) or (if (message.imageCount > 0) 2 else 0) or (if (images[index].isNotEmpty()) 4 else 0)
+            val attached = images?.get(index) ?: emptyList()
+            val flags = (if (message.steer) 1 else 0) or (if (message.imageCount > 0) 2 else 0) or (if (attached.isNotEmpty()) 4 else 0)
             if (!builder.integer(role) || !builder.integer(flags) || !builder.string(message.text) ||
                 !builder.nullable(message.toolName) || !builder.nullable(message.toolCallId) || !builder.nullable(message.toolOutput)) return null
         }
@@ -74,11 +81,12 @@ internal object NativeWireText {
             val message = sources[source]
             input.valid(if (kind == 4) id in built.strings.indices else id == -1)
             val position = counts[source]++
+            val attached = images?.get(source) ?: emptyList()
             output += when (kind) {
                 1 -> {
                     input.valid((message.role == Roles.USER && position == 0) ||
-                        (message.role == Roles.TOOL && position == 1 && images[source].isEmpty() && message.imageCount > 0))
-                    ChatMessage.user(text, if (message.role == Roles.USER) images[source] else emptyList())
+                        (message.role == Roles.TOOL && position == 1 && attached.isEmpty() && message.imageCount > 0))
+                    ChatMessage.user(text, if (message.role == Roles.USER) attached else emptyList())
                 }
                 2 -> { input.valid(message.role == Roles.SYSTEM && position == 0); ChatMessage.system(text) }
                 3 -> {
@@ -87,14 +95,15 @@ internal object NativeWireText {
                 }
                 4 -> { input.valid(message.role == Roles.TOOL && position == 0); ChatMessage.tool(built.string(id), text) }
                 else -> {
-                    input.valid(message.role == Roles.TOOL && position == 1 && images[source].isNotEmpty())
-                    ChatMessage.screenshot(text, images[source])
+                    input.valid(message.role == Roles.TOOL && position == 1 && attached.isNotEmpty())
+                    ChatMessage.screenshot(text, attached)
                 }
             }
             previous = source
         }
         input.valid(!input.buffer.hasRemaining())
-        sources.forEachIndexed { index, message ->
+        for (index in sources.indices) {
+            val message = sources[index]
             val expected = when (message.role) { Roles.TOOL -> if (message.imageCount > 0) 2 else 1; Roles.USER, Roles.SYSTEM, Roles.ASSISTANT -> 1; else -> 0 }
             input.valid(counts[index] == expected)
         }

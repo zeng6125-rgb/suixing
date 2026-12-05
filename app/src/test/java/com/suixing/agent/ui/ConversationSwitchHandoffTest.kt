@@ -246,4 +246,13 @@ class ConversationSwitchHandoffTest {
         switch.join()
         assertFalse(intents.busy.value)
     }
+
+    @Test fun `drawer freeze cache reports recorded frame state across record and clear`() {
+        val cache = DrawerFreezeCache()
+        assertFalse(cache.hasFrame())
+        cache.record(Size(1080f, 2400f))
+        assertTrue(cache.hasFrame())
+        assertTrue(cache.clear())
+        assertFalse(cache.hasFrame())
+    }
 }

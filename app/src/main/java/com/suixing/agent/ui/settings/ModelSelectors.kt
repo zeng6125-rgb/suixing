@@ -4,7 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +28,7 @@ import com.suixing.agent.ui.components.ActionMenuItem
 import com.suixing.agent.ui.components.ActionMenuStyle
 import com.suixing.agent.ui.components.MenuRippleSurface
 import com.suixing.agent.ui.components.MenuRippleCheckbox
+import com.suixing.agent.ui.components.ProviderIdentityBadge
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,11 +39,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.semantics
@@ -191,16 +196,16 @@ private fun SelectionCardButton(
     val miuixColors = if (useMiuix) MiuixTheme.colorScheme else null
     val miuixStyles = if (useMiuix) MiuixTheme.textStyles else null
     val secondary = miuixColors?.onSurfaceVariantSummary ?: colors.onSurfaceVariant
-    val cardModifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.38f }.semantics {
+    val cardModifier = SelectorFillWidthModifier.graphicsLayer { alpha = if (enabled) 1f else 0.38f }.semantics {
         contentDescription = description
         stateDescription = if (expanded && enabled) "已展开" else "已收起"
         if (useMiuix && !enabled) disabled()
     }
     val cardContent: @Composable () -> Unit = {
         Row(
-            Modifier.heightIn(min = SettingsStyle.ControlHeight).padding(horizontal = 12.dp, vertical = 6.dp),
+            SelectorButtonRowModifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = SelectorButtonRowSpacing,
         ) {
             identity()
             Column(Modifier.weight(1f)) {
@@ -210,8 +215,12 @@ private fun SelectionCardButton(
                 Text(subtitle, style = miuixStyles?.footnote1 ?: SettingsStyle.badge, color = secondary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down), null,
-                Modifier.size(18.dp).graphicsLayer { rotationZ = rotation.value }, tint = secondary)
+            Icon(
+                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down),
+                null,
+                SelectorChevronModifier.graphicsLayer { rotationZ = rotation.value },
+                tint = secondary,
+            )
         }
     }
     if (miuixColors != null) {
@@ -249,9 +258,12 @@ internal fun ProviderDropdown(
     val colors = MaterialTheme.colorScheme
     val endpoint = remember(selected?.baseUrl) { providerEndpointLabel(selected?.baseUrl.orEmpty()) }
     val placeholder = if (onAdd != null) "添加供应商" else "选择供应商"
-    Box(Modifier.fillMaxWidth().padding(top = 8.dp).onSizeChanged { anchorWidthPx[0] = it.width }) {
+    Box(SelectorProviderTopModifier.onSizeChanged { anchorWidthPx[0] = it.width }) {
+        val onOpenProviderDropdown = remember(providers.isEmpty(), onAdd, onExpandedChange) {
+            { if (providers.isEmpty()) onAdd?.invoke() else onExpandedChange(true); Unit }
+        }
         SelectionCardButton(
-            identity = { ProviderIdentity(selected?.label.orEmpty()) },
+            identity = { ProviderIdentity(selected?.label.orEmpty(), selected?.baseUrl.orEmpty()) },
             title = selected?.label ?: placeholder,
             subtitle = when {
                 selected != null -> endpoint
@@ -261,22 +273,25 @@ internal fun ProviderDropdown(
             expanded = open,
             enabled = enabled && (providers.isNotEmpty() || onAdd != null),
             description = "供应商：${selected?.label ?: placeholder}",
-            onClick = { if (providers.isEmpty()) onAdd?.invoke() else onExpandedChange(true) },
+            onClick = onOpenProviderDropdown,
         )
         ModelDropdownMenu(
             expanded = open && enabled, onDismiss = { onExpandedChange(false) }, anchorWidth = anchorWidthPx[0],
         ) {
             val headerPadding = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-                PaddingValues(start = 20.dp, end = 8.dp)
+                SelectorHeaderPaddingMiuix
             } else {
-                PaddingValues(start = ActionMenuStyle.HorizontalPadding, end = 4.dp)
+                SelectorHeaderPaddingMaterial
             }
-            Row(Modifier.fillMaxWidth().padding(headerPadding), verticalAlignment = Alignment.CenterVertically) {
+            Row(SelectorFillWidthModifier.padding(headerPadding), verticalAlignment = Alignment.CenterVertically) {
                 Text("切换供应商", style = SettingsStyle.metadata, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
                 if (onDelete != null) {
+                    val onDeleteCurrent = remember(onExpandedChange, onDelete) {
+                        { onExpandedChange(false); onDelete() }
+                    }
                     SuixingIconButton(enabled = selected != null && providers.size > 1,
-                        onClick = { onExpandedChange(false); onDelete() }) {
-                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash), "删除当前供应商", Modifier.size(16.dp),
+                        onClick = onDeleteCurrent) {
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash), "删除当前供应商", SelectorSmallIconModifier,
                             tint = if (selected != null && providers.size > 1) colors.onSurfaceVariant else colors.onSurface.copy(alpha = 0.38f))
                     }
                 }
@@ -284,56 +299,49 @@ internal fun ProviderDropdown(
             providers.forEach { provider ->
                 val chosen = selected?.id == provider.id
                 val host = remember(provider.baseUrl) { providerEndpointLabel(provider.baseUrl) }
+                val onSelectProvider = remember(provider, onExpandedChange, onSelect) {
+                    { onExpandedChange(false); onSelect(provider) }
+                }
                 ActionMenuItem(
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(SettingsStyle.SubtitleGap)) {
+                        Column(verticalArrangement = SelectorSubtitleSpacing) {
                             Text(provider.label, style = SettingsStyle.body, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(host, style = SettingsStyle.description, color = colors.onSurfaceVariant,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     },
-                    leadingIcon = { ProviderIdentity(provider.label) },
+                    leadingIcon = { ProviderIdentity(provider.label, provider.baseUrl) },
                     trailingIcon = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = SelectorTrailingSpacing) {
                             Text("${provider.enabled.size} 模型", style = SettingsStyle.badge, color = colors.onSurfaceVariant)
-                            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                                if (chosen) Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_check), "当前供应商", Modifier.size(16.dp), tint = colors.primary)
+                            Box(SelectorTrailingBoxModifier, contentAlignment = Alignment.Center) {
+                                if (chosen) Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_check), "当前供应商", SelectorSmallIconModifier, tint = colors.primary)
                             }
                         }
                     },
-                    onClick = { onExpandedChange(false); onSelect(provider) },
+                    onClick = onSelectProvider,
                     selected = chosen,
                 )
             }
             if (onAdd != null) {
+                val onAddProvider = remember(onExpandedChange, onAdd) {
+                    { onExpandedChange(false); onAdd() }
+                }
                 ActionMenuItem(
                     text = { Text("添加供应商", style = SettingsStyle.controlLabel, color = colors.primary) },
-                    leadingIcon = { Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus), null, Modifier.size(18.dp), tint = colors.primary) },
-                    onClick = { onExpandedChange(false); onAdd() },
+                    leadingIcon = { Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus), null, SelectorPlusIconModifier, tint = colors.primary) },
+                    onClick = onAddProvider,
                 )
             }
         }
     }
 }
 
-/** Local text marks keep custom endpoints recognisable without downloading vendor artwork. */
+/** Brand badge for known vendors/protocols, falling back to clean initials for custom or unbadged endpoints. */
 @Composable
-internal fun ProviderIdentity(name: String) {
-    val mark = remember(name) {
-        when (name.lowercase()) {
-            "openai", "openai-responses" -> "AI"
-            "openrouter" -> "OR"
-            "deepseek" -> "DS"
-            "anthropic" -> "A"
-            else -> name.trim().let { if (it.isEmpty()) "+" else String(Character.toChars(it.codePointAt(0))).uppercase() }
-        }
-    }
-    Box(Modifier.size(30.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceContainerHighest),
-        contentAlignment = Alignment.Center) {
-        Text(mark, style = SettingsStyle.metadata, fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-    }
+internal fun ProviderIdentity(name: String, baseUrl: String = "") {
+    ProviderIdentityBadge(name = name, baseUrl = baseUrl, size = 30.dp)
 }
 
 
@@ -364,10 +372,11 @@ internal fun CompactProtocolPicker(
     val colors = MaterialTheme.colorScheme
     val options = ProtocolPickerOptions
     val chosen = options.firstOrNull { it.first == protocol } ?: options.first()
-    Box(Modifier.fillMaxWidth().onSizeChanged { anchorWidthPx[0] = it.width }) {
+    Box(SelectorFillWidthModifier.onSizeChanged { anchorWidthPx[0] = it.width }) {
         // **与供应商同一套外观**（用户：「模型页的接口协议的按钮也改成和供应商一样的样式」）：
         // 原来是一个 `CompactOutlinedTextField` 锚点，画出来是个输入框，
         // 与上面那张供应商卡片完全不是一个东西。
+        val onOpenProtocol = remember(onExpandedChange) { { onExpandedChange(true) } }
         SelectionCardButton(
             identity = { ProviderIdentity(protocolMarkName(chosen.first)) },
             title = chosen.second,
@@ -375,25 +384,28 @@ internal fun CompactProtocolPicker(
             expanded = open,
             enabled = true,
             description = "接口协议：${chosen.second}",
-            onClick = { onExpandedChange(true) },
+            onClick = onOpenProtocol,
         )
         ModelDropdownMenu(expanded = open, onDismiss = { onExpandedChange(false) }, anchorWidth = anchorWidthPx[0]) {
             options.forEach { (value, label) ->
                 val isChosen = value == protocol || protocol.isBlank() && value == PROTOCOL_OPENAI
+                val onPickProtocol = remember(value, onExpandedChange, onPick) {
+                    { onExpandedChange(false); onPick(value) }
+                }
                 ActionMenuItem(
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(SettingsStyle.SubtitleGap)) {
+                        Column(verticalArrangement = SelectorSubtitleSpacing) {
                             Text(label, style = SettingsStyle.body,
                                 fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Normal)
                             Text(protocolApiLabel(value), style = SettingsStyle.description, color = colors.onSurfaceVariant)
                         }
                     },
                     trailingIcon = {
-                        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                            if (isChosen) Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_check), "当前协议", Modifier.size(16.dp), tint = colors.primary)
+                        Box(SelectorTrailingBoxModifier, contentAlignment = Alignment.Center) {
+                            if (isChosen) Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_check), "当前协议", SelectorSmallIconModifier, tint = colors.primary)
                         }
                     },
-                    onClick = { onExpandedChange(false); onPick(value) },
+                    onClick = onPickProtocol,
                     selected = isChosen,
                 )
             }
@@ -417,15 +429,19 @@ internal fun EnabledModelDropdown(
     val anchorWidthPx = remember { IntArray(1) }
     val colors = MaterialTheme.colorScheme
     val title = selectedId.takeIf { it.isNotEmpty() }?.let { provider?.displayModel(it) } ?: placeholder
-    val identity: @Composable () -> Unit = {
-        Box(
-            Modifier.size(30.dp).clip(MaterialTheme.shapes.small).background(colors.surfaceContainerHighest),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_cpu), null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+    val iconShape = MaterialTheme.shapes.small
+    val identity: @Composable () -> Unit = remember(colors.surfaceContainerHighest, colors.onSurfaceVariant, iconShape) {
+        {
+            Box(
+                SelectorIdentityBoxModifier.clip(iconShape).background(colors.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_cpu), null, SelectorSmallIconModifier, tint = colors.onSurfaceVariant)
+            }
         }
     }
-    Box(Modifier.fillMaxWidth().onSizeChanged { anchorWidthPx[0] = it.width }) {
+    val onOpenModels = remember(onExpandedChange) { { onExpandedChange(true) } }
+    Box(SelectorFillWidthModifier.onSizeChanged { anchorWidthPx[0] = it.width }) {
         SelectionCardButton(
             identity = identity,
             title = title,
@@ -433,15 +449,18 @@ internal fun EnabledModelDropdown(
             expanded = expanded,
             enabled = canOpen,
             description = "$placeholder：$title",
-            onClick = { onExpandedChange(true) },
+            onClick = onOpenModels,
         )
         ModelDropdownMenu(expanded && canOpen, { onExpandedChange(false) }, anchorWidthPx[0]) {
             models.forEach { id ->
                 val chosen = id == selectedId
                 val label = provider?.displayModel(id) ?: id
+                val onPickModel = remember(id, onExpandedChange, onPick) {
+                    { onExpandedChange(false); onPick(id) }
+                }
                 ActionMenuItem(
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(SettingsStyle.SubtitleGap)) {
+                        Column(verticalArrangement = SelectorSubtitleSpacing) {
                             Text(label, style = SettingsStyle.body,
                                 fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -451,11 +470,11 @@ internal fun EnabledModelDropdown(
                     },
                     leadingIcon = identity,
                     trailingIcon = {
-                        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                            if (chosen) Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_check), "当前模型", Modifier.size(16.dp), tint = colors.primary)
+                        Box(SelectorTrailingBoxModifier, contentAlignment = Alignment.Center) {
+                            if (chosen) Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_check), "当前模型", SelectorSmallIconModifier, tint = colors.primary)
                         }
                     },
-                    onClick = { onExpandedChange(false); onPick(id) },
+                    onClick = onPickModel,
                     selected = chosen,
                 )
             }
@@ -479,10 +498,10 @@ internal fun FetchedModelsDialog(
         onDismissRequest = onDismiss,
         title = { Text("选择模型 · ${provider.label}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = ModelPickerSearchSpacing) {
                 CompactOutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
                     label = { Text("搜索模型") }, placeholder = { Text("输入模型名称或关键字") },
-                    modifier = Modifier.fillMaxWidth())
+                    modifier = SelectorFillWidthModifier)
                 Text("已启用 ${provider.enabled.size} 个 · 勾选后才需要保存", style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (groups.isEmpty()) Text(if (candidates.isEmpty()) "尚无模型，请先获取或添加自定义模型。" else "没有匹配的模型。",
@@ -490,19 +509,38 @@ internal fun FetchedModelsDialog(
                 val onSurface = MaterialTheme.colorScheme.onSurface
                 val selectedModelColor = remember(onSurface) { onSurface.copy(alpha = 0.04f) }
                 val enabledSet = remember(provider.enabled) { provider.enabled.toHashSet() }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                LazyColumn(
+                    ModelPickerListModifier,
+                    cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
+                ) {
                     groups.forEach { (group, ids) ->
                         item(key = "group:$group", contentType = "model-group") {
-                            Text(group, style = SettingsStyle.badge, color = MaterialTheme.colorScheme.primary,
-                                modifier = ModelGroupHeaderModifier)
+                            Text(
+                                group,
+                                style = SettingsStyle.badge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = ModelGroupHeaderModifier.animateItem(
+                                    fadeInSpec = ModelPickerFadeInSpec,
+                                    placementSpec = ModelPickerPlacementSpec,
+                                    fadeOutSpec = ModelPickerFadeOutSpec,
+                                ),
+                            )
                         }
                         items(ids, key = { "model:$it" }, contentType = { "model-choice" }) { id ->
                             val selected = id in enabledSet
                             val toggleRow = remember(id, selected, onToggle) { { onToggle(id, !selected) } }
                             val toggleChecked = remember(id, onToggle) { { checked: Boolean -> onToggle(id, checked) } }
-                            MenuRippleSurface(onClick = toggleRow, shape = MaterialTheme.shapes.small,
+                            MenuRippleSurface(
+                                onClick = toggleRow,
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = ModelPickerFadeInSpec,
+                                    placementSpec = ModelPickerPlacementSpec,
+                                    fadeOutSpec = ModelPickerFadeOutSpec,
+                                ),
+                                shape = MaterialTheme.shapes.small,
                                 color = if (selected) selectedModelColor
-                                    else androidx.compose.ui.graphics.Color.Transparent) {
+                                    else androidx.compose.ui.graphics.Color.Transparent,
+                            ) {
                                 Row(ModelChoiceRowModifier, verticalAlignment = Alignment.CenterVertically) {
                                     MenuRippleCheckbox(checked = selected, onCheckedChange = toggleChecked)
                                     Text(provider.displayModel(id), style = SettingsStyle.body, modifier = Modifier.weight(1f))
@@ -517,6 +555,31 @@ internal fun FetchedModelsDialog(
     )
 }
 
+private val SelectorFillWidthModifier = Modifier.fillMaxWidth()
+private val SelectorProviderTopModifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+private val SelectorButtonRowModifier = Modifier.heightIn(min = SettingsStyle.ControlHeight).padding(horizontal = 12.dp, vertical = 6.dp)
+private val SelectorButtonRowSpacing = Arrangement.spacedBy(10.dp)
+private val SelectorChevronModifier = Modifier.size(18.dp).preferredFrameRate(FrameRateCategory.High)
+private val SelectorHeaderPaddingMiuix = PaddingValues(start = 20.dp, end = 8.dp)
+private val SelectorHeaderPaddingMaterial = PaddingValues(start = ActionMenuStyle.HorizontalPadding, end = 4.dp)
+private val SelectorSmallIconModifier = Modifier.size(16.dp)
+private val SelectorTrailingBoxModifier = Modifier.size(18.dp)
+private val SelectorPlusIconModifier = Modifier.size(18.dp)
+private val SelectorIdentityBoxModifier = Modifier.size(30.dp)
+private val SelectorSubtitleSpacing = Arrangement.spacedBy(SettingsStyle.SubtitleGap)
+private val SelectorTrailingSpacing = Arrangement.spacedBy(8.dp)
+private val ModelPickerSearchSpacing = Arrangement.spacedBy(8.dp)
+private val ModelPickerListModifier = Modifier
+    .fillMaxWidth()
+    .heightIn(max = 360.dp)
+    .preferredFrameRate(FrameRateCategory.High)
 private val ActionMenuVerticalPadding = PaddingValues(vertical = ActionMenuStyle.VerticalPadding)
 private val ModelGroupHeaderModifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
 private val ModelChoiceRowModifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+private val ModelPickerPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val ModelPickerFadeInSpec = tween<Float>(180)
+private val ModelPickerFadeOutSpec = tween<Float>(120)

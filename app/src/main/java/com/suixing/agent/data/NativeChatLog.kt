@@ -69,7 +69,10 @@ internal class NativeChatLogSink(
     @Keep
     fun accept(input: ByteBuffer) {
         input.order(ByteOrder.LITTLE_ENDIAN)
-        repeat(input.int) {
+        val count = input.int
+        if (count > 0) entries.ensureCapacity(entries.size + count)
+        var scratch: ByteArray? = null
+        repeat(count) {
             checkpoint?.check()
             val offset = input.long
             val lineBytes = input.int
@@ -78,9 +81,9 @@ internal class NativeChatLogSink(
             val next = input.position() + size
             val message = runCatching {
                 if (raw) {
-                    val line = ByteArray(size)
-                    input.get(line)
-                    json.decodeCoreObject(StoredMessage.serializer(), line.toString(Charsets.UTF_8))
+                    val line = scratch?.takeIf { it.size >= size } ?: ByteArray(size).also { scratch = it }
+                    input.get(line, 0, size)
+                    json.decodeCoreObject(StoredMessage.serializer(), String(line, 0, size, Charsets.UTF_8))
                 } else {
                     json.decodeFromJsonElement(StoredMessage.serializer(), NativeJsonTree.element(input))
                 }

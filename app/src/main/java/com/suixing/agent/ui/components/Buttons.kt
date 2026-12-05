@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -207,6 +208,9 @@ val INLINE_ICON_GLYPH = 15.dp
 /** [InlineIconAction] 的无界涟漪半径：画出 32dp 的圆。 */
 val INLINE_ICON_RIPPLE = 16.dp
 
+private val InlineIconGlyphModifier = Modifier.size(INLINE_ICON_GLYPH)
+private val InlineIconRippleHaloModifier = Modifier.requiredSize(INLINE_ICON_RIPPLE * 2).clip(CircleShape)
+
 /**
  * 内联图标动作：文本行里 26dp 的小图标按钮。
  *
@@ -254,15 +258,13 @@ fun InlineIconAction(
         val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
         val useGlass = com.suixing.agent.ui.theme.LocalMiuixGlass.current
         Box(
-            modifier = Modifier.size(INLINE_ICON_GLYPH),
+            modifier = InlineIconGlyphModifier,
             contentAlignment = Alignment.Center,
         ) {
             if (useMiuix) {
                 val pressIndication = if (useGlass) miuixGlassPressIndication() else LocalIndication.current
                 Box(
-                    modifier = Modifier
-                        .requiredSize(INLINE_ICON_RIPPLE * 2)
-                        .clip(CircleShape)
+                    modifier = InlineIconRippleHaloModifier
                         .indication(interactionSource, pressIndication),
                 )
             }
@@ -270,8 +272,7 @@ fun InlineIconAction(
                 imageVector = icon,
                 contentDescription = null, // The parent supplies the single button semantics.
                 tint = if (enabled) tint else disabledTint,
-                modifier = Modifier
-                    .size(INLINE_ICON_GLYPH)
+                modifier = InlineIconGlyphModifier
                     .let {
                         if (useMiuix) it
                         else it.indication(interactionSource, ripple(bounded = false, radius = INLINE_ICON_RIPPLE))
@@ -745,7 +746,7 @@ internal fun CircleActionContentButton(
     content: @Composable (resolvedContentColor: Color) -> Unit,
 ) {
     val animatedBgState = animateColorAsState(containerColor, SuixingMotion.ColorTween, label = "circleActionBg")
-    val animatedFg by animateColorAsState(contentColor, SuixingMotion.ColorTween, label = "circleActionFg")
+    val animatedFgState = animateColorAsState(contentColor, SuixingMotion.ColorTween, label = "circleActionFg")
     // Two boxes on purpose. M3's clickable Surface folds its 48dp minimum touch size into
     // the same box that carries the shape, so a 40dp disc asked for inside a 36dp row came
     // back as a 48x36 ellipse with the ripple bound to that box. Here the outer box is the
@@ -767,7 +768,7 @@ internal fun CircleActionContentButton(
                         null
                     } else {
                         ripple(
-                            color = animatedFg,
+                            color = contentColor,
                             // Unbounded and disc-sized: a bounded ripple inside a 48dp box grows
                             // into the corners and reads as a circle wider than the button, the
                             // artefact this rewrite exists to remove.
@@ -801,10 +802,18 @@ internal fun CircleActionContentButton(
                     .let { if (useMiuix) it.indication(interaction, LocalIndication.current) else it },
                 contentAlignment = Alignment.Center,
             ) {
-                content(animatedFg)
+                CircleActionInnerContent(animatedFgState, content)
             }
         }
     }
+}
+
+@Composable
+private fun CircleActionInnerContent(
+    colorState: State<Color>,
+    content: @Composable (resolvedContentColor: Color) -> Unit,
+) {
+    content(colorState.value)
 }
 
 /**

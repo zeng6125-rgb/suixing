@@ -36,6 +36,9 @@ import com.suixing.agent.ui.components.LocalImeLayoutPx
 import com.suixing.agent.ui.components.bottomInsetPadding
 import com.suixing.agent.ui.drawer.LocalDrawerGestureState
 
+private val ViewportFullSizeModifier = Modifier.fillMaxSize()
+private val TranscriptVerticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top)
+
 /** The existing transcript layout, with gestures and data preparation supplied separately. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -90,7 +93,7 @@ internal fun ChatTranscriptViewport(
     val switchEntrance = viewport.entrance
     val imeLayoutPxState = LocalImeLayoutPx.current ?: imePxState
     val onPickPrompt = remember(input) { { text: String -> input.controller.setDraft(text = text) } }
-    Column(Modifier.fillMaxSize()) {
+    Column(ViewportFullSizeModifier) {
         if (state.loading || !viewport.prepared) {
             // Nothing of the conversation is known yet, so none of it is drawn —
             // least of all the empty state, which is what made a cold start look
@@ -106,10 +109,11 @@ internal fun ChatTranscriptViewport(
             // 那是转录需要的，空状态不需要 —— 照搬它就会在输入框上方多出一段空白。
             // 这里只保留输入框的**真实占位**：内容高度 + 它自己的下内边距（手势条那一截
             // 由下面的修饰符在布局期让出来，见 [keyboardAwareImePad]）。
-            val heroBottom = with(LocalDensity.current) {
-                composerH + COMPOSER_BOTTOM_PAD
-            }
-            Box(
+            val heroBottom = composerH + COMPOSER_BOTTOM_PAD
+            val emptyTopPad = with(LocalDensity.current) {
+                WindowInsets.statusBars.getTop(this).toDp()
+            } + 60.dp
+            val emptyHeroModifier = remember(navBarPx, imeLayoutPxState, imePxState, switchEntrance, emptyTopPad, heroBottom) {
                 Modifier
                     // 键盘抬起/收回时，仅在稳定终态改变高度约束；动画帧全程在绘制阶段位移，不逐帧重测。
                     .keyboardAwareImePad(navBarPx, imeLayoutPxState)
@@ -130,12 +134,10 @@ internal fun ChatTranscriptViewport(
                         alpha = ConversationEntrance.alpha(progress)
                         translationY = ConversationEntrance.offsetYDp(progress).dp.toPx() - (maxShift / 2f)
                     }
-                    .padding(
-                        top = with(LocalDensity.current) {
-                            WindowInsets.statusBars.getTop(this).toDp()
-                        } + 60.dp,
-                        bottom = heroBottom,
-                    ),
+                    .padding(top = emptyTopPad, bottom = heroBottom)
+            }
+            Box(
+                modifier = emptyHeroModifier,
                 contentAlignment = Alignment.Center,
             ) {
                 EmptyHero(
@@ -168,14 +170,25 @@ internal fun ChatTranscriptViewport(
                 )
             }
             val transcriptOverscroll = rememberOverscrollEffect()
-            CompositionLocalProvider(LocalOverscrollFactory provides null) {
-                LazyColumn(
-                    state = listState,
-                    overscrollEffect = transcriptOverscroll,
-                    cacheWindow = TranscriptCacheWindow,
-                    userScrollEnabled = viewport.presented,
-                reverseLayout = false,
-                modifier = Modifier
+            val drawerGestureState = LocalDrawerGestureState.current
+            val transcriptListModifier = remember(
+                transcriptPosition,
+                navBarPx,
+                imeLayoutPxState,
+                imePxState,
+                switchEntrance,
+                listState,
+                scroll,
+                state.conversationId,
+                gesture,
+                navigationJob,
+                selectionTracker,
+                viewConfig,
+                selectionFocus,
+                setSelectionActive,
+                drawerGestureState,
+            ) {
+                Modifier
                     .transcriptPosition(transcriptPosition)
                     // Constrain viewport height only at settled IME endpoints; frame-by-frame IME translation happens in graphicsLayer.
                     .keyboardAwareImePad(navBarPx, imeLayoutPxState)
@@ -214,14 +227,24 @@ internal fun ChatTranscriptViewport(
                         translationY = ConversationEntrance.offsetYDp(progress).dp.toPx() + imeShiftY
                     }
                     // 手指按下只干两件事：通知外壳冻结 IME clamp（选择期间键盘别收）；
-
-                    .chatTranscriptGesture(state.conversationId, gesture, navigationJob, scroll,
-                        selectionTracker, viewConfig, selectionFocus, setSelectionActive, LocalDrawerGestureState.current),
-                contentPadding = listContentPadding,
-                // Short chats begin at the top. Growing text extends below existing
-                // text; only the explicit latest-follow policy scrolls toward the end.
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
-            ) {
+                    .chatTranscriptGesture(
+                        state.conversationId, gesture, navigationJob, scroll,
+                        selectionTracker, viewConfig, selectionFocus, setSelectionActive, drawerGestureState,
+                    )
+            }
+            CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                LazyColumn(
+                    state = listState,
+                    overscrollEffect = transcriptOverscroll,
+                    cacheWindow = TranscriptCacheWindow,
+                    userScrollEnabled = viewport.presented,
+                    reverseLayout = false,
+                    modifier = transcriptListModifier,
+                    contentPadding = listContentPadding,
+                    // Short chats begin at the top. Growing text extends below existing
+                    // text; only the explicit latest-follow policy scrolls toward the end.
+                    verticalArrangement = TranscriptVerticalArrangement,
+                ) {
                 chatTranscriptItems(
                     state = state,
                     settings = settings,

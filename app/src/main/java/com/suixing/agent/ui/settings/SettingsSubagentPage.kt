@@ -13,7 +13,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.core.Core
@@ -27,6 +29,10 @@ import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
 
 private val SubagentModelSourceOptions = listOf("跟随当前会话", "指定模型")
+private val SubagentListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val SubagentListSpacing = Arrangement.spacedBy(10.dp)
+private val SubagentCardColumnModifier = Modifier.fillMaxWidth()
+private val SubagentCardSpacing = Arrangement.spacedBy(12.dp)
 
 @Composable
 internal fun SubagentSettingsPage(onBack: () -> Unit) {
@@ -49,22 +55,30 @@ internal fun SubagentSettingsPage(onBack: () -> Unit) {
         else -> false
     }
     androidx.activity.compose.BackHandler(enabled = modelMenuOpen || providerMenuOpen) { dismissMenu() }
+    val onToggleSubagents: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(subagentsEnabled = on) } } }
+    val onParallelismChange: (Float) -> Unit = remember(scope) {
+        { value -> scope.persist { it.copy(subagentParallelism = value.toInt()) } }
+    }
+    val onProviderMenuChange: (Boolean) -> Unit = remember { { open -> providerMenuOpen = open } }
+    val onModelMenuChange: (Boolean) -> Unit = remember(providerId) { { open -> modelMenuOpen = open } }
+    val onSelectProvider: (com.suixing.agent.data.ProviderConfig) -> Unit = remember { { picked -> providerId = picked.id } }
     SettingsListScaffold(
         title = SettingsPage.SUBAGENT.title,
         onBack = { if (!dismissMenu()) onBack() },
     ) { listModifier, listPadding, listState ->
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(SubagentListFrameRateModifier),
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = SubagentListSpacing,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             item(key = "sec-delegation", contentType = "section") { SectionHeader("任务委派", first = true) }
             item(key = "card-delegation", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = SubagentCardColumnModifier,
+                        verticalArrangement = SubagentCardSpacing,
                     ) {
                         SettingRow(
                             title = "允许委派子任务",
@@ -73,7 +87,7 @@ internal fun SubagentSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.subagentsEnabled,
-                                    onCheckedChange = { on -> scope.persist { it.copy(subagentsEnabled = on) } },
+                                    onCheckedChange = onToggleSubagents,
                                 )
                             },
                         )
@@ -86,7 +100,7 @@ internal fun SubagentSettingsPage(onBack: () -> Unit) {
                                 range = 1f..3f,
                                 steps = 1,
                                 topPadding = 0.dp,
-                                onValueChange = { value -> scope.persist { it.copy(subagentParallelism = value.toInt()) } },
+                                onValueChange = onParallelismChange,
                             )
                         }
                     }
@@ -94,6 +108,16 @@ internal fun SubagentSettingsPage(onBack: () -> Unit) {
             }
             item(key = "sec-subagent-model", contentType = "section") { SectionHeader("子任务模型") }
             item(key = "card-subagent-model-source", contentType = "card") {
+                val hasSelection = selection != null
+                val onModelSourceSelect: (Int) -> Unit = remember(scope, hasSelection) {
+                    { index ->
+                        choosingModel = index == 1
+                        dismissMenu()
+                        if (index == 0 && hasSelection) {
+                            scope.persist { it.copy(subagentModel = null) }
+                        }
+                    }
+                }
                 SuixingCard {
                     LabeledBlock(
                         label = "模型来源",
@@ -107,13 +131,7 @@ internal fun SubagentSettingsPage(onBack: () -> Unit) {
                         SegmentedPill(
                             options = SubagentModelSourceOptions,
                             selectedIndex = if (choosingModel) 1 else 0,
-                            onSelect = { index ->
-                                choosingModel = index == 1
-                                dismissMenu()
-                                if (index == 0 && selection != null) {
-                                    scope.persist { it.copy(subagentModel = null) }
-                                }
-                            },
+                            onSelect = onModelSourceSelect,
                         )
                     }
                 }
@@ -125,8 +143,8 @@ internal fun SubagentSettingsPage(onBack: () -> Unit) {
                         selected = provider,
                         enabled = true,
                         expanded = providerMenuOpen,
-                        onExpandedChange = { providerMenuOpen = it },
-                        onSelect = { providerId = it.id },
+                        onExpandedChange = onProviderMenuChange,
+                        onSelect = onSelectProvider,
                     )
                 }
                 if (providers.isEmpty()) item(key = "subagent-provider-empty", contentType = "empty") {
@@ -139,6 +157,12 @@ internal fun SubagentSettingsPage(onBack: () -> Unit) {
                     }
                 }
                 if (provider != null) item(key = "subagent-model-picker", contentType = "selector") {
+                    val onPickSubagentModel: (String) -> Unit = remember(scope, provider.id) {
+                        { model ->
+                            val choice = SubagentModelSelection(provider.id, model)
+                            scope.persist { if (choice.resolve(it.providers) != null) it.copy(subagentModel = choice) else it }
+                        }
+                    }
                     EnabledModelDropdown(
                         provider = provider,
                         selectedId = selection?.model?.takeIf { effectiveProvider?.id == provider.id }.orEmpty(),
@@ -146,11 +170,8 @@ internal fun SubagentSettingsPage(onBack: () -> Unit) {
                         subtitle = "选定后保存，仅用于子任务",
                         enabled = true,
                         expanded = modelMenuOpen,
-                        onExpandedChange = { modelMenuOpen = it },
-                        onPick = { model ->
-                            val choice = SubagentModelSelection(provider.id, model)
-                            scope.persist { if (choice.resolve(it.providers) != null) it.copy(subagentModel = choice) else it }
-                        },
+                        onExpandedChange = onModelMenuChange,
+                        onPick = onPickSubagentModel,
                     )
                 }
             }

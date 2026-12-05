@@ -33,6 +33,12 @@ import com.suixing.agent.ui.theme.LocalUseMiuix
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
+private val SubagentListArrangement = Arrangement.spacedBy(12.dp)
+private val SubagentCardContentPadding = PaddingValues(16.dp)
+private val SubagentCardDetailsArrangement = Arrangement.spacedBy(6.dp)
+private val SubagentCardDetailsModifier = Modifier.padding(16.dp)
+private val SubagentCardModifier = Modifier.fillMaxWidth()
+
 @Composable
 internal fun SubagentListScreen(chatId: String, onBack: () -> Unit, onOpenChild: (String) -> Unit) {
     LaunchedEffect(chatId) { SubagentRecords.load(chatId) }
@@ -44,23 +50,28 @@ internal fun SubagentListScreen(chatId: String, onBack: () -> Unit, onOpenChild:
     )
     val bottomPadding = navBarContentPadding(16.dp).calculateBottomPadding()
     val listState = rememberLazyListState()
+    val isContentScrolled = remember(listState) { { listState.canScrollBackward } }
     val useMiuix = LocalUseMiuix.current
     PageBackdropScaffold(
         title = "子智能体",
         onBack = onBack,
-        isContentScrolledProvider = { listState.canScrollBackward },
+        isContentScrolledProvider = isContentScrolled,
     ) { contentModifier, topPadding ->
+        val listPadding = remember(topPadding, bottomPadding) {
+            PaddingValues(start = 16.dp, top = topPadding + 16.dp, end = 16.dp, bottom = bottomPadding)
+        }
         LazyColumn(
             state = listState,
             modifier = contentModifier,
-            contentPadding = PaddingValues(start = 16.dp, top = topPadding + 16.dp, end = 16.dp, bottom = bottomPadding),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = listPadding,
+            verticalArrangement = SubagentListArrangement,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             if (tasks.isEmpty()) item {
                 Text("当前会话还没有子智能体记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(tasks, key = { it.id }, contentType = { "subagent" }) { child ->
-                val openChild = { onOpenChild(child.id) }
+                val openChild = remember(onOpenChild, child.id) { { onOpenChild(child.id) } }
                 val details: @Composable ColumnScope.() -> Unit = {
                     Text(child.name, style = MaterialTheme.typography.titleMedium,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -72,17 +83,17 @@ internal fun SubagentListScreen(chatId: String, onBack: () -> Unit, onOpenChild:
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (useMiuix) {
-                    MiuixCardContainer(onClick = openChild, contentPadding = PaddingValues(16.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp), content = details)
+                    MiuixCardContainer(onClick = openChild, contentPadding = SubagentCardContentPadding) {
+                        Column(verticalArrangement = SubagentCardDetailsArrangement, content = details)
                     }
                 } else {
                     Surface(
                         onClick = openChild,
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = SubagentCardModifier,
                     ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = details)
+                        Column(SubagentCardDetailsModifier, verticalArrangement = SubagentCardDetailsArrangement, content = details)
                     }
                 }
             }
@@ -107,19 +118,22 @@ internal fun SubagentConversationScreen(
     )
     var details by remember(id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val isContentScrolled = remember(listState) { { listState.canScrollBackward } }
+    val onOpenDetails = remember(id) { { details = true } }
+    val onDismissDetails = remember(id) { { details = false } }
     PageBackdropScaffold(
         title = heading?.first ?: "子智能体",
         onBack = onBack,
-        isContentScrolledProvider = { listState.canScrollBackward },
+        isContentScrolledProvider = isContentScrolled,
         subtitle = heading?.second?.let { "子智能体 · ${subagentStatusLabel(it)}" },
-        actions = { if (heading != null) PageTopBarTextAction(label = "详情", onClick = { details = true }) },
+        actions = { if (heading != null) PageTopBarTextAction(label = "详情", onClick = onOpenDetails) },
     ) { contentModifier, topPadding ->
         readingState.SaveableStateProvider("child:$id") {
             SubagentConversation(
                 chatId,
                 id,
                 details,
-                onDismissDetails = { details = false },
+                onDismissDetails = onDismissDetails,
                 modifier = contentModifier,
                 listState = listState,
                 topPadding = topPadding,

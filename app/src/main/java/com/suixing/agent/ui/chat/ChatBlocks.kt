@@ -109,6 +109,12 @@ private val ToolCopyButtonModifier = Modifier.size(28.dp)
 private val ToolCopyIconModifier = Modifier.size(14.dp)
 private val FailedToolBarModifier = Modifier.width(3.dp).heightIn(min = 16.dp)
 private val FillMaxWidthModifier = Modifier.fillMaxWidth()
+private val ToolSpinnerGapModifier = Modifier.width(6.dp)
+private val FailedToolOutputLineModifier = FillMaxWidthModifier.padding(start = 11.dp)
+private val NestedReasoningModifier = FillMaxWidthModifier.padding(vertical = 4.dp)
+private val ReasoningChainArrangement = Arrangement.spacedBy(2.dp)
+private val SummaryBodyArrangement = Arrangement.spacedBy(0.dp)
+private val SteerPaddedRowModifier = FillMaxWidthModifier.padding(top = 6.dp)
 
 private val ExpandChevronTweenSpec = tween<Float>(durationMillis = 180, easing = FastOutSlowInEasing)
 
@@ -144,6 +150,7 @@ internal fun ExpandChevron(expanded: Boolean) {
  * the preview beside it. The cap only stops a long MCP name from eating the whole header.
  */
 internal val PROCESS_TITLE_MAX = 160.dp
+private val ToolTitleMaxModifier = Modifier.widthIn(max = PROCESS_TITLE_MAX)
 
 /**
  * TranscriptPosition 的手势保护基准；动画本身按内容高度选时长。
@@ -190,24 +197,33 @@ internal fun Modifier.blockPress(shape: Shape, expanded: Boolean? = null, label:
     val pressedState = interaction.collectIsPressedAsState()
     val onSurface = MaterialTheme.colorScheme.onSurface
     val pressOverlay = remember(onSurface) { onSurface.copy(alpha = 0.08f) }
-    return this
-        .semantics(mergeDescendants = true) {
-            if (expanded != null) stateDescription = if (expanded) "已展开" else "已折叠"
+    val clickLabel = remember(label, expanded) {
+        label?.let { (if (expanded == true) "折叠" else "展开") + it }
+    }
+    val handleClick = remember(position, onClick) {
+        {
+            position?.pauseForUserChange()
+            onClick()
         }
-        .clip(shape)
-        .drawBehind {
-            if (pressedState.value) drawRect(pressOverlay)
-        }
-        .clickable(
-            interactionSource = interaction,
-            indication = null,
-            role = androidx.compose.ui.semantics.Role.Button,
-            onClickLabel = label?.let { (if (expanded == true) "折叠" else "展开") + it },
-            onClick = {
-                position?.pauseForUserChange()
-                onClick()
-            },
-        )
+    }
+    val pressModifier = remember(shape, expanded, clickLabel, interaction, pressedState, pressOverlay, handleClick) {
+        Modifier
+            .semantics(mergeDescendants = true) {
+                if (expanded != null) stateDescription = if (expanded) "已展开" else "已折叠"
+            }
+            .clip(shape)
+            .drawBehind {
+                if (pressedState.value) drawRect(pressOverlay)
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClickLabel = clickLabel,
+                onClick = handleClick,
+            )
+    }
+    return this.then(pressModifier)
 }
 
 /** Keep the accepted 36dp row at normal sizes; grow only when scaled text needs it. */
@@ -554,7 +570,7 @@ internal fun ReasoningBlock(
                 reverseLayout = false,
                 modifier = reasoningListModifier,
                 contentPadding = BlockTopContentPadding,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = ReasoningChainArrangement,
             ) {
                 items(
                     count = lines.size,
@@ -593,8 +609,13 @@ internal fun ReasoningBlock(
             }
         }
     }
-    val toggle = remember(expansion, blockId, expanded) {
-        { expansion.set(blockId, !expanded) }
+    val defaultExpanded = streaming || preserveLiveExpansion || (!runStreaming && expandReasoning)
+    val latestDefaultExpanded = rememberUpdatedState(defaultExpanded)
+    val toggle = remember(expansion, blockId) {
+        {
+            val current = expansion.stored(blockId) ?: latestDefaultExpanded.value
+            expansion.set(blockId, !current)
+        }
     }
     val status: @Composable () -> Unit = {
         meta.forEachIndexed { index, item ->
@@ -619,15 +640,11 @@ internal fun ReasoningBlock(
         // **平铺的折叠块**（用户：「思考块就是折叠块的啊，展开还是虚拟列表啊」+「要的就是平铺」）：
         // 外层不再套卡片底（见 ProcessCard），这一块自己是一条折叠条 —— 表头（图标 + 思考过程 +
         // 段信息 + 箭头）+ 展开后仍是虚拟列表（chain 里的 LazyColumn，逐行虚拟化、高度有上限）。
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-        ) {
+        Column(NestedReasoningModifier) {
+            val nestedHeaderHeight = processHeaderHeight()
+            val nestedHeaderBase = remember(nestedHeaderHeight) { FillMaxWidthModifier.height(nestedHeaderHeight) }
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(processHeaderHeight())
+                modifier = nestedHeaderBase
                     // 整块按下反馈（见 blockPress）：平铺后这一行就是折叠条本体，涟漪是小圆角矩形。
                     .blockPress(MaterialTheme.shapes.small, expanded, "思考过程", onClick = toggle),
                 verticalAlignment = Alignment.CenterVertically,
@@ -782,7 +799,13 @@ internal fun ToolBundle(
         val p = tools.lastOrNull()?.let { toolArgumentPreview(it.name, it.args) }
         t to p
     }
-    val onToggle = remember(expansion, blockId, expanded) { { expansion.set(blockId, !expanded) } }
+    val latestStartExpanded = rememberUpdatedState(startExpanded)
+    val onToggle = remember(expansion, blockId) {
+        {
+            val current = expansion.stored(blockId) ?: latestStartExpanded.value
+            expansion.set(blockId, !current)
+        }
+    }
     ProcessCard(
         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_wrench),
         title = title,
@@ -795,7 +818,7 @@ internal fun ToolBundle(
                 // can say while it is waiting.
                 isRunningTool && runningTool != null -> {
                     ProcessStatus(runningTool, MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(ToolSpinnerGapModifier)
                     ProcessSpinner(MaterialTheme.colorScheme.primary)
                 }
 
@@ -834,8 +857,9 @@ internal fun ToolBundle(
             //
             // 不再加 8dp 行距：多工具里每个工具点开后的样子必须和「单个工具」一致，
             // 多一层间距就是多一层它没有的边距。
-            Column(Modifier.fillMaxWidth()) {
-                tools.forEachIndexed { index, tool ->
+            Column(FillMaxWidthModifier) {
+                for (index in tools.indices) {
+                    val tool = tools[index]
                     // 每个工具**各自**点开（用户：「不是点击多个工具马上平铺各个工具」），
                     // 但彼此**不互斥**：展开第二个不会收起第一个（issue #20）。
                     // 展开后的内容与单个工具同一套（ToolRow 内部不再加缩进）。
@@ -883,13 +907,13 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
     // 先取出 typography，再 remember 派生值；下面逐行复用它。
     val bodySmall = MaterialTheme.typography.bodySmall
     val monoStyle = remember(bodySmall) { bodySmall.copy(fontSize = 12.sp) }
-    val outputLineModifier = remember(line.ok) {
-        Modifier
-            .fillMaxWidth()
-            .padding(start = if (line.ok) 0.dp else 11.dp)
-    }
+    val outputLineModifier = if (line.ok) FillMaxWidthModifier else FailedToolOutputLineModifier
     val outputListModifier = remember(maxHeight) { FillMaxWidthModifier.heightIn(max = maxHeight) }
-    LazyColumn(outputListModifier, state = listState ?: rememberLazyListState()) {
+    LazyColumn(
+        outputListModifier,
+        state = listState ?: rememberLazyListState(),
+        cacheWindow = ReasoningCacheWindow,
+    ) {
         if (args != null) {
             item(key = "args", contentType = "tool-args") {
                 Text(
@@ -975,7 +999,9 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
         if (message.imagesBase64.isEmpty()) {
             message.imageBase64?.let { ImageBlock(it) }
         } else {
-            message.imagesBase64.forEach { ImageBlock(it) }
+            for (i in message.imagesBase64.indices) {
+                ImageBlock(message.imagesBase64[i])
+            }
         }
     }
 }
@@ -1030,8 +1056,7 @@ internal fun ToolRow(
         else -> MaterialTheme.colorScheme.error
     }
     Column(
-        Modifier
-            .fillMaxWidth()
+        FillMaxWidthModifier
             // 整块按下反馈（见 blockPress）：这一列**展开后包含整段参数与输出**，是有多高就多高
             // 的节点 —— 涟漪的半径按「到最远角的距离」算，于是画出来正是一个大圆，也就是用户
             // 截图里那个「为什么是个圆形」。
@@ -1039,8 +1064,10 @@ internal fun ToolRow(
             // 折叠块统一：水平 12dp 内边距与另外两处表头一致；行高加在**表头那一行**上（这一列
             // 展开后还有内容，给 Column 定高会把详情裁掉）。
     ) {
+        val headerHeight = processHeaderHeight()
+        val headerModifier = remember(headerHeight) { FillMaxWidthModifier.height(headerHeight) }
         Row(
-            modifier = FillMaxWidthModifier.height(processHeaderHeight()),
+            modifier = headerModifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Same 24dp slot the thinking rows use, so both icon columns share one
@@ -1087,7 +1114,7 @@ internal fun ToolRow(
                 // the argument preview. Holding a half-row share cut it in the middle instead:
                 // `run_shell` came back as 「run_sh…」, which is the fragment the user read as
                 // 「sh」 sitting in the header.
-                modifier = Modifier.widthIn(max = PROCESS_TITLE_MAX),
+                modifier = ToolTitleMaxModifier,
             )
             Spacer(ProcessHeaderGapModifier)
             Text(
@@ -1221,8 +1248,12 @@ internal fun TurnSummary(
     // 尾段起点只取决于 parts —— 记住它，展开判定与下面的内容用**同一个**值
     // （原来这里又算了一遍 `processTailStart(parts)`）。
     val tailStart = remember(IdentityKey(parts)) { processTailStart(parts) }
-    val onSummaryToggle = remember(reasoningExpansion, runId, expanded) {
-        { reasoningExpansion.set(summarySlot(runId), !expanded) }
+    val latestSummaryExpanded = rememberUpdatedState(expanded)
+    val onSummaryToggle = remember(reasoningExpansion, runId) {
+        {
+            val current = reasoningExpansion.stored(summarySlot(runId)) ?: latestSummaryExpanded.value
+            reasoningExpansion.set(summarySlot(runId), !current)
+        }
     }
     TurnSummaryProcessCard(
         thoughtCount = thoughtCount,
@@ -1248,20 +1279,15 @@ internal fun TurnSummary(
         // **块之间不留空隙**（用户要求 0dp）：思考块与工具块自己带内边距，
         // 再叠 6dp 会让展开后的过程区读成一串松散的分段。
         Column(
-            verticalArrangement = Arrangement.spacedBy(0.dp),
+            verticalArrangement = SummaryBodyArrangement,
         ) {
             // The answer itself is already drawn by the bubble below this card (the settled
             // path keeps the last stretch of prose). Leaving a second copy in here is what
             // made one reply read as a stack of the same text; the mid-run transitions — the
             // model's "let me check" before a tool — stay, because the bubble does not show
             // those and the card is their only record.
-            // R5：`indexOfLast` 只随 parts 变（列表元素是数据类，新块诞生/追加即 key 变），
-            // 折叠卡展开时却每帧都在整条 parts 上重扫一遍。
-            parts.forEachIndexed { index, part ->
-                // Guarded before key(index), never inside it: a non-local return out of a key
-                // group leaves the group unclosed and Compose aborts with "Start/end
-                // imbalance" — the crash this file has already paid for once.
-                if (index >= tailStart) return@forEachIndexed
+            for (index in 0 until tailStart) {
+                val part = parts[index]
                 key(index) {
                     when (part) {
                         is Part.Thinking -> ReasoningBlock(
@@ -1314,7 +1340,7 @@ internal fun TurnSummary(
 
                         // Earlier steering remains at its actual position in the process.
                         is Part.Steer -> Row(
-                            Modifier.fillMaxWidth().padding(top = processSteerTopPadding(parts.getOrNull(index - 1))),
+                            if (processSteerTopPadding(parts.getOrNull(index - 1)) > 0.dp) SteerPaddedRowModifier else FillMaxWidthModifier,
                             horizontalArrangement = Arrangement.End,
                         ) {
                             UserBubble(message = part.message, onEdit = onEdit)

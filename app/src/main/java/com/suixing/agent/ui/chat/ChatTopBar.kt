@@ -77,6 +77,7 @@ private enum class ChatOverflow { Open, Dismissed, Navigating }
 
 private val TopBarCapsuleShape = RoundedCornerShape(50)
 private val TopBarShadowColor = Color.Black.copy(alpha = 0.12f)
+private val ComposerTitlePlatformStyle = PlatformTextStyle(includeFontPadding = false)
 private val TopBarCapsuleModifier = Modifier
     .height(40.dp)
     .shadow(
@@ -146,7 +147,7 @@ internal fun ChatTopBar(
             val barTextStyle = remember(baseStyle) {
                 baseStyle.copy(
                     lineHeight = baseStyle.fontSize,
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    platformStyle = ComposerTitlePlatformStyle,
                 )
             }
             Text(

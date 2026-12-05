@@ -7,6 +7,7 @@ import androidx.compose.ui.text.font.FontFamily
 import com.suixing.agent.ui.drawer.resolvedDrawerContainerColor
 import com.suixing.agent.ui.drawer.resolvedDrawerContentColor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -120,5 +121,18 @@ class AppearancePaletteTest {
         val second = background.luminance()
         val ratio = (maxOf(first, second) + 0.05f) / (minOf(first, second) + 0.05f)
         assertTrue("$label contrast was $ratio", ratio >= minRatio)
+    }
+
+    @Test
+    fun `suixingTypography and suixingShapes reuse cached instances across valid and fallback tiers`() {
+        assertSame(suixingShapes(0), suixingShapes(0))
+        assertSame(suixingShapes(1), SuixingShapes)
+        assertSame(suixingShapes(1), suixingShapes(-1))
+        assertSame(suixingShapes(1), suixingShapes(99))
+
+        assertSame(suixingTypography(1), SuixingTypography)
+        assertSame(suixingTypography(1, serif = false), suixingTypography(-2, serif = false))
+        assertSame(suixingTypography(1, serif = true), suixingTypography(99, serif = true))
+        assertSame(suixingTypography(3, serif = true), suixingTypography(3, serif = true))
     }
 }

@@ -4,6 +4,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.FrameRateCategory
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
+
+private val DataListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 
 @Composable
 internal fun DataSettingsPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
@@ -39,8 +44,9 @@ internal fun DataSettingsPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
     ) { listModifier, listPadding, listState ->
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(DataListFrameRateModifier),
             contentPadding = listPadding,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             item(key = "data-memory", contentType = "settings-group") {
                 SettingsGroup(

@@ -1,5 +1,8 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -17,11 +20,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.agent.SubagentRecords
@@ -47,6 +54,30 @@ private val ExpansionSaver = mapSaver<androidx.compose.runtime.snapshots.Snapsho
 
 @OptIn(ExperimentalFoundationApi::class)
 private val SubagentCacheWindow = LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 0.5f)
+private val SubagentListArrangement = Arrangement.spacedBy(16.dp)
+private val SubagentTimeSpacerModifier = Modifier.height(12.dp)
+private val SubagentFooterModifier = Modifier
+    .fillMaxWidth()
+    .navigationBarsPadding()
+    .padding(horizontal = 16.dp, vertical = 8.dp)
+private val SubagentDetailsHeightModifier = Modifier.heightIn(max = 480.dp)
+private val SubagentRowPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val SubagentRowFadeInSpec = tween<Float>(180)
+private val SubagentRowFadeOutSpec = tween<Float>(120)
+private val SubagentNoOpBranch: (String, String) -> Unit = { _, _ -> }
+private val SubagentNoOpUnit: () -> Unit = {}
+private val SubagentNoOpEdit: (com.suixing.agent.data.StoredMessage) -> Unit = {}
+
+private fun anyPointerPressed(changes: List<PointerInputChange>): Boolean {
+    for (index in changes.indices) {
+        if (changes[index].pressed) return true
+    }
+    return false
+}
 
 /** Only the selected child subscribes to token updates; reading state belongs to that child. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -109,10 +140,18 @@ internal fun SubagentConversation(
         snapshotFlow { Triple(followLatest, pressed, listState.isScrollInProgress) }
             .collect { position.interactionChanged() }
     }
-    Column(modifier.fillMaxWidth().fillMaxHeight()) {
+    val rootModifier = remember(modifier) { modifier.fillMaxSize() }
+    val listContentPadding = remember(topPadding, bottomPadding) {
+        PaddingValues(start = 16.dp, top = topPadding + 16.dp, end = 16.dp, bottom = bottomPadding)
+    }
+    Column(rootModifier) {
         CompositionLocalProvider(LocalChatReadOnly provides true, LocalTranscriptPosition provides position) {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth().transcriptPosition(position)
+            val listModifier = remember(this, id, position) {
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .preferredFrameRate(FrameRateCategory.High)
+                    .transcriptPosition(position)
                     .pointerInput(id) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -120,24 +159,35 @@ internal fun SubagentConversation(
                             try {
                                 do {
                                     val event = awaitPointerEvent(PointerEventPass.Final)
-                                } while (event.changes.any { it.pressed })
+                                } while (anyPointerPressed(event.changes))
                             } finally { pressed = false }
                         }
-                    }, state = listState,
+                    }
+            }
+            LazyColumn(
+                modifier = listModifier,
+                state = listState,
                 cacheWindow = SubagentCacheWindow,
-                contentPadding = PaddingValues(start = 16.dp, top = topPadding + 16.dp, end = 16.dp, bottom = bottomPadding),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = listContentPadding,
+                verticalArrangement = SubagentListArrangement,
             ) {
                 itemsIndexed(rows, key = { index, row ->
                     if (row.message.role == Roles.USER || row.message.role == Roles.SYSTEM) row.message.id else "$id:reply:$index"
                 }, contentType = { _, row -> if (row.message.role == Roles.USER) "user" else "reply" }) { index, row ->
                     val reply = row.message.role == Roles.ASSISTANT || row.message.role == Roles.TOOL
                     val streaming = reply && index == rows.lastIndex && value.status.isActive()
+                    val rowAnimModifier = remember(this) {
+                        Modifier.animateItem(
+                            fadeInSpec = SubagentRowFadeInSpec,
+                            placementSpec = SubagentRowPlacementSpec,
+                            fadeOutSpec = SubagentRowFadeOutSpec,
+                        )
+                    }
                     CompositionLocalProvider(LocalReadingRowKey provides "$id:$index") {
-                        Column {
+                        Column(rowAnimModifier) {
                             if (settings.showTimestamps && row.showTimeLabel) {
                                 TimeLabel(row.message.timestamp)
-                                Spacer(Modifier.height(12.dp))
+                                Spacer(SubagentTimeSpacerModifier)
                             }
                             if (reply) {
                                 val parts = remember(IdentityKey(row.parts), settings.showReasoning) {
@@ -162,7 +212,7 @@ internal fun SubagentConversation(
                                 showReasoning = settings.showReasoning, expandTools = settings.expandTools,
                                 reasoningMaxHeight = settings.reasoningHeight.dp, bubbleMaxWidth = bubbleWidth,
                                 contextWindow = 0, reasoningExpansion = expansion,
-                                onBranch = { _, _ -> }, onRegenerate = {}, onEdit = {},
+                                onBranch = SubagentNoOpBranch, onRegenerate = SubagentNoOpUnit, onEdit = SubagentNoOpEdit,
                             )
                         }
                     }
@@ -170,65 +220,92 @@ internal fun SubagentConversation(
             }
         }
         if (value.status.isActive() || approval != null || value.saveError.isNotBlank() || value.statusLine.isNotBlank() || !atBottom) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(SubagentFooterModifier) {
                 if (value.saveError.isNotBlank()) Text(value.saveError, color = MaterialTheme.colorScheme.error)
                 if (value.statusLine.isNotBlank()) Text(value.statusLine, style = MaterialTheme.typography.bodySmall,
                     color = if (value.status == SubagentStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 approval?.let { request ->
+                    val allowApproval = remember(id, request.id) {
+                        { Core.gate.resolve(id, true, expectedRequestId = request.id) }
+                    }
+                    val denyApproval = remember(id, request.id) {
+                        { Core.gate.resolve(id, false, expectedRequestId = request.id) }
+                    }
                     Text("等待审批：${request.toolName}", style = MaterialTheme.typography.bodyMedium)
                     Row {
-                        SuixingTextButton(onClick = { Core.gate.resolve(id, true, expectedRequestId = request.id) }) { Text("允许一次") }
-                        SuixingTextButton(onClick = { Core.gate.resolve(id, false, expectedRequestId = request.id) }) { Text("拒绝") }
+                        SuixingTextButton(onClick = allowApproval) { Text("允许一次") }
+                        SuixingTextButton(onClick = denyApproval) { Text("拒绝") }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(subagentStatusLabel(value.status), modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (!atBottom) SuixingTextButton(onClick = {
-                        scope.launch {
-                            listState.pinToBottom()
-                            followLatest = true
-                            position.rebaseAfterNavigation()
+                    if (!atBottom) {
+                        val jumpToLatest = remember(scope, listState, position) {
+                            {
+                                scope.launch {
+                                    listState.pinToBottom()
+                                    followLatest = true
+                                    position.rebaseAfterNavigation()
+                                }
+                                Unit
+                            }
                         }
-                    }) { Text("最新") }
-                    if (value.status.isActive()) SuixingTextButton(onClick = { Core.engine.cancelSubagent(chatId, id) }) { Text("停止") }
+                        SuixingTextButton(onClick = jumpToLatest) { Text("最新") }
+                    }
+                    if (value.status.isActive()) {
+                        val cancelSubagent = remember(chatId, id) {
+                            { Core.engine.cancelSubagent(chatId, id); Unit }
+                        }
+                        SuixingTextButton(onClick = cancelSubagent) { Text("停止") }
+                    }
                 }
             }
         }
     }
-    if (details) SuixingDialog(
-        onDismissRequest = onDismissDetails, title = { Text("对话详情") },
-        text = {
-            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                Text(subagentStatusLabel(value.status), style = MaterialTheme.typography.titleMedium)
-                if ((value.status == SubagentStatus.FAILED || value.status == SubagentStatus.CANCELLED) && value.result.isNotBlank()) {
-                    SelectionContainer { Text(value.result, style = MaterialTheme.typography.bodySmall,
-                        color = if (value.status == SubagentStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
+    if (details) {
+        val detailsScroll = rememberScrollState()
+        val detailsColumnModifier = remember(detailsScroll) {
+            SubagentDetailsHeightModifier.verticalScroll(detailsScroll)
+        }
+        SuixingDialog(
+            onDismissRequest = onDismissDetails, title = { Text("对话详情") },
+            text = {
+                Column(detailsColumnModifier) {
+                    Text(subagentStatusLabel(value.status), style = MaterialTheme.typography.titleMedium)
+                    if ((value.status == SubagentStatus.FAILED || value.status == SubagentStatus.CANCELLED) && value.result.isNotBlank()) {
+                        SelectionContainer { Text(value.result, style = MaterialTheme.typography.bodySmall,
+                            color = if (value.status == SubagentStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                    SubagentEffectiveConfig(value.config)
+                    if (value.context.isNotBlank()) {
+                        Text("主代理提供的上下文", style = MaterialTheme.typography.titleSmall)
+                        SelectionContainer { Text(value.context, style = MaterialTheme.typography.bodySmall) }
+                    }
                 }
-                SubagentEffectiveConfig(value.config)
-                if (value.context.isNotBlank()) {
-                    Text("主代理提供的上下文", style = MaterialTheme.typography.titleSmall)
-                    SelectionContainer { Text(value.context, style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-        },
-        confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen(onDismissDetails) }) { Text("关闭") } },
-    )
+            },
+            confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen(onDismissDetails) }) { Text("关闭") } },
+        )
+    }
 }
 
 @Composable
 internal fun SubagentEffectiveConfig(config: ChildRunConfig) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val onToggleExpanded = remember { { expanded = !expanded } }
+    val allowedSummary = remember(config.allowedTools) {
+        config.allowedTools.joinToString("、").ifBlank { "没有获准的工具" }
+    }
     Text("模板：${config.profileName}", style = SettingsStyle.description)
     Text("助手：${config.assistantName}", style = SettingsStyle.description)
     Text("模型：${config.model}", style = SettingsStyle.description)
     Text("审批：${subagentApprovalLabel(config.approvalMode)} · 工具 ${config.allowedTools.size} 个", style = SettingsStyle.description)
     Text("预算：${if (config.maxToolRounds == 0) "不限轮数" else "${config.maxToolRounds} 轮"}，${if (config.timeoutSeconds == 0) "不限时" else "${config.timeoutSeconds} 秒"}",
         style = SettingsStyle.description)
-    SuixingTextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起工具范围" else "查看工具范围") }
+    SuixingTextButton(onClick = onToggleExpanded) { Text(if (expanded) "收起工具范围" else "查看工具范围") }
     if (expanded) SelectionContainer {
         Column {
-            Text(config.allowedTools.joinToString("、").ifBlank { "没有获准的工具" }, style = SettingsStyle.description)
+            Text(allowedSummary, style = SettingsStyle.description)
             config.allowedActions.forEach { (tool, actions) ->
                 Text("$tool：${actions.joinToString("、")}", style = SettingsStyle.description)
             }

@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.Assistant
 import com.suixing.agent.data.ProviderConfig
+import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.ui.chat.markdown.LocalPreparedMarkdown
 import com.suixing.agent.ui.chat.markdown.LocalPreparedImageSegments
@@ -111,38 +112,84 @@ internal fun ChatMessageRowHost(
                 ?.let { "${it.label} / ${it.displayModel(row.message.model)}" }
                 ?: row.message.model
         }
-        CompositionLocalProvider(
-            LocalPreparedMarkdown provides rowDocuments.documentsFor(row.message.id).value,
-            LocalPreparedImageSegments provides rowDocuments.imageSegmentsFor(row.message.id).value,
-            LocalReadingRowKey provides readingKey,
-        ) {
-            MessageRow(
-                row = row,
-                assistantName = assistant?.label ?: "JAgent",
-                assistantFace = assistant?.face ?: "",
-                assistantAvatarPath = assistant?.avatarPath ?: "",
-                showReasoning = settings.showReasoning,
-                expandTools = settings.expandTools,
-                expandReasoning = settings.expandReasoning,
-                reasoningMaxHeight = settings.reasoningHeight.dp,
-                followReasoning = settings.followReasoning,
-                bubbleMaxWidth = bubbleMaxWidth,
-                assistantCard = settings.assistantCard,
-                flatPad = settings.flatPaddingDp.dp,
-                contextWindow = contextWindow,
-                runElapsedMs = runElapsedMs,
-                // The endpoint and the model that answered this round, as
-                // one line: a message keeps the id it ran on, and the
-                // owner is looked up from it. Just the id when no endpoint
-                // claims it — a stale pick is not worth a wrong name.
-                engineLabel = engineLabel,
-                reasoningExpansion = reasoningExpansion,
-                onBranch = onBranch,
-                onRegenerate = onRegenerate,
-                onEdit = onEdit,
-            )
+        if (row.message.role == Roles.USER || row.message.role == Roles.SYSTEM) {
+            CompositionLocalProvider(LocalReadingRowKey provides readingKey) {
+                HostMessageRow(
+                    row = row,
+                    assistant = assistant,
+                    settings = settings,
+                    bubbleMaxWidth = bubbleMaxWidth,
+                    contextWindow = contextWindow,
+                    runElapsedMs = runElapsedMs,
+                    engineLabel = engineLabel,
+                    reasoningExpansion = reasoningExpansion,
+                    onBranch = onBranch,
+                    onRegenerate = onRegenerate,
+                    onEdit = onEdit,
+                )
+            }
+        } else {
+            CompositionLocalProvider(
+                LocalPreparedMarkdown provides rowDocuments.documentsFor(row.message.id).value,
+                LocalPreparedImageSegments provides rowDocuments.imageSegmentsFor(row.message.id).value,
+                LocalReadingRowKey provides readingKey,
+            ) {
+                HostMessageRow(
+                    row = row,
+                    assistant = assistant,
+                    settings = settings,
+                    bubbleMaxWidth = bubbleMaxWidth,
+                    contextWindow = contextWindow,
+                    runElapsedMs = runElapsedMs,
+                    engineLabel = engineLabel,
+                    reasoningExpansion = reasoningExpansion,
+                    onBranch = onBranch,
+                    onRegenerate = onRegenerate,
+                    onEdit = onEdit,
+                )
+            }
         }
         // 中断/截断/失败的原因不再挂在这里：错误提醒统一画在列表最底
         // （回执行 + 无回执时的实时红字），同一次失败只通知一次。
     }
+}
+
+@Composable
+private fun HostMessageRow(
+    row: ChatRow,
+    assistant: Assistant?,
+    settings: AppSettings,
+    bubbleMaxWidth: Dp,
+    contextWindow: Int,
+    runElapsedMs: Long,
+    engineLabel: String,
+    reasoningExpansion: ReasoningExpansion,
+    onBranch: (String, String) -> Unit,
+    onRegenerate: () -> Unit,
+    onEdit: (StoredMessage) -> Unit,
+) {
+    MessageRow(
+        row = row,
+        assistantName = assistant?.label ?: "JAgent",
+        assistantFace = assistant?.face ?: "",
+        assistantAvatarPath = assistant?.avatarPath ?: "",
+        showReasoning = settings.showReasoning,
+        expandTools = settings.expandTools,
+        expandReasoning = settings.expandReasoning,
+        reasoningMaxHeight = settings.reasoningHeight.dp,
+        followReasoning = settings.followReasoning,
+        bubbleMaxWidth = bubbleMaxWidth,
+        assistantCard = settings.assistantCard,
+        flatPad = settings.flatPaddingDp.dp,
+        contextWindow = contextWindow,
+        runElapsedMs = runElapsedMs,
+        // The endpoint and the model that answered this round, as one line: a message
+        // keeps the id it ran on, and the owner is looked up from it. Just the id when
+        // no endpoint claims it — a stale pick is not worth a wrong name.
+        engineLabel = engineLabel,
+        reasoningExpansion = reasoningExpansion,
+        onBranch = onBranch,
+        onRegenerate = onRegenerate,
+        onEdit = onEdit,
+    )
 }

@@ -18,6 +18,9 @@ internal val FONT_SCALES = listOf(0.88f, 1f, 1.12f, 1.26f)
 internal val CORNER_SCALES = listOf(0.55f, 1f, 1.5f)
 
 private val Sans = FontFamily.Default
+private val ThemeScaleCacheLock = Any()
+private val ShapesTierCache = arrayOfNulls<Shapes>(CORNER_SCALES.size)
+private val TypographyTierCache = arrayOfNulls<Typography>(FONT_SCALES.size * 2)
 
 /**
  * 圆角比 Material 默认略大（卡片 20dp），但没有大到「胶囊化」——
@@ -26,14 +29,20 @@ private val Sans = FontFamily.Default
  * `extraSmall` 不跟档位走：它是 chip 那一级的发丝圆角，放大会把控件撑成胶囊。
  */
 fun suixingShapes(cornerScale: Int): Shapes {
-    val scale = CORNER_SCALES.getOrElse(cornerScale) { 1f }
-    return Shapes(
-        extraSmall = RoundedCornerShape(8.dp),
-        small = RoundedCornerShape(12.dp * scale),
-        medium = RoundedCornerShape(16.dp * scale),
-        large = RoundedCornerShape(20.dp * scale),
-        extraLarge = RoundedCornerShape(28.dp * scale),
-    )
+    val tier = if (cornerScale in CORNER_SCALES.indices) cornerScale else 1
+    ShapesTierCache[tier]?.let { return it }
+    return synchronized(ThemeScaleCacheLock) {
+        ShapesTierCache[tier] ?: run {
+            val scale = CORNER_SCALES[tier]
+            Shapes(
+                extraSmall = RoundedCornerShape(8.dp),
+                small = RoundedCornerShape(12.dp * scale),
+                medium = RoundedCornerShape(16.dp * scale),
+                large = RoundedCornerShape(20.dp * scale),
+                extraLarge = RoundedCornerShape(28.dp * scale),
+            ).also { ShapesTierCache[tier] = it }
+        }
+    }
 }
 
 /** The 标准 shape set; [SuixingTheme] builds its own from the 圆角 setting. */
@@ -128,25 +137,35 @@ private val BaseTypography = Typography(
  * styles: leaving the headings alone would flatten the hierarchy at 特大.
  */
 fun suixingTypography(fontScale: Int, serif: Boolean = false): Typography {
-    val scale = FONT_SCALES.getOrElse(fontScale) { 1f }
-    fun TextStyle.prose() = scaled(scale).let { if (serif) it.copy(fontFamily = FontFamily.Serif) else it }
-    return Typography(
-        displayLarge = BaseTypography.displayLarge.prose(),
-        displayMedium = BaseTypography.displayMedium.prose(),
-        displaySmall = BaseTypography.displaySmall.prose(),
-        headlineLarge = BaseTypography.headlineLarge.prose(),
-        headlineMedium = BaseTypography.headlineMedium.prose(),
-        headlineSmall = BaseTypography.headlineSmall.prose(),
-        titleLarge = BaseTypography.titleLarge.prose(),
-        titleMedium = BaseTypography.titleMedium.prose(),
-        titleSmall = BaseTypography.titleSmall.prose(),
-        bodyLarge = BaseTypography.bodyLarge.prose(),
-        bodyMedium = BaseTypography.bodyMedium.prose(),
-        bodySmall = BaseTypography.bodySmall.prose(),
-        labelLarge = BaseTypography.labelLarge.prose(),
-        labelMedium = BaseTypography.labelMedium.prose(),
-        labelSmall = BaseTypography.labelSmall.prose(),
-    )
+    val tier = if (fontScale in FONT_SCALES.indices) fontScale else 1
+    val cacheIdx = (tier shl 1) or if (serif) 1 else 0
+    TypographyTierCache[cacheIdx]?.let { return it }
+    return synchronized(ThemeScaleCacheLock) {
+        TypographyTierCache[cacheIdx] ?: run {
+            val scale = FONT_SCALES[tier]
+            fun TextStyle.prose(): TextStyle {
+                val sized = if (scale == 1f) this else scaled(scale)
+                return if (serif) sized.copy(fontFamily = FontFamily.Serif) else sized
+            }
+            Typography(
+                displayLarge = BaseTypography.displayLarge.prose(),
+                displayMedium = BaseTypography.displayMedium.prose(),
+                displaySmall = BaseTypography.displaySmall.prose(),
+                headlineLarge = BaseTypography.headlineLarge.prose(),
+                headlineMedium = BaseTypography.headlineMedium.prose(),
+                headlineSmall = BaseTypography.headlineSmall.prose(),
+                titleLarge = BaseTypography.titleLarge.prose(),
+                titleMedium = BaseTypography.titleMedium.prose(),
+                titleSmall = BaseTypography.titleSmall.prose(),
+                bodyLarge = BaseTypography.bodyLarge.prose(),
+                bodyMedium = BaseTypography.bodyMedium.prose(),
+                bodySmall = BaseTypography.bodySmall.prose(),
+                labelLarge = BaseTypography.labelLarge.prose(),
+                labelMedium = BaseTypography.labelMedium.prose(),
+                labelSmall = BaseTypography.labelSmall.prose(),
+            ).also { TypographyTierCache[cacheIdx] = it }
+        }
+    }
 }
 
 /** The 标准 ramp, which is what the app shipped with. */

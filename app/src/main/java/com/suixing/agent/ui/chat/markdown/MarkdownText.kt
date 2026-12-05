@@ -664,8 +664,37 @@ internal fun scanInlineMarkdown(
     appendCaret: Boolean = false,
     searchState: InlineSearchState? = null,
     appendOnly: Boolean = false,
+): AnnotatedString = buildInlineMarkdown(
+    text = text,
+    codeBackground = codeBackground,
+    codeColor = codeColor,
+    linkColor = linkColor,
+    baseWeight = baseWeight,
+    onUrlClick = onUrlClick,
+    onPathClick = onPathClick,
+    codeFontSize = codeFontSize,
+    appendCaret = appendCaret,
+    searchState = searchState,
+    appendOnly = appendOnly,
+    cacheNative = true,
+)
+
+private fun buildInlineMarkdown(
+    text: String,
+    codeBackground: Color,
+    codeColor: Color,
+    linkColor: Color,
+    baseWeight: FontWeight? = null,
+    onUrlClick: ((String) -> Unit)?,
+    onPathClick: ((String) -> Unit)?,
+    codeFontSize: TextUnit,
+    appendCaret: Boolean,
+    searchState: InlineSearchState?,
+    appendOnly: Boolean,
+    cacheNative: Boolean,
 ): AnnotatedString {
-    val prepared = NativeMarkdown.inlineRuns(text) ?: NativeMarkdown.parseInline(text)
+    val prepared = NativeMarkdown.inlineRuns(text)
+        ?: if (cacheNative) NativeMarkdown.parseInline(text) else NativeMarkdown.parseInlineUnretained(text)
     if (prepared == null) searchState?.update(text, appendOnly)
     return InlineScanner(
         text = text,
@@ -765,6 +794,9 @@ private class InlineScanner(
         return out.toAnnotatedString()
     }
 
+    private fun mergeSpan(base: SpanStyle, extra: SpanStyle): SpanStyle =
+        if (base === EMPTY_SPAN) extra else base.merge(extra)
+
     private fun styleForNativeRun(base: SpanStyle, noBaseWeight: Boolean, bits: Int): SpanStyle {
         if (noBaseWeight) {
             when (bits) {
@@ -780,12 +812,12 @@ private class InlineScanner(
             return base
         }
         var style = base
-        if (bits and 1 != 0) style = style.merge(BOLD_SPAN)
-        if (bits and 2 != 0) style = style.merge(ITALIC_SPAN)
-        if (bits and 4 != 0) style = style.merge(STRIKE_SPAN)
-        if (bits and 16 != 0) style = style.merge(UNDERLINE_SPAN)
-        if (bits and 32 != 0) style = style.merge(pathStyle)
-        if (bits and 8 != 0) style = style.merge(codeStyle)
+        if (bits and 1 != 0) style = mergeSpan(style, BOLD_SPAN)
+        if (bits and 2 != 0) style = mergeSpan(style, ITALIC_SPAN)
+        if (bits and 4 != 0) style = mergeSpan(style, STRIKE_SPAN)
+        if (bits and 16 != 0) style = mergeSpan(style, UNDERLINE_SPAN)
+        if (bits and 32 != 0) style = mergeSpan(style, pathStyle)
+        if (bits and 8 != 0) style = mergeSpan(style, codeStyle)
         return style
     }
 
@@ -829,7 +861,7 @@ private class InlineScanner(
                         // padding and no corner radius — Compose inline spans cannot express
                         // either — so the breathing room has to be characters. They are real
                         // characters in the output, which the tests assert.
-                        addCodeRun(i + 1, close, style.merge(codeStyle), link)
+                        addCodeRun(i + 1, close, mergeSpan(style, codeStyle), link)
                         i = close + 1
                         literalStart = i
                     }
@@ -844,7 +876,7 @@ private class InlineScanner(
                     } else {
                         flushSegment(escapedBuffer, literalStart, i, style, link)
                         escapedBuffer = null
-                        val inner = style.merge(if (len == 2) BOLD_SPAN else ITALIC_SPAN)
+                        val inner = mergeSpan(style, if (len == 2) BOLD_SPAN else ITALIC_SPAN)
                         emit(i + len, close, inner, link)
                         i = close + len
                         literalStart = i
@@ -857,7 +889,7 @@ private class InlineScanner(
                     } else {
                         flushSegment(escapedBuffer, literalStart, i, style, link)
                         escapedBuffer = null
-                        emit(i + 2, close, style.merge(STRIKE_SPAN), link)
+                        emit(i + 2, close, mergeSpan(style, STRIKE_SPAN), link)
                         i = close + 2
                         literalStart = i
                     }
@@ -872,10 +904,15 @@ private class InlineScanner(
                         // 目标可能是 URL 或文件路径（spec §1.1 两种都允许）。路径用 pathStyle（无
                         // 下划线）并加 `file:` 前缀，addRun 据此挂 Clickable 而非 Url。
                         val isPath = isFilePath(target.url)
+                        val resolvedLink = when {
+                            !isPath -> target.url
+                            onPathClick != null -> "file:${target.url}"
+                            else -> null
+                        }
                         emit(
                             target.labelStart, target.labelEnd,
-                            style.merge(if (isPath) pathStyle else linkStyle),
-                            if (isPath) "file:${target.url}" else target.url,
+                            mergeSpan(style, if (isPath) pathStyle else linkStyle),
+                            resolvedLink,
                         )
                         i = target.end
                         literalStart = i
@@ -887,7 +924,7 @@ private class InlineScanner(
                     flushSegment(escapedBuffer, literalStart, i, style, link)
                     escapedBuffer = null
                     val url = text.substring(i, end)
-                    addRun(url, style.merge(linkStyle), url)
+                    addRun(url, mergeSpan(style, linkStyle), url)
                     i = end
                     literalStart = i
                 }
@@ -901,8 +938,12 @@ private class InlineScanner(
                     } else {
                         flushSegment(escapedBuffer, literalStart, i, style, link)
                         escapedBuffer = null
-                        val path = text.substring(i, end)
-                        addRun(path, style.merge(pathStyle), "file:$path")
+                        val pathClick = onPathClick
+                        if (pathClick == null) {
+                            addRun(text, i, end, mergeSpan(style, pathStyle), null)
+                        } else {
+                            addPathRun(text.substring(i, end), mergeSpan(style, pathStyle), pathClick)
+                        }
                         i = end
                         literalStart = i
                     }
@@ -932,6 +973,22 @@ private class InlineScanner(
         val outputStart = out.length
         out.append(run, runStart, runEnd)
         applyRunAnnotations(outputStart, out.length, style, link)
+    }
+
+    private fun addPathRun(path: String, style: SpanStyle, pathClick: (String) -> Unit) {
+        if (path.isEmpty()) return
+        val outputStart = out.length
+        out.append(path)
+        val outputEnd = out.length
+        if (style !== EMPTY_SPAN && style != EMPTY_SPAN) out.addStyle(style, outputStart, outputEnd)
+        out.addLink(
+            LinkAnnotation.Clickable(
+                tag = "file:$path",
+                linkInteractionListener = LinkInteractionListener { pathClick(path) },
+            ),
+            outputStart,
+            outputEnd,
+        )
     }
 
     private fun applyRunAnnotations(outputStart: Int, outputEnd: Int, style: SpanStyle, link: String?) {
@@ -1055,8 +1112,12 @@ private class InlineScanner(
         val urlEnd = links.findUrlClose(start, cursor + 2, to)
         if (urlEnd >= to) return null
         if (urlEnd < 0) return null
-        val url = text.substring(cursor + 2, urlEnd).trim()
-        if (url.isEmpty()) return null
+        var uStart = cursor + 2
+        var uEnd = urlEnd
+        while (uStart < uEnd && text[uStart].isWhitespace()) uStart++
+        while (uEnd > uStart && text[uEnd - 1].isWhitespace()) uEnd--
+        if (uStart == uEnd) return null
+        val url = text.substring(uStart, uEnd)
         return LinkTarget(start + 1, cursor, url, urlEnd + 1)
     }
 }
@@ -1082,6 +1143,7 @@ private val ListGapModifier = Modifier.padding(top = ListGap)
 private val RuleGapModifier = Modifier.padding(top = RuleGap)
 private val CodeBlockInnerModifier = Modifier.padding(12.dp)
 private val CodeBlockHeaderModifier = Modifier.fillMaxWidth()
+private val CodeBlockSurfaceModifier = Modifier.fillMaxWidth()
 private val CodeCopyIconModifier = Modifier.size(16.dp)
 
 /**
@@ -1093,9 +1155,9 @@ private val CodeCopyIconModifier = Modifier.size(16.dp)
 @Composable
 internal fun markdownBody(): TextStyle = MaterialTheme.typography.bodyMedium
 
-/** [this] with both sizes times [ratio], so a scaled slot keeps its own leading. */
-private fun TextStyle.scaled(ratio: Float): TextStyle =
-    copy(fontSize = fontSize * ratio, lineHeight = lineHeight * ratio)
+/** [this] with both sizes times [ratio] and updated [weight] in one copy. */
+private fun TextStyle.scaled(ratio: Float, weight: FontWeight): TextStyle =
+    copy(fontSize = fontSize * ratio, lineHeight = lineHeight * ratio, fontWeight = weight)
 
 // A data class so the inline-scan cache key compares by value, not identity.
 private data class MarkdownPalette(
@@ -1848,6 +1910,7 @@ internal fun rememberInlineMarkdown(
     readingKey: String? = LocalReadingTextKey.current,
 ): AnnotatedString {
     val source = androidx.compose.runtime.rememberUpdatedState(requestedSource)
+    val isSettled = androidx.compose.runtime.rememberUpdatedState(settled)
     val retained = LocalRetainedLiveMarkdown.current
     val rendered = remember(readingKey) {
         if (retained != null && readingKey != null) retained.inlineStateFor(readingKey, requestedSource)
@@ -1894,7 +1957,7 @@ internal fun rememberInlineMarkdown(
                     searchState.update(requested.text, appendOnly)
                     codeBlockAnnotatedText(requested.text, requested.cursor)
                 } else {
-                    scanInlineMarkdown(
+                    buildInlineMarkdown(
                         text = requested.text,
                         codeBackground = requested.codeBackground,
                         codeColor = requested.codeColor,
@@ -1906,6 +1969,7 @@ internal fun rememberInlineMarkdown(
                         appendCaret = requested.cursor,
                         searchState = searchState,
                         appendOnly = appendOnly,
+                        cacheNative = isSettled.value,
                     )
                 }
                 val current = source.value
@@ -1953,7 +2017,7 @@ private fun CaretText(
     val textModifier = if (caretAlpha == null) {
         readingModifier
     } else {
-        remember(readingModifier, caret, caretColor, caretAlpha) {
+        remember(readingModifier, caretColor, caretAlpha) {
             readingModifier.drawBehind {
                 val layout = caret[0] ?: return@drawBehind
                 if (layout.lineCount == 0) return@drawBehind
@@ -2048,10 +2112,10 @@ private fun HeadingBlock(
     val large = MaterialTheme.typography.titleLarge
     val base = remember(block.level, large) {
         when (block.level) {
-            1 -> large.scaled(20f / 22f).copy(fontWeight = FontWeight.Bold)
-            2 -> large.scaled(18f / 22f).copy(fontWeight = FontWeight.Bold)
-            3 -> large.scaled(16f / 22f).copy(fontWeight = FontWeight.SemiBold)
-            else -> large.scaled(16f / 22f).copy(fontWeight = FontWeight.Medium)
+            1 -> large.scaled(20f / 22f, FontWeight.Bold)
+            2 -> large.scaled(18f / 22f, FontWeight.Bold)
+            3 -> large.scaled(16f / 22f, FontWeight.SemiBold)
+            else -> large.scaled(16f / 22f, FontWeight.Medium)
         }
     }
     InlineText(
@@ -2197,7 +2261,9 @@ private fun CodeBlock(
             lineHeight = bodySmall.fontSize * (20f / 13f),
         )
     }
-    val surfaceModifier = remember(modifier) { modifier.fillMaxWidth() }
+    val surfaceModifier = remember(modifier) {
+        if (modifier === Modifier) CodeBlockSurfaceModifier else modifier.fillMaxWidth()
+    }
     Surface(
         modifier = surfaceModifier,
         shape = CodeBlockShape,
@@ -2295,18 +2361,21 @@ private fun QuoteBlock(
     val scheme = MaterialTheme.colorScheme
     val lineColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.4f) }
     val density = LocalDensity.current
-    val indent = remember(density) { with(density) { (3.dp.roundToPx() + 12.dp.roundToPx()).toDp() } }
-    val quoteModifier = remember(modifier, lineColor, indent) {
+    // Pixel metrics are density-bound constants: resolve once per modifier/color/density triplet.
+    val quoteModifier = remember(modifier, lineColor, density) {
+        val indent = with(density) { (3.dp.roundToPx() + 12.dp.roundToPx()).toDp() }
+        val ruleWidthPx = with(density) { 3.dp.roundToPx().toFloat() }
+        val ruleCornerPx = with(density) { 2.dp.toPx() }
         modifier
             .fillMaxWidth()
             .drawBehind {
-                val width = 3.dp.roundToPx().toFloat().coerceAtMost(size.width)
+                val width = ruleWidthPx.coerceAtMost(size.width)
                 // Use the laid-out text height to draw the start-edge rule.
                 drawRoundRect(
                     color = lineColor,
                     topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f, 0f),
                     size = Size(width, size.height),
-                    cornerRadius = CornerRadius(minOf(2.dp.toPx(), width / 2f, size.height / 2f)),
+                    cornerRadius = CornerRadius(minOf(ruleCornerPx, width / 2f, size.height / 2f)),
                 )
             }
             .padding(start = indent)
@@ -2495,9 +2564,9 @@ private fun TableCells(
                 readingKey = cellReadingKey,
             )
         } else {
-            val annotated = remember(cell, caret, inlineCache, cacheable) {
-                inlineCache.getOrParse(cell, caret, cacheable) {
-                    if (literalInlineSource(cell)) codeBlockAnnotatedText(cell, caret) else InlineScanner(
+            val annotated = remember(cell, inlineCache) {
+                inlineCache.getOrParse(cell, caret = false, cacheable = true) {
+                    if (literalInlineSource(cell)) codeBlockAnnotatedText(cell, false) else InlineScanner(
                         text = cell,
                         codeBackground = palette.codeBackground,
                         codeColor = palette.codeColor,
@@ -2506,10 +2575,10 @@ private fun TableCells(
                         onUrlClick = onUrlClick,
                         onPathClick = onPathClick,
                         codeFontSize = palette.codeFontSize,
-                    ).scan(appendCaret = caret)
+                    ).scan(appendCaret = false)
                 }
             }
-            CaretText(annotated, style, color, palette.linkColor, TableCellModifier, caret, readingKey = cellReadingKey)
+            CaretText(annotated, style, color, palette.linkColor, TableCellModifier, false, readingKey = cellReadingKey)
         }
     }
 }

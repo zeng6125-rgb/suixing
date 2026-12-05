@@ -83,6 +83,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.FrameRateCategory
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -265,7 +267,9 @@ internal fun AnimatedSlashSuggestions(
 
 private val SlashListShape = RoundedCornerShape(14.dp)
 private val DisabledSemanticsModifier = Modifier.clearAndSetSemantics { }
-private val SlashListScrollBoundsModifier = Modifier.heightIn(max = 280.dp)
+private val SlashListScrollBoundsModifier = Modifier
+    .heightIn(max = 280.dp)
+    .preferredFrameRate(FrameRateCategory.High)
 private val SlashLabelWidthModifier = Modifier.widthIn(max = 140.dp)
 private val SlashItemSpacerModifier = Modifier.width(10.dp)
 private val SlashMaterialItemBaseModifier = Modifier.fillMaxWidth()

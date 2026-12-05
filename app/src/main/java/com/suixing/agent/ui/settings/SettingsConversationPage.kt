@@ -6,6 +6,8 @@ import com.suixing.agent.ui.components.CompletionDot
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
@@ -49,7 +51,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -127,6 +131,62 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
     // 排序只依赖这两个集合：别每次重组都在 items() 里重排一遍。
     val allowSorted = remember(allowed) { allowed.sorted() }
     val denySorted = remember(denied) { denied.sorted() }
+    val onEnterKeySendsChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(enterKeySends = on) } } }
+    val onSteerModeSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(steerMode = index) } } }
+    val onMaxToolRoundsChange: (Float) -> Unit = remember(scope) { { turns -> scope.persist { it.copy(maxToolRounds = turns.toInt()) } } }
+    val onToolParallelChange: (Float) -> Unit = remember(scope) { { n -> scope.persist { it.copy(toolParallel = n.toInt()) } } }
+    val onApprovalModeSelect: (Int) -> Unit = remember(scope) {
+        { index -> scope.persist { it.copy(approvalMode = ApprovalMode.entries[index]) } }
+    }
+    val onAutoCompressChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(autoCompress = on) } } }
+    val onDecrementCompress: () -> Unit = remember(scope) {
+        {
+            scope.persist { s ->
+                s.copy(
+                    compressAtPercent =
+                        (s.compressAtPercent - COMPRESS_STEP_PERCENT)
+                            .coerceIn(COMPRESS_MIN_PERCENT, COMPRESS_MAX_PERCENT),
+                )
+            }
+        }
+    }
+    val onIncrementCompress: () -> Unit = remember(scope) {
+        {
+            scope.persist { s ->
+                s.copy(
+                    compressAtPercent =
+                        (s.compressAtPercent + COMPRESS_STEP_PERCENT)
+                            .coerceIn(COMPRESS_MIN_PERCENT, COMPRESS_MAX_PERCENT),
+                )
+            }
+        }
+    }
+    val onInjectMemoryChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(injectMemory = on) } } }
+    val onInjectProfileChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(injectProfile = on) } } }
+    val onRetryOnFailureChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(retryOnFailure = on) } } }
+    val onRetryAttemptsChange: (Float) -> Unit = remember(scope) { { n -> scope.persist { it.copy(retryMaxAttempts = n.toInt()) } } }
+    val onRetryDelayChange: (Float) -> Unit = remember(scope) { { s -> scope.persist { it.copy(retryDelaySeconds = s.toInt()) } } }
+    val onShowReasoningChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(showReasoning = on) } } }
+    val onExpandReasoningChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(expandReasoning = on) } } }
+    val onReasoningHeightSelect: (Int) -> Unit = remember(scope) {
+        { index ->
+            val height = when (index) {
+                1 -> 240
+                2 -> 320
+                else -> 180
+            }
+            scope.persist { it.copy(reasoningHeight = height) }
+        }
+    }
+    val onFollowReasoningChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(followReasoning = on) } } }
+    val onAutoFollowChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(autoFollow = on) } } }
+    val onShowTimestampsChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(showTimestamps = on) } } }
+    val onExpandToolsChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(expandTools = on) } } }
+    val compressStepperAlpha = animateFloatAsState(
+        targetValue = if (stored.autoCompress) 1f else 0.38f,
+        animationSpec = ConversationStepperAlphaTween,
+        label = "compress-stepper-alpha",
+    )
 
     SettingsListScaffold(
         title = SettingsPage.CONVERSATION.title,
@@ -137,16 +197,17 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
     ) { listModifier, listPadding, listState ->
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(ConversationListFrameRateModifier),
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = ConversationListSpacing,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             item(key = "sec-input", contentType = "section") { SectionHeader("输入与插话", first = true) }
             item(key = "card-input", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = ConversationCardColumnModifier,
+                        verticalArrangement = ConversationCardSpacing12,
                     ) {
                         SettingRow(
                             title = "回车键发送",
@@ -156,7 +217,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.enterKeySends,
-                                    onCheckedChange = { on -> scope.persist { it.copy(enterKeySends = on) } },
+                                    onCheckedChange = onEnterKeySendsChange,
                                 )
                             },
                         )
@@ -172,7 +233,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = SteerModeOptions,
                                 selectedIndex = stored.steerMode.coerceIn(0, 1),
-                                onSelect = { index -> scope.persist { it.copy(steerMode = index) } },
+                                onSelect = onSteerModeSelect,
                             )
                         }
                     }
@@ -182,8 +243,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
             item(key = "card-tools", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = ConversationCardColumnModifier,
+                        verticalArrangement = ConversationCardSpacing12,
                     ) {
                         // 0 是「不限制」，但把 0 直接摆在标签上读起来像个没配好的空值——用户原话
                         // 「把 0 字样改成无限」。存储值不变（仍是 0），引擎那侧 `roundLimit <= 0`
@@ -200,7 +261,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             range = 0f..40f,
                             steps = 39,
                             topPadding = 0.dp,
-                            onValueChange = { turns -> scope.persist { it.copy(maxToolRounds = turns.toInt()) } },
+                            onValueChange = onMaxToolRoundsChange,
                         )
                         SuixingHorizontalDivider()
                         // 一轮里最多几条工具调用并发跑。1＝串行（默认，与历史行为一字不差）；N>1 时一轮内
@@ -220,7 +281,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             range = 1f..4f,
                             steps = 2,
                             topPadding = 0.dp,
-                            onValueChange = { n -> scope.persist { it.copy(toolParallel = n.toInt()) } },
+                            onValueChange = onToolParallelChange,
                         )
                     }
                 }
@@ -231,7 +292,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
             item(key = "sec-approval", contentType = "section") { SectionHeader("审批与授权") }
             item(key = "card-approval", contentType = "card") {
                 SuixingCard {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = ConversationCardColumnModifier) {
                         LabeledBlock(
                             label = "工具审批",
                             hint = "全局默认；未单独设置审批的会话跟随此项。",
@@ -240,12 +301,10 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             SegmentedPill(
                                 options = ApprovalModeLabels,
                                 selectedIndex = stored.approvalMode.ordinal,
-                                onSelect = { index ->
-                                    scope.persist { it.copy(approvalMode = ApprovalMode.entries[index]) }
-                                },
+                                onSelect = onApprovalModeSelect,
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(ConversationApprovalNoteGap)
                         Text(
                             text = when (stored.approvalMode) {
                                 ApprovalMode.AUTO -> "模型可以连续调用工具，不再打断你。"
@@ -262,8 +321,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                 item(key = "card-allow-tools", contentType = "card") {
                     SuixingCard {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = ConversationCardColumnModifier,
+                            verticalArrangement = ConversationCardSpacing8,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -292,7 +351,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                                 allowSorted.forEachIndexed { index, name ->
                                     if (index > 0) SuixingHorizontalDivider()
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = ConversationCardColumnModifier,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
@@ -305,7 +364,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                                             Icon(
                                                 com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
                                                 contentDescription = "忘记 $name",
-                                                modifier = Modifier.size(18.dp),
+                                                modifier = ConversationRemoveIconModifier,
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
@@ -318,8 +377,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                 item(key = "card-deny-tools", contentType = "card") {
                     SuixingCard {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = ConversationCardColumnModifier,
+                            verticalArrangement = ConversationCardSpacing8,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -348,7 +407,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                                 denySorted.forEachIndexed { index, name ->
                                     if (index > 0) SuixingHorizontalDivider()
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = ConversationCardColumnModifier,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
@@ -361,7 +420,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                                             Icon(
                                                 com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
                                                 contentDescription = "不再拒绝 $name",
-                                                modifier = Modifier.size(18.dp),
+                                                modifier = ConversationRemoveIconModifier,
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
@@ -376,8 +435,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
             item(key = "card-context", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = ConversationCardColumnModifier,
+                        verticalArrangement = ConversationCardSpacing12,
                     ) {
                         SettingRow(
                             title = "自动压缩上下文",
@@ -387,7 +446,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.autoCompress,
-                                    onCheckedChange = { on -> scope.persist { it.copy(autoCompress = on) } },
+                                    onCheckedChange = onAutoCompressChange,
                                 )
                             },
                         )
@@ -401,19 +460,11 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.graphicsLayer { alpha = if (stored.autoCompress) 1f else 0.38f },
+                                    modifier = Modifier.graphicsLayer { alpha = compressStepperAlpha.value },
                                 ) {
                                     SuixingIconButton(
                                         enabled = stored.autoCompress,
-                                        onClick = {
-                                            scope.persist { s ->
-                                                s.copy(
-                                                    compressAtPercent =
-                                                        (s.compressAtPercent - COMPRESS_STEP_PERCENT)
-                                                            .coerceIn(COMPRESS_MIN_PERCENT, COMPRESS_MAX_PERCENT),
-                                                )
-                                            }
-                                        },
+                                        onClick = onDecrementCompress,
                                     ) { Text("−", style = MaterialTheme.typography.titleLarge) }
                                     Text(
                                         text = "${stored.compressAtPercent.coerceIn(
@@ -422,19 +473,11 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                                         )}%",
                                         style = SettingsStyle.rowTitle,
                                         textAlign = TextAlign.Center,
-                                        modifier = Modifier.widthIn(min = 44.dp),
+                                        modifier = ConversationThresholdValueModifier,
                                     )
                                     SuixingIconButton(
                                         enabled = stored.autoCompress,
-                                        onClick = {
-                                            scope.persist { s ->
-                                                s.copy(
-                                                    compressAtPercent =
-                                                        (s.compressAtPercent + COMPRESS_STEP_PERCENT)
-                                                            .coerceIn(COMPRESS_MIN_PERCENT, COMPRESS_MAX_PERCENT),
-                                                )
-                                            }
-                                        },
+                                        onClick = onIncrementCompress,
                                     ) { Text("+", style = MaterialTheme.typography.titleLarge) }
                                 }
                             },
@@ -446,8 +489,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
             item(key = "card-memory", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = ConversationCardColumnModifier,
+                        verticalArrangement = ConversationCardSpacing12,
                     ) {
                         SettingRow(
                             title = "注入记忆提示词",
@@ -457,7 +500,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.injectMemory,
-                                    onCheckedChange = { on -> scope.persist { it.copy(injectMemory = on) } },
+                                    onCheckedChange = onInjectMemoryChange,
                                 )
                             },
                         )
@@ -470,7 +513,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.injectProfile,
-                                    onCheckedChange = { on -> scope.persist { it.copy(injectProfile = on) } },
+                                    onCheckedChange = onInjectProfileChange,
                                 )
                             },
                         )
@@ -481,8 +524,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
             item(key = "card-retry", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = ConversationCardColumnModifier,
+                        verticalArrangement = ConversationCardSpacing12,
                     ) {
                         SettingRow(
                             title = "失败自动重试",
@@ -492,7 +535,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.retryOnFailure,
-                                    onCheckedChange = { on -> scope.persist { it.copy(retryOnFailure = on) } },
+                                    onCheckedChange = onRetryOnFailureChange,
                                 )
                             },
                         )
@@ -508,7 +551,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             range = 0f..MAX_RETRY_ATTEMPTS.toFloat(),
                             steps = MAX_RETRY_ATTEMPTS - 1,
                             topPadding = 0.dp,
-                            onValueChange = { n -> scope.persist { it.copy(retryMaxAttempts = n.toInt()) } },
+                            onValueChange = onRetryAttemptsChange,
                         )
                         SuixingHorizontalDivider()
                         LabeledSlider(
@@ -520,7 +563,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             range = MIN_RETRY_DELAY_SECONDS.toFloat()..MAX_RETRY_DELAY_SECONDS.toFloat(),
                             steps = MAX_RETRY_DELAY_SECONDS - MIN_RETRY_DELAY_SECONDS - 1,
                             topPadding = 0.dp,
-                            onValueChange = { s -> scope.persist { it.copy(retryDelaySeconds = s.toInt()) } },
+                            onValueChange = onRetryDelayChange,
                         )
                     }
                 }
@@ -529,8 +572,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
             item(key = "card-reasoning", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = ConversationCardColumnModifier,
+                        verticalArrangement = ConversationCardSpacing12,
                     ) {
                         SettingRow(
                             title = "显示思考过程",
@@ -539,7 +582,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.showReasoning,
-                                    onCheckedChange = { on -> scope.persist { it.copy(showReasoning = on) } },
+                                    onCheckedChange = onShowReasoningChange,
                                 )
                             },
                         )
@@ -551,7 +594,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.expandReasoning,
-                                    onCheckedChange = { on -> scope.persist { it.copy(expandReasoning = on) } },
+                                    onCheckedChange = onExpandReasoningChange,
                                 )
                             },
                         )
@@ -568,14 +611,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                                     320 -> 2
                                     else -> 0
                                 },
-                                onSelect = { index ->
-                                    val height = when (index) {
-                                        1 -> 240
-                                        2 -> 320
-                                        else -> 180
-                                    }
-                                    scope.persist { it.copy(reasoningHeight = height) }
-                                },
+                                onSelect = onReasoningHeightSelect,
                             )
                         }
                         SuixingHorizontalDivider()
@@ -586,7 +622,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.followReasoning,
-                                    onCheckedChange = { on -> scope.persist { it.copy(followReasoning = on) } },
+                                    onCheckedChange = onFollowReasoningChange,
                                 )
                             },
                         )
@@ -597,8 +633,8 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
             item(key = "card-display", contentType = "card") {
                 SuixingCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = ConversationCardColumnModifier,
+                        verticalArrangement = ConversationCardSpacing12,
                     ) {
                         SettingRow(
                             title = "自动跟随新消息",
@@ -607,7 +643,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.autoFollow,
-                                    onCheckedChange = { on -> scope.persist { it.copy(autoFollow = on) } },
+                                    onCheckedChange = onAutoFollowChange,
                                 )
                             },
                         )
@@ -619,7 +655,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.showTimestamps,
-                                    onCheckedChange = { on -> scope.persist { it.copy(showTimestamps = on) } },
+                                    onCheckedChange = onShowTimestampsChange,
                                 )
                             },
                         )
@@ -631,7 +667,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                             control = {
                                 SettingsSwitch(
                                     checked = stored.expandTools,
-                                    onCheckedChange = { on -> scope.persist { it.copy(expandTools = on) } },
+                                    onCheckedChange = onExpandToolsChange,
                                 )
                             },
                         )
@@ -645,3 +681,12 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
 private val SteerModeOptions = listOf("排队", "立即")
 private val ApprovalModeLabels = ApprovalMode.entries.map { it.label }
 private val ReasoningHeightOptions = listOf("180 矮", "240 中", "320 高")
+private val ConversationListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val ConversationListSpacing = Arrangement.spacedBy(10.dp)
+private val ConversationCardColumnModifier = Modifier.fillMaxWidth()
+private val ConversationCardSpacing12 = Arrangement.spacedBy(12.dp)
+private val ConversationCardSpacing8 = Arrangement.spacedBy(8.dp)
+private val ConversationApprovalNoteGap = Modifier.height(6.dp)
+private val ConversationRemoveIconModifier = Modifier.size(18.dp)
+private val ConversationThresholdValueModifier = Modifier.widthIn(min = 44.dp)
+private val ConversationStepperAlphaTween = tween<Float>(durationMillis = 160)

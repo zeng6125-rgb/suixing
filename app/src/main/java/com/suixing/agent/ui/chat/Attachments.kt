@@ -124,14 +124,13 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
             ) {
                 val preview = attachment.preview
                 var full by remember { mutableStateOf(false) }
+                val closeFull = remember { { full = false } }
                 // The picture and its name are one tap target; 移除 stays its own button beside
                 // them. Making the whole chip clickable would put "preview" and "delete" on the
                 // same 26dp of glass, which is how a user deletes what they meant to look at.
-                val previewIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-                    LocalIndication.current
-                } else {
-                    remember { ripple() }
-                }
+                val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
+                val fallbackIndication = remember(useMiuix) { if (useMiuix) null else ripple() }
+                val previewIndication = fallbackIndication ?: LocalIndication.current
                 val previewClickModifier = if (preview != null) {
                     val previewLabel = "预览图片：" + attachment.label
                     remember(previewIndication, previewLabel) {
@@ -190,7 +189,8 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
                         // 与对话里那张图片预览同一形态（Dialog + 系统遮罩）：用户要的是
                         // 「图1 那个效果」，附件与队列两处都跟它对齐。
                         keepKeyboard = false,
-                    ) { full = false }
+                        onDismiss = closeFull,
+                    )
                 }
                 SuixingIconButton(
                     onClick = onRemove,

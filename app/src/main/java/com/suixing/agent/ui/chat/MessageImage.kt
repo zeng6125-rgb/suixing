@@ -40,6 +40,10 @@ import com.suixing.agent.ui.chat.markdown.base64PayloadOf
  */
 private val MessageImageShape = RoundedCornerShape(12.dp)
 private val MessageImageSpacerModifier = Modifier.height(6.dp)
+private val MessageImageBoxBaseModifier = Modifier
+    .fillMaxWidth()
+    .heightIn(min = 240.dp, max = 240.dp)
+    .clip(MessageImageShape)
 
 @Composable
 internal fun MessageImage(url: String, alt: String) {
@@ -60,26 +64,29 @@ internal fun MessageImage(url: String, alt: String) {
     val onLoading = remember(request) { { _: coil3.compose.AsyncImagePainter.State.Loading -> loaded = null } }
     val onSuccess = remember(request) { { _: coil3.compose.AsyncImagePainter.State.Success -> loaded = true } }
     val onError = remember(request) { { _: coil3.compose.AsyncImagePainter.State.Error -> loaded = false } }
-    Spacer(MessageImageSpacerModifier)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 240.dp, max = 240.dp)
-            .clip(MessageImageShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+    val boxBackground = MaterialTheme.colorScheme.surfaceContainerHigh
+    val clickable = loaded == true
+    val imageBoxModifier = remember(boxBackground, clickable, onOpenPreview) {
+        MessageImageBoxBaseModifier
+            .background(boxBackground)
             .clickable(
-                enabled = loaded == true,
+                enabled = clickable,
                 role = Role.Button,
                 onClickLabel = "预览图片",
                 onClick = onOpenPreview,
-            ),
+            )
+    }
+    Spacer(MessageImageSpacerModifier)
+    Box(
+        modifier = imageBoxModifier,
         contentAlignment = Alignment.Center,
     ) {
+        val matchParentModifier = remember { Modifier.matchParentSize() }
         AsyncImage(
             model = request,
             contentDescription = if (loaded == false) null else description,
             contentScale = ContentScale.Fit,
-            modifier = Modifier.matchParentSize(),
+            modifier = matchParentModifier,
             onLoading = onLoading,
             onSuccess = onSuccess,
             onError = onError,
@@ -94,14 +101,16 @@ internal fun MessageImage(url: String, alt: String) {
     }
     if (preview) {
         var failed by remember { mutableStateOf(false) }
+        val onPreviewError = remember { { _: coil3.compose.AsyncImagePainter.State.Error -> failed = true } }
+        val onPreviewSuccess = remember { { _: coil3.compose.AsyncImagePainter.State.Success -> failed = false } }
         ImagePreviewFrame(onDismiss = onClosePreview) { modifier ->
             AsyncImage(
                 model = request,
                 contentDescription = description,
                 contentScale = ContentScale.Fit,
                 modifier = modifier,
-                onError = { failed = true },
-                onSuccess = { failed = false },
+                onError = onPreviewError,
+                onSuccess = onPreviewSuccess,
             )
             if (failed) {
                 Text("图片加载失败", color = Color.White)

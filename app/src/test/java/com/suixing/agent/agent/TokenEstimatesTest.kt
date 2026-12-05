@@ -37,4 +37,18 @@ class TokenEstimatesTest {
         }
         assertEquals(TokenEstimates.MAX_ENTRIES, TokenEstimates.size())
     }
+
+    @Test
+    fun `same-id content edit invalidates while identical instance reuses cached value`() {
+        var calls = 0
+        val estimator: (StoredMessage) -> Int = { msg -> calls++; msg.text.length }
+        val original = StoredMessage(id = "same", role = "assistant", text = "abc")
+        assertEquals(3, TokenEstimates.of(original, estimator))
+        assertEquals(3, TokenEstimates.of(original, estimator))
+        assertEquals(1, calls)
+
+        val edited = original.copy(text = "abcd")
+        assertEquals(4, TokenEstimates.of(edited, estimator))
+        assertEquals(2, calls)
+    }
 }

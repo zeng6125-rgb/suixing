@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
@@ -21,10 +25,12 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -210,8 +216,25 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
     }
 }
 
-private val TerminalSessionListModifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)
+private val TerminalSessionListModifier = Modifier
+    .fillMaxWidth()
+    .heightIn(max = 400.dp)
+    .preferredFrameRate(FrameRateCategory.High)
+private val TerminalSessionListSpacing = Arrangement.spacedBy(8.dp)
 private val TerminalSessionRowPaddingModifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+private val TerminalSessionFadeInSpec = tween<Float>(durationMillis = 180)
+private val TerminalSessionFadeOutSpec = tween<Float>(durationMillis = 120)
+private val TerminalSessionPlacementSpec = spring(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val TerminalContentHeaderPaddingModifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+private val TerminalNoticePaddingModifier = Modifier.padding(horizontal = 12.dp)
+private val TerminalViewportHostModifier = Modifier
+    .padding(horizontal = 12.dp)
+    .preferredFrameRate(FrameRateCategory.High)
+private val TerminalViewportFillModifier = Modifier.fillMaxSize()
 
 @Composable
 private fun TerminalSessionsDialog(
@@ -234,8 +257,11 @@ private fun TerminalSessionsDialog(
             MenuRippleHost(horizontalOverflow = 24.dp) {
             Column {
                 if (entries.isEmpty()) Text("暂无会话", style = MaterialTheme.typography.bodyMedium)
-                else LazyColumn(TerminalSessionListModifier,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                else LazyColumn(
+                    modifier = TerminalSessionListModifier,
+                    verticalArrangement = TerminalSessionListSpacing,
+                    cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
+                ) {
                     itemsIndexed(
                         entries,
                         key = { _, entry -> entry.info.id },
@@ -251,13 +277,26 @@ private fun TerminalSessionsDialog(
                         val onSelectEntry = remember(entry, onSelect) { { onSelect(entry) } }
                         val onStopEntry = remember(entry, onStop) { { onStop(entry) } }
                         val onRemoveEntry = remember(entry, onRemove) { { onRemove(entry) } }
-                        Row(Modifier.fillMaxWidth()
-                            .background(if (selected) selectedBackground else idleBackground, rowShape)
-                            .semantics { this.selected = selected }
-                            .clip(rowShape)
-                            .menuRippleClickable(onClick = onSelectEntry)
-                            .then(TerminalSessionRowPaddingModifier),
-                            verticalAlignment = Alignment.CenterVertically) {
+                        val rowBackground = if (selected) selectedBackground else idleBackground
+                        val rowBaseModifier = remember(rowBackground, rowShape, selected) {
+                            Modifier
+                                .fillMaxWidth()
+                                .background(rowBackground, rowShape)
+                                .semantics { this.selected = selected }
+                                .clip(rowShape)
+                        }
+                        Row(
+                            Modifier
+                                .animateItem(
+                                    fadeInSpec = TerminalSessionFadeInSpec,
+                                    placementSpec = TerminalSessionPlacementSpec,
+                                    fadeOutSpec = TerminalSessionFadeOutSpec,
+                                )
+                                .then(rowBaseModifier)
+                                .menuRippleClickable(onClick = onSelectEntry)
+                                .then(TerminalSessionRowPaddingModifier),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Column(Modifier.weight(1f)) {
                                 Text("会话 ${index + 1} · ${entry.info.name}", maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleSmall, color = titleColor)
@@ -378,7 +417,7 @@ private fun TerminalContent(
             ).joinToString("\n"), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         } }, confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { details = false } }) { Text("完成") } })
     Column(modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(TerminalContentHeaderPaddingModifier, verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.labelMedium, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             SuixingTextButton(enabled = running, onClick = { requestPaste() }) { Text("粘贴") }
@@ -426,9 +465,9 @@ private fun TerminalContent(
             }
         }
         if (!running || ended != null) Text(ended ?: sessionStatusLabel(status), style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp))
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = TerminalNoticePaddingModifier)
         if (historyLimited) Text("历史已达到保留上限，较早输出会被替换；开启日志可保存后续输出。",
-            style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp))
+            style = MaterialTheme.typography.labelSmall, modifier = TerminalNoticePaddingModifier)
         TerminalViewport(session, modifierKey, { modifierKey = TerminalModifier.NONE }, { view = it },
             { keyboard() }, Modifier.weight(1f).fillMaxWidth())
         Hairline()
@@ -481,8 +520,8 @@ private fun TerminalViewport(
     // Native bookkeeping is not Compose state and belongs to this view/session binding.
     val appliedRevision = remember(session) { longArrayOf(Long.MIN_VALUE) }
     // Native TerminalView owns tap, scroll and selection; a Compose tap detector steals that stream.
-    Box(modifier.padding(horizontal = 12.dp)) {
-        AndroidView(modifier = Modifier.fillMaxSize(), factory = { context ->
+    Box(modifier.then(TerminalViewportHostModifier)) {
+        AndroidView(modifier = TerminalViewportFillModifier, factory = { context ->
             TerminalView(context, null).apply {
                 appliedRevision[0] = Long.MIN_VALUE
                 setTerminalViewClient(TerminalViewBridge(

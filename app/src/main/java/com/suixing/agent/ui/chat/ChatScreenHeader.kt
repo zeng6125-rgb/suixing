@@ -17,6 +17,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 
+private val HeaderScrimWidthModifier = Modifier.fillMaxWidth()
+
 /** Existing floating controls and context readout; idle access to child conversations stays in overflow. */
 @Composable
 internal fun ChatScreenHeader(
@@ -59,12 +61,12 @@ internal fun ChatScreenHeader(
     val onViewSubagents = remember(subagentUi, state.runningHere) {
         if (state.runningHere) null else { { subagentUi.show() } }
     }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
+    val scrimModifier = remember(statusBarInset, scrimBrush) {
+        HeaderScrimWidthModifier
             .height(statusBarInset + 96.dp)
-            .background(scrimBrush),
-    )
+            .background(scrimBrush)
+    }
+    Box(modifier = scrimModifier)
     // 顶部浮层提示条已移除（用户：「有红色回执卡的提示」就够）：失败原因一律落在转录里
     // 那张红色回执卡上（RunReasonLine / FailureReceiptRow），不再浮一条会自己消失的横幅。
     // The floating header: two discs and the title capsule, no bar of its own.

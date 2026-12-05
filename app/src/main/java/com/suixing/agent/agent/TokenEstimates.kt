@@ -37,8 +37,9 @@ internal object TokenEstimates {
         val imageCount = message.imageCount
         synchronized(entries) { entries[message.id] }?.let { cached ->
             val old = cached.message.get()
-            if (old != null && old.text == message.text && old.toolOutput == message.toolOutput &&
-                old.toolArgs == message.toolArgs && cached.imageCount == imageCount) return cached.tokens
+            if (old === message || (old != null && old.text == message.text &&
+                old.toolOutput == message.toolOutput && old.toolArgs == message.toolArgs &&
+                cached.imageCount == imageCount)) return cached.tokens
         }
         val tokens = estimator(message)
         synchronized(entries) { entries[message.id] = Estimate(WeakReference(message), imageCount, tokens) }

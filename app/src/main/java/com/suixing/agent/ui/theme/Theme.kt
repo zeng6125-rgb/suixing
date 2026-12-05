@@ -49,13 +49,14 @@ fun SuixingTheme(
     // **配色方案要记住**（性能审计 P0.1）：ColorScheme 有约 50 个 Color，重建一次不便宜；
     // 同一函数里的 `typography`/`shapes` 都 remember 了，只有 scheme 每次重组都重算 ——
     // 而外壳（MainActivity）每次写设置都会重组一次，等于每次改设置都重建整份配色。
-    // 键里带 `LocalConfiguration`：动态取色跟着壁纸与深浅色走，换壁纸必须重新取一次。
-    val configuration = LocalConfiguration.current
+    // 仅在使用动态壁纸配色时读取 `LocalConfiguration.current`，避免静态配色因旋转/输入法等配置变化重建整套色板与 Miuix Controller。
     val useMiuix = uiTheme == UI_THEME_MIUIX
     val useGlass = useMiuix && miuixGlass && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val palette = AppearancePalette.fromId(paletteMode)
-    val scheme = remember(context, darkTheme, uiTheme, palette, configuration) {
-        if (palette == AppearancePalette.WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val useWallpaperScheme = palette == AppearancePalette.WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val wallpaperConfig = if (useWallpaperScheme) LocalConfiguration.current else null
+    val scheme = remember(if (useWallpaperScheme) context else null, darkTheme, palette, wallpaperConfig) {
+        if (useWallpaperScheme) {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         } else {
             resolvedScheme(uiTheme, palette.id, darkTheme)
@@ -75,6 +76,28 @@ fun SuixingTheme(
             backgroundColor = scheme.primary.copy(alpha = 0.32f),
         )
     }
+    val nativeMiuixPalette = palette == AppearancePalette.MIUIX
+    val miuixWrapper: @Composable (@Composable () -> Unit) -> Unit = remember(
+        if (nativeMiuixPalette) null else scheme,
+        darkTheme,
+        fontScale,
+        useSerif,
+        nativeMiuixPalette,
+        useGlass,
+    ) {
+        { inner ->
+            MiuixPaletteContainer(
+                scheme = scheme,
+                darkTheme = darkTheme,
+                fontScale = fontScale,
+                serif = useSerif,
+                nativeMiuixPalette = nativeMiuixPalette,
+                content = {
+                    MiuixOverlayHost(useGlass = useGlass, content = inner)
+                },
+            )
+        }
+    }
     CompositionLocalProvider(
         LocalDarkTheme provides darkTheme,
         LocalUseMiuix provides useMiuix,
@@ -91,18 +114,7 @@ fun SuixingTheme(
         ) {
             ThemeModeHost(
                 useMiuix = useMiuix,
-                miuixWrapper = { inner ->
-                    MiuixPaletteContainer(
-                        scheme = scheme,
-                        darkTheme = darkTheme,
-                        fontScale = fontScale,
-                        serif = useSerif,
-                        nativeMiuixPalette = palette == AppearancePalette.MIUIX,
-                        content = {
-                            MiuixOverlayHost(useGlass = useGlass, content = inner)
-                        },
-                    )
-                },
+                miuixWrapper = miuixWrapper,
                 content = content,
             )
         }

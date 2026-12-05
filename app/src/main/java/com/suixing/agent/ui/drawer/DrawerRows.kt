@@ -150,7 +150,16 @@ private fun Modifier.drawerRowTap(
                         latestLongClick?.invoke(down.position)
                         continue
                     }
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val changes = event.changes
+                    var change: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                    for (i in 0 until changes.size) {
+                        val candidate = changes[i]
+                        if (candidate.id == down.id) {
+                            change = candidate
+                            break
+                        }
+                    }
+                    if (change == null) break
                     travel += (change.position - change.previousPosition).getDistance()
                     if (!drawerRowTapCanContinue(change.isConsumed, travel, slop)) {
                         // Let child controls or list/drawer dragging own the rest of this gesture.
@@ -216,8 +225,8 @@ internal fun ConversationRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val useMiuix = LocalUseMiuix.current
-    val density = LocalDensity.current
     val coordinates = remember { arrayOfNulls<LayoutCoordinates>(2) }
+    val onRowPlaced = remember(coordinates) { { it: LayoutCoordinates -> coordinates[0] = it } }
     var menuAnchor by remember { mutableStateOf<ConversationMenuAnchor?>(null) }
     val openMenuAt = remember(onLongClick) {
         { point: Offset? ->
@@ -235,7 +244,7 @@ internal fun ConversationRow(
         else -> Color.Transparent
     }
     Box(
-        modifier = modifier.then(ConversationRowOuterPadding).onPlaced { coordinates[0] = it },
+        modifier = modifier.then(ConversationRowOuterPadding).onPlaced(onRowPlaced),
     ) {
         Row(
             modifier = ConversationRowSurfaceBaseModifier
@@ -309,6 +318,7 @@ internal fun ConversationRow(
                     }
                 } else if (selected) {
                     val interaction = remember { MutableInteractionSource() }
+                    val onButtonPlaced = remember(coordinates) { { it: LayoutCoordinates -> coordinates[1] = it } }
                     val onMoreClick = remember(onLongClick) {
                         {
                             val row = coordinates[0]?.takeIf { it.isAttached }
@@ -323,7 +333,7 @@ internal fun ConversationRow(
                     }
                     Box(
                         modifier = ConversationTrailingSlotModifier
-                            .onPlaced { coordinates[1] = it }
+                            .onPlaced(onButtonPlaced)
                             .clickable(
                                 interactionSource = interaction,
                                 indication = null,
@@ -344,6 +354,7 @@ internal fun ConversationRow(
         }
         if (menuOpen) BackHandler(onBack = onMenuDismiss)
         val trigger = menuAnchor ?: return@Box
+        val density = LocalDensity.current
         val anchor = trigger.bounds
         val anchorModifier = Modifier.align(AbsoluteAlignment.TopLeft)
             .absoluteOffset { IntOffset(anchor.left.roundToInt(), anchor.top.roundToInt()) }

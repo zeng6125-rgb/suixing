@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.components
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,7 +30,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -38,6 +41,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.res.vectorResource
@@ -59,6 +63,20 @@ import kotlin.math.roundToInt
  * [visible]; this keeps the popup composed until the exit animation has played, because a
  * popup taken down the moment it is dismissed has no time to animate out.
  */
+private val MenuPopupHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val MenuScrimFillModifier = Modifier.fillMaxSize()
+private val MenuNoOpClick = {}
+private val MenuItemRowBaseModifier = Modifier.fillMaxWidth().heightIn(min = ActionMenuStyle.RowHeight)
+private val MenuItemRowEndPadding = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
+private val MenuItemIconBaseModifier = Modifier.size(18.dp)
+private val MenuItemCheckIconModifier = Modifier.size(16.dp)
+private val MenuItemGapModifier = Modifier.width(10.dp)
+private val LevelSliderTrackModifier = Modifier
+    .fillMaxWidth()
+    .height(32.dp)
+    .preferredFrameRate(FrameRateCategory.High)
+private val LevelSliderGlideSpring = spring<Float>(dampingRatio = 0.9f, stiffness = 900f)
+
 @Composable
 internal fun MenuCard(
     visible: Boolean,
@@ -154,8 +172,7 @@ internal fun MenuCard(
     if (visible && scrim) {
         Popup(properties = PopupProperties(focusable = false)) {
             Box(
-                Modifier
-                    .fillMaxSize()
+                MenuScrimFillModifier
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -169,7 +186,7 @@ internal fun MenuCard(
         // into a buffer sized to this node, and a card-sized buffer sliced the shadow off for
         // the first frames of every fade.
         Box(
-            Modifier
+            MenuPopupHighFrameRateModifier
                 .popupMotion(motion) { TransformOrigin(originXY[0], originXY[1]) }
                 // **点阴影余量也要能关闭**（用户：「点到阴影区域好像关不了浮层」）。
                 //
@@ -213,7 +230,7 @@ internal fun MenuCard(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = {},
+                    onClick = MenuNoOpClick,
                 ),
             propagateMinConstraints = true,
         ) {
@@ -274,21 +291,19 @@ internal fun MenuItemRow(
     }
     val scheme = MaterialTheme.colorScheme
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = ActionMenuStyle.RowHeight)
+        modifier = MenuItemRowBaseModifier
             .semantics { this.selected = selected }
             .menuRippleClickable(onClick = onClick)
-            .padding(vertical = 9.dp, horizontal = 4.dp),
+            .then(MenuItemRowEndPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = scheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp).then(iconModifier),
+            modifier = MenuItemIconBaseModifier.then(iconModifier),
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(MenuItemGapModifier)
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
@@ -298,12 +313,12 @@ internal fun MenuItemRow(
             overflow = TextOverflow.Ellipsis,
         )
         if (selected) {
-            Spacer(Modifier.width(10.dp))
+            Spacer(MenuItemGapModifier)
             Icon(
                 imageVector = suixingIcon(R.drawable.ic_check),
                 contentDescription = null,
                 tint = scheme.primary,
-                modifier = Modifier.size(16.dp),
+                modifier = MenuItemCheckIconModifier,
             )
         }
     }
@@ -336,7 +351,12 @@ internal fun LevelSlider(levelIndex: Int, levels: Int, onChange: (Int) -> Unit) 
     }
     val scheme = MaterialTheme.colorScheme
     val last = (levels - 1).coerceAtLeast(1)
-    val fraction = (levelIndex.toFloat() / last).coerceIn(0f, 1f)
+    val targetFraction = (levelIndex.toFloat() / last).coerceIn(0f, 1f)
+    val animatedFraction = animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = LevelSliderGlideSpring,
+        label = "levelSliderFraction",
+    )
     // **手势闭包里的等级必须是"最新值"**（用户实测：从 max 滑到别的档之后滑不回 max，
     // 得重开弹窗）。原因：`pointerInput(levels)` 只在 `levels` 变时重启，它捕获的 `pick`
     // 一直持有**打开弹窗那一刻**的 `levelIndex` —— 于是「滑回原档」时 `index == 旧值`，
@@ -355,41 +375,48 @@ internal fun LevelSlider(levelIndex: Int, levels: Int, onChange: (Int) -> Unit) 
         }
     }
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(32.dp)
+        modifier = LevelSliderTrackModifier
             .pointerInput(levels) { detectTapGestures { spot -> pick(spot.x, size.width) } }
             .pointerInput(levels) {
                 detectHorizontalDragGestures { change, _ -> pick(change.position.x, size.width) }
             },
         contentAlignment = Alignment.CenterStart,
     ) {
-        Canvas(Modifier.fillMaxWidth().height(32.dp)) {
-            val trackHeight = 8.dp.toPx()
-            val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
-            val top = (size.height - trackHeight) / 2f
-            drawRoundRect(
-                color = scheme.surfaceVariant,
-                topLeft = Offset(0f, top),
-                size = Size(size.width, trackHeight),
-                cornerRadius = radius,
-            )
-            val filled = (size.width * fraction).coerceAtLeast(trackHeight)
-            drawRoundRect(
-                color = scheme.primary,
-                topLeft = Offset(0f, top),
-                size = Size(filled, trackHeight),
-                cornerRadius = radius,
-            )
-            val handle = 11.dp.toPx()
-            val centre = Offset(
-                x = (size.width * fraction).coerceIn(handle, (size.width - handle).coerceAtLeast(handle)),
-                y = size.height / 2f,
-            )
-            // A surface ring inside the handle, so it stays visible where it overlaps the
-            // filled part of the rail.
-            drawCircle(color = scheme.surface, radius = handle, center = centre)
-            drawCircle(color = scheme.primary, radius = handle - 2.dp.toPx(), center = centre)
-        }
+        Spacer(
+            LevelSliderTrackModifier.drawWithCache {
+                val trackHeight = 8.dp.toPx()
+                val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+                val top = (size.height - trackHeight) / 2f
+                val trackSize = Size(size.width, trackHeight)
+                val handle = 11.dp.toPx()
+                val innerHandle = handle - 2.dp.toPx()
+                val maxCentreX = (size.width - handle).coerceAtLeast(handle)
+                val cy = size.height / 2f
+                onDrawBehind {
+                    val fraction = animatedFraction.value.coerceIn(0f, 1f)
+                    drawRoundRect(
+                        color = scheme.surfaceVariant,
+                        topLeft = Offset(0f, top),
+                        size = trackSize,
+                        cornerRadius = radius,
+                    )
+                    val filled = (size.width * fraction).coerceAtLeast(trackHeight)
+                    drawRoundRect(
+                        color = scheme.primary,
+                        topLeft = Offset(0f, top),
+                        size = Size(filled, trackHeight),
+                        cornerRadius = radius,
+                    )
+                    val centre = Offset(
+                        x = (size.width * fraction).coerceIn(handle, maxCentreX),
+                        y = cy,
+                    )
+                    // A surface ring inside the handle, so it stays visible where it overlaps the
+                    // filled part of the rail.
+                    drawCircle(color = scheme.surface, radius = handle, center = centre)
+                    drawCircle(color = scheme.primary, radius = innerHandle, center = centre)
+                }
+            },
+        )
     }
 }

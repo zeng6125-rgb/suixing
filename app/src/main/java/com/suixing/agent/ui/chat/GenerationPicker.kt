@@ -1,18 +1,24 @@
 package com.suixing.agent.ui.chat
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -45,9 +51,12 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.IntrinsicMeasurable
 import androidx.compose.ui.layout.IntrinsicMeasureScope
 import androidx.compose.ui.layout.LayoutModifier
@@ -56,7 +65,9 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -77,6 +88,7 @@ import com.suixing.agent.data.modelOffers
 import com.suixing.agent.ui.components.LocalGlassPopupContentMaxHeight
 import com.suixing.agent.ui.components.LevelSlider
 import com.suixing.agent.ui.components.MenuCard
+import com.suixing.agent.ui.components.ProviderIdentityBadge
 import com.suixing.agent.ui.components.menuRippleClickable
 import com.suixing.agent.ui.components.REASONING_LEVELS
 import com.suixing.agent.ui.theme.LocalMiuixGlass
@@ -103,6 +115,54 @@ private val ReasoningBadgeShape = RoundedCornerShape(4.dp)
 private val EmptyModelsButtonShape = RoundedCornerShape(12.dp)
 private val ReasoningBadgePaddingModifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
 private val SelectorChevronModifier = Modifier.size(16.dp)
+private val FullWidthModifier = Modifier.fillMaxWidth()
+private val ZeroPaddingValues = PaddingValues(0.dp)
+private val GenerationGlassAnchor = com.suixing.agent.ui.components.GlassPopupAnchorMode.TriggerLeft(32.dp)
+private val PickerPageSlideInSpec = tween<IntOffset>(200, easing = FastOutSlowInEasing)
+private val PickerPageFadeInSpec = tween<Float>(150, delayMillis = 25)
+private val PickerPageSlideOutSpec = tween<IntOffset>(150, easing = FastOutSlowInEasing)
+private val PickerPageFadeOutSpec = tween<Float>(90)
+private val PickerPageSizeSpec = tween<IntSize>(200, easing = FastOutSlowInEasing)
+private val PickerSizeTransform = SizeTransform(clip = true) { _, _ -> PickerPageSizeSpec }
+private val PickerSlideLeftTransform = ContentTransform(
+    targetContentEnter = slideInHorizontally(PickerPageSlideInSpec) { it / 7 } + fadeIn(PickerPageFadeInSpec),
+    initialContentExit = slideOutHorizontally(PickerPageSlideOutSpec) { -it / 7 } + fadeOut(PickerPageFadeOutSpec),
+    sizeTransform = PickerSizeTransform,
+)
+private val PickerSlideRightTransform = ContentTransform(
+    targetContentEnter = slideInHorizontally(PickerPageSlideInSpec) { -it / 7 } + fadeIn(PickerPageFadeInSpec),
+    initialContentExit = slideOutHorizontally(PickerPageSlideOutSpec) { it / 7 } + fadeOut(PickerPageFadeOutSpec),
+    sizeTransform = PickerSizeTransform,
+)
+private val ProviderChevronSpec = tween<Float>(durationMillis = 200, easing = FastOutSlowInEasing)
+private val PickerItemPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val PickerItemFadeInSpec = tween<Float>(180)
+private val PickerItemFadeOutSpec = tween<Float>(120)
+private val PickerListSizeSpec = spring<IntSize>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 560f,
+    visibilityThreshold = IntSize.VisibilityThreshold,
+)
+private val PickerListModifier = FullWidthModifier
+    .preferredFrameRate(FrameRateCategory.High)
+    .animateContentSize(animationSpec = PickerListSizeSpec)
+private val SummaryColumnModifier = FullWidthModifier.padding(PopupCardPadding)
+private val SummaryChevronGapModifier = Modifier.width(6.dp)
+private val SummaryChevronIconModifier = Modifier.size(18.dp)
+private val SummarySectionGapModifier = Modifier.height(12.dp)
+private val SummaryLevelBadgePaddingModifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+private val SummarySliderGapModifier = Modifier.height(4.dp)
+private val BackArrowIconModifier = Modifier.size(18.dp)
+private val BackArrowGapModifier = Modifier.width(8.dp)
+private val EmptyModelsGapModifier = Modifier.height(8.dp)
+private val ProviderBadgeGapModifier = Modifier.width(10.dp)
+private val ProviderChevronBaseModifier = Modifier.padding(start = 8.dp).size(16.dp)
+private val ModelRadioGapModifier = Modifier.width(8.dp)
+private val ModelContentType: (String) -> Any = { "model" }
 
 /** A flat text dropdown: label plus a caret, no container of its own. */
 @Composable
@@ -225,6 +285,9 @@ internal fun GenerationSheet(
     val folded = remember { mutableStateMapOf<String, Boolean>() }
     // provider 提到组合外 remember（几何只依赖 density）。
     val modelCardProvider = remember(density) {
+        val gap = with(density) { 8.dp.roundToPx() }
+        val edge = with(density) { POPUP_EDGE_AIR.roundToPx() }
+        val nudgeLeft = with(density) { 32.dp.roundToPx() }
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -232,9 +295,6 @@ internal fun GenerationSheet(
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
             ): IntOffset {
-                val gap = with(density) { 8.dp.roundToPx() }
-                val edge = with(density) { POPUP_EDGE_AIR.roundToPx() }
-                val nudgeLeft = with(density) { 32.dp.roundToPx() }
                 val maxLeft = (windowSize.width - edge - popupContentSize.width).coerceAtLeast(edge)
                 val x = (anchorBounds.left - nudgeLeft).coerceIn(edge, maxLeft)
                 val y = (anchorBounds.top - popupContentSize.height - gap).coerceAtLeast(edge)
@@ -242,6 +302,10 @@ internal fun GenerationSheet(
             }
         }
     }
+    val popupModifier = remember(popupWidth) {
+        Modifier.width(popupWidth).preferredFrameRate(FrameRateCategory.High)
+    }
+    val onPickingChange = remember(page) { { next: Boolean -> page?.value = next } }
 
     MenuCard(
         scrim = scrim,
@@ -262,14 +326,14 @@ internal fun GenerationSheet(
         // composer falls by the keyboard's height under a card anchored to where it used to
         // be. See [MenuCard]'s focusable and the scrim in [Composer].
         focusable = false,
-        modifier = Modifier.width(popupWidth),
-        contentPadding = PaddingValues(0.dp),
+        modifier = popupModifier,
+        contentPadding = ZeroPaddingValues,
         compactMotion = true,
         glassMinWidth = popupWidth,
         glassMaxWidth = popupWidth,
         glassMaxHeight = 380.dp,
         glassPreferAbove = true,
-        glassAnchorMode = com.suixing.agent.ui.components.GlassPopupAnchorMode.TriggerLeft(32.dp),
+        glassAnchorMode = GenerationGlassAnchor,
         glassRemeasureKey = picking,
     ) {
         key(page) {
@@ -280,7 +344,7 @@ internal fun GenerationSheet(
                 conversationReasoningEffort = conversationReasoningEffort,
                 picking = picking,
                 visible = visible,
-                onPickingChange = { page?.value = it },
+                onPickingChange = onPickingChange,
                 folded = folded,
                 onChooseReasoning = onChooseReasoning,
                 onPickModel = onPickModel,
@@ -304,22 +368,27 @@ private fun GenerationSheetContent(
     onPickModel: (ProviderConfig, String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    val choice = settings.choiceFor(conversationProviderId, conversationModel)
-    val provider = settings.providers.firstOrNull { it.id == choice.providerId }
-        ?: settings.providers.firstOrNull {
-            it.baseUrl.trimEnd('/') == choice.baseUrl.trimEnd('/')
-        }
-        ?: settings.providers.firstOrNull { it.enabled.isNotEmpty() }
-    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val (choice, provider) = remember(
+        IdentityKey(settings),
+        conversationProviderId,
+        conversationModel,
+    ) {
+        val resolvedChoice = settings.choiceFor(conversationProviderId, conversationModel)
+        val resolvedProvider = settings.providers.firstOrNull { it.id == resolvedChoice.providerId }
+            ?: settings.providers.firstOrNull {
+                it.baseUrl.trimEnd('/') == resolvedChoice.baseUrl.trimEnd('/')
+            }
+            ?: settings.providers.firstOrNull { it.enabled.isNotEmpty() }
+        resolvedChoice to resolvedProvider
+    }
+    val onBackToSummary = remember(onPickingChange) { { onPickingChange(false) } }
+    val onOpenModels = remember(onPickingChange) { { onPickingChange(true) } }
+    val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
     AnimatedContent(
         targetState = picking,
         contentAlignment = Alignment.BottomStart,
         transitionSpec = {
-            val offset = if (targetState) direction else -direction
-            (slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { offset * it / 7 } +
-                fadeIn(tween(150, delayMillis = 25))) togetherWith
-                (slideOutHorizontally(tween(150)) { -offset * it / 7 } + fadeOut(tween(90))) using
-                SizeTransform(clip = true) { _, _ -> tween(200, easing = FastOutSlowInEasing) }
+            if (targetState == ltr) PickerSlideLeftTransform else PickerSlideRightTransform
         },
         label = "generationPickerPage",
     ) { showModels ->
@@ -331,7 +400,7 @@ private fun GenerationSheetContent(
                 selectedModel = choice.model,
                 folded = folded,
                 interactive = interactive,
-                onBack = { onPickingChange(false) },
+                onBack = onBackToSummary,
                 onPickModel = onPickModel,
                 onOpenSettings = onOpenSettings,
             )
@@ -345,7 +414,7 @@ private fun GenerationSheetContent(
                 modelLabel = modelLabel,
                 levelIndex = levelIndex,
                 interactive = interactive,
-                onOpenModels = { onPickingChange(true) },
+                onOpenModels = onOpenModels,
                 onChooseReasoning = onChooseReasoning,
             )
         }
@@ -361,50 +430,52 @@ private fun GenerationSummaryPage(
     onChooseReasoning: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(PopupCardPadding)) {
+    val onLevelChange = remember(interactive, onChooseReasoning) {
+        { index: Int -> if (interactive) onChooseReasoning(REASONING_LEVELS[index].first) }
+    }
+    Column(SummaryColumnModifier) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = FullWidthModifier
                 .menuRippleClickable(enabled = interactive, onClick = onOpenModels)
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val labelWeightModifier = remember(this) { Modifier.weight(1f) }
             Text(
                 text = modelLabel,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = labelWeightModifier,
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(SummaryChevronGapModifier)
             Icon(
                 imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_right),
                 contentDescription = "选择模型",
                 tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
+                modifier = SummaryChevronIconModifier,
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(SummarySectionGapModifier)
         Row(verticalAlignment = Alignment.CenterVertically) {
+            val titleWeightModifier = remember(this) { Modifier.weight(1f) }
             Text(
                 text = "思考强度",
                 style = MaterialTheme.typography.labelMedium,
                 color = scheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+                modifier = titleWeightModifier,
             )
             Surface(shape = CircleShape, color = scheme.primaryContainer) {
                 Text(
                     text = REASONING_LEVELS[levelIndex].second,
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = SummaryLevelBadgePaddingModifier,
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
-        LevelSlider(levelIndex = levelIndex, levels = REASONING_LEVELS.size) { index ->
-            if (interactive) onChooseReasoning(REASONING_LEVELS[index].first)
-        }
+        Spacer(SummarySliderGapModifier)
+        LevelSlider(levelIndex = levelIndex, levels = REASONING_LEVELS.size, onChange = onLevelChange)
     }
 }
 
@@ -430,32 +501,33 @@ private fun GenerationModelPage(
         remember(maxHeight) { GenerationModelPageViewport(maxHeight) }
     }
     val insets = if (useGlass) GlassPopupDefaults.ItemPaddingHorizontal else 18.dp
-    Column(Modifier.fillMaxWidth().then(viewport).padding(vertical = 6.dp)) {
+    val pageModifier = remember(viewport) { FullWidthModifier.then(viewport).padding(vertical = 6.dp) }
+    val backRowPaddingModifier = remember(insets) { Modifier.heightIn(min = 44.dp).padding(horizontal = insets) }
+    val emptyPaddingModifier = remember(insets) { Modifier.padding(horizontal = insets, vertical = 8.dp) }
+    Column(pageModifier) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = FullWidthModifier
                 .menuRippleClickable(enabled = interactive, onClick = onBack)
-                .heightIn(min = 44.dp)
-                .padding(horizontal = insets),
+                .then(backRowPaddingModifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_arrow_left),
                 contentDescription = "返回生成设置",
                 tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
+                modifier = BackArrowIconModifier,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(BackArrowGapModifier)
             Text(text = "选择模型", style = MaterialTheme.typography.titleMedium)
         }
         if (offers.isEmpty()) {
-            Column(Modifier.padding(horizontal = insets, vertical = 8.dp)) {
+            Column(emptyPaddingModifier) {
                 Text(
                     text = "还没有启用任何模型。",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(EmptyModelsGapModifier)
                 SuixingButton(
                     onClick = onOpenSettings,
                     enabled = interactive,
@@ -465,44 +537,83 @@ private fun GenerationModelPage(
                 }
             }
         } else {
+            val haptic = LocalHapticFeedback.current
             val groupedOffers = remember(offers) { mutableMapOf<String, List<Pair<String, List<String>>>>() }
-            LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                offers.forEach { (owner, modelIds) ->
+            LazyColumn(
+                modifier = PickerListModifier,
+                cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
+            ) {
+                for (i in offers.indices) {
+                    val (owner, modelIds) = offers[i]
                     val open = !(folded[owner.id] ?: (owner.id != initiallyOpenProviderId))
                     item(key = "provider:${owner.id}", contentType = "provider") {
+                        val headerAnimModifier = remember(this) {
+                            Modifier.animateItem(
+                                fadeInSpec = null,
+                                placementSpec = PickerItemPlacementSpec,
+                                fadeOutSpec = null,
+                            )
+                        }
+                        val onToggle = remember(folded, owner.id, initiallyOpenProviderId, haptic) {
+                            {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val wasFolded = folded[owner.id] ?: (owner.id != initiallyOpenProviderId)
+                                folded[owner.id] = !wasFolded
+                            }
+                        }
                         GenerationProviderHeader(
                             owner = owner,
                             open = open,
                             interactive = interactive,
                             inset = insets,
-                            onToggle = { folded[owner.id] = open },
+                            onToggle = onToggle,
+                            modifier = headerAnimModifier,
                         )
                     }
                     if (open) {
                         val groups = groupedOffers.getOrPut(owner.id) { groupModels(modelIds) }
-                        groups.forEach { (group, ids) ->
+                        for (g in groups.indices) {
+                            val (group, ids) = groups[g]
                             if (groups.size > 1) {
                                 item(key = "group:${owner.id}:$group", contentType = "group") {
-                                    GenerationGroupHeader(group, insets)
+                                    val groupAnimModifier = remember(this) {
+                                        Modifier.animateItem(
+                                            fadeInSpec = PickerItemFadeInSpec,
+                                            placementSpec = PickerItemPlacementSpec,
+                                            fadeOutSpec = PickerItemFadeOutSpec,
+                                        )
+                                    }
+                                    GenerationGroupHeader(group, insets, groupAnimModifier)
                                 }
                             }
-                            items(ids, key = { "model:${owner.id}:$it" }, contentType = { "model" }) { id ->
-                                val label = owner.displayModel(id)
-                                val selected = owner.id == selectedProviderId && id == selectedModel
-                                if (useGlass) {
-                                    GlassPopupItem(
-                                        text = label,
-                                        selected = selected,
-                                        enabled = interactive,
-                                        onClick = { onPickModel(owner, id) },
+                            items(ids, key = { "model:${owner.id}:$it" }, contentType = ModelContentType) { id ->
+                                val itemAnimModifier = remember(this) {
+                                    Modifier.animateItem(
+                                        fadeInSpec = PickerItemFadeInSpec,
+                                        placementSpec = PickerItemPlacementSpec,
+                                        fadeOutSpec = PickerItemFadeOutSpec,
                                     )
+                                }
+                                val label = remember(owner, id) { owner.displayModel(id) }
+                                val selected = owner.id == selectedProviderId && id == selectedModel
+                                val onPick = remember(onPickModel, owner, id) { { onPickModel(owner, id) } }
+                                if (useGlass) {
+                                    Box(modifier = itemAnimModifier) {
+                                        GlassPopupItem(
+                                            text = label,
+                                            selected = selected,
+                                            enabled = interactive,
+                                            onClick = onPick,
+                                        )
+                                    }
                                 } else {
                                     GenerationModelRow(
                                         label = label,
                                         selected = selected,
                                         interactive = interactive,
                                         inset = insets,
-                                        onPick = { onPickModel(owner, id) },
+                                        onPick = onPick,
+                                        modifier = itemAnimModifier,
                                     )
                                 }
                             }
@@ -541,44 +652,72 @@ private fun GenerationProviderHeader(
     interactive: Boolean,
     inset: Dp,
     onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val titleStyle = remember(typography.bodyMedium) {
+        typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+    }
+    val chevronRotation = animateFloatAsState(
+        targetValue = if (open) 180f else 0f,
+        animationSpec = ProviderChevronSpec,
+        label = "gen-provider-chevron",
+    )
+    val rowPaddingModifier = remember(inset) {
+        Modifier.heightIn(min = 44.dp).padding(horizontal = inset, vertical = 6.dp)
+    }
+    val chevronModifier = remember(chevronRotation) {
+        ProviderChevronBaseModifier.graphicsLayer { rotationZ = chevronRotation.value }
+    }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
+            .then(FullWidthModifier)
             .menuRippleClickable(enabled = interactive, onClick = onToggle)
-            .heightIn(min = 44.dp)
-            .padding(horizontal = inset, vertical = 6.dp),
+            .then(rowPaddingModifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val labelWeightModifier = remember(this) { Modifier.weight(1f) }
+        ProviderIdentityBadge(
+            name = owner.shortLabel,
+            baseUrl = owner.baseUrl,
+            size = 24.dp,
+            selected = open,
+        )
+        Spacer(ProviderBadgeGapModifier)
         Text(
             text = owner.shortLabel,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            style = titleStyle,
             color = scheme.primary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = labelWeightModifier,
         )
         Icon(
-            imageVector = com.suixing.agent.ui.components.suixingIcon(
-                if (open) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down,
-            ),
+            imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down),
             contentDescription = if (open) "折叠" else "展开",
             tint = scheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp).size(16.dp),
+            modifier = chevronModifier,
         )
     }
 }
 
 @Composable
-private fun GenerationGroupHeader(group: String, inset: Dp) {
+private fun GenerationGroupHeader(
+    group: String,
+    inset: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val paddingModifier = remember(modifier, inset) {
+        modifier.padding(start = inset, end = inset, top = 6.dp, bottom = 2.dp)
+    }
     Text(
         text = group,
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = inset, end = inset, top = 6.dp, bottom = 2.dp),
+        modifier = paddingModifier,
     )
 }
 
@@ -589,17 +728,20 @@ private fun GenerationModelRow(
     interactive: Boolean,
     inset: Dp,
     onPick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val rowPaddingModifier = remember(inset) {
+        Modifier.heightIn(min = 44.dp).padding(vertical = 8.dp, horizontal = inset)
+    }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
+            .then(FullWidthModifier)
             .menuRippleClickable(enabled = interactive, onClick = onPick)
-            .heightIn(min = 44.dp)
-            .padding(vertical = 8.dp, horizontal = inset),
+            .then(rowPaddingModifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SuixingRadioButton(selected = selected, onClick = null)
-        Spacer(Modifier.width(8.dp))
+        Spacer(ModelRadioGapModifier)
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,

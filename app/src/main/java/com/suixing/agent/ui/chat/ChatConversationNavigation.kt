@@ -122,15 +122,25 @@ internal fun ChatRuntime.loadEarlier(turns: Int = environment.chats.openTurns(),
  * [discardInFlight] 去重：快速连切时每次都 launch 一个，不收敛就是几十个并发协程
  * 反复扫同一批 id。
  */
+private fun ChatRuntime.mayBeUntouchedEmpty(snapshot: ChatUiState): Boolean {
+    val chatId = snapshot.conversationId
+    if (chatId.isEmpty() || snapshot.messages.isNotEmpty() || snapshot.runningHere) return false
+    if (sessions[chatId] != null) return false
+    if (!_drafts.value[chatId]?.text.isNullOrBlank() || attachmentsFor(chatId).isNotEmpty()) return false
+    return true
+}
+
 internal suspend fun ChatRuntime.discardIfUntouched(chatId: String, snapshotAtSwitch: ChatUiState) {
     if (chatId.isEmpty()) return
     if (sessions[chatId] != null) return
+    val inMemory = if (snapshotAtSwitch.conversationId == chatId) snapshotAtSwitch.messages.size else 0
+    if (inMemory > 0 || snapshotAtSwitch.runningHere) return
     if (!discardInFlight.add(chatId)) return
     try {
-        val inMemory = if (snapshotAtSwitch.conversationId == chatId) snapshotAtSwitch.messages.size else 0
         val stored = environment.chats.conversations.value.firstOrNull { it.id == chatId }?.messageCount ?: return
-        val hasDraft = environment.chats.hasLiveDraft(chatId) ||
-            !_drafts.value[chatId]?.text.isNullOrBlank() || attachmentsFor(chatId).isNotEmpty()
+        if (stored != 0) return
+        val hasInMemoryDraft = !_drafts.value[chatId]?.text.isNullOrBlank() || attachmentsFor(chatId).isNotEmpty()
+        val hasDraft = hasInMemoryDraft || environment.chats.hasLiveDraft(chatId)
         if (!shouldDiscardEmptyChat(stored, inMemory, snapshotAtSwitch.runningHere, hasDraft)) return
         runCatchingCancellable { environment.chats.delete(chatId) }.onSuccess { forgetConversation(chatId) }
     } finally {
@@ -151,7 +161,7 @@ internal fun ChatRuntime.newConversation() {
     // 之前 ⇒ 新建被上一会话的清理拖住。判据不变（shouldDiscardEmptyChat），
     // `discardIfUntouched` 内部的 `discardInFlight` 负责把重复清理合并成一次。
     val leavingForNew = _state.value
-    if (leavingForNew.conversationId.isNotEmpty()) {
+    if (mayBeUntouchedEmpty(leavingForNew)) {
         viewModelScope.launch { discardIfUntouched(leavingForNew.conversationId, leavingForNew) }
     }
     viewModelScope.launch {
@@ -223,7 +233,9 @@ internal fun ChatRuntime.openConversation(conversation: Conversation) {
         leaveViewport()
         _liveStats.value = null
         val leaving = _state.value
-        viewModelScope.launch { discardIfUntouched(leaving.conversationId, leaving) }
+        if (mayBeUntouchedEmpty(leaving)) {
+            viewModelScope.launch { discardIfUntouched(leaving.conversationId, leaving) }
+        }
         _state.value = opened.copy(
             error = lastErrors.remove(conversation.id) ?: opened.error,
             pendingTurns = pendingTurnsOf(conversation.id),

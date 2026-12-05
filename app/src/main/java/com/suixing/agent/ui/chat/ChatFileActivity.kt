@@ -197,6 +197,7 @@ internal fun ChatFileActivity(activities: List<FileActivity>, modifier: Modifier
                 overscrollEffect = null,
                 modifier = FileActivityListModifier,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
+                cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
             ) {
                 items(activities, key = { it.path }, contentType = { "file-activity" }) { file ->
                     val onPreview = remember(file.path) { { act(file.path, FileCardAction.PREVIEW) } }

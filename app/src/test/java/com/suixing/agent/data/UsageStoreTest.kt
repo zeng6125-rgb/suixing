@@ -302,4 +302,12 @@ class UsageStoreTest {
         // ...and the new turn is filed under the day its own timestamp says.
         assertEquals(50L, second.days.getValue("2026-03-01").prompt)
     }
+
+    @Test
+    fun `byDayOf returns empty for non-positive limits or empty snapshots`() {
+        assertTrue(byDayOf(UsageSnapshot(), 30).isEmpty())
+        val populated = accumulate(UsageSnapshot(), listOf(convo("c1", listOf(msg("m1", prompt = 10, ts = day1)))), utc)
+        assertTrue(byDayOf(populated, 0).isEmpty())
+        assertTrue(byDayOf(populated, -1).isEmpty())
+    }
 }

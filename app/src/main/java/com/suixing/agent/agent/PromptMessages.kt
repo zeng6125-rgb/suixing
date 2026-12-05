@@ -60,5 +60,12 @@ internal class PromptMessages : AbstractMutableList<ChatMessage>(), RandomAccess
     }
 }
 
-internal fun promptMessageChars(message: ChatMessage): Int =
-    message.text.length + message.toolCalls.sumOf { it.name.length + it.arguments.length }
+internal fun promptMessageChars(message: ChatMessage): Int {
+    var total = message.text.length
+    val calls = message.toolCalls
+    for (i in calls.indices) {
+        val call = calls[i]
+        total += call.name.length + call.arguments.length
+    }
+    return total
+}

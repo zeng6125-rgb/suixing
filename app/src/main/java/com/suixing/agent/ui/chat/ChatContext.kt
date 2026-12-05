@@ -392,6 +392,7 @@ internal fun CheckpointCard(
                     .fillMaxWidth()
                     .heightIn(max = 240.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
             ) {
                 item(key = "original-header", contentType = "header") {
                     Text(

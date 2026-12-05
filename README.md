@@ -14,19 +14,19 @@
 - 支持技能（Skill）：把写好的操作手册放进手机，模型需要时自己读
 - 支持插件（Plugin）：安装一个 zip 就能带来新工具、新的上下文注入与新的执行闸门
 - 目标与斜杠指令：输入 `/goal 一句话目标`，助手会在当前会话持续推进并记录进度，直到确认完成、遇到卡点或被停止。`/goal` 查看，`/goal resume` 继续，`/goal clear` 清除。输入 `/` 可找其他工具，直接调用仍受审批档与助手禁用表约束。
-- 当前源码版本 **0.9.14**（`versionCode` 742）。[本版更新记录](docs/releases/0.9.14.md)
+- 当前源码版本 **0.9.15**（`versionCode` 743）。[本版更新记录](docs/releases/0.9.15.md)
 
 ## 界面与设计
 
 视觉取舍参考了 [Aether 扶摇](https://github.com/Zhou-Shilin/Aether)——不跟随 Material 动态取色、层级靠表面阶梯而不是阴影、卡片走大圆角、整页 edge-to-edge；布局与交互为本项目自研。底层色板仍是一套手调的墨绿（深色侧底色 `#0F1412`、主色 `#8FD6B6`、正文 `#E8EFEA`，浅色侧白底 + 主色 `#1F6B4C`），作为「跟随壁纸」动态取色的基底；它已不再是独立配色选项。几个刻意的选择：
 
 - **主题、配色与字体**：**主题**在「默认（Material 3）」与正式第三方组件主题「**MIUIX**」（`top.yukonga.miuix.kmp` 0.9.5-rc03，包含 `miuix-ui` / `miuix-preference` / `miuix-icons-symbol` 及全套 HyperOS 风格自补矢量，启用超椭圆卡片、官方与统一 `[2..22]`/`1.65dp` 风格图标库、原生顶栏/开关/滑杆/弹窗/底部表单，并在聊天长列表通过纯纵向过卷封装与帧同步状态融合 Miuix 弹性过卷与文字锚定）之间切换；**深浅模式**单独控制跟随系统 / 浅色 / 深色；**配色**对默认与 MIUIX 主题均同步提供「JAgent 配色」（Claude 暖纸色与陶土橙，默认）、「MIUIX 默认」（HyperOS 官方浅白/纯黑与 `#3482FF` / `#277AF7` 主题蓝）与 Android 12+「跟随壁纸」动态取色；**字体**提供「系统字体」与「JAgent 字体」（Serif 衬线体，默认）两项预设并同步作用于两种主题。墨绿与 Codex 已降级移除，老设置里存着它们会自动落到 JAgent 配色。
-- **表面层级**。常驻界面用表面色阶和 1 dp 描边区分层次。抽屉展开时，聊天页投下随开合进度淡入淡出的单层阴影。
+- **表面层级**。常驻界面用表面色阶和 1 dp 描边区分层次。抽屉展开时，聊天页投下 76 dp 严格外凸双指数衰减阴影（API 33+ 单 Pass AGSL 空间抖动），并按开合进度分条裁切跳过被遮挡像素、以零分配手势循环响应 120Hz 高刷交互。
 - **MIUIX 玻璃效果**。在「设置 → 外观」选择 MIUIX 后可启用，默认关闭，需 Android 13 或更新版本。设置页使用官方玻璃顶栏，滚动列表为顶栏按钮提供背景采样。菜单、对话框和底部弹层采样并模糊页面背景，聊天页按钮与输入区使用纯色主题底板。
 - **卡片 20dp 圆角、左侧抽屉导航**。没有底部导航条，会话页的纵向空间全部留给消息；顶栏左上角的按钮拉出抽屉（会话列表 + 助手 / 定时任务 / 文件 / 悬浮窗控制台 / 设置）。
 - **edge-to-edge**。状态栏与导航栏透明，内容自己处理 insets；顶栏自带 `statusBarsPadding()`。列表页的底部让位走 **`contentPadding`**——内容画到手势条下面、滚到底时末行才避让，而不是给列表挂 `navigationBarsPadding()`（后者会让内容停在手势条上方，底下留一条空背景带）。`navigationBarsPadding()` 只留给 `SnackbarHost` 这类不该穿底的浮层。
 - 会话页空状态是一个品牌标记加四条建议提示词（「看看现在屏幕上是什么」等），点一下直接填进输入框。
-- 输入框那一行常驻一枚**模型胶囊**（当前模型名 + 思考强度徽标），点开是一张两页的卡：第一页是当前模型与思考强度滑杆，第二页是按端点、再按上游厂商分组的模型列表。
+- 输入框那一行常驻一枚**模型胶囊**（当前模型名 + 思考强度徽标），点开是一张两页的卡：第一页是当前模型与思考强度滑杆，第二页是按端点、再按上游厂商分组的模型列表；各服务商搭配 `ProviderBrand` 官方 `lobe-icons` 矢量品牌徽标与自定义端点首字母标识，分组展开/收起附带 `animateItem` 列表过渡，全站核心交互容器与弹层统一接入 `preferredFrameRate(FrameRateCategory.High)` 与 `DefaultListCacheWindow` 列表预取。
 - **折叠块展开/收起时钉住块顶边**。思考过程、工具条展开时，用同一套逐帧补偿把块顶边按在原位，内容往下长而不是把上面的东西顶走。
 - 切会话时，转录与导航条在阅读位置恢复后一起 **180ms 原地淡入**，不缩放、不上下平移。入场图层常驻，避免切换时重建列表修饰符链；动画结束后透明度恢复为 1。
 - 外观页可调主题、深浅模式（跟随系统 / 浅色 / 深色）、配色、字体（系统字体 / JAgent 字体）、字号、圆角、气泡宽度、打字机效果、边缘光、提示条停留时间。
@@ -265,7 +265,7 @@ rustup target add --toolchain 1.100.0 aarch64-linux-android armv7-linux-androide
 cargo +1.100.0 fetch --locked --manifest-path app/src/main/rust/suixing-search/Cargo.toml
 ```
 
-Rust crate 保留目录名 `app/src/main/rust/suixing-search`，承载下列核心模块；第三方依赖的确切版本与校验由 `Cargo.lock` 锁定，许可证见[第三方声明](THIRD_PARTY_NOTICES.md)。CMake 为四种 ABI 构建同一份 Rust 静态归档，再链接到 `libsuixing_search.so` 和 `libsuixing_terminal.so`；计算与终端仿真核心使用 Rust，C++ 承担 JNI 桥接，Rust 中间产物留在构建目录。
+Rust crate 保留目录名 `app/src/main/rust/suixing-search`，承载下列核心模块；第三方依赖的确切版本与校验由 `Cargo.lock` 锁定，许可证见[第三方声明](THIRD_PARTY_NOTICES.md)。CMake 为四种 ABI 构建同一份启用 `lto = "fat"` 的 Rust 静态归档，连同全部 C++ JNI 桥接与终端内核合并链接为单一 `libsuixing_search.so`（`-fvisibility=hidden`、`--gc-sections`、`--icf=safe` 与 16 KB 页对齐），计算与终端仿真核心使用 Rust，C++ 承担 JNI 桥接，Rust 中间产物留在构建目录。
 
 | 入口 | Rust 执行范围 | Kotlin / Android 边界与兼容处理 |
 |---|---|---|
@@ -365,7 +365,7 @@ app/src/main/java/com/suixing/agent/
 └── ui/
     ├── SuixingApp.kt            外壳：路由表、抽屉状态与全局 CompositionLocal
     ├── theme/                   配色（M3 角色与 Miuix 主题桥接）、排版、圆角、文件类型色
-    ├── components/              通用组件、Miuix 适配器、主题感知图标映射（AppIcons）、品牌标记、Markdown 渲染器、预解析注入（PreparedMarkdown）
+    ├── components/              通用组件、Miuix 适配器、主题感知图标映射（AppIcons）、品牌标记、服务商品牌矢量（ProviderBrand）、Markdown 渲染器、预解析注入（PreparedMarkdown）
     ├── drawer/                  抽屉：会话列表、行手势与长按菜单、拖动排序（DrawerOrderStore 落盘）
     ├── chat/                    会话页：转录虚拟列表、折叠块、工具条、输入区、滚动、
     │                            轮次导航条，以及
@@ -374,7 +374,7 @@ app/src/main/java/com/suixing/agent/
     ├── assistant/               助手面板（半屏）与助手编辑页
     ├── settings/                设置各子页、能力页、工具页、关于页、插件页、性能页、画像页
     ├── extension/               记忆页与技能页
-    ├── onboarding/              首次引导（五页）与供应商预设
+    ├── onboarding/              首次引导（六页：欢迎、外观、供应商、模型、权限、就绪）与供应商预设
     ├── files/ tasks/ schedules/ usage/   文件、任务清单、定时任务、用量
 ```
 
@@ -382,10 +382,7 @@ app/src/main/java/com/suixing/agent/
 
 ## 首次使用
 
-**第一次打开会有一个引导页**（五页，可随时跳过）：欢迎 → 选供应商并填接口与 Key → 选模型与思考
-强度 → 权限（按「要做什么 → 需要什么 → 缺了会怎样」讲）→ 开始使用。里面预置了 DeepSeek、智谱
-GLM、OpenAI 兼容（自填地址）、本机 Ollama、Kimi、千问、硅基流动、Claude 八个接口，点一下就
-预填地址与模型名。
+**第一次打开会有一个引导页**（六页，支持顶部步骤条拖拽切换并可随时跳过）：欢迎 → 外观（主题 / 配色 / 深浅模式 / 字体 / 字号 / 圆角 / 回复样式）→ 选供应商并填接口与 Key → 选模型与思考强度 → 权限（按「要做什么 → 需要什么 → 缺了会怎样」讲）→ 开始使用（含收尾三拍 Portal Iris 进场过渡）。里面预置了 DeepSeek、智谱 GLM、OpenAI 兼容（自填地址）、本机 Ollama、月之暗面 Kimi、阿里百炼 · 千问、硅基流动、Anthropic Claude 八个接口，搭配官方 `lobe-icons` 矢量品牌徽标，点一下就预填地址与模型名。
 
 跳过也没关系——没配 Key 一样能先逛逛，聊天会等你配好接口。**「设置 → 数据与关于 → 新手引导」**
 可以随时再看一遍。
@@ -441,6 +438,12 @@ GLM、OpenAI 兼容（自填地址）、本机 Ollama、Kimi、千问、硅基�
 - **绘制期动画与重组收敛**：`CircleActionContentButton` 背景色与 `MiuixFilterChip` 背景/描边过渡下沉至 `drawBehind` 并避免无阴影按钮订阅按压态，收窄 `ChatComposer` 审批图标与 `MiuixGlassHost` 的重组作用域；`UsageHeatmap` 移除 `BoxWithConstraints` 子组合改由单层 `Canvas` + `Modifier.layout` + `TextMeasurer` 绘制；`SuixingApp` 导航可见条目改用 `collectAsStateWithLifecycle()`，`FilesScreen` 复用 `ThreadLocal<SimpleDateFormat>`。
 - **JAgent 配色细节打磨**：恢复 `MiuixThemeBridge` 的 `onSecondary` 映射并提亮默认主题深色开关圆钮，修复开关关闭态圆钮发黑问题；当 `surface == background` 时（如 JAgent 浅/深色）为聊天输入栏抬升一阶容器底色并补充 1 dp `outlineVariant` 细描边，拉开输入框与聊天主页层次。
 
+### 0.9.14 后续：服务商品牌、六步引导重构、高刷与热路径深水区优化
+
+- **服务商品牌图标与六步引导重构**：新增 `ProviderBrand` 与 8 套 `lobe-icons` 官方矢量图标（自定义端点保留紧凑首字母与自适应强调色），统一贯穿引导页与 `GenerationPicker`（分组展开/收起补全 `animateItem` 动画）；首次引导扩展为 6 步流程，新增「外观」步骤，支持进度条拖拽跳转（scrub）、弹性动画与触感反馈以及收尾三拍 Portal Iris 过渡。
+- **抽屉渲染、高刷调度与 Compose 稳定性**：抽屉 AGSL 阴影按开合进度分条裁切跳过首页遮挡像素，配合 120Hz 零分配手势与按需回调挂载；全站交互表面、弹层、顶栏与设置控件统一标注 `preferredFrameRate(FrameRateCategory.High)` 与 `DefaultListCacheWindow` 列表预取，`MiuixThemeBridge` 字体与配色映射纳入分级缓存；新增 `app/compose_stability.conf` 并扩充 `@Immutable`/`@Stable` 标注降低 Compose 编译器未知/不稳定参数；`Tools` 分栏标签与 `Files` 面包屑导航并入列表滚动区。
+- **冷启动减负、热路径调优与原生 `.so` 合并瘦身**：`MainActivity` 收口 `RootAppearance` 7 合 1 快照与 `ReportDrawnAfter`，`Core.init()` 非首帧子系统改 `by lazy` 并精准调优 `baseline-prof.txt`；终端与检索原生库合并为单一 `libsuixing_search.so` 并启用 Rust `lto = "fat"` 与符号/段裁剪；同步优化 `ChatRepository` / `ChatStore` / `NativeChatLog`、`Memory`、`Settings`、`UsageStore`、`OffsetCache`、`DecimalFormatters`、`JsonStreamingBody`、`LlmClient`、`SseFrames`、`TokenEstimates`、`AgentWireText`、`PromptMessages`、`HistoryTrim` 及 `MarkdownText` / `NativeMarkdown` 热路径。
+
 ## 贡献者
 
 - [zeng6125-rgb](https://github.com/zeng6125-rgb)：项目维护与开发。
@@ -455,6 +458,6 @@ GLM、OpenAI 兼容（自填地址）、本机 Ollama、Kimi、千问、硅基�
   - `lib/<ABI>/libbash.so` —— Android/Bionic GNU Bash 5.3.20，GPL-3.0-or-later；同目录携带 Readline、libandroid-support、libiconv 和 ncurses 动态依赖
   - `lib/arm64-v8a/libbusybox.so` —— BusyBox 1.38.0，GPL-2.0-only
   - 它们放在 `jniLibs` 并开启 legacy packaging，是因为 Android 10 起 `targetSdk >= 29` 不允许执行自己数据目录里的文件（W^X），唯一可执行自身文件的目录是 `nativeLibraryDir`。
-- 图标来自 [Lucide](https://lucide.dev)（ISC License）。
+- 图标来自 [Lucide](https://lucide.dev)（ISC License）；内置模型服务商品牌矢量图标改编自 [lobe-icons](https://github.com/lobehub/lobe-icons)（MIT License）。
 - 功能设计参照了 [Operit](https://github.com/AAswordman/Operit)（LGPL-3.0）与 [Aether 扶摇](https://github.com/Zhou-Shilin/Aether)（GPL-3.0）的能力清单与交互约定，视觉取值参考了后者。本项目为独立实现，未复制上述项目的源代码。
 - 应用内「设置 → 关于」页里有指向本仓库、发布页、问题反馈与构建说明的链接，以及上面这些项目的出处。

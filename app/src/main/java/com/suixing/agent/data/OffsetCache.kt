@@ -17,22 +17,63 @@ package com.suixing.agent.data
  */
 internal class OffsetCache(private val capacity: Int = CAPACITY) {
 
-    private data class Entry(val gen: Int, val messageId: String, val offset: Long)
+    private class Slot(
+        var chatId: String,
+        var gen: Int,
+        var messageId: String,
+        var offset: Long,
+    )
 
-    private val entries = object : LinkedHashMap<Pair<String, Int>, Entry>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, Int>, Entry>?): Boolean =
-            size > capacity
-    }
+    // Small fixed LRU kept oldest-at-0, newest-at-last so lookups/puts avoid Pair & Int boxing.
+    private val entries = ArrayList<Slot>(capacity.coerceAtLeast(0))
 
     /** 命中返回偏移；未命中（换代次 / 换消息 / 从没存过）返回 `null`。 */
     fun get(chatId: String, gen: Int, messageId: String): Long? = synchronized(entries) {
-        val entry = entries[chatId to gen] ?: return@synchronized null
-        if (entry.messageId != messageId) return@synchronized null
-        entry.offset.takeIf { it >= 0L }
+        val index = findSlotIndex(chatId, gen)
+        if (index < 0) return@synchronized null
+        val slot = promoteToLast(index)
+        if (slot.messageId != messageId) return@synchronized null
+        slot.offset.takeIf { it >= 0L }
     }
 
     fun put(chatId: String, gen: Int, messageId: String, offset: Long) = synchronized(entries) {
-        entries[chatId to gen] = Entry(gen, messageId, offset)
+        if (capacity <= 0) return@synchronized
+        val index = findSlotIndex(chatId, gen)
+        if (index >= 0) {
+            val slot = promoteToLast(index)
+            slot.messageId = messageId
+            slot.offset = offset
+            return@synchronized
+        }
+        if (entries.size < capacity) {
+            entries.add(Slot(chatId, gen, messageId, offset))
+            return@synchronized
+        }
+        val reused = entries[0]
+        for (i in 1 until entries.size) entries[i - 1] = entries[i]
+        reused.chatId = chatId
+        reused.gen = gen
+        reused.messageId = messageId
+        reused.offset = offset
+        entries[entries.lastIndex] = reused
+    }
+
+    private fun findSlotIndex(chatId: String, gen: Int): Int {
+        for (i in entries.lastIndex downTo 0) {
+            val slot = entries[i]
+            if (slot.gen == gen && slot.chatId == chatId) return i
+        }
+        return -1
+    }
+
+    private fun promoteToLast(index: Int): Slot {
+        val last = entries.lastIndex
+        val slot = entries[index]
+        if (index < last) {
+            for (i in index until last) entries[i] = entries[i + 1]
+            entries[last] = slot
+        }
+        return slot
     }
 
     /** 仅供单测断言上界。 */

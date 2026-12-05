@@ -172,16 +172,18 @@ internal data class UsageAggregate(
  */
 class UsageStore(private val context: Context) {
     private val refreshLock = Mutex()
-    private val chatsDir: File get() = File(context.filesDir, "chats")
-    private val cacheFile: File get() = File(context.filesDir, CACHE_FILE)
+    private val chatsDir: File = File(context.filesDir, "chats")
+    private val storeDir: File = File(chatsDir, STORE_DIR)
+    private val cacheFile: File = File(context.filesDir, CACHE_FILE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
 
     /** Reads the transcripts in whichever format they are in; never writes to them. */
-    private val store = ChatStore(File(context.filesDir, "chats"))
+    private val store = ChatStore(chatsDir)
     private val deleted = DeletedUsageStore(File(context.filesDir, "deleted-usage"))
+    private val emptySnapshot = UsageSnapshot()
 
     @Volatile
-    private var snapshot: UsageSnapshot = UsageSnapshot()
+    private var snapshot: UsageSnapshot = emptySnapshot
 
     /**
      * Re-reads the chats, folds in only what is new since the last scan, and
@@ -196,12 +198,11 @@ class UsageStore(private val context: Context) {
             val historical = deleted.read(issues)
             // **目录只扫一次**：原来 loadSlices 与这里各 listFiles 一遍同一个目录。
             // 盘上仍有的会话（meta 在即算）：retainAll 的「确认删除」依据（issue #41 真问题 3）
-            val directory = File(chatsDir, STORE_DIR)
-            val metaFiles = directory.listFiles { f -> f.name.endsWith(META_SUFFIX) }
-                ?: if (!directory.exists()) emptyArray() else throw IOException("无法读取会话目录，请重试。")
+            val metaFiles = storeDir.listFiles { f -> f.name.endsWith(META_SUFFIX) }
+                ?: if (!storeDir.exists()) emptyArray() else throw IOException("无法读取会话目录，请重试。")
             val onDisk = metaFiles.mapTo(mutableSetOf()) { it.name.removeSuffix(META_SUFFIX) }
             val slices = loadSlices(cache, metaFiles, issues).toMutableList()
-            val stamps = if (cache.chats.isEmpty()) emptyMap() else cache.chats.mapValues { it.value.sourceStamp }
+            val stamps = sourceStamps(cache)
             val children = SubagentRecords.usageSources(context.filesDir, onDisk, stamps)
             issues += children.issues
             children.sources.forEach { child ->
@@ -243,15 +244,14 @@ class UsageStore(private val context: Context) {
     /** Called under the repository's delete lock, before any transcript or child record is removed. */
     suspend fun preserveBeforeDeletion(id: String) = withContext(Dispatchers.IO) {
         refreshLock.withLock {
-            val metaFile = File(File(chatsDir, STORE_DIR), "$id$META_SUFFIX")
+            val metaFile = File(storeDir, "$id$META_SUFFIX")
             if (!metaFile.exists()) return@withLock
             val zone = ZoneId.systemDefault()
             val loaded = readCache()
             val cache = if (loaded.zoneId.isNotBlank() && loaded.zoneId != zone.id) UsageSnapshot() else loaded
             val issues = mutableListOf<String>()
             val slices = loadSlices(cache, arrayOf(metaFile), issues).toMutableList()
-            val childSources = SubagentRecords.usageSources(context.filesDir, setOf(id),
-                cache.chats.mapValues { it.value.sourceStamp })
+            val childSources = SubagentRecords.usageSources(context.filesDir, setOf(id), sourceStamps(cache))
             issues += childSources.issues
             val ids = mutableSetOf(id)
             childSources.sources.forEach { child ->
@@ -282,7 +282,7 @@ class UsageStore(private val context: Context) {
                 context.ensureActive()
                 val id = file.name.removeSuffix(META_SUFFIX)
                 runCatching {
-                    val meta = store.readMeta(id) ?: throw IOException("无法读取会话信息")
+                    val meta = store.readMetaFromFile(id, file) ?: throw IOException("无法读取会话信息")
                     val previous = snapshot.chats[id]
                     // **Incremental**: same generation and a byte watermark ⇒ only the
                     // bytes after the last counted message. A different generation means
@@ -319,13 +319,21 @@ class UsageStore(private val context: Context) {
         return out
     }
 
+    private fun sourceStamps(cache: UsageSnapshot): Map<String, String> {
+        if (cache.chats.isEmpty()) return emptyMap()
+        val stamps = HashMap<String, String>(cache.chats.size + (cache.chats.size + 2) / 3)
+        for ((id, usage) in cache.chats) stamps[id] = usage.sourceStamp
+        return stamps
+    }
+
     private fun readCache(): UsageSnapshot {
-        snapshot.let { if (it != UsageSnapshot()) return it }
-        if (!cacheFile.isFile) return UsageSnapshot()
+        val current = snapshot
+        if (current !== emptySnapshot) return current
+        if (!cacheFile.isFile) return emptySnapshot
         return runCatching { json.decodeCoreObject(UsageSnapshot.serializer(), cacheFile.readText()) }
             // 版本不匹配 ⇒ 当作没有缓存（下一次 refresh 按全量重建）。见 SCHEMA_VERSION。
-            .map { if (it.schemaVersion == UsageSnapshot.SCHEMA_VERSION) it else UsageSnapshot() }
-            .getOrDefault(UsageSnapshot())
+            .map { if (it.schemaVersion == UsageSnapshot.SCHEMA_VERSION) it else emptySnapshot }
+            .getOrDefault(emptySnapshot)
     }
 
     private fun writeCache(next: UsageSnapshot) {
@@ -523,12 +531,14 @@ internal fun dayKey(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): Strin
     return key
 }
 
-internal fun byDayOf(snapshot: UsageSnapshot, limit: Int): List<DayUsage> =
-    snapshot.days.entries
+internal fun byDayOf(snapshot: UsageSnapshot, limit: Int): List<DayUsage> {
+    if (limit <= 0 || snapshot.days.isEmpty()) return emptyList()
+    return snapshot.days.entries
         .sortedByDescending { it.key }
         .take(limit)
         .sortedBy { it.key }
         .map { (date, tally) -> DayUsage(date, tally) }
+}
 
 internal fun byModelOf(snapshot: UsageSnapshot): List<ModelUsage> =
     snapshot.models.entries

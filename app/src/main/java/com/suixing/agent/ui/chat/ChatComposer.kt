@@ -4,6 +4,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -80,6 +82,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -97,8 +100,10 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
@@ -364,6 +369,12 @@ internal fun TimeLabel(timestamp: Long) {
 }
 
 private val ComposerPillShape = RoundedCornerShape(24.dp)
+private val ComposerFieldPlatformStyle = PlatformTextStyle(includeFontPadding = false)
+private val ComposerFieldLineHeightStyle = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.None,
+    mode = LineHeightStyle.Mode.Fixed,
+)
 private val FileReferenceLabelProvider: (String) -> String = ::fileReferenceLabel
 
 @Composable
@@ -487,13 +498,9 @@ internal fun Composer(
         baseFieldTextStyle.copy(
             fontSize = baseFieldTextStyle.fontSize * (16f / 17f),
             lineHeight = baseFieldTextStyle.lineHeight * (26f / 28f),
-            platformStyle = PlatformTextStyle(includeFontPadding = false),
+            platformStyle = ComposerFieldPlatformStyle,
             // 保留首尾行的完整行高，英文输入切到中文 fallback 时不再按字形盒撑高。
-            lineHeightStyle = LineHeightStyle(
-                alignment = LineHeightStyle.Alignment.Center,
-                trim = LineHeightStyle.Trim.None,
-                mode = LineHeightStyle.Mode.Fixed,
-            ),
+            lineHeightStyle = ComposerFieldLineHeightStyle,
         )
     }
     // 发送后键盘退避（用户：「抬起输入法发送时，对话框也会挡住」）：不收键盘的话 composer 悬在
@@ -770,10 +777,8 @@ internal fun Composer(
                 sameAsBackground -> scheme.surfaceContainer
                 else -> scheme.surface
             }
-            val pillBorder = if (sameAsBackground) {
-                remember(scheme.outlineVariant) { BorderStroke(1.dp, scheme.outlineVariant) }
-            } else {
-                null
+            val pillBorder = remember(sameAsBackground, scheme.outlineVariant) {
+                if (sameAsBackground) BorderStroke(1.dp, scheme.outlineVariant) else null
             }
             Surface(
                 modifier = FullWidthModifier,
@@ -810,9 +815,9 @@ internal fun Composer(
                         },
                     )
                 }
+                val latestAttachments = rememberUpdatedState(attachments)
                 val keyboardActions = remember(
                     running,
-                    attachments,
                     latestInput,
                     onSteer,
                     onSend,
@@ -821,10 +826,11 @@ internal fun Composer(
                     KeyboardActions(
                         onSend = {
                             val text = latestInput.value.trim()
+                            val currentAttachments = latestAttachments.value
                             val primaryAction = primaryChatAction(
                                 running,
                                 text.isNotEmpty(),
-                                attachments.isNotEmpty(),
+                                currentAttachments.isNotEmpty(),
                             )
                             // A picture with no caption is still something to send: only an
                             // entirely empty composer does nothing here.
@@ -845,7 +851,7 @@ internal fun Composer(
                                 // A refusal (the run ended between the last frame and this tap)
                                 // falls through to an ordinary send, so the line is never left
                                 // sitting in the box with nothing happening.
-                                withAttachment(attachments, text)
+                                withAttachment(currentAttachments, text)
                                     .let { (body, images) -> if (!onSteer(body, images)) onSend() }
                             } else {
                                 onSend()
@@ -1038,7 +1044,7 @@ private fun ComposerPendingPanels(
                 modifier = AttachmentsRowBaseModifier
                     .drawerScrollPriority(canScrollAttachments)
                     .then(horizontalAttachmentScrollModifier),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = AttachmentsRowArrangement,
             ) {
                 for (index in lastAttachments.indices) {
                     val item = lastAttachments[index]
@@ -1074,7 +1080,7 @@ private fun ComposerPendingPanels(
     if (pendingTurns.isNotEmpty()) {
         Column(
             modifier = SteerQueueColumnModifier,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = QueueColumnArrangement,
         ) {
             val shownTurnCount = minOf(pendingTurns.size, STEER_ROWS_SHOWN)
             for (index in 0 until shownTurnCount) {
@@ -1108,7 +1114,7 @@ private fun ComposerPendingPanels(
     if (pendingSteers.isNotEmpty()) {
         Column(
             modifier = SteerQueueColumnModifier,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = QueueColumnArrangement,
         ) {
             val shownSteerCount = minOf(pendingSteers.size, STEER_ROWS_SHOWN)
             for (index in 0 until shownSteerCount) {
@@ -1344,7 +1350,7 @@ private fun ComposerControlsArea(
         ) { resolvedContentColor ->
             AnimatedContent(
                 targetState = stopping,
-                transitionSpec = { SuixingMotion.IconSwapTransition },
+                transitionSpec = PrimaryActionIconSwapSpec,
                 contentAlignment = Alignment.Center,
                 label = "primaryChatActionIcon",
             ) { isStopping ->
@@ -1536,21 +1542,7 @@ private fun ComposerLeadingControls(
             modifier = LeadingActionButtonModifier.suixingPressScale(approvalInteraction, pressedScale = 0.90f),
             interactionSource = approvalInteraction,
         ) {
-            val approvalTint by animateColorAsState(
-                targetValue = when (approvalMode) {
-                    ApprovalMode.DENY -> scheme.error
-                    ApprovalMode.AUTO -> scheme.primary
-                    else -> scheme.onSurfaceVariant
-                },
-                animationSpec = SuixingMotion.ColorTween,
-                label = "approvalIconTint",
-            )
-            Icon(
-                imageVector = com.suixing.agent.ui.components.suixingIcon(approvalIcon(approvalMode)),
-                contentDescription = "当前会话工具审批：${approvalMode.label}",
-                tint = approvalTint,
-                modifier = ApprovalBadgeIconModifier,
-            )
+            ApprovalModeIcon(approvalMode)
         }
         if (useMiuix) {
             ActionMenu(
@@ -1618,6 +1610,11 @@ private fun ComposerLeadingControls(
 private val FullWidthModifier = Modifier.fillMaxWidth()
 private val FullSizeModifier = Modifier.fillMaxSize()
 private val AttachmentsRowBaseModifier = Modifier.fillMaxWidth().padding(start = STEER_QUEUE_INSET)
+private val AttachmentsRowArrangement = Arrangement.spacedBy(8.dp)
+private val QueueColumnArrangement = Arrangement.spacedBy(4.dp)
+private val PrimaryActionIconSwapSpec: AnimatedContentTransitionScope<Boolean>.() -> ContentTransform = {
+    SuixingMotion.IconSwapTransition
+}
 private val MicButtonBaseModifier = Modifier.size(30.dp)
 private val SteerQueueColumnModifier = Modifier.fillMaxWidth().padding(horizontal = STEER_QUEUE_INSET)
 private val QueueOverflowTextModifier = Modifier.padding(start = 4.dp)
@@ -1633,6 +1630,38 @@ private val ApprovalMaterialFootnoteModifier = Modifier.padding(start = 4.dp, to
 private val ActionSendIconModifier = Modifier.size(22.dp)
 private val ActionStopMiuixIconModifier = Modifier.size(20.dp)
 private val ActionStopMaterialIconModifier = Modifier.size(18.dp)
+@Composable
+private fun ApprovalModeIcon(approvalMode: ApprovalMode) {
+    val scheme = MaterialTheme.colorScheme
+    val approvalTint = animateColorAsState(
+        targetValue = when (approvalMode) {
+            ApprovalMode.DENY -> scheme.error
+            ApprovalMode.AUTO -> scheme.primary
+            else -> scheme.onSurfaceVariant
+        },
+        animationSpec = SuixingMotion.ColorTween,
+        label = "approvalIconTint",
+    )
+    val painter = com.suixing.agent.ui.components.suixingIconPainter(approvalIcon(approvalMode))
+    val label = remember(approvalMode) { "当前会话工具审批：${approvalMode.label}" }
+    val iconModifier = remember(painter, approvalTint, label) {
+        ApprovalBadgeIconModifier
+            .semantics {
+                contentDescription = label
+                role = Role.Image
+            }
+            .drawBehind {
+                with(painter) {
+                    draw(
+                        size = this@drawBehind.size,
+                        colorFilter = ColorFilter.tint(approvalTint.value),
+                    )
+                }
+            }
+    }
+    Box(modifier = iconModifier)
+}
+
 private val GoalChipShape = RoundedCornerShape(14.dp)
 private val GoalChipInsetModifier = Modifier.padding(horizontal = STEER_QUEUE_INSET)
 private val PanelSmallGapModifier = Modifier.height(3.dp)

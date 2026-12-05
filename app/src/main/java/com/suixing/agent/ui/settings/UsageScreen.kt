@@ -1,5 +1,11 @@
 package com.suixing.agent.ui.settings
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,12 +15,17 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -28,6 +39,7 @@ import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingMotion
 import com.suixing.agent.ui.components.SuixingOutlinedButton
 import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.theme.LocalUseMiuix
@@ -55,6 +67,17 @@ internal fun prepareUsageViewData(
 private const val COLLAPSED_MODEL_COUNT = 5
 private val UsageRangeLabels = listOf("近 7 天", "近 30 天", "近 90 天")
 private val UsageRangeValues = listOf(7, 30, 90)
+private val UsageModelPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val UsageModelFadeInSpec = tween<Float>(180)
+private val UsageModelFadeOutSpec = tween<Float>(120)
+private val UsageChevronTween = tween<Float>(220)
+private val UsageToggleSizeSpec = spring<IntSize>(dampingRatio = 0.88f, stiffness = 560f)
+private val UsageToggleIconGapModifier = Modifier.width(4.dp)
+private val UsageToggleChevronSizeModifier = Modifier.size(18.dp)
 
 @Composable
 fun UsageScreen(onBack: () -> Unit) {
@@ -78,6 +101,7 @@ fun UsageScreen(onBack: () -> Unit) {
         catch (failure: Exception) { error = failure.message ?: "用量读取失败，请重试。" }
         finally { loading = false }
     }
+    val haptic = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
     val infoCardColor = if (LocalUseMiuix.current) {
         scheme.surfaceContainer
@@ -102,6 +126,7 @@ fun UsageScreen(onBack: () -> Unit) {
             modifier = listModifier,
             contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(10.dp),
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             if (error != null) item(key = "error", contentType = "usage-error") {
                 SuixingCard {
@@ -162,28 +187,68 @@ fun UsageScreen(onBack: () -> Unit) {
                 val visibleModels = if (modelsExpanded) window.models else window.models.take(COLLAPSED_MODEL_COUNT)
                 items(visibleModels, key = { "model:${it.model}" }, contentType = { "model-usage" }) { model ->
                     val onInspect = remember(model) { { inspectedModel = model } }
-                    UsageModelBar(model, window.usage.tokens.total, onClick = onInspect)
+                    UsageModelBar(
+                        model = model,
+                        total = window.usage.tokens.total,
+                        onClick = onInspect,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = UsageModelFadeInSpec,
+                            placementSpec = UsageModelPlacementSpec,
+                            fadeOutSpec = UsageModelFadeOutSpec,
+                        ),
+                    )
                 }
                 if (window.models.size > COLLAPSED_MODEL_COUNT) item(key = "models-toggle", contentType = "action") {
+                    val chevronRotation = animateFloatAsState(
+                        targetValue = if (modelsExpanded) 180f else 0f,
+                        animationSpec = UsageChevronTween,
+                        label = "usage-models-chevron",
+                    )
                     SuixingOutlinedButton(
-                        onClick = { modelsExpanded = !modelsExpanded },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            modelsExpanded = !modelsExpanded
+                        },
+                        modifier = Modifier
+                            .animateItem(
+                                fadeInSpec = null,
+                                placementSpec = UsageModelPlacementSpec,
+                                fadeOutSpec = null,
+                            )
+                            .fillMaxWidth()
+                            .heightIn(min = SettingsStyle.ControlHeight),
                         shape = MaterialTheme.shapes.small,
                     ) {
-                        Text(
-                            text = if (modelsExpanded) "收起" else "展开全部 ${window.models.size} 个模型",
-                            style = SettingsStyle.metadata,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            com.suixing.agent.ui.components.suixingIcon(if (modelsExpanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Row(
+                            modifier = Modifier.animateContentSize(animationSpec = UsageToggleSizeSpec),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AnimatedContent(
+                                targetState = if (modelsExpanded) "收起" else "展开全部 ${window.models.size} 个模型",
+                                transitionSpec = { SuixingMotion.IconSwapTransition },
+                                label = "usage-models-toggle-label",
+                            ) { label ->
+                                Text(text = label, style = SettingsStyle.metadata)
+                            }
+                            Spacer(UsageToggleIconGapModifier)
+                            Icon(
+                                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down),
+                                contentDescription = null,
+                                modifier = UsageToggleChevronSizeModifier.graphicsLayer {
+                                    rotationZ = chevronRotation.value
+                                },
+                            )
+                        }
                     }
                 }
                 item(key = "all-time", contentType = "usage-all-time") {
-                    SuixingCard {
+                    SuixingCard(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = null,
+                            placementSpec = UsageModelPlacementSpec,
+                            fadeOutSpec = null,
+                        ),
+                    ) {
                         Text("全部历史用量", style = SettingsStyle.cardTitle)
                         Text("${usageExact(current.all.tokens.total)} tokens · ${usageExact(current.all.requests)} 次已记录响应",
                             style = SettingsStyle.body)

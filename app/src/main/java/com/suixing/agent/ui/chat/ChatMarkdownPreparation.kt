@@ -76,6 +76,7 @@ internal fun rememberChatMarkdownPreparation(
                 val id = row.message.id
                 val documents = rowDocuments.peek(id)
                 val cachedSegments = rowDocuments.peekImageSegments(id)
+                if (row.parts.isEmpty() && documents == null && cachedSegments.isEmpty()) continue
                 when (val plan = planRowMarkdown(row.parts, documents, cachedSegments, SettledBlocks::get)) {
                     RowMarkdownPlan.Cached -> Unit
                     is RowMarkdownPlan.Ready -> {

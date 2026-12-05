@@ -40,38 +40,106 @@ internal val LocalMiuixCornerScale = staticCompositionLocalOf { 1 }
 internal fun miuixScaledCorner(base: Dp, cornerScale: Int): Dp =
     base * CORNER_SCALES.getOrElse(cornerScale) { 1f }
 
-internal fun scaleMiuixTextStyles(fontScale: Int, serif: Boolean = false): TextStyles {
-    val factor = FONT_SCALES.getOrElse(fontScale) { 1f }
-    val base = defaultTextStyles()
-    if (factor == 1f && !serif) return base
-    fun TextUnit.scaled(): TextUnit = if (isUnspecified) this else (value * factor).sp
-    fun TextStyle.applied(): TextStyle {
-        val sized = if (factor == 1f) this else copy(
-            fontSize = fontSize.scaled(),
-            lineHeight = lineHeight.scaled(),
-            letterSpacing = letterSpacing.scaled(),
-        )
-        return if (serif) sized.copy(fontFamily = FontFamily.Serif) else sized
-    }
-    return base.copy(
-        main = base.main.applied(),
-        paragraph = base.paragraph.applied(),
-        body1 = base.body1.applied(),
-        body2 = base.body2.applied(),
-        button = base.button.applied(),
-        footnote1 = base.footnote1.applied(),
-        footnote2 = base.footnote2.applied(),
-        headline1 = base.headline1.applied(),
-        headline2 = base.headline2.applied(),
-        subtitle = base.subtitle.applied(),
-        title1 = base.title1.applied(),
-        title2 = base.title2.applied(),
-        title3 = base.title3.applied(),
-        title4 = base.title4.applied(),
+private object MiuixBridgeCache {
+    const val LIMIT = 8
+    val lock = Any()
+    var defaultTextStyles: TextStyles? = null
+    val scaledTextStyles = arrayOfNulls<TextStyles>(FONT_SCALES.size * 2)
+    var defaultLightColors: Colors? = null
+    var defaultDarkColors: Colors? = null
+
+    class ColorsEntry(
+        val scheme: ColorScheme,
+        val dark: Boolean,
+        val colors: Colors,
     )
+
+    class ControllerEntry(
+        val scheme: ColorScheme?,
+        val darkTheme: Boolean,
+        val nativeMiuixPalette: Boolean,
+        val controller: ThemeController,
+    )
+
+    val colors = ArrayList<ColorsEntry>(LIMIT)
+    val controllers = ArrayList<ControllerEntry>(LIMIT)
+}
+
+private fun defaultMiuixTextStyles(): TextStyles =
+    MiuixBridgeCache.defaultTextStyles ?: synchronized(MiuixBridgeCache.lock) {
+        MiuixBridgeCache.defaultTextStyles
+            ?: defaultTextStyles().also { MiuixBridgeCache.defaultTextStyles = it }
+    }
+
+private fun defaultMiuixColors(dark: Boolean): Colors =
+    if (dark) {
+        MiuixBridgeCache.defaultDarkColors ?: synchronized(MiuixBridgeCache.lock) {
+            MiuixBridgeCache.defaultDarkColors
+                ?: darkColorScheme().also { MiuixBridgeCache.defaultDarkColors = it }
+        }
+    } else {
+        MiuixBridgeCache.defaultLightColors ?: synchronized(MiuixBridgeCache.lock) {
+            MiuixBridgeCache.defaultLightColors
+                ?: lightColorScheme().also { MiuixBridgeCache.defaultLightColors = it }
+        }
+    }
+
+internal fun scaleMiuixTextStyles(fontScale: Int, serif: Boolean = false): TextStyles {
+    val tier = if (fontScale in FONT_SCALES.indices) fontScale else 1
+    val cacheIdx = (tier shl 1) or if (serif) 1 else 0
+    MiuixBridgeCache.scaledTextStyles[cacheIdx]?.let { return it }
+    return synchronized(MiuixBridgeCache.lock) {
+        MiuixBridgeCache.scaledTextStyles[cacheIdx] ?: run {
+            val factor = FONT_SCALES[tier]
+            val base = defaultMiuixTextStyles()
+            val resolved = if (factor == 1f && !serif) {
+                base
+            } else {
+                fun TextUnit.scaled(): TextUnit = if (isUnspecified) this else (value * factor).sp
+                fun TextStyle.applied(): TextStyle = when {
+                    factor == 1f && serif -> copy(fontFamily = FontFamily.Serif)
+                    serif -> copy(
+                        fontSize = fontSize.scaled(),
+                        lineHeight = lineHeight.scaled(),
+                        letterSpacing = letterSpacing.scaled(),
+                        fontFamily = FontFamily.Serif,
+                    )
+                    else -> copy(
+                        fontSize = fontSize.scaled(),
+                        lineHeight = lineHeight.scaled(),
+                        letterSpacing = letterSpacing.scaled(),
+                    )
+                }
+                base.copy(
+                    main = base.main.applied(),
+                    paragraph = base.paragraph.applied(),
+                    body1 = base.body1.applied(),
+                    body2 = base.body2.applied(),
+                    button = base.button.applied(),
+                    footnote1 = base.footnote1.applied(),
+                    footnote2 = base.footnote2.applied(),
+                    headline1 = base.headline1.applied(),
+                    headline2 = base.headline2.applied(),
+                    subtitle = base.subtitle.applied(),
+                    title1 = base.title1.applied(),
+                    title2 = base.title2.applied(),
+                    title3 = base.title3.applied(),
+                    title4 = base.title4.applied(),
+                )
+            }
+            MiuixBridgeCache.scaledTextStyles[cacheIdx] = resolved
+            resolved
+        }
+    }
 }
 
 internal fun miuixColorsFrom(scheme: ColorScheme, dark: Boolean): Colors {
+    synchronized(MiuixBridgeCache.lock) {
+        for (i in MiuixBridgeCache.colors.indices) {
+            val entry = MiuixBridgeCache.colors[i]
+            if (entry.scheme === scheme && entry.dark == dark) return entry.colors
+        }
+    }
     val cardSurface = if (dark) {
         if (abs(scheme.surfaceContainer.luminance() - scheme.background.luminance()) < 0.015f) {
             lerp(scheme.background, Color.White, 0.06f)
@@ -99,8 +167,8 @@ internal fun miuixColorsFrom(scheme: ColorScheme, dark: Boolean): Colors {
     } else {
         lerp(cardSurface, scheme.onSurface, 0.06f)
     }
-    val base = if (dark) darkColorScheme() else lightColorScheme()
-    return base.copy(
+    val base = defaultMiuixColors(dark)
+    val built = base.copy(
         primary = scheme.primary,
         onPrimary = scheme.onPrimary,
         primaryVariant = scheme.primary,
@@ -155,6 +223,61 @@ internal fun miuixColorsFrom(scheme: ColorScheme, dark: Boolean): Colors {
         sliderKeyPointForeground = lerp(scheme.primary, Color.White, if (dark) 0.20f else 0.35f),
         sliderBackground = scheme.onSurface.copy(alpha = if (dark) 0.16f else 0.08f),
     )
+    synchronized(MiuixBridgeCache.lock) {
+        for (i in MiuixBridgeCache.colors.indices) {
+            val entry = MiuixBridgeCache.colors[i]
+            if (entry.scheme === scheme && entry.dark == dark) return entry.colors
+        }
+        if (MiuixBridgeCache.colors.size >= MiuixBridgeCache.LIMIT) MiuixBridgeCache.colors.removeAt(0)
+        MiuixBridgeCache.colors.add(MiuixBridgeCache.ColorsEntry(scheme, dark, built))
+    }
+    return built
+}
+
+private fun cachedMiuixController(
+    scheme: ColorScheme?,
+    darkTheme: Boolean,
+    nativeMiuixPalette: Boolean,
+): ThemeController {
+    synchronized(MiuixBridgeCache.lock) {
+        for (i in MiuixBridgeCache.controllers.indices) {
+            val entry = MiuixBridgeCache.controllers[i]
+            if (entry.nativeMiuixPalette == nativeMiuixPalette &&
+                entry.darkTheme == darkTheme &&
+                entry.scheme === scheme
+            ) {
+                return entry.controller
+            }
+        }
+    }
+    val mapped = if (nativeMiuixPalette || scheme == null) {
+        defaultMiuixColors(darkTheme)
+    } else {
+        miuixColorsFrom(scheme, darkTheme)
+    }
+    val built = ThemeController(
+        colorSchemeMode = if (darkTheme) ColorSchemeMode.Dark else ColorSchemeMode.Light,
+        lightColors = if (!darkTheme) mapped else defaultMiuixColors(dark = false),
+        darkColors = if (darkTheme) mapped else defaultMiuixColors(dark = true),
+    )
+    synchronized(MiuixBridgeCache.lock) {
+        for (i in MiuixBridgeCache.controllers.indices) {
+            val entry = MiuixBridgeCache.controllers[i]
+            if (entry.nativeMiuixPalette == nativeMiuixPalette &&
+                entry.darkTheme == darkTheme &&
+                entry.scheme === scheme
+            ) {
+                return entry.controller
+            }
+        }
+        if (MiuixBridgeCache.controllers.size >= MiuixBridgeCache.LIMIT) {
+            MiuixBridgeCache.controllers.removeAt(0)
+        }
+        MiuixBridgeCache.controllers.add(
+            MiuixBridgeCache.ControllerEntry(scheme, darkTheme, nativeMiuixPalette, built),
+        )
+    }
+    return built
 }
 
 @Composable
@@ -166,17 +289,9 @@ internal fun MiuixPaletteContainer(
     nativeMiuixPalette: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val controller = remember(scheme, darkTheme, nativeMiuixPalette) {
-        val mapped = if (nativeMiuixPalette) {
-            if (darkTheme) darkColorScheme() else lightColorScheme()
-        } else {
-            miuixColorsFrom(scheme, darkTheme)
-        }
-        ThemeController(
-            colorSchemeMode = if (darkTheme) ColorSchemeMode.Dark else ColorSchemeMode.Light,
-            lightColors = if (!darkTheme) mapped else lightColorScheme(),
-            darkColors = if (darkTheme) mapped else darkColorScheme(),
-        )
+    val effectiveScheme = if (nativeMiuixPalette) null else scheme
+    val controller = remember(effectiveScheme, darkTheme, nativeMiuixPalette) {
+        cachedMiuixController(effectiveScheme, darkTheme, nativeMiuixPalette)
     }
     val textStyles = remember(fontScale, serif) { scaleMiuixTextStyles(fontScale, serif = serif) }
     MiuixTheme(

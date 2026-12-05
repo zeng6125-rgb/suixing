@@ -18,7 +18,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
@@ -79,7 +81,7 @@ internal fun SuixingDialog(
         properties = properties,
     ) {
         Surface(
-            modifier = Modifier.popupMotion(motion),
+            modifier = DialogHighFrameRateModifier.popupMotion(motion),
             shape = AlertDialogDefaults.shape,
             color = AlertDialogDefaults.containerColor,
             tonalElevation = AlertDialogDefaults.TonalElevation,
@@ -88,23 +90,19 @@ internal fun SuixingDialog(
             Column {
                 icon?.let {
                     Box(
-                        Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp),
+                        DialogBlockTop24Modifier,
                         contentAlignment = Alignment.Center,
                     ) { it() }
                 }
                 title?.let {
-                    val top = if (icon == null) 24.dp else 16.dp
-                    Box(Modifier.padding(start = 24.dp, end = 24.dp, top = top)) { it() }
+                    Box(if (icon == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
                 }
                 text?.let {
-                    val top = if (title == null) 24.dp else 16.dp
-                    Box(Modifier.padding(start = 24.dp, end = 24.dp, top = top)) { it() }
+                    Box(if (title == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
                 }
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 24.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    modifier = DialogActionsRowModifier,
+                    horizontalArrangement = DialogActionsArrangement,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     dismissButton?.invoke(scope)
@@ -127,3 +125,10 @@ internal class DialogScope(
 }
 
 private const val DIALOG_ANIM_MS = 140
+private val DialogHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val DialogBlockTop24Modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp)
+private val DialogBlockTop16Modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp)
+private val DialogActionsRowModifier = Modifier
+    .fillMaxWidth()
+    .padding(start = 24.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+private val DialogActionsArrangement = Arrangement.spacedBy(8.dp, Alignment.End)

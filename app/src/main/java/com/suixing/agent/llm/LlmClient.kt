@@ -361,7 +361,7 @@ class LlmClient(http: OkHttpClient? = null) {
                 }
             }
             // 自定义头同样要带（高级参数）：网关若靠特殊头鉴权，/models 不带就是 401。
-            .apply { settings.plainRequestHeaders().forEach { (n, v) -> if (n.isNotBlank()) header(n, v) } }
+            .apply { addPlainHeaders(settings) }
             .get()
             .build()
         clientFor(settings).newCall(request).readCancellable { response ->
@@ -389,7 +389,7 @@ class LlmClient(http: OkHttpClient? = null) {
                     header("Authorization", "Bearer $key")
                 }
             }
-            .apply { settings.plainRequestHeaders().forEach { (n, v) -> if (n.isNotBlank()) header(n, v) } }
+            .apply { addPlainHeaders(settings) }
             .get()
             .build()
         clientFor(settings).newCall(request).readCancellable { response ->
@@ -438,9 +438,7 @@ class LlmClient(http: OkHttpClient? = null) {
             .header("Accept", "text/event-stream")
             .apply { authHeaders(this, settings, protocol) }
         // 自定义请求头最后加（设置→高级参数）：同名时用户的值赢过上面的默认头。
-        settings.plainRequestHeaders().forEach { (name, value) ->
-            if (name.isNotBlank()) builder.header(name, value)
-        }
+        builder.addPlainHeaders(settings)
         val request = builder
             .post(payload)
             .build()
@@ -617,23 +615,23 @@ class LlmClient(http: OkHttpClient? = null) {
                                     sawDone = true
                                     break
                                 }
-                                if (pending.isEmpty()) {
-                                    // 单行即完整事件的常见情况：解析一次、直接交给 stream（不再二次解析）。
-                                    val quick = runCatching { Json.parseToJsonElement(data).jsonObject }.getOrNull()
-                                    if (quick != null) {
-                                        acceptChunk(quick)
-                                        continue
-                                    }
-                                }
-                                if (pending.isNotEmpty()) pending.append('\n')
-                                pending.append(data)
                                 // **不要每加一行就重新 parse 整个 pending**：网关把一个 JSON 拆成多行时，
                                 // 那是 O(行数2) 的字符解析（30KB 的 chunk 约等于 600 行，十几万字符被反复解析）。
                                 // 改用花括号配平判断「这个 JSON 完整了」，每行只扫本行；完整时仍会 parse 一次。
-                                if (SseFrames.feed(frame, data)) {
-                                    acceptPayload(pending.toString())
-                                    pending.clear()
+                                // 同时对常见单行完整 JSON 直接解析并省略 pending StringBuilder 拼接，
+                                // 多行首行不平衡时不先抛出 JsonDecodingException。
+                                val closed = SseFrames.feed(frame, data)
+                                if (closed && pending.isEmpty()) {
+                                    acceptPayload(data)
                                     frame.reset()
+                                } else {
+                                    if (pending.isNotEmpty()) pending.append('\n')
+                                    pending.append(data)
+                                    if (closed) {
+                                        acceptPayload(pending.toString())
+                                        pending.clear()
+                                        frame.reset()
+                                    }
                                 }
                             }
                             // 流尾没有空行收尾的那条事件也别丢。
@@ -873,34 +871,34 @@ class LlmClient(http: OkHttpClient? = null) {
 
             // Blank pieces are kept here: a streamed "\n\n" is markdown paragraph spacing, and
             // dropping it would run the answer together.
-            val content = if (delta != null && delta.containsKey("content")) {
-                delta["content"].textOf()
+            val deltaContent = delta?.get("content")
+            val content = if (deltaContent != null) {
+                deltaContent.textOf()
             } else {
                 message?.get("content").textOf()
             }
             if (content != null) emitText(content, onDelta)
 
-            val rawCalls = if (delta != null && delta.containsKey("tool_calls")) {
-                delta["tool_calls"]
-            } else {
-                message?.get("tool_calls")
-            }
-            (rawCalls as? JsonArray)?.forEach { element ->
-                val item = element as? JsonObject ?: return@forEach
-                val index = item["index"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
-                val function = item["function"] as? JsonObject ?: return@forEach
-                // **只在非空时覆盖**。d1api（以及不少 OpenAI 兼容端点）在后续每个参数增量块里
-                // 都会带上 `"name": ""`、`"id": ""` —— 无条件赋值会把第一个块里真正的函数名
-                // 抹成空串 ⇒ `hasToolCalls()` 为 false、`toTurn()` 把这个调用过滤掉 ⇒
-                // 这一轮变成"只有思考、没有正文、也没有工具调用"⇒ 界面停在思考块。
-                // 真机抓包确认过：第一个块 name=run_shell，随后 80+ 个参数块 name=""。
-                // 这条规则现在收在 appendCall 里，三种协议共用。
-                appendCall(
-                    index = index,
-                    id = (item["id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content,
-                    name = (function["name"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content,
-                    arguments = (function["arguments"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content,
-                )
+            val deltaCalls = delta?.get("tool_calls")
+            val rawCalls = deltaCalls ?: message?.get("tool_calls")
+            if (rawCalls is JsonArray) {
+                for (i in rawCalls.indices) {
+                    val item = rawCalls[i] as? JsonObject ?: continue
+                    val index = item["index"].intOrNull() ?: 0
+                    val function = item["function"] as? JsonObject ?: continue
+                    // **只在非空时覆盖**。d1api（以及不少 OpenAI 兼容端点）在后续每个参数增量块里
+                    // 都会带上 `"name": ""`、`"id": ""` —— 无条件赋值会把第一个块里真正的函数名
+                    // 抹成空串 ⇒ `hasToolCalls()` 为 false、`toTurn()` 把这个调用过滤掉 ⇒
+                    // 这一轮变成"只有思考、没有正文、也没有工具调用"⇒ 界面停在思考块。
+                    // 真机抓包确认过：第一个块 name=run_shell，随后 80+ 个参数块 name=""。
+                    // 这条规则现在收在 appendCall 里，三种协议共用。
+                    appendCall(
+                        index = index,
+                        id = item["id"].stringOrNull(),
+                        name = function["name"].stringOrNull(),
+                        arguments = function["arguments"].stringOrNull(),
+                    )
+                }
             }
         }
 
@@ -1101,7 +1099,8 @@ class LlmClient(http: OkHttpClient? = null) {
         var outstanding: MutableSet<String>? = null
         var delayed: ArrayList<ChatMessage>? = null
         var delayedAt = 0
-        for ((index, message) in messages.withIndex()) {
+        for (index in messages.indices) {
+            val message = messages[index]
             if (message.role == Roles.ASSISTANT && message.toolCalls.isNotEmpty()) {
                 delayed?.let { ordered?.addAll(it) }
                 delayed = null
@@ -1138,7 +1137,7 @@ class LlmClient(http: OkHttpClient? = null) {
         put("messages", JsonArray(messages.map { encodeMessageStreaming(it, strings) }))
         put("stream", JsonPrimitive(true))
         // 采样参数（温度 / top_p）**默认都不发**，见 [samplingFields]。
-        samplingFields(settings).forEach { (name, value) -> put(name, value) }
+        putSamplingFields(settings)
         // Ask for the usage block on the last chunk; endpoints that do not know
         // the flag ignore it, and the ones that do stop guessing.
         put("stream_options", buildJsonObject { put("include_usage", JsonPrimitive(true)) })
@@ -1169,10 +1168,8 @@ class LlmClient(http: OkHttpClient? = null) {
         put("max_tokens", JsonPrimitive(if (settings.maxTokens > 0) settings.maxTokens else DEFAULT_ANTHROPIC_MAX_TOKENS))
         put("stream", JsonPrimitive(true))
         // 采样参数（温度 / top_p）**默认都不发**，见 [samplingFields]。
-        samplingFields(settings).forEach { (name, value) -> put(name, value) }
-        val system = messages.filter { it.role == Roles.SYSTEM }
-            .joinToString("\n\n") { it.text }
-            .trim()
+        putSamplingFields(settings)
+        val system = collectSystemText(messages)
         if (system.isNotEmpty()) put("system", JsonPrimitive(system))
         put("messages", anthropicMessages(messages))
         if (tools.isNotEmpty()) {
@@ -1198,23 +1195,42 @@ class LlmClient(http: OkHttpClient? = null) {
         put("stream", JsonPrimitive(true))
         put("store", JsonPrimitive(false))
         // 采样参数（温度 / top_p）**默认都不发**，见 [samplingFields]。
-        samplingFields(settings).forEach { (name, value) -> put(name, value) }
+        putSamplingFields(settings)
         if (settings.maxTokens > 0) put("max_output_tokens", JsonPrimitive(settings.maxTokens))
         if (settings.reasoningEffort.isNotBlank()) {
             put("reasoning", buildJsonObject { put("effort", JsonPrimitive(settings.reasoningEffort)) })
         }
-        val instructions = messages.filter { it.role == Roles.SYSTEM }
-            .joinToString("\n\n") { it.text }
-            .trim()
+        val instructions = collectSystemText(messages)
         if (instructions.isNotEmpty()) put("instructions", JsonPrimitive(instructions))
-        put(
-            "input",
-            JsonArray(messages.filter { it.role != Roles.SYSTEM }.flatMap { encodeResponseItemsStreaming(it, strings) }),
-        )
+        val inputItems = ArrayList<JsonObject>(messages.size)
+        for (i in messages.indices) {
+            val message = messages[i]
+            if (message.role != Roles.SYSTEM) {
+                appendResponseItemsStreaming(inputItems, message, strings)
+            }
+        }
+        put("input", JsonArray(inputItems))
         if (tools.isNotEmpty()) {
             put("tools", JsonArray(tools.map { encodeResponseTool(it) }))
             put("tool_choice", JsonPrimitive("auto"))
         }
+    }
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.putSamplingFields(settings: AppSettings) {
+        if (settings.sendTemperature) put("temperature", JsonPrimitive(settings.temperature))
+        if (settings.sendTopP) put("top_p", JsonPrimitive(settings.topP))
+    }
+
+    private fun collectSystemText(messages: List<ChatMessage>): String {
+        var sb: StringBuilder? = null
+        for (i in messages.indices) {
+            val message = messages[i]
+            if (message.role != Roles.SYSTEM) continue
+            val out = sb ?: StringBuilder().also { sb = it }
+            if (out.isNotEmpty()) out.append("\n\n")
+            out.append(message.text)
+        }
+        return sb?.toString()?.trim().orEmpty()
     }
 
     /**
@@ -1283,7 +1299,7 @@ class LlmClient(http: OkHttpClient? = null) {
             }
         }
         put("role", JsonPrimitive(if (message.role == Roles.ASSISTANT) Roles.ASSISTANT else Roles.USER))
-        val images = message.allImages
+        val images = if (message.imageCount > 0) message.allImages else emptyList()
         val blocks = buildJsonArray {
             if (images.isNotEmpty()) {
                 if (message.text.isNotBlank()) {
@@ -1328,23 +1344,21 @@ class LlmClient(http: OkHttpClient? = null) {
      * are **top-level items** (`function_call` / `function_call_output`), not fields on a
      * message, so one message may expand to several items.
      */
-    private fun encodeResponseItems(message: ChatMessage): List<JsonObject> {
-        return encodeResponseItemsStreaming(message, null)
-    }
-
-    private fun encodeResponseItemsStreaming(message: ChatMessage, strings: WireStringParts?): List<JsonObject> {
+    private fun appendResponseItemsStreaming(
+        items: MutableList<JsonObject>,
+        message: ChatMessage,
+        strings: WireStringParts?,
+    ) {
         if (message.role == Roles.TOOL) {
-            return listOf(
-                buildJsonObject {
-                    put("type", JsonPrimitive("function_call_output"))
-                    put("call_id", JsonPrimitive(message.toolCallId.orEmpty()))
-                    put("output", JsonPrimitive(message.text))
-                },
-            )
+            items += buildJsonObject {
+                put("type", JsonPrimitive("function_call_output"))
+                put("call_id", JsonPrimitive(message.toolCallId.orEmpty()))
+                put("output", JsonPrimitive(message.text))
+            }
+            return
         }
-        val items = mutableListOf<JsonObject>()
         // A screenshot is an `input_image` item with a data URL; text rides beside it.
-        val images = message.allImages
+        val images = if (message.imageCount > 0) message.allImages else emptyList()
         if (images.isNotEmpty()) {
             val content = buildJsonArray {
                 if (message.text.isNotBlank()) {
@@ -1353,7 +1367,8 @@ class LlmClient(http: OkHttpClient? = null) {
                         put("text", JsonPrimitive(message.text))
                     })
                 }
-                images.forEach { image ->
+                for (i in images.indices) {
+                    val image = images[i]
                     add(buildJsonObject {
                         put("type", JsonPrimitive("input_image"))
                         put("image_url", strings?.imageDataUri(image) ?: JsonPrimitive("data:image/jpeg;base64,$image"))
@@ -1370,7 +1385,9 @@ class LlmClient(http: OkHttpClient? = null) {
                 put("content", JsonPrimitive(message.text))
             }
         }
-        message.toolCalls.forEach { call ->
+        val calls = message.toolCalls
+        for (i in calls.indices) {
+            val call = calls[i]
             items += buildJsonObject {
                 put("type", JsonPrimitive("function_call"))
                 put("call_id", JsonPrimitive(call.id))
@@ -1378,7 +1395,6 @@ class LlmClient(http: OkHttpClient? = null) {
                 put("arguments", JsonPrimitive(call.arguments.toJsonObjectArgumentsOrEmpty()))
             }
         }
-        return items
     }
 
     /** `{name, description, input_schema}` — Anthropic's tool shape, schema not wrapped. */
@@ -1404,7 +1420,7 @@ class LlmClient(http: OkHttpClient? = null) {
 
     private fun encodeMessageStreaming(message: ChatMessage, strings: WireStringParts?): JsonObject = buildJsonObject {
         put("role", JsonPrimitive(message.role))
-        val images = message.allImages
+        val images = if (message.imageCount > 0) message.allImages else emptyList()
         when {
             // 多附件：content 数组里每张图一个 image_url 项（OpenAI 兼容格式本就允许并列多项）。
             images.isNotEmpty() -> put(
@@ -1541,8 +1557,12 @@ class LlmClient(http: OkHttpClient? = null) {
      * `settings` 是持久化形态，直接 `header(n, v)` 会把 `enc1:…` 密文发出去。
      * 头名不加密（不是秘密，且要能检索），只解值。
      */
-    private fun AppSettings.plainRequestHeaders(): Map<String, String> =
-        requestHeaders.mapValues { (_, value) -> SecretBox.decrypt(value) }
+    private fun Request.Builder.addPlainHeaders(settings: AppSettings) {
+        if (settings.requestHeaders.isEmpty()) return
+        for ((name, value) in settings.requestHeaders) {
+            if (name.isNotBlank()) header(name, SecretBox.decrypt(value))
+        }
+    }
 
     internal fun modelsEndpoint(baseUrl: String, protocol: String = PROTOCOL_OPENAI): String {
         NativeLlmOps.resolveEndpoint(baseUrl, protocol, models = true)?.let { return it }
@@ -1642,27 +1662,16 @@ class LlmClient(http: OkHttpClient? = null) {
     }
 }
 
-private fun usageInt(usage: JsonObject, path: String): Int? {
-    val dot = path.indexOf('.')
-    val leaf: JsonElement = if (dot < 0) {
-        usage[path] ?: return null
-    } else {
-        var cursor: JsonElement = usage
-        var start = 0
-        var sep = dot
-        while (true) {
-            val step = if (sep < 0) path.substring(start) else path.substring(start, sep)
-            cursor = (cursor as? JsonObject)?.get(step) ?: return null
-            if (sep < 0) break
-            start = sep + 1
-            sep = path.indexOf('.', start)
-        }
-        cursor
-    }
-    return ((leaf as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content)
+private fun usageInt(usage: JsonObject, key: String): Int? =
+    usage[key]?.let(::parseUsageInt)
+
+private fun nestedUsageInt(usage: JsonObject, parent: String, child: String): Int? =
+    (usage[parent] as? JsonObject)?.get(child)?.let(::parseUsageInt)
+
+private fun parseUsageInt(leaf: JsonElement): Int? =
+    ((leaf as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content)
         ?.toDoubleOrNull()
         ?.toInt()
-}
 
 /**
  * Reads a usage block, tolerating the four spellings of "thinking tokens" and
@@ -1678,14 +1687,14 @@ internal fun parseUsage(usage: JsonObject): Usage? {
     val completion = usageInt(usage, "completion_tokens")
         ?: usageInt(usage, "output_tokens")
         ?: 0
-    val reasoning = usageInt(usage, "completion_tokens_details.reasoning_tokens")
+    val reasoning = nestedUsageInt(usage, "completion_tokens_details", "reasoning_tokens")
         ?: usageInt(usage, "completion_thinking_tokens")
         ?: usageInt(usage, "reasoning_tokens")
         ?: usageInt(usage, "thinking_tokens")
         // Anthropic's spelling: the thinking share sits under output_tokens_details.
-        ?: usageInt(usage, "output_tokens_details.thinking_tokens")
+        ?: nestedUsageInt(usage, "output_tokens_details", "thinking_tokens")
         ?: 0
-    val cached = usageInt(usage, "prompt_tokens_details.cached_tokens")
+    val cached = nestedUsageInt(usage, "prompt_tokens_details", "cached_tokens")
         ?: usageInt(usage, "prompt_cache_hit_tokens")
         ?: usageInt(usage, "cache_read_input_tokens")
         ?: usageInt(usage, "cached_tokens")
@@ -1843,11 +1852,15 @@ private fun JsonElement?.asText(): String? =
 private fun JsonElement?.textOf(): String? = when (this) {
     null -> null
     is JsonPrimitive -> contentOrNull
-    is JsonArray -> {
-        val parts = this
-        buildString {
-            for (part in parts) part.textOf()?.let { append(it) }
-        }.ifEmpty { null }
+    is JsonArray -> when (size) {
+        0 -> null
+        1 -> this[0].textOf()?.ifEmpty { null }
+        else -> {
+            val parts = this
+            buildString {
+                for (i in parts.indices) parts[i].textOf()?.let { append(it) }
+            }.ifEmpty { null }
+        }
     }
     is JsonObject -> (this["text"] ?: this["thinking"] ?: this["content"]).textOf()
 }

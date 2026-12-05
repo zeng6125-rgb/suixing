@@ -60,4 +60,14 @@ class QuestionKeptTest {
         // 历史上确实没有用户消息 ⇒ 什么都不补（**不能凭空造一条问题**）。
         assertEquals(listOf("a1"), ensureQuestionKept(wire, history).map { it.id })
     }
+
+    @Test
+    fun `steer-only tail still restores real non-steer question`() {
+        val question = StoredMessage(id = "u-real", role = Roles.USER, text = "真正的问题")
+        val steer = StoredMessage(id = "u-steer", role = Roles.USER, text = "插话", steer = true)
+        val history = listOf(question, steer)
+        val wire = listOf(steer)
+        val kept = ensureQuestionKept(wire, history)
+        assertEquals(listOf("u-steer", "u-real"), kept.map { it.id })
+    }
 }

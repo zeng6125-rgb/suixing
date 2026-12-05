@@ -679,6 +679,7 @@ internal fun PluginsSection(
     listModifier: Modifier = Modifier.fillMaxSize(),
     contentPadding: androidx.compose.foundation.layout.PaddingValues = settingsPagePadding(),
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    header: (@Composable () -> Unit)? = null,
 ) {
     LazyColumn(
         state = listState,
@@ -688,6 +689,9 @@ internal fun PluginsSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
+        if (header != null) {
+            item(key = "tools-tabs", contentType = "tools-tabs") { header() }
+        }
         item(key = "plugins-intro", contentType = "plugins-intro") { PluginsIntroCard() }
         // The store draws its own empty state (the same words this tab used to show), so the list and
         // the "nothing here yet" case stay in one place instead of being decided twice.

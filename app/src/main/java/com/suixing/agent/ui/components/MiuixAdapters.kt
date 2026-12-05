@@ -71,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -194,8 +195,8 @@ private val MiuixActionButtonIconGap = Modifier.width(6.dp)
 private val MiuixActionButtonIconModifier = Modifier.size(16.dp)
 private val MiuixFieldLabelPadding = Modifier.padding(start = 4.dp, bottom = 6.dp)
 private val MiuixFieldSupportingPadding = Modifier.padding(start = 4.dp, top = 4.dp)
-private val MiuixFieldInnerPadding = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-private val MiuixFieldRowArrangement = Arrangement.spacedBy(8.dp)
+private val MiuixFieldTextVerticalPadding = Modifier.padding(vertical = 12.dp)
+private val MiuixFieldRowArrangement = Arrangement.spacedBy(6.dp)
 private val MiuixChipCheckEnter = fadeIn(tween(120)) + scaleIn(
     initialScale = 0.6f,
     animationSpec = spring(dampingRatio = 0.7f, stiffness = 800f),
@@ -1362,7 +1363,10 @@ internal fun MiuixCompactTextField(
                                 Modifier
                             },
                         )
-                        .then(MiuixFieldInnerPadding),
+                        .padding(
+                            start = if (leadingIcon != null) 4.dp else 14.dp,
+                            end = if (trailingIcon != null) 4.dp else 14.dp,
+                        ),
                     verticalAlignment = if (multiline) Alignment.Top else Alignment.CenterVertically,
                     horizontalArrangement = MiuixFieldRowArrangement,
                 ) {
@@ -1374,12 +1378,16 @@ internal fun MiuixCompactTextField(
                     if (prefix != null) {
                         ProvideTextStyle(affixStyle) {
                             ProvideDualContentColor(scheme.onSurfaceVariantSummary) {
-                                prefix()
+                                Box(MiuixFieldTextVerticalPadding) {
+                                    prefix()
+                                }
                             }
                         }
                     }
                     Box(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(MiuixFieldTextVerticalPadding),
                         contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
                     ) {
                         if (value.isEmpty() && placeholder != null) {
@@ -1394,7 +1402,9 @@ internal fun MiuixCompactTextField(
                     if (suffix != null) {
                         ProvideTextStyle(affixStyle) {
                             ProvideDualContentColor(scheme.onSurfaceVariantSummary) {
-                                suffix()
+                                Box(MiuixFieldTextVerticalPadding) {
+                                    suffix()
+                                }
                             }
                         }
                     }
@@ -1519,6 +1529,11 @@ internal fun MiuixButtonControl(
     }
 }
 
+private val MiuixChipMinHeightModifier = Modifier.defaultMinSize(minHeight = 32.dp)
+private val MiuixChipPaddingModifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+private val MiuixChipRowSpacing = Arrangement.spacedBy(6.dp)
+private val MiuixChipIconModifier = Modifier.size(14.dp)
+
 @Composable
 internal fun MiuixFilterChip(
     selected: Boolean,
@@ -1541,7 +1556,7 @@ internal fun MiuixFilterChip(
         selected -> scheme.primary
         else -> scheme.onSecondaryVariant
     }
-    val fg by animateColorAsState(
+    val fgState = animateColorAsState(
         targetValue = targetFg,
         animationSpec = SuixingMotion.ColorTween,
         label = "miuixChipFg",
@@ -1554,29 +1569,34 @@ internal fun MiuixFilterChip(
         animationSpec = SuixingMotion.ColorTween,
         label = "miuixChipBorder",
     )
-    val styles = MiuixTheme.textStyles
-    val labelStyle = remember(styles.footnote1, fg) {
-        styles.footnote1.merge(TextStyle(color = fg))
-    }
+    val baseFootnoteStyle = MiuixTheme.textStyles.footnote1
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = 32.dp)
+            .then(MiuixChipMinHeightModifier)
             .clip(shape)
-            .drawBehind {
+            .drawWithCache {
                 val radiusPx = chipCorner.toPx()
                 val cornerRadius = CornerRadius(radiusPx, radiusPx)
-                drawRoundRect(color = bgState.value, cornerRadius = cornerRadius)
-                val borderCol = borderColorState.value
-                if (borderCol.alpha > 0f) {
-                    val strokePx = 1.dp.toPx()
-                    val inset = strokePx * 0.5f
-                    drawRoundRect(
-                        color = borderCol,
-                        topLeft = Offset(inset, inset),
-                        size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
-                        cornerRadius = CornerRadius((radiusPx - inset).coerceAtLeast(0f)),
-                        style = Stroke(width = strokePx),
-                    )
+                val strokePx = 1.dp.toPx()
+                val inset = strokePx * 0.5f
+                val strokeSize = Size(
+                    (size.width - strokePx).coerceAtLeast(0f),
+                    (size.height - strokePx).coerceAtLeast(0f),
+                )
+                val strokeCorner = CornerRadius((radiusPx - inset).coerceAtLeast(0f))
+                val strokeStyle = Stroke(width = strokePx)
+                onDrawBehind {
+                    drawRoundRect(color = bgState.value, cornerRadius = cornerRadius)
+                    val borderCol = borderColorState.value
+                    if (borderCol.alpha > 0f) {
+                        drawRoundRect(
+                            color = borderCol,
+                            topLeft = Offset(inset, inset),
+                            size = strokeSize,
+                            cornerRadius = strokeCorner,
+                            style = strokeStyle,
+                        )
+                    }
                 }
             }
             .clickable(
@@ -1587,27 +1607,46 @@ internal fun MiuixFilterChip(
                 onClick = onClick,
             )
             .semantics { this.selected = selected }
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .then(MiuixChipPaddingModifier),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = MiuixChipRowSpacing,
     ) {
-        AnimatedVisibility(
-            visible = selected,
-            enter = MiuixChipCheckEnter,
-            exit = MiuixChipCheckExit,
-            label = "miuixChipCheck",
-        ) {
-            Icon(
-                imageVector = MiuixSymbolCheck,
-                contentDescription = null,
-                tint = fg,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-        ProvideDualContentColor(fg) {
-            ProvideTextStyle(labelStyle) {
-                label()
-            }
+        MiuixFilterChipContent(
+            selected = selected,
+            fgState = fgState,
+            baseStyle = baseFootnoteStyle,
+            label = label,
+        )
+    }
+}
+
+@Composable
+private fun MiuixFilterChipContent(
+    selected: Boolean,
+    fgState: androidx.compose.runtime.State<Color>,
+    baseStyle: TextStyle,
+    label: @Composable () -> Unit,
+) {
+    val fg = fgState.value
+    val labelStyle = remember(baseStyle, fg) {
+        baseStyle.merge(TextStyle(color = fg))
+    }
+    AnimatedVisibility(
+        visible = selected,
+        enter = MiuixChipCheckEnter,
+        exit = MiuixChipCheckExit,
+        label = "miuixChipCheck",
+    ) {
+        Icon(
+            imageVector = MiuixSymbolCheck,
+            contentDescription = null,
+            tint = fg,
+            modifier = MiuixChipIconModifier,
+        )
+    }
+    ProvideDualContentColor(fg) {
+        ProvideTextStyle(labelStyle) {
+            label()
         }
     }
 }

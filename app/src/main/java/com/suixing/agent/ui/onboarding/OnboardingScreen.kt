@@ -1,53 +1,107 @@
 package com.suixing.agent.ui.onboarding
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import com.suixing.agent.ui.components.SuixingButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import com.suixing.agent.ui.components.SuixingOutlinedButton
 import androidx.compose.material3.Text
-import com.suixing.agent.ui.components.SuixingTextButton
-import androidx.compose.runtime.State
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.PROTOCOL_OPENAI
@@ -55,31 +109,184 @@ import com.suixing.agent.data.ProviderConfig
 import com.suixing.agent.data.SecretBox
 import com.suixing.agent.ui.chat.REVEAL_EASING
 import com.suixing.agent.ui.components.LocalHeldImePx
+import com.suixing.agent.ui.components.ProviderBrandBadge
+import com.suixing.agent.ui.components.REASONING_LEVELS
+import com.suixing.agent.ui.components.resolveProviderBrand
 import com.suixing.agent.ui.components.SettingsStyle
+import com.suixing.agent.ui.components.SoftIcon
+import com.suixing.agent.ui.components.StatusPill
+import com.suixing.agent.ui.components.SuixingButton
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import com.suixing.agent.ui.components.SuixingMark
+import com.suixing.agent.ui.components.SuixingOrb
+import com.suixing.agent.ui.components.SuixingOutlinedButton
+import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.imePaddingBottom
 import com.suixing.agent.ui.components.navBarPaddingExcludingIme
-import com.suixing.agent.ui.components.SuixingOrb
+import com.suixing.agent.ui.components.suixingIcon
+import com.suixing.agent.ui.components.suixingPressScale
 import com.suixing.agent.ui.settings.withAddedModelLimits
 import com.suixing.agent.ui.settings.withUpstreamDefaults
-import com.suixing.agent.ui.theme.LocalUseMiuix
+import com.suixing.agent.ui.theme.LocalDarkTheme
+import com.suixing.agent.ui.theme.Tone
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 引导页的五页，顺序即推进顺序。 */
-enum class OnboardingStep { WELCOME, PROVIDER, MODEL, PERMISSION, READY }
+/** 引导页的六页，顺序即推进顺序。 */
+enum class OnboardingStep(val label: String) {
+    WELCOME("欢迎"),
+    APPEARANCE("外观"),
+    PROVIDER("服务"),
+    MODEL("模型"),
+    PERMISSION("权限"),
+    READY("完成"),
+}
+
+private const val PAGE_MS = 320
+private const val PAGE_EXIT_MS = 240
+private const val LAUNCH_CEREMONY_MS = 880
+
+private const val LAUNCH_RAY_COUNT = 12
+private const val GOLDEN_ANGLE_RAD = 2.39996323
+private val LaunchRayCos = FloatArray(LAUNCH_RAY_COUNT) { i -> cos(i * GOLDEN_ANGLE_RAD).toFloat() }
+private val LaunchRaySin = FloatArray(LAUNCH_RAY_COUNT) { i -> sin(i * GOLDEN_ANGLE_RAD).toFloat() }
+private val MedallionSparkCos = FloatArray(4) { i -> cos((45.0 + i * 90.0) * (PI / 180.0)).toFloat() }
+private val MedallionSparkSin = FloatArray(4) { i -> sin((45.0 + i * 90.0) * (PI / 180.0)).toFloat() }
+
+private val PortalIrisEasing = CubicBezierEasing(0.22f, 0f, 0.12f, 1f)
+private val OrbPopOvershootEasing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)
+private val OnboardingPageSlideSpec = spring<IntOffset>(
+    dampingRatio = 0.92f,
+    stiffness = 480f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val OnboardingPageForwardTransition =
+    (slideInHorizontally(animationSpec = OnboardingPageSlideSpec) { full -> (full * 0.28f).toInt() } +
+        fadeIn(tween(200, delayMillis = 30, easing = REVEAL_EASING)) +
+        scaleIn(initialScale = 0.96f, animationSpec = tween(280, easing = REVEAL_EASING)))
+        .togetherWith(
+            slideOutHorizontally(animationSpec = OnboardingPageSlideSpec) { full -> -(full * 0.18f).toInt() } +
+                fadeOut(tween(140, easing = REVEAL_EASING)) +
+                scaleOut(targetScale = 0.975f, animationSpec = tween(220, easing = REVEAL_EASING)),
+        )
+private val OnboardingPageBackwardTransition =
+    (slideInHorizontally(animationSpec = OnboardingPageSlideSpec) { full -> -(full * 0.28f).toInt() } +
+        fadeIn(tween(200, delayMillis = 30, easing = REVEAL_EASING)) +
+        scaleIn(initialScale = 0.96f, animationSpec = tween(280, easing = REVEAL_EASING)))
+        .togetherWith(
+            slideOutHorizontally(animationSpec = OnboardingPageSlideSpec) { full -> (full * 0.18f).toInt() } +
+                fadeOut(tween(140, easing = REVEAL_EASING)) +
+                scaleOut(targetScale = 0.975f, animationSpec = tween(220, easing = REVEAL_EASING)),
+        )
+private val OnboardingFooterBackEnter = fadeIn(tween(200)) + expandHorizontally(
+    animationSpec = spring(dampingRatio = 0.85f, stiffness = 560f),
+)
+private val OnboardingFooterBackExit = fadeOut(tween(130)) + shrinkHorizontally(
+    animationSpec = tween(180, easing = REVEAL_EASING),
+)
+private val OnboardingFooterCtaTransition =
+    (fadeIn(tween(180, easing = REVEAL_EASING)) + slideInVertically { it / 4 })
+        .togetherWith(fadeOut(tween(110)) + slideOutVertically { -it / 4 })
+private val OnboardingStepCounterForward =
+    (fadeIn(tween(180, easing = REVEAL_EASING)) + slideInVertically { 10 })
+        .togetherWith(fadeOut(tween(110)) + slideOutVertically { -10 })
+private val OnboardingStepCounterBackward =
+    (fadeIn(tween(180, easing = REVEAL_EASING)) + slideInVertically { -10 })
+        .togetherWith(fadeOut(tween(110)) + slideOutVertically { 10 })
+private val OnboardingHeaderSkipEnter = fadeIn(tween(180))
+private val OnboardingHeaderSkipExit = fadeOut(tween(120))
+private val OnboardingHeaderTopRowModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+private val OnboardingStepGapModifier = Modifier.height(2.dp)
+private val OnboardingWelcomeFeatureListSpacing = Arrangement.spacedBy(14.dp)
+private val OnboardingReadyCardListSpacing = Arrangement.spacedBy(10.dp)
+private val OnboardingWelcomeBadgeSpacing = Arrangement.spacedBy(8.dp)
+private val OnboardingWelcomeEndGapModifier = Modifier.height(20.dp)
+private val OnboardingWelcomeHeroGapModifier = Modifier.height(22.dp)
+private val OnboardingReadyLabelWidthModifier = Modifier.width(88.dp)
+private val OnboardingReadyArrowModifier = Modifier.size(14.dp)
+private val AmbientFocusSpec = tween<Float>(520, easing = REVEAL_EASING)
+private val AmbientColorSpec = tween<Color>(420, easing = REVEAL_EASING)
+private val WelcomeBreathSpec = infiniteRepeatable<Float>(
+    animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
+    repeatMode = RepeatMode.Reverse,
+)
+private val WelcomeOrbitSpec = infiniteRepeatable<Float>(
+    animation = tween(durationMillis = 18000, easing = LinearEasing),
+    repeatMode = RepeatMode.Restart,
+)
+private val ReadyMedallionPopSpec = spring<Float>(dampingRatio = 0.62f, stiffness = 420f)
+private val ReadyMedallionHaloSpec = tween<Float>(760, easing = REVEAL_EASING)
 
 /**
- * 页内切换的时长：与导航页推入（SuixingApp 的 280ms）同一档，两处手感不打架。
+ * 「开始使用」三拍式传送门入场仪式的逐帧参数，全部由单一进度 `0..1` 确定，纯计算可单测。
  */
-private const val PAGE_MS = 280
+@androidx.compose.runtime.Immutable
+internal data class LaunchCeremonyFrame(
+    val contentAlpha: Float,
+    val contentScale: Float,
+    val orbAlpha: Float,
+    val orbScale: Float,
+    val captionAlpha: Float,
+    val ring1Progress: Float,
+    val ring2Progress: Float,
+    val rayProgress: Float,
+    val irisProgress: Float,
+)
 
-/**
- * 淡入淡出比滑动短一半：滑动是主角，淡入淡出只是把它接住。两段一样长会显得"糊"。
- */
-private const val PAGE_FADE_MS = 140
+internal fun evaluateLaunchCeremony(raw: Float): LaunchCeremonyFrame {
+    val t = raw.coerceIn(0f, 1f)
+
+    val contentEase = REVEAL_EASING.transform((t / 0.28f).coerceIn(0f, 1f))
+    val contentAlpha = 1f - contentEase
+    val contentScale = 1f - 0.07f * contentEase
+
+    val orbAppear = REVEAL_EASING.transform(((t - 0.06f) / 0.20f).coerceIn(0f, 1f))
+    val orbVanish = REVEAL_EASING.transform(((t - 0.50f) / 0.16f).coerceIn(0f, 1f))
+    val orbAlpha = (orbAppear * (1f - orbVanish)).coerceIn(0f, 1f)
+    val orbPop = OrbPopOvershootEasing.transform(((t - 0.06f) / 0.34f).coerceIn(0f, 1f))
+    val orbScale = (0.42f + 0.58f * orbPop) + 0.18f * orbVanish
+
+    val capIn = REVEAL_EASING.transform(((t - 0.16f) / 0.16f).coerceIn(0f, 1f))
+    val capOut = REVEAL_EASING.transform(((t - 0.48f) / 0.14f).coerceIn(0f, 1f))
+    val captionAlpha = (capIn * (1f - capOut)).coerceIn(0f, 1f)
+
+    val ring1 = ((t - 0.14f) / 0.44f).coerceIn(0f, 1f)
+    val ring2 = ((t - 0.24f) / 0.44f).coerceIn(0f, 1f)
+    val rays = ((t - 0.14f) / 0.48f).coerceIn(0f, 1f)
+    val iris = PortalIrisEasing.transform(((t - 0.54f) / 0.46f).coerceIn(0f, 1f))
+
+    return LaunchCeremonyFrame(
+        contentAlpha = contentAlpha,
+        contentScale = contentScale,
+        orbAlpha = orbAlpha,
+        orbScale = orbScale,
+        captionAlpha = captionAlpha,
+        ring1Progress = ring1,
+        ring2Progress = ring2,
+        rayProgress = rays,
+        irisProgress = iris,
+    )
+}
+
+/** 将顶栏胶囊进度条上的点击位置映射到对应引导步骤下标。 */
+internal fun onboardingStepIndexAt(
+    tapX: Float,
+    totalWidth: Float,
+    totalSteps: Int,
+    rtl: Boolean = false,
+): Int {
+    if (totalSteps <= 1 || totalWidth <= 0f || !totalWidth.isFinite() || !tapX.isFinite()) return 0
+    val fraction = (tapX / totalWidth).coerceIn(0f, 0.9999f)
+    val visualFraction = if (rtl) 1f - fraction else fraction
+    return (visualFraction * totalSteps).toInt().coerceIn(0, totalSteps - 1)
+}
 
 /**
  * 引导页这一趟里用户填过的东西。
@@ -106,27 +313,14 @@ data class OnboardingDraft(
     val touched: Boolean = false,
 )
 
-/**
- * 读回来的一份设置，加上**解开的** Key。
- *
- * **Key 为什么在这儿解**：落盘层已经不再解密了（见 `data/Settings.kt` 的 `decode`：AndroidKeyStore
- * 每次冷启动要 ~150ms，放在读路径上会连累首屏——Lead 的真机 A/B 是冷启动 165ms → 340ms）。
- * 所以设置流里的 `apiKey` 现在是 `enc1:` 开头的**密文**，显示与回填的地方要自己调
- * [SecretBox.decrypt]；解不开（换机、密钥被系统作废）它返回空串 ⇒ 一律按「没填」处理。
- */
 private data class OnboardingSeed(val settings: AppSettings, val apiKey: String)
 
-/**
- * 上一次读到的结果：让「重新看一遍引导」进来时**不用再等一次读盘与 Keystore**。
- *
- * 只当"立刻能显示"用——进来后还会在后台再读一遍对齐（用户没动过就换成最新的那一份）。
- */
 private object OnboardingCache {
     var seed: OnboardingSeed? = null
 }
 
 /**
- * 首次启动引导：五页，从「这是什么」到「开始用」。
+ * 首次启动引导：六页，从「这是什么」到「外观定制」再到「开始用」。
  *
  * 插在**导航宿主之外、盖在它上面**（见 SuixingApp 里的 [com.suixing.agent.ui.components.FullScreenOverlay]
  * 用法），所以它不占一条路由、也不进返回栈——它是盖在应用上面的一层，不是应用里的一页。
@@ -134,28 +328,45 @@ private object OnboardingCache {
  * 三条规矩：
  *  - **可跳过**：任何一页都能跳过。没配 Key 就不能聊天，这是正常状态，不是错误。
  *  - **不拦人**：Key 连不上只提示，不挡住「开始使用」。
- *  - **不覆盖**：用户什么都没改就退出 ⇒ 一个字也不写盘（[OnboardingDraft.touched]）。
+ *  - **不覆盖**：用户什么都没改就退出 ⇒ 模型配置一个字也不写盘（[OnboardingDraft.touched]）。
  */
 @Composable
-fun OnboardingHost(onClose: () -> Unit) {
+fun OnboardingHost(
+    onClose: () -> Unit,
+    onLaunchStart: () -> Unit = {},
+    portalReveal: MutableFloatState? = null,
+) {
     var step by remember { mutableStateOf(OnboardingStep.WELCOME) }
+    val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    var saved by remember { mutableStateOf(false) }
+    var launching by remember { mutableStateOf(false) }
+    val ceremonyProgress = remember { Animatable(0f) }
 
-    // 滚动位置由外壳拿着：换页再回来时别跳回顶上。页内的 rememberScrollState 活不过换页
-    // （AnimatedContent 退场后旧页会被销毁，那个 remember 一起没了）。
+    LaunchedEffect(step) { focusManager.clearFocus(force = true) }
+
     val welcomeScroll = rememberScrollState()
+    val appearanceScroll = rememberScrollState()
     val providerScroll = rememberScrollState()
     val modelScroll = rememberScrollState()
     val permissionScroll = rememberScrollState()
     val readyScroll = rememberScrollState()
 
-    // **首帧就画**：欢迎页不依赖任何设置，所以不等读盘。以前这里是"先转圈、再把整页跳出来"，
-    // 两段式的一次亮相——用户看到的就是"卡了一下再出现"。
+    val liveSettings by Core.settings.flow.collectAsStateWithLifecycle(
+        initialValue = remember { Core.settings.peekOrDefault() },
+    )
+    val updateAppearance: ((AppSettings) -> AppSettings) -> Unit = remember {
+        { transform ->
+            Core.appScope.launch {
+                Core.settings.update { latest -> transform(latest) }
+            }
+        }
+    }
+
     val cached = OnboardingCache.seed
     var stored by remember { mutableStateOf(cached?.settings) }
     var draft by remember { mutableStateOf(cached?.let { seedOf(it) }) }
 
-    // 读盘与解密都在 IO 上：Keystore 冷启动要 ~150ms（Lead 的真机 A/B：165ms → 340ms），
-    // 放在主线程上就是一次能看见的卡顿。
     LaunchedEffect(Unit) {
         val seed = withContext(Dispatchers.IO) {
             val s = Core.settings.current()
@@ -165,27 +376,18 @@ fun OnboardingHost(onClose: () -> Unit) {
         stored = seed.settings
         val fresh = seedOf(seed)
         val mine = draft
-        // 用户已经动过草稿就别覆盖：他在填的东西不能被读回来的旧值顶掉。
         if (mine == null || !mine.touched) draft = fresh
     }
 
-    // **离开这一页就把缓存里的明文密钥丢掉**：`OnboardingCache` 是进程级的，用来让「重新看
-    // 一遍引导」进来时不必再等一次 Keystore（~150ms）。但那份 seed 里带着 `SecretBox.decrypt`
-    // 出来的 apiKey —— 一个不做任何事也会在内存里躺到进程结束的密钥副本。进页面照旧用它
-    // 立刻显示，离开时清空；下次进来重新读盘解密（本来后台也会再读一遍对齐）。
     DisposableEffect(Unit) {
         onDispose { OnboardingCache.seed = null }
     }
 
     val current = draft
-    val base = stored
 
-    // 收尾：把草稿并进设置（动过才写），并把「看过引导」记上——下次启动不再弹。
-    //
-    // 写盘放在**应用级**的 scope 里（Core.appScope），不放在这一层的 scope 里：覆盖层退场
-    // 那 200ms 会把这一层的 scope 取消掉，而「看过引导」这个标记必须落盘——它没了，下次
-    // 启动又弹一遍，用户会以为这个 App 记不住事。
-    val close: () -> Unit = {
+    fun persistAndMarkSeen() {
+        if (saved) return
+        saved = true
         val snapshot = current
         Core.appScope.launch {
             Core.settings.update { latest ->
@@ -197,122 +399,429 @@ fun OnboardingHost(onClose: () -> Unit) {
                 merged.copy(onboardingSeen = true)
             }
         }
+    }
+
+    LaunchedEffect(launching) {
+        if (!launching) return@LaunchedEffect
+        ceremonyProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = LAUNCH_CEREMONY_MS, easing = LinearEasing),
+        ) {
+            portalReveal?.floatValue = evaluateLaunchCeremony(value).irisProgress
+        }
+        portalReveal?.floatValue = 1f
         onClose()
     }
-    // 跳过与走完是同一件事：同样记上「看过」，但**已填的 Key 不丢**——填到一半被打断的人
-    // 回来还能用。
-    val skip: () -> Unit = close
-    val finish: () -> Unit = close
 
-    // 返回键：先退一页，退到第一页再按＝跟「跳过」一样（收工，不当成要退出应用）。
-    // 这个 BackHandler 压在导航宿主之上——它后注册，所以先拿到返回键。
+    // 跳过保持干脆直达；「开始使用」触发三拍式传送门仪式后揭开真实主页。
+    val skip: () -> Unit = {
+        if (!launching) {
+            persistAndMarkSeen()
+            onClose()
+        }
+    }
+    val finish: () -> Unit = {
+        if (!launching) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            persistAndMarkSeen()
+            onLaunchStart()
+            launching = true
+        }
+    }
+
     BackHandler {
+        if (launching) return@BackHandler
         if (step != OnboardingStep.WELCOME) step = step.previous() else skip()
     }
 
-    Column(
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val scheme = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val bottomFadeBrush = remember(backgroundColor) {
+        Brush.verticalGradient(listOf(Color.Transparent, backgroundColor))
+    }
+    val irisPath = remember { Path() }
+    val irisOuterStroke = remember(density) { Stroke(width = with(density) { 12.dp.toPx() }) }
+    val irisMainStroke = remember(density) { Stroke(width = with(density) { 3.dp.toPx() }) }
+    val irisInnerStroke = remember(density) { Stroke(width = with(density) { 1.5.dp.toPx() }) }
+    val irisInnerInsetPx = remember(density) { with(density) { 2.dp.toPx() } }
+
+    Box(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            // 键盘让位：填 Key 的时候键盘会盖住页脚（下一步/开始使用那两个按钮）。
-            // 用外壳给的那个**夹过的**键盘高度（LocalHeldImePx），与聊天页同一套算法——
-            // 自己读 WindowInsets.ime 会遇到那个夹紧逻辑（短促的回落）带来的跳动。
-            // 挂在根上 ⇒ 五页全都让位，不用每页各写一遍。
-            .imePaddingBottom(LocalHeldImePx.current)
-            // **吃掉落在空白处的点击**：引导层是盖在导航宿主之上的，而 chat 常驻在宿主之下
-            // 且还在组合里——不挡这一下，点在引导页的空白处就会打到下面的输入框、消息行上，
-            // 左缘拖动还会把抽屉拉出来。（与 SuixingApp 里 NavHost 那一层同一招。）
+            .preferredFrameRate(FrameRateCategory.High)
+            .drawWithContent {
+                val frame = evaluateLaunchCeremony(ceremonyProgress.value)
+                val iris = frame.irisProgress
+                if (iris <= 0.001f) {
+                    drawContent()
+                    return@drawWithContent
+                }
+                if (iris >= 0.999f) return@drawWithContent
+                val c = Offset(size.width / 2f, size.height / 2f)
+                val maxR = hypot(c.x, c.y) * 1.08f
+                val r = maxR * iris
+                irisPath.reset()
+                irisPath.addOval(Rect(center = c, radius = r))
+                clipPath(irisPath, clipOp = ClipOp.Difference) {
+                    this@drawWithContent.drawContent()
+                }
+                val rimFade = (1f - iris * 0.45f).coerceIn(0f, 1f)
+                drawCircle(
+                    color = scheme.primary.copy(alpha = 0.34f * rimFade),
+                    radius = r,
+                    center = c,
+                    style = irisOuterStroke,
+                )
+                drawCircle(
+                    color = scheme.primary.copy(alpha = 0.92f * rimFade),
+                    radius = r,
+                    center = c,
+                    style = irisMainStroke,
+                )
+                drawCircle(
+                    color = scheme.tertiary.copy(alpha = 0.55f * rimFade),
+                    radius = (r - irisInnerInsetPx).coerceAtLeast(0f),
+                    center = c,
+                    style = irisInnerStroke,
+                )
+            }
+            .background(backgroundColor)
+            // 吃掉落在空白处的点击，防止触及下层常驻的聊天页输入区或抽屉边缘手势。
             .pointerInput(Unit) { detectTapGestures { } },
     ) {
-        OnboardingHeader(
-            step = step,
-            // 最后一页不用再「跳过」了——它和「开始使用」是同一件事，两个一样的按钮摆在一起
-            // 只会让人犹豫该按哪个。
-            onSkip = if (step == OnboardingStep.READY) null else skip,
-        )
-        Box(
+        OnboardingAmbientBackdrop(step = step, draft = current)
+
+        Column(
             Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxSize()
+                .graphicsLayer {
+                    val f = evaluateLaunchCeremony(ceremonyProgress.value)
+                    alpha = f.contentAlpha
+                    scaleX = f.contentScale
+                    scaleY = f.contentScale
+                }
+                .imePaddingBottom(LocalHeldImePx.current),
         ) {
-            // 页面切换：横向推入 + 轻微淡入淡出。
-            //  - 前进：新页从右边滑进来，旧页往左退 1/3（M3 的"共享轴"做法：旧页退得少，
-            //    两页错开一点才看得出是"推"而不是"换"）；后退方向反过来。
-            //  - 曲线用 REVEAL_EASING（= M3 standard，CubicBezierEasing(0.2, 0, 0, 1)），
-            //    与聊天页的消息揭示同一条曲线，全站只有这一条。
-            //  - **只组合当前页**（外加退场中的那一页）：五个页面一次全组合的话，光是
-            //    供应商页那八张卡就足以让首帧变重。
-            AnimatedContent(
-                targetState = step,
-                // **必须裁掉**：滑进来的那一页要从整屏宽之外进来，不裁的话它会盖到页头与
-                // 页脚上（内容区只有中间那一块）。
-                modifier = Modifier.clipToBounds(),
-                transitionSpec = {
-                    val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                    val enter = slideInHorizontally(
-                        animationSpec = tween(PAGE_MS, easing = REVEAL_EASING),
-                    ) { full -> dir * full }
-                    val exit = slideOutHorizontally(
-                        animationSpec = tween(PAGE_MS, easing = REVEAL_EASING),
-                    ) { full -> -dir * full / 3 }
-                    (enter + fadeIn(tween(PAGE_FADE_MS, easing = REVEAL_EASING)))
-                        .togetherWith(
-                            exit + fadeOut(tween(PAGE_FADE_MS, easing = REVEAL_EASING)),
+            OnboardingHeader(
+                step = step,
+                onSelectStep = { step = it },
+                onSkip = if (step == OnboardingStep.READY) null else skip,
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                AnimatedContent(
+                    targetState = step,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds(),
+                    transitionSpec = {
+                        if (targetState.ordinal >= initialState.ordinal) {
+                            OnboardingPageForwardTransition
+                        } else {
+                            OnboardingPageBackwardTransition
+                        }
+                    },
+                    label = "onboarding-page",
+                ) { target ->
+                    val d = draft
+                    val b = stored
+                    when (target) {
+                        OnboardingStep.WELCOME -> WelcomePage(scroll = welcomeScroll)
+                        OnboardingStep.APPEARANCE -> OnboardingAppearancePage(
+                            settings = liveSettings,
+                            scroll = appearanceScroll,
+                            onUpdate = updateAppearance,
                         )
-                },
-                label = "onboarding-page",
-            ) { target ->
-                val d = draft
-                val b = stored
-                when (target) {
-                    OnboardingStep.WELCOME -> WelcomePage(scroll = welcomeScroll)
-                    OnboardingStep.PROVIDER -> if (d != null && b != null) {
-                        ProviderPage(
-                            draft = d,
-                            stored = b,
-                            scroll = providerScroll,
-                            onChange = { draft = it },
-                        )
-                    } else {
-                        PendingPage()
-                    }
-
-                    OnboardingStep.MODEL -> if (d != null && b != null) {
-                        ModelPage(
-                            draft = d,
-                            stored = b,
-                            scroll = modelScroll,
-                            onChange = { draft = it },
-                        )
-                    } else {
-                        PendingPage()
-                    }
-
-                    OnboardingStep.PERMISSION -> PermissionPage(scroll = permissionScroll)
-                    OnboardingStep.READY -> if (d != null) {
-                        ReadyPage(draft = d, scroll = readyScroll)
-                    } else {
-                        PendingPage()
+                        OnboardingStep.PROVIDER -> if (d != null && b != null) {
+                            ProviderPage(
+                                draft = d,
+                                stored = b,
+                                scroll = providerScroll,
+                                onChange = { draft = it },
+                            )
+                        } else {
+                            PendingPage()
+                        }
+                        OnboardingStep.MODEL -> if (d != null && b != null) {
+                            ModelPage(
+                                draft = d,
+                                stored = b,
+                                scroll = modelScroll,
+                                onChange = { draft = it },
+                            )
+                        } else {
+                            PendingPage()
+                        }
+                        OnboardingStep.PERMISSION -> PermissionPage(scroll = permissionScroll)
+                        OnboardingStep.READY -> if (d != null) {
+                            ReadyPage(
+                                draft = d,
+                                settings = liveSettings,
+                                scroll = readyScroll,
+                                onJumpTo = { target ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    step = target
+                                },
+                            )
+                        } else {
+                            PendingPage()
+                        }
                     }
                 }
+                // 底部 14dp 柔化渐变：让滚动内容贴近页脚时顺滑溶出，不生硬截断。
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .background(bottomFadeBrush),
+                )
             }
+            OnboardingFooter(
+                step = step,
+                canGoBack = step != OnboardingStep.WELCOME,
+                onBack = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    step = step.previous()
+                },
+                onNext = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    step = step.next()
+                },
+                onFinish = finish,
+            )
         }
-        OnboardingFooter(
-            step = step,
-            canGoBack = step != OnboardingStep.WELCOME,
-            onBack = { step = step.previous() },
-            onNext = { step = step.next() },
-            onFinish = finish,
-        )
+
+        if (launching) {
+            OnboardingLaunchCeremonyOverlay(progress = ceremonyProgress.asState())
+        }
     }
 }
 
 /**
- * 设置还没读到时那一页的样子。
- *
- * 只在用户一进来就猛点「下一步」时才会露脸（读盘是毫秒级的事）。这里**不转圈**：转圈在
- * 半路出现再消失，本身就是一次"闪"；一句话更安静。
+ * 「开始使用」中心星环汇聚 + 双重冲击波 + 金角流光射线覆盖层，所有动效仅在 draw/graphicsLayer 读取。
  */
+@Composable
+private fun OnboardingLaunchCeremonyOverlay(progress: State<Float>) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val minDim = size.minDimension
+                val maxRayLen = minDim * 0.42f
+                val bloomRadius = (minDim * 0.48f).coerceAtLeast(1f)
+                val bloomBrush = Brush.radialGradient(
+                    colors = listOf(
+                        scheme.primary.copy(alpha = 0.28f),
+                        scheme.tertiary.copy(alpha = 0.12f),
+                        Color.Transparent,
+                    ),
+                    center = center,
+                    radius = bloomRadius,
+                )
+                val ringBaseR = 24.dp.toPx()
+                val ringTravelR = minDim * 0.44f
+                val ring1BaseStroke = 3.dp.toPx()
+                val ring2BaseStroke = 2.dp.toPx()
+                val baseDist = 34.dp.toPx()
+                val baseLen = 10.dp.toPx()
+                val rayStrokeW = 2.2.dp.toPx()
+                val baseDotR = 2.4.dp.toPx()
+                onDrawBehind {
+                    val frame = evaluateLaunchCeremony(progress.value)
+                    if (frame.orbAlpha > 0.01f) {
+                        withTransform({
+                            scale(scaleX = frame.orbScale, scaleY = frame.orbScale, pivot = center)
+                        }) {
+                            drawCircle(
+                                brush = bloomBrush,
+                                radius = bloomRadius,
+                                center = center,
+                                alpha = frame.orbAlpha,
+                            )
+                        }
+                    }
+
+                    fun drawWave(p: Float, color: Color, baseStroke: Float) {
+                        if (p <= 0.001f || p >= 0.999f) return
+                        val eased = REVEAL_EASING.transform(p)
+                        val r = ringBaseR + ringTravelR * eased
+                        val fade = (1f - eased).coerceIn(0f, 1f)
+                        drawCircle(
+                            color = color.copy(alpha = 0.55f * fade),
+                            radius = r,
+                            center = center,
+                            style = Stroke(width = baseStroke * (1.2f - 0.6f * eased)),
+                        )
+                    }
+                    drawWave(frame.ring1Progress, scheme.primary, ring1BaseStroke)
+                    drawWave(frame.ring2Progress, scheme.tertiary, ring2BaseStroke)
+
+                    val rays = frame.rayProgress
+                    if (rays in 0.001f..0.999f) {
+                        val rayEase = REVEAL_EASING.transform(rays)
+                        val rayFade = sin(rays * PI).toFloat()
+                        val len = baseLen * (1f - 0.5f * rayEase)
+                        val dotR = baseDotR * (1.1f - 0.4f * rayEase)
+                        val lineAlpha = 0.72f * rayFade
+                        val dotAlpha = 0.85f * rayFade
+                        for (i in 0 until LAUNCH_RAY_COUNT) {
+                            val dist = baseDist + maxRayLen * (0.45f + (i % 3) * 0.18f) * rayEase
+                            val dx = LaunchRayCos[i]
+                            val dy = LaunchRaySin[i]
+                            val p1 = Offset(center.x + dx * (dist - len), center.y + dy * (dist - len))
+                            val p2 = Offset(center.x + dx * dist, center.y + dy * dist)
+                            val dotColor = if (i % 2 == 0) scheme.primary else scheme.tertiary
+                            drawLine(
+                                color = dotColor.copy(alpha = lineAlpha),
+                                start = p1,
+                                end = p2,
+                                strokeWidth = rayStrokeW,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            )
+                            drawCircle(
+                                color = dotColor.copy(alpha = dotAlpha),
+                                radius = dotR,
+                                center = p2,
+                            )
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(96.dp)
+                    .graphicsLayer {
+                        val f = evaluateLaunchCeremony(progress.value)
+                        scaleX = f.orbScale
+                        scaleY = f.orbScale
+                        alpha = f.orbAlpha
+                    }
+                    .clip(CircleShape)
+                    .background(scheme.primaryContainer.copy(alpha = 0.35f))
+                    .border(1.5.dp, scheme.primary.copy(alpha = 0.38f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                SuixingMark(size = 64.dp, running = true)
+            }
+            Text(
+                text = "开启随行之旅",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onBackground,
+                modifier = Modifier.graphicsLayer {
+                    val f = evaluateLaunchCeremony(progress.value)
+                    alpha = f.captionAlpha
+                    translationY = (1f - f.captionAlpha) * 8.dp.toPx()
+                },
+            )
+        }
+    }
+}
+
+/**
+ * 随步骤与活跃厂商平滑飘移的氛围光幕：
+ * 焦点坐标与颜色均在 drawBehind 中读取，整屏切页期间保持 120Hz 零额外布局开销。
+ */
+@Composable
+private fun OnboardingAmbientBackdrop(
+    step: OnboardingStep,
+    draft: OnboardingDraft?,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val dark = LocalDarkTheme.current
+    val (targetX, targetY) = when (step) {
+        OnboardingStep.WELCOME -> 0.50f to 0.22f
+        OnboardingStep.APPEARANCE -> 0.82f to 0.14f
+        OnboardingStep.PROVIDER -> 0.22f to 0.16f
+        OnboardingStep.MODEL -> 0.74f to 0.15f
+        OnboardingStep.PERMISSION -> 0.28f to 0.16f
+        OnboardingStep.READY -> 0.50f to 0.17f
+    }
+    val targetColor = if (
+        (step == OnboardingStep.PROVIDER || step == OnboardingStep.MODEL) && draft != null
+    ) {
+        resolveProviderBrand(draft.presetId, draft.baseUrl).accent(dark)
+    } else {
+        scheme.primary
+    }
+
+    val focusX = animateFloatAsState(
+        targetValue = targetX,
+        animationSpec = AmbientFocusSpec,
+        label = "ambient-x",
+    )
+    val focusY = animateFloatAsState(
+        targetValue = targetY,
+        animationSpec = AmbientFocusSpec,
+        label = "ambient-y",
+    )
+    val ambientAccent = animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = AmbientColorSpec,
+        label = "ambient-color",
+    )
+    val primaryAlpha = if (dark) 0.14f else 0.095f
+    val brushCache = remember { AmbientBrushCache() }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val radius = (size.maxDimension * 0.65f).coerceAtLeast(1f)
+                val tertiaryColor = scheme.tertiary.copy(alpha = 0.04f)
+                onDrawBehind {
+                    val accent = ambientAccent.value
+                    val brush = brushCache.brush?.takeIf {
+                        brushCache.color == accent &&
+                            brushCache.tertiary == tertiaryColor &&
+                            brushCache.radius == radius &&
+                            brushCache.primaryAlpha == primaryAlpha
+                    } ?: Brush.radialGradient(
+                        colors = listOf(
+                            accent.copy(alpha = primaryAlpha),
+                            tertiaryColor,
+                            Color.Transparent,
+                        ),
+                        center = Offset.Zero,
+                        radius = radius,
+                    ).also {
+                        brushCache.color = accent
+                        brushCache.tertiary = tertiaryColor
+                        brushCache.radius = radius
+                        brushCache.primaryAlpha = primaryAlpha
+                        brushCache.brush = it
+                    }
+                    val cx = size.width * focusX.value
+                    val cy = size.height * focusY.value
+                    withTransform({ translate(left = cx, top = cy) }) {
+                        drawCircle(brush = brush, radius = radius, center = Offset.Zero)
+                    }
+                }
+            },
+    )
+}
+
+private class AmbientBrushCache {
+    var color: Color = Color.Unspecified
+    var tertiary: Color = Color.Unspecified
+    var radius: Float = 0f
+    var primaryAlpha: Float = 0f
+    var brush: Brush? = null
+}
+
 @Composable
 private fun PendingPage() {
     Box(
@@ -322,18 +831,13 @@ private fun PendingPage() {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "正在读你的设置…",
+            text = "正在读取设置…",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
-/**
- * 由设置生成一份草稿（种子）。
- *
- * Key 在 [OnboardingSeed] 里已经解开了：设置流给的是密文，显示与回填都要用明文。
- */
 private fun seedOf(seed: OnboardingSeed): OnboardingDraft {
     val s = seed.settings
     val provider = s.activeProvider()
@@ -348,12 +852,6 @@ private fun seedOf(seed: OnboardingSeed): OnboardingDraft {
     )
 }
 
-/**
- * 页脚：上一步 / 下一步，最后一页换成「开始使用」。
- *
- * 「开始使用」永远可点：Key 没填、连通性没测过，都不拦——用户自己决定要不要先配。
- * 按压反馈与禁用态用 M3 按钮自带的（涟漪 + disabled 配色），不另写一套。
- */
 @Composable
 private fun OnboardingFooter(
     step: OnboardingStep,
@@ -362,271 +860,766 @@ private fun OnboardingFooter(
     onNext: () -> Unit,
     onFinish: () -> Unit,
 ) {
+    val margin = SettingsStyle.pageMargin
+    val primaryLabel = when (step) {
+        OnboardingStep.WELCOME -> "开始配置"
+        OnboardingStep.READY -> "开始使用"
+        else -> "下一步"
+    }
+    val primaryIcon = if (step == OnboardingStep.READY) R.drawable.ic_check else R.drawable.ic_chevron_right
+    val primaryAction = if (step == OnboardingStep.READY) onFinish else onNext
+
     Column(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
             .navBarPaddingExcludingIme()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = margin, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        HorizontalRule()
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (canGoBack) {
-                SuixingOutlinedButton(onClick = onBack, modifier = Modifier.weight(1f)) { Text("上一步") }
+        SuixingHorizontalDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AnimatedVisibility(
+                visible = canGoBack,
+                enter = OnboardingFooterBackEnter,
+                exit = OnboardingFooterBackExit,
+            ) {
+                Row {
+                    SuixingOutlinedButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .width(120.dp)
+                            .heightIn(min = SettingsStyle.ControlHeight),
+                    ) {
+                        Text("上一步")
+                    }
+                    Spacer(OnboardingRowGap10Modifier)
+                }
             }
-            if (step == OnboardingStep.READY) {
-                SuixingButton(onClick = onFinish, modifier = Modifier.weight(1f)) { Text("开始使用") }
-            } else {
-                SuixingButton(onClick = onNext, modifier = Modifier.weight(1f)) { Text("下一步") }
+            SuixingButton(
+                onClick = primaryAction,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = SettingsStyle.ControlHeight),
+            ) {
+                AnimatedContent(
+                    targetState = Pair(primaryLabel, primaryIcon),
+                    transitionSpec = { OnboardingFooterCtaTransition },
+                    label = "footer-cta",
+                ) { (label, iconRes) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(label)
+                        Icon(
+                            imageVector = suixingIcon(iconRes),
+                            contentDescription = null,
+                            modifier = OnboardingButtonIconModifier,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-/** 页脚上那条发丝分隔线：页面与页面之间靠它断开，不靠阴影。 */
-@Composable
-private fun HorizontalRule() {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant),
-    )
-}
+private val OnboardingProgressSpec = spring<Float>(
+    dampingRatio = 0.82f,
+    stiffness = 460f,
+    visibilityThreshold = 0.001f,
+)
 
 /**
- * 页头：左边是第几步，右边是「跳过」，下面一条进度条。
- *
- * 「跳过」一直都在（含最后一页之前），因为用户随时可以反悔——这一页不该成为他必须走完的关卡。
- *
- * 进度条跟页面切换**同一套时长与曲线**（[PAGE_MS] + REVEAL_EASING），所以它是跟页面一起
- * 动起来的，而不是页面已经换了、条子还在慢慢爬。起手值就是当前进度（animateFloatAsState
- * 的初值＝目标值），所以不会"先跳一下再归位"。
- */
-private val OnboardingProgressTween = tween<Float>(PAGE_MS, easing = REVEAL_EASING)
-
-/**
- * 进度条的填充段：宽度在 **draw 相位**读 [progress]（State 只触发绘制，零重组、零重排）。
+ * 灵动展开式胶囊进度条：当前所在步骤胶囊自动拉长到 2.2 倍，仅在 draw 相位重绘，支持点击直达任意步。
  */
 @Composable
-private fun OnboardingProgressFill(progress: State<Float>) {
+private fun OnboardingSegmentedProgress(
+    activePosition: State<Float>,
+    currentIndex: Int,
+    totalSteps: Int,
+    onSelectIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val fillColor = MaterialTheme.colorScheme.primary
+    val glowColor = remember(fillColor) { fillColor.copy(alpha = 0.24f) }
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val latestCurrentIndex by rememberUpdatedState(currentIndex)
+    val latestOnSelectIndex by rememberUpdatedState(onSelectIndex)
+
     Box(
-        Modifier
-            .fillMaxSize()
-            .drawBehind {
-                val w = (size.width * progress.value).coerceIn(0f, size.width)
-                if (w > 0f) {
-                    val radius = size.height / 2f
-                    val left = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) {
-                        size.width - w
-                    } else {
-                        0f
-                    }
-                    drawRoundRect(
-                        color = fillColor,
-                        topLeft = androidx.compose.ui.geometry.Offset(left, 0f),
-                        size = androidx.compose.ui.geometry.Size(w, size.height),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+        modifier
+            .fillMaxWidth()
+            .height(14.dp)
+            .pointerInput(totalSteps, rtl) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    var lastIndex = latestCurrentIndex
+                    val downIndex = onboardingStepIndexAt(
+                        tapX = down.position.x,
+                        totalWidth = size.width.toFloat(),
+                        totalSteps = totalSteps,
+                        rtl = rtl,
                     )
+                    if (downIndex != lastIndex) {
+                        lastIndex = downIndex
+                        latestOnSelectIndex(downIndex)
+                    }
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                            ?: event.changes.firstOrNull()
+                            ?: break
+                        if (!change.pressed) {
+                            if (change.positionChanged()) change.consume()
+                            break
+                        }
+                        if (change.positionChanged()) {
+                            change.consume()
+                            val nextIndex = onboardingStepIndexAt(
+                                tapX = change.position.x,
+                                totalWidth = size.width.toFloat(),
+                                totalSteps = totalSteps,
+                                rtl = rtl,
+                            )
+                            if (nextIndex != lastIndex) {
+                                lastIndex = nextIndex
+                                latestOnSelectIndex(nextIndex)
+                            }
+                        }
+                    }
+                }
+            }
+            .drawWithCache {
+                val barH = 4.dp.toPx()
+                val haloH = 6.dp.toPx()
+                val topY = (size.height - barH) / 2f
+                val haloTopY = (size.height - haloH) / 2f
+                val gapPx = 4.dp.toPx()
+                val barCorner = CornerRadius(barH / 2f, barH / 2f)
+                val haloCorner = CornerRadius(haloH / 2f, haloH / 2f)
+                val usableW = (size.width - gapPx * (totalSteps - 1)).coerceAtLeast(totalSteps.toFloat())
+                onDrawBehind {
+                    if (totalSteps <= 0) return@onDrawBehind
+                    val activePos = activePosition.value.coerceIn(0f, (totalSteps - 1).toFloat())
+
+                    var totalWeight = 0f
+                    for (i in 0 until totalSteps) {
+                        val proximity = (1f - abs(i - activePos)).coerceIn(0f, 1f)
+                        totalWeight += 1f + 1.2f * proximity
+                    }
+                    val unitW = usableW / totalWeight
+
+                    var cursor = if (rtl) size.width else 0f
+                    for (i in 0 until totalSteps) {
+                        val proximity = (1f - abs(i - activePos)).coerceIn(0f, 1f)
+                        val segW = unitW * (1f + 1.2f * proximity)
+                        val left = if (rtl) cursor - segW else cursor
+
+                        drawRoundRect(
+                            color = trackColor,
+                            topLeft = Offset(left, topY),
+                            size = Size(segW, barH),
+                            cornerRadius = barCorner,
+                        )
+                        val fillFraction = (activePos + 1f - i).coerceIn(0f, 1f)
+                        if (fillFraction > 0f) {
+                            val activeW = segW * fillFraction
+                            val activeLeft = if (rtl) left + (segW - activeW) else left
+                            if (proximity > 0.05f) {
+                                drawRoundRect(
+                                    color = glowColor.copy(alpha = 0.24f * proximity),
+                                    topLeft = Offset(activeLeft, haloTopY),
+                                    size = Size(activeW, haloH),
+                                    cornerRadius = haloCorner,
+                                )
+                            }
+                            drawRoundRect(
+                                color = fillColor,
+                                topLeft = Offset(activeLeft, topY),
+                                size = Size(activeW, barH),
+                                cornerRadius = barCorner,
+                            )
+                        }
+                        cursor = if (rtl) left - gapPx else left + segW + gapPx
+                    }
                 }
             },
     )
 }
 
 @Composable
-private fun OnboardingHeader(step: OnboardingStep, onSkip: (() -> Unit)?) {
-    // **不 `by` 解包**（任务4 #2）：progress 每帧都在变，解包到页头组合作用域 = 280ms 切页
-    // 动画期间「第X步」文字 + 跳过按钮整页头逐帧重组。把 State 传给进度条，在它的
-    // draw 相位读 —— 动画只重绘那 3dp 的条，页头其余部分零重组、零重排。
-    val progress = animateFloatAsState(
-        targetValue = (step.ordinal + 1f) / OnboardingStep.entries.size,
-        animationSpec = OnboardingProgressTween,
+private fun OnboardingHeader(
+    step: OnboardingStep,
+    onSelectStep: (OnboardingStep) -> Unit,
+    onSkip: (() -> Unit)?,
+) {
+    // 不 `by` 解包：把 State<Float> 直接交给 drawBehind 读取，避免页头整块逐帧重组。
+    val activePosition = animateFloatAsState(
+        targetValue = step.ordinal.toFloat(),
+        animationSpec = OnboardingProgressSpec,
         label = "onboarding-progress",
     )
+    val scheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val pillBg = remember(scheme.primary) { scheme.primary.copy(alpha = 0.12f) }
+    val margin = SettingsStyle.pageMargin
+
     Column(
         Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
+            .padding(start = margin, end = (margin - 8.dp).coerceAtLeast(4.dp), top = 8.dp, bottom = 6.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "第 ${step.ordinal + 1} 步 / 共 ${OnboardingStep.entries.size} 步",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Row(
+            modifier = OnboardingHeaderTopRowModifier,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AnimatedContent(
+                targetState = step,
+                transitionSpec = {
+                    if (targetState.ordinal >= initialState.ordinal) {
+                        OnboardingStepCounterForward
+                    } else {
+                        OnboardingStepCounterBackward
+                    }
+                },
+                label = "step-counter",
+            ) { s ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "${s.ordinal + 1}/${OnboardingStep.entries.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text(
+                        text = s.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = scheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
             Spacer(Modifier.weight(1f))
-            if (onSkip != null) {
-                SuixingTextButton(onClick = onSkip) { Text("跳过") }
+            AnimatedVisibility(
+                visible = onSkip != null,
+                enter = OnboardingHeaderSkipEnter,
+                exit = OnboardingHeaderSkipExit,
+            ) {
+                SuixingTextButton(onClick = { onSkip?.invoke() }) { Text("跳过") }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape),
-        ) {
-            OnboardingProgressFill(progress)
+        Spacer(OnboardingStepGapModifier)
+        Box(Modifier.padding(end = 8.dp)) {
+            val onScrubStep: (Int) -> Unit = remember(onSelectStep, haptic) {
+                { idx ->
+                    val target = OnboardingStep.entries[idx]
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelectStep(target)
+                }
+            }
+            OnboardingSegmentedProgress(
+                activePosition = activePosition,
+                currentIndex = step.ordinal,
+                totalSteps = OnboardingStep.entries.size,
+                onSelectIndex = onScrubStep,
+            )
         }
     }
 }
 
-/**
- * 第一页：这是什么。
- *
- * 这一页不推销功能，只说清三件事：它是什么、它要什么（一个能对话的模型接口）、它不做什么
- * （不上传、不注册、不替你决定用什么模型）。最后一条是用户最关心的——「装了这个 App，我的东西
- * 会去哪」。
- */
+/** 第一页：呼吸感星环与公转光点主视觉 + 交错入场说明。 */
 @Composable
 private fun WelcomePage(scroll: ScrollState) {
+    val scheme = MaterialTheme.colorScheme
+    val infiniteTransition = rememberInfiniteTransition(label = "welcome-breath")
+    // 保持 State<Float> 不拆箱，只在 drawBehind 与 graphicsLayer 里读取，120Hz 下零重组开销。
+    val breath = infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = WelcomeBreathSpec,
+        label = "breath-phase",
+    )
+    val orbitAngle = infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = WelcomeOrbitSpec,
+        label = "orbit-angle",
+    )
+
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(horizontal = SettingsStyle.PageMargin),
+            .padding(horizontal = SettingsStyle.pageMargin),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(32.dp))
-        SuixingOrb(size = 148.dp)
-        Spacer(Modifier.height(24.dp))
-        Text(
-            text = "JAgent",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "你自己的 AI 助手，住在你自己的手机里。",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(24.dp))
-        SuixingCard {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                WelcomePoint(
-                    title = "它需要一个能对话的模型接口",
-                    body = "你给它一个 OpenAI 兼容的地址和一把 Key，它就能替你回消息、查资料、管文件。没有 Key 它就只能说「我还没接上模型」——这是正常状态。",
-                )
-                SuixingHorizontalDivider()
-                WelcomePoint(
-                    title = "你的东西留在你这儿",
-                    body = "聊天记录、记忆、文件都写在应用自己的目录里；不注册账号，也没有后台替你传话。Key 用系统 Keystore 加密后存在这台手机上。",
-                )
-                SuixingHorizontalDivider()
-                WelcomePoint(
-                    title = "能做什么由你决定",
-                    body = "聊天、工具、技能、定时任务都在，但要不要开、开到哪一档，权限页和设置页都写得很清楚。",
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-    }
-}
+        Spacer(OnboardingSmallGapModifier)
+        Box(
+            modifier = Modifier
+                .onboardingStaggeredEnter(0)
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 12.dp)
+                .drawWithCache {
+                    val c = Offset(size.width / 2f, size.height * 0.48f)
+                    val baseR = size.minDimension * 0.56f
+                    val ringStroke = Stroke(width = 0.85.dp.toPx())
+                    val sat1Dot = 3.2.dp.toPx()
+                    val sat2Dot = 2.4.dp.toPx()
+                    val primaryAuraColor = scheme.primary.copy(alpha = 0.22f)
+                    val tertiaryAuraColor = scheme.tertiary.copy(alpha = 0.07f)
+                    val sat1Glow = scheme.primary.copy(alpha = 0.24f)
+                    val sat2Glow = scheme.tertiary.copy(alpha = 0.22f)
+                    val auraBrush = Brush.radialGradient(
+                        colors = listOf(primaryAuraColor, tertiaryAuraColor, Color.Transparent),
+                        center = c,
+                        radius = baseR.coerceAtLeast(1f),
+                    )
+                    onDrawBehind {
+                        val phase = breath.value
+                        val angleDeg = orbitAngle.value
+                        val auraScale = 0.94f + phase * 0.14f
+                        withTransform({
+                            scale(scaleX = auraScale, scaleY = auraScale, pivot = c)
+                        }) {
+                            drawCircle(
+                                brush = auraBrush,
+                                radius = baseR,
+                                center = c,
+                                alpha = 0.72f + phase * 0.28f,
+                            )
+                        }
 
-/** 欢迎页上的一段话：标题 + 正文，卡片里读起来是一段一件事。 */
-@Composable
-private fun WelcomePoint(title: String, body: String) {
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = body,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
+                        val r1 = baseR * (0.58f + phase * 0.05f)
+                        val r2 = baseR * (0.80f + (1f - phase) * 0.05f)
+                        val r3 = baseR * 0.96f
+                        drawCircle(
+                            color = scheme.primary.copy(alpha = 0.14f + phase * 0.08f),
+                            radius = r1,
+                            center = c,
+                            style = ringStroke,
+                        )
+                        drawCircle(
+                            color = scheme.outlineVariant.copy(alpha = 0.46f - phase * 0.12f),
+                            radius = r2,
+                            center = c,
+                            style = ringStroke,
+                        )
+                        drawCircle(
+                            color = scheme.outlineVariant.copy(alpha = 0.22f),
+                            radius = r3,
+                            center = c,
+                            style = ringStroke,
+                        )
 
-/**
- * 最后一页：把这一趟配的东西摊开给用户看，然后放他走。
- *
- * 摊开是为了让人知道自己现在处于什么状态：没配 Key 就明说「还没接上模型」，而不是给一个
- * 看起来一切就绪的假象。
- */
-@Composable
-private fun ReadyPage(draft: OnboardingDraft, scroll: ScrollState) {
-    val infoCardColor = if (LocalUseMiuix.current) {
-        MaterialTheme.colorScheme.surfaceContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .padding(horizontal = SettingsStyle.PageMargin),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "可以开始了",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Text(
-            text = "下面是你现在的配置。随时可以在设置里改。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(4.dp))
-        SuixingCard {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ReadyRow("模型接口", draft.baseUrl.ifBlank { "还没填" })
-                SuixingHorizontalDivider()
-                ReadyRow("模型", draft.model.ifBlank { "还没填" })
-                SuixingHorizontalDivider()
-                ReadyRow("思考强度", draft.reasoningEffort.ifBlank { "默认（交给模型自己决定）" })
-                SuixingHorizontalDivider()
-                ReadyRow(
-                    "API Key",
-                    if (draft.apiKey.isBlank()) "还没填 —— 现在还不能聊天" else "已填写",
-                )
-            }
+                        val rad1 = angleDeg * (PI / 180.0)
+                        val sat1 = Offset(
+                            x = c.x + r1 * cos(rad1).toFloat(),
+                            y = c.y + r1 * sin(rad1).toFloat(),
+                        )
+                        drawCircle(color = sat1Glow, radius = sat1Dot * 2.5f, center = sat1)
+                        drawCircle(color = scheme.primary, radius = sat1Dot, center = sat1)
+
+                        val rad2 = (-angleDeg * 0.7f + 120f) * (PI / 180.0)
+                        val sat2 = Offset(
+                            x = c.x + r2 * cos(rad2).toFloat(),
+                            y = c.y + r2 * sin(rad2).toFloat(),
+                        )
+                        drawCircle(color = sat2Glow, radius = sat2Dot * 2.5f, center = sat2)
+                        drawCircle(color = scheme.tertiary, radius = sat2Dot, center = sat2)
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            SuixingOrb(
+                size = 156.dp,
+                modifier = Modifier.graphicsLayer {
+                    val phase = breath.value
+                    translationY = (phase - 0.5f) * -6.dp.toPx()
+                    val s = 1f + phase * 0.024f
+                    scaleX = s
+                    scaleY = s
+                },
+            )
         }
-        SuixingCard(containerColor = infoCardColor) {
+
+        Column(
+            modifier = Modifier
+                .onboardingStaggeredEnter(1)
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Text(
-                text = "没配 Key 也能用这个 App：设置、记忆、技能、定时任务都在那里等着。填上 Key 之后随时接着聊。",
+                text = "JAgent",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(OnboardingTinyGapModifier)
+            Text(
+                text = "你自己的 AI 助手，住在你自己的手机里。",
+                style = MaterialTheme.typography.bodyLarge,
+                color = scheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(OnboardingCardGapModifier)
+            Row(
+                horizontalArrangement = OnboardingWelcomeBadgeSpacing,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OnboardingBadge(
+                    text = "本地加密",
+                    leadingIcon = suixingIcon(R.drawable.ic_shield_user),
+                )
+                OnboardingBadge(
+                    text = "双主题",
+                    leadingIcon = suixingIcon(R.drawable.ic_palette),
+                )
+                OnboardingBadge(
+                    text = "零注册",
+                    leadingIcon = suixingIcon(R.drawable.ic_stat_spark),
+                )
+            }
+        }
+
+        Spacer(OnboardingWelcomeHeroGapModifier)
+        SuixingCard(modifier = Modifier.onboardingStaggeredEnter(2)) {
+            Column(
+                modifier = OnboardingFillWidthModifier,
+                verticalArrangement = OnboardingWelcomeFeatureListSpacing,
+            ) {
+                WelcomeFeatureRow(
+                    icon = suixingIcon(R.drawable.ic_server),
+                    title = "自带模型接口",
+                    body = "给它一个 OpenAI 兼容或 Anthropic 地址和 Key，就能替你对话、查资料与处理文件；暂时不填也可以先体验界面。",
+                )
+                SuixingHorizontalDivider()
+                WelcomeFeatureRow(
+                    icon = suixingIcon(R.drawable.ic_shield_user),
+                    title = "数据留在本地",
+                    body = "聊天记录、记忆与文件保存在应用私有目录，无账号绑定、无中转上传；API Key 使用系统 Keystore 加密存储。",
+                )
+                SuixingHorizontalDivider()
+                WelcomeFeatureRow(
+                    icon = suixingIcon(R.drawable.ic_wrench),
+                    title = "能力按需开启",
+                    body = "屏幕控制、终端、技能与定时任务都在这里，但开不开、开到哪一档，完全由你在权限页与设置页决定。",
+                )
+            }
+        }
+        Spacer(OnboardingWelcomeEndGapModifier)
+    }
+}
+
+@Composable
+private fun WelcomeFeatureRow(
+    icon: ImageVector,
+    title: String,
+    body: String,
+) {
+    Row(
+        modifier = OnboardingFillWidthModifier,
+        verticalAlignment = Alignment.Top,
+    ) {
+        SoftIcon(icon = icon, size = 36.dp)
+        Spacer(OnboardingRowGap12Modifier)
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(OnboardingTightLineGapModifier)
+            Text(
+                text = body,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Spacer(Modifier.height(10.dp))
     }
 }
 
-/** 最后一页的一行「标题 / 值」。 */
+@Composable
+private fun OnboardingReadyMedallion() {
+    val pop = remember { Animatable(0.82f) }
+    val halo = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        launch { pop.animateTo(1f, ReadyMedallionPopSpec) }
+        launch { halo.animateTo(1f, ReadyMedallionHaloSpec) }
+    }
+    val primary = MaterialTheme.colorScheme.primary
+    val bgTint = remember(primary) { primary.copy(alpha = 0.14f) }
+    val ringTint = remember(primary) { primary.copy(alpha = 0.24f) }
+    Box(
+        modifier = Modifier
+            .size(54.dp)
+            .drawWithCache {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val minDim = size.minDimension
+                val haloStroke = Stroke(width = 1.6.dp.toPx())
+                val baseDotR = 2.dp.toPx()
+                onDrawBehind {
+                    val p = halo.value
+                    if (p in 0.01f..0.99f) {
+                        val expandR = minDim * (0.5f + 0.55f * p)
+                        val fade = 1f - p
+                        drawCircle(
+                            color = primary.copy(alpha = fade * 0.35f),
+                            radius = expandR,
+                            center = center,
+                            style = haloStroke,
+                        )
+                        val sparkAlpha = sin(p * PI).toFloat() * 0.8f
+                        val sparkR = minDim * (0.52f + 0.26f * p)
+                        val dotR = baseDotR * (1f - 0.4f * p)
+                        val sparkColor = primary.copy(alpha = sparkAlpha)
+                        for (i in 0 until 4) {
+                            drawCircle(
+                                color = sparkColor,
+                                radius = dotR,
+                                center = Offset(
+                                    center.x + sparkR * MedallionSparkCos[i],
+                                    center.y + sparkR * MedallionSparkSin[i],
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            .graphicsLayer {
+                val s = pop.value
+                scaleX = s
+                scaleY = s
+                alpha = ((s - 0.82f) / 0.18f).coerceIn(0f, 1f)
+            }
+            .clip(CircleShape)
+            .background(bgTint)
+            .border(1.5.dp, ringTint, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = suixingIcon(R.drawable.ic_badge_check),
+            contentDescription = null,
+            tint = primary,
+            modifier = Modifier.size(26.dp),
+        )
+    }
+}
+
+/**
+ * 最后一页：把外观、模型与 Key 状态汇总摊开，并支持点击卡片快速跳回修改。
+ */
+@Composable
+private fun ReadyPage(
+    draft: OnboardingDraft,
+    settings: AppSettings,
+    scroll: ScrollState,
+    onJumpTo: (OnboardingStep) -> Unit,
+) {
+    val glassSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val readyToChat = draft.baseUrl.isNotBlank() && draft.apiKey.isNotBlank()
+    val appearanceSummary = remember(settings, glassSupported) { formatAppearanceSummary(settings, glassSupported) }
+    val typographySummary = remember(settings) { formatTypographySummary(settings) }
+    val reasoningLabel = remember(draft.reasoningEffort) {
+        if (draft.reasoningEffort.isBlank()) {
+            "默认（交给模型自己决定）"
+        } else {
+            REASONING_LEVELS.firstOrNull { it.first == draft.reasoningEffort }?.second ?: draft.reasoningEffort
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(scroll)
+            .padding(horizontal = SettingsStyle.pageMargin),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Spacer(OnboardingTopGapModifier)
+        Row(
+            modifier = Modifier
+                .onboardingStaggeredEnter(0)
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            OnboardingReadyMedallion()
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "一切就绪",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(OnboardingTightLineGapModifier)
+                Text(
+                    text = "轻点任意总览卡片即可跳回修改，也可以现在就开始使用。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        SuixingCard(
+            modifier = Modifier
+                .onboardingStaggeredEnter(1)
+                .onboardingCardPressFeedback(),
+            onClick = { onJumpTo(OnboardingStep.APPEARANCE) },
+        ) {
+            Column(
+                modifier = OnboardingFillWidthModifier,
+                verticalArrangement = OnboardingReadyCardListSpacing,
+            ) {
+                Row(
+                    modifier = OnboardingFillWidthModifier,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SoftIcon(icon = suixingIcon(R.drawable.ic_palette), size = 32.dp)
+                    Spacer(OnboardingRowGap10Modifier)
+                    Text(
+                        text = "外观配置",
+                        style = SettingsStyle.cardTitle,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatusPill(text = "已生效", tone = Tone.OK)
+                    Spacer(OnboardingRowGap8Modifier)
+                    ReadyAdjustHint()
+                }
+                SuixingHorizontalDivider()
+                ReadyRow("主题与配色", appearanceSummary)
+                SuixingHorizontalDivider()
+                ReadyRow("文字与布局", typographySummary)
+            }
+        }
+
+        SuixingCard(
+            modifier = Modifier
+                .onboardingStaggeredEnter(2)
+                .onboardingCardPressFeedback(),
+            onClick = { onJumpTo(OnboardingStep.PROVIDER) },
+        ) {
+            Column(
+                modifier = OnboardingFillWidthModifier,
+                verticalArrangement = OnboardingReadyCardListSpacing,
+            ) {
+                Row(
+                    modifier = OnboardingFillWidthModifier,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProviderBrandBadge(
+                        brand = resolveProviderBrand(draft.presetId, draft.baseUrl),
+                        selected = readyToChat,
+                        size = 34.dp,
+                    )
+                    Spacer(OnboardingRowGap10Modifier)
+                    Text(
+                        text = "模型与服务",
+                        style = SettingsStyle.cardTitle,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatusPill(
+                        text = if (readyToChat) "可开始聊天" else "待填 Key",
+                        tone = if (readyToChat) Tone.OK else Tone.OFF,
+                    )
+                    Spacer(OnboardingRowGap8Modifier)
+                    ReadyAdjustHint()
+                }
+                SuixingHorizontalDivider()
+                ReadyRow("模型接口", draft.baseUrl.ifBlank { "暂未填写" })
+                SuixingHorizontalDivider()
+                ReadyRow("模型", draft.model.ifBlank { "暂未填写" })
+                SuixingHorizontalDivider()
+                ReadyRow("思考强度", reasoningLabel)
+                SuixingHorizontalDivider()
+                ReadyRow(
+                    "API Key",
+                    if (draft.apiKey.isBlank()) "未填写（暂时无法对话）" else "已填写（Keystore 加密）",
+                )
+            }
+        }
+
+        OnboardingNoticeBanner(
+            text = "没配 Key 也能进入应用：外观、记忆、技能与定时任务都已准备就绪，填上 Key 后随时可以开始聊。",
+            info = true,
+            modifier = Modifier.onboardingStaggeredEnter(3),
+        )
+        Spacer(OnboardingSectionGapModifier)
+    }
+}
+
+@Composable
+private fun Modifier.onboardingCardPressFeedback(): Modifier {
+    val interactionSource = remember { MutableInteractionSource() }
+    return this
+        .suixingPressScale(interactionSource, pressedScale = 0.975f)
+        .pointerInput(interactionSource) {
+            awaitPointerEventScope {
+                while (true) {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val press = PressInteraction.Press(down.position)
+                    interactionSource.tryEmit(press)
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.all { !it.pressed }) break
+                    }
+                    interactionSource.tryEmit(PressInteraction.Release(press))
+                }
+            }
+        }
+}
+
+@Composable
+private fun ReadyAdjustHint() {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = "调整",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Icon(
+            imageVector = suixingIcon(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = OnboardingReadyArrowModifier,
+        )
+    }
+}
+
 @Composable
 private fun ReadyRow(label: String, value: String) {
     Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
+        OnboardingFillWidthModifier.padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(88.dp),
+            modifier = OnboardingReadyLabelWidthModifier,
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyLarge,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
     }
@@ -646,28 +1639,20 @@ internal fun AppSettings.mergeOnboarding(draft: OnboardingDraft): AppSettings {
         modelContexts = modelContexts.withUpstreamDefaults(draft.modelContexts),
         modelMaxTokens = modelMaxTokens.withUpstreamDefaults(draft.modelMaxTokens),
     )
-    // 地址空了 ⇒ 线上那一套三元组一个字也不动（照设置页 forSaving 的规矩），
-    // 否则会把正在用的接口清成「没地址」，下一次发消息直接失败。
     if (draft.baseUrl.isBlank()) {
         return mergedDraftLimits.copy(reasoningEffort = draft.reasoningEffort)
     }
     val modelId = draft.model.trim()
-    // **按地址找那一条**，不按 id：换了厂商就是换了端点，老的那一条要原样留在列表里
-    // （它的 Key 也留着），不能让新配置把旧 provider 覆盖掉。
     val existing = providers.firstOrNull { sameEndpoint(it.baseUrl, draft.baseUrl) }
     val id = existing?.id ?: freshProviderId(draft, providers.map { it.id }.toSet())
     val isNewToProvider = modelId.isNotBlank() &&
         (existing?.let { modelId !in it.enabled } ?: !(providers.isEmpty() && model.trim() == modelId))
     val picked = listOfNotNull(modelId.takeIf { it.isNotBlank() })
-    // 清单只增不减：这一条端点原来勾着的模型不能因为引导页走过一遍就被砍到只剩一个。
     val models = (existing?.models.orEmpty() + picked).distinct()
     val enabled = (existing?.enabled.orEmpty() + picked).distinct()
     val provider = (existing ?: ProviderConfig(id = id)).copy(
         name = draft.presetName.ifBlank { existing?.name.orEmpty() },
         baseUrl = draft.baseUrl,
-        // Key 原样搬过去，**不拿老的顶上**：换厂商时老 Key 是另一个厂商的，
-        // 拿过去只会被拒，还要多一次「为什么一直 401」的排查。
-        // 这里是**明文**：落盘那一步由 SettingsRepository.encrypted() 统一加密。
         apiKey = draft.apiKey,
         models = models,
         enabled = enabled,
@@ -686,7 +1671,6 @@ internal fun AppSettings.mergeOnboarding(draft: OnboardingDraft): AppSettings {
     )
 }
 
-/** 一个不与现有 provider 撞号的 id：同一份引导重复走也不会堆出两条一样的。 */
 private fun freshProviderId(draft: OnboardingDraft, taken: Set<String>): String {
     val base = "onb-" + draft.presetId.ifBlank { "custom" }
     if (base !in taken) return base
@@ -695,9 +1679,8 @@ private fun freshProviderId(draft: OnboardingDraft, taken: Set<String>): String 
     return "$base-$n"
 }
 
-/** 推进与退回。 */
-private fun OnboardingStep.next(): OnboardingStep =
+internal fun OnboardingStep.next(): OnboardingStep =
     OnboardingStep.entries.getOrElse(ordinal + 1) { OnboardingStep.READY }
 
-private fun OnboardingStep.previous(): OnboardingStep =
+internal fun OnboardingStep.previous(): OnboardingStep =
     OnboardingStep.entries.getOrElse(ordinal - 1) { OnboardingStep.WELCOME }

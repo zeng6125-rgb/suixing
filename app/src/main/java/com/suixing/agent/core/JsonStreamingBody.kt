@@ -28,10 +28,15 @@ internal class WireStringParts {
         values[it] = arrayOf("data:image/jpeg;base64,", image)
     }
     fun get(value: JsonPrimitive): Array<String>? = values[value]
-    fun snapshot(): WireStringParts = WireStringParts().also { copy ->
-        values.forEach { (primitive, parts) -> copy.values[primitive] = parts.copyOf() }
+    fun snapshot(): WireStringParts {
+        if (values.isEmpty()) return EMPTY_WIRE_STRING_PARTS
+        return WireStringParts().also { copy ->
+            values.forEach { (primitive, parts) -> copy.values[primitive] = parts.copyOf() }
+        }
     }
 }
+
+private val EMPTY_WIRE_STRING_PARTS = WireStringParts()
 
 @Keep
 internal class NativeJsonSink(private val sink: BufferedSink, private val context: CoroutineContext) {
@@ -80,12 +85,12 @@ internal class JsonStreamingBody(
             return Size(values[0], values[1])
         }
         val quoted = JsonPrimitive(text).toString()
-        return Size(quoted.toByteArray(Charsets.UTF_8).size.toLong(), quoted.length.toLong())
+        return Size(utf8ByteLength(quoted), quoted.length.toLong())
     }
     private fun primitiveSize(value: JsonPrimitive): Size {
         if (!value.isString) {
             val raw = value.toString()
-            return Size(raw.toByteArray(Charsets.UTF_8).size.toLong(), raw.length.toLong())
+            return Size(utf8ByteLength(raw), raw.length.toLong())
         }
         val parts = strings!!.get(value) ?: return stringSize(value.content)
         var result = Size(2, 2)
@@ -126,7 +131,7 @@ internal class JsonStreamingBody(
                 NativeCoreJni.nativeWriteString(text, nativeSink, scratch, quoted)
             } else {
                 val encoded = JsonPrimitive(text).toString()
-                sink.writeUtf8(if (quoted) encoded else encoded.substring(1, encoded.length - 1))
+                if (quoted) sink.writeUtf8(encoded) else sink.writeUtf8(encoded, 1, encoded.length - 1)
             }
         }
         fun value(item: JsonElement) {
@@ -170,10 +175,50 @@ internal class JsonStreamingBody(
         context.ensureIoActive()
         return when (value) {
             is JsonPrimitive -> value
-            is JsonArray -> JsonArray(java.util.Collections.unmodifiableList(value.map { snapshotDocument(it) }))
-            is JsonObject -> JsonObject(java.util.Collections.unmodifiableMap(
-                value.entries.associateTo(LinkedHashMap(value.size + (value.size + 2) / 3)) { (key, child) -> key to snapshotDocument(child) }))
+            is JsonArray -> {
+                val copy = ArrayList<JsonElement>(value.size)
+                for (i in value.indices) copy.add(snapshotDocument(value[i]))
+                JsonArray(java.util.Collections.unmodifiableList(copy))
+            }
+            is JsonObject -> {
+                val copy = LinkedHashMap<String, JsonElement>(value.size + (value.size + 2) / 3)
+                for ((key, child) in value) copy[key] = snapshotDocument(child)
+                JsonObject(java.util.Collections.unmodifiableMap(copy))
+            }
         }
+    }
+
+    /** Computes UTF-8 byte length matching [String.toByteArray] replacement on unpaired surrogates. */
+    private fun utf8ByteLength(text: CharSequence): Long {
+        var bytes = 0L
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val c = text[i]
+            val code = c.code
+            if (code < 0x80) {
+                bytes += 1L
+                i++
+            } else if (code < 0x800) {
+                bytes += 2L
+                i++
+            } else if (c in '\uD800'..'\uDBFF') {
+                if (i + 1 < len && text[i + 1] in '\uDC00'..'\uDFFF') {
+                    bytes += 4L
+                    i += 2
+                } else {
+                    bytes += 1L
+                    i++
+                }
+            } else if (c in '\uDC00'..'\uDFFF') {
+                bytes += 1L
+                i++
+            } else {
+                bytes += 3L
+                i++
+            }
+        }
+        return bytes
     }
     /** The existing opt-in diagnostic path materializes only a bounded preview. */
     fun preview(maxChars: Int): String {

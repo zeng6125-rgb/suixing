@@ -26,8 +26,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
 import com.suixing.agent.data.AppLinks
@@ -107,22 +109,24 @@ fun AboutScreen(onBack: () -> Unit) {
     }
 
     val scrollState = rememberScrollState()
+    val isScrolledProvider = remember(scrollState) { { scrollState.canScrollBackward } }
     PageBackdropScaffold(
         title = "关于",
         onBack = onBack,
-        isContentScrolledProvider = { scrollState.canScrollBackward },
+        isContentScrolledProvider = isScrolledProvider,
     ) { contentModifier, topPadding ->
         Column(
             modifier = contentModifier
+                .then(AboutScrollModifier)
                 .verticalScroll(scrollState)
                 .padding(settingsPagePadding(topPadding)),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = AboutListSpacing,
         ) {
             SuixingCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     // 与桌面图标同一张脸（圆形版同一张品牌位图）。
                     com.suixing.agent.ui.components.SuixingMark(size = 44.dp, animateIdle = true)
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(AboutHeaderIconGap)
                     Column(Modifier.weight(1f)) {
                         Text("JAgent", style = SettingsStyle.cardTitle)
                         Text(
@@ -132,7 +136,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(AboutSectionGap)
                 Text(
                     text = "跟着你走的手机智能体：说一句话，它就能读屏、点按、跑命令、翻文件。",
                     style = SettingsStyle.description,
@@ -149,11 +153,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     onClick = onCheckUpdates,
                     shape = MaterialTheme.shapes.large,
                     contentPadding = AboutRowHorizontalPadding,
-                    control = if (checking) {
-                        { SuixingCircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp) }
-                    } else {
-                        AboutChevronControl
-                    },
+                    control = if (checking) AboutCheckControl else AboutChevronControl,
                 )
                 SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink("问题反馈", "填写复现步骤，提交前可自行检查内容", AppLinks.feedback(version))
@@ -163,13 +163,13 @@ fun AboutScreen(onBack: () -> Unit) {
 
             SuixingCard {
                 Text("隐私", style = SettingsStyle.cardTitle)
-                Spacer(Modifier.height(8.dp))
+                Spacer(AboutParagraphGap)
                 Text(
                     text = "回答由你自己配置的模型服务提供；对话、记忆与密钥都只留在这台手机上。",
                     style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(AboutParagraphGap)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_badge_check),
@@ -177,7 +177,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = AboutBadgeIconModifier,
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(AboutBadgeGap)
                     Text(
                         text = "API Key 只保存在本机应用私有目录，不会上传到任何第三方服务。",
                         style = SettingsStyle.description,
@@ -193,7 +193,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     style = SettingsStyle.cardTitle,
                     modifier = AboutHorizontalTextModifier,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(AboutParagraphGap)
                 Text(
                     // Lucide 是 ISC 许可：它要求保留版权与许可声明，这一页是 App 唯一的出处说明。
                     text = "图标：Lucide（ISC License）",
@@ -201,7 +201,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = AboutHorizontalTextModifier,
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(AboutSectionFooterGap)
                 SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink(
                     title = "Aether 扶摇",
@@ -232,7 +232,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     style = SettingsStyle.cardTitle,
                     modifier = AboutHorizontalTextModifier,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(AboutParagraphGap)
                 Text(
                     text = "为了在手机上有一个完整的 shell，本应用自带两个静态编译的 AArch64 二进制" +
                         "（随 APK 分发，不是下载的）：",
@@ -240,7 +240,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = AboutHorizontalTextModifier,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(AboutParagraphGap)
                 Text(
                     text = "· bash 5.3 —— GPL-3.0-or-later（来自 Debian bash-static）\n" +
                         "· BusyBox 1.38.0 —— GPL-2.0-only（来自 Debian busybox-static）",
@@ -248,7 +248,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = AboutHorizontalTextModifier,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(AboutParagraphGap)
                 Text(
                     text = "对应源码：https://salsa.debian.org/debian/bash 与 " +
                         "https://salsa.debian.org/debian/busybox（或任一 Debian 镜像的 " +
@@ -258,7 +258,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = AboutHorizontalTextModifier,
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(AboutSectionFooterGap)
                 SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink(
                     title = "构建说明与文档",
@@ -273,8 +273,10 @@ fun AboutScreen(onBack: () -> Unit) {
         onDismissRequest = { showUpdate = false },
         title = { Text(if (updateAvailable) "发现新版本" else "检查更新") },
         text = {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                AboutUpdateDialogModifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = AboutUpdateDialogSpacing,
+            ) {
                 Text(updateMessage, style = SettingsStyle.body)
                 val info = updateInfo
                 if (updateAvailable && info != null && info.notes.isNotBlank()) {
@@ -297,12 +299,24 @@ fun AboutScreen(onBack: () -> Unit) {
 
 }
 
+private val AboutScrollModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val AboutListSpacing = Arrangement.spacedBy(10.dp)
+private val AboutHeaderIconGap = Modifier.width(12.dp)
+private val AboutSectionGap = Modifier.height(12.dp)
+private val AboutParagraphGap = Modifier.height(8.dp)
+private val AboutSectionFooterGap = Modifier.height(10.dp)
+private val AboutBadgeGap = Modifier.width(8.dp)
+private val AboutUpdateDialogModifier = Modifier.heightIn(max = 360.dp)
+private val AboutUpdateDialogSpacing = Arrangement.spacedBy(10.dp)
 private val AboutLinksCardPadding = PaddingValues(vertical = 4.dp)
 private val AboutCardVerticalPadding = PaddingValues(top = SettingsStyle.CardPadding, bottom = 4.dp)
 private val AboutRowHorizontalPadding = PaddingValues(horizontal = SettingsStyle.CardPadding)
 private val AboutHorizontalTextModifier = Modifier.padding(horizontal = SettingsStyle.CardPadding)
 private val AboutDividerModifier = Modifier.padding(horizontal = SettingsStyle.CardPadding)
 private val AboutBadgeIconModifier = Modifier.size(15.dp)
+private val AboutCheckControl: @Composable () -> Unit = {
+    SuixingCircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
+}
 private val AboutChevronControl: @Composable () -> Unit = { RowChevron() }
 
 /** 一行外链：点开交给系统浏览器，打不开就明说。 */

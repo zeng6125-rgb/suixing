@@ -27,8 +27,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +57,12 @@ private val AssistantEditModifier = Modifier.minimumInteractiveComponentSize().s
 private val AssistantActionIconModifier = Modifier.size(15.dp)
 private val AssistantActiveIconModifier = Modifier.size(14.dp)
 private val AssistantCreateIconModifier = Modifier.size(18.dp)
+private val AssistantGridSpacing = Arrangement.spacedBy(10.dp)
+private val AssistantHeaderGapModifier = Modifier.height(14.dp)
+private val AssistantHeaderScrollGapModifier = Modifier.height(4.dp)
+private val AssistantCreateGapModifier = Modifier.width(6.dp)
+private val AssistantAvatarGapModifier = Modifier.width(2.dp)
+private val AssistantCardNameGapModifier = Modifier.height(9.dp)
 
 /**
  * The persona picker as a half-screen sheet.
@@ -155,12 +163,13 @@ fun AssistantListContent(
     if (scrollHeader) {
         Column(
             modifier = modifier
+                .preferredFrameRate(FrameRateCategory.High)
                 .verticalScroll(scrollState)
                 .padding(top = topPadding, bottom = bottomPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = AssistantGridSpacing,
         ) {
             AssistantListHeader(title = title, onCreateNew = onCreateNew)
-            Spacer(Modifier.height(4.dp))
+            Spacer(AssistantHeaderScrollGapModifier)
             AssistantCardGrid(
                 rows = rows,
                 activeId = activeId,
@@ -174,7 +183,7 @@ fun AssistantListContent(
     } else {
         Column(modifier) {
             AssistantListHeader(title = title, onCreateNew = onCreateNew)
-            Spacer(Modifier.height(14.dp))
+            Spacer(AssistantHeaderGapModifier)
             // weight(fill = false)：宿主给的高度有界时列表占满剩余空间并自己滚动；列表短时
             // 仍按内容收拢，半屏的表不会因此被撑成整屏。这里的 460dp 上限换成了宿主的封顶
             // （表 540dp / 整页整屏），两种宿主都拿得到有界高度。
@@ -182,9 +191,10 @@ fun AssistantListContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
+                    .preferredFrameRate(FrameRateCategory.High)
                     .verticalScroll(scrollState)
                     .padding(top = topPadding, bottom = bottomPadding),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = AssistantGridSpacing,
             ) {
                 AssistantCardGrid(
                     rows = rows,
@@ -223,7 +233,7 @@ private fun AssistantListHeader(
                 contentDescription = null,
                 modifier = AssistantCreateIconModifier,
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(AssistantCreateGapModifier)
             Text("新建")
         }
     }
@@ -240,7 +250,7 @@ private fun AssistantCardGrid(
     onPicked: () -> Unit,
 ) {
     rows.forEach { pair ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = AssistantGridSpacing) {
             pair.forEach { assistant ->
                 androidx.compose.runtime.key(assistant.id) {
                     val resolvedModel = remember(settings, assistant) { modelLabel(settings, assistant) }
@@ -309,7 +319,7 @@ private fun AssistantCard(
                     shape = MaterialTheme.shapes.small,
                     containerColor = scheme.surfaceContainerHigh,
                 )
-                Spacer(Modifier.width(2.dp))
+                Spacer(AssistantAvatarGapModifier)
                 // One slot for "this is the app-wide default" and "make it one": the star is
                 // the action, and once taken it greys out rather than disappearing, so cards
                 // keep the same geometry in both states. The state itself is spelled out on
@@ -350,7 +360,7 @@ private fun AssistantCard(
                     )
                 }
             }
-            Spacer(Modifier.height(9.dp))
+            Spacer(AssistantCardNameGapModifier)
             Row(Modifier.height(nameHeight), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = assistant.label,

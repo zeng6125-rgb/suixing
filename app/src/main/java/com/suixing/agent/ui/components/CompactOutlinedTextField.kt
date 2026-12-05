@@ -18,10 +18,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+
+/** Shared password mask instance so callers avoid allocating a new VisualTransformation per recomposition. */
+internal val MaskPasswordTransformation = PasswordVisualTransformation()
 
 private val CompactFieldContentPadding = androidx.compose.foundation.layout.PaddingValues(
     start = 12.dp,

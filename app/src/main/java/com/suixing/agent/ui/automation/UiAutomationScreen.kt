@@ -1,6 +1,9 @@
 package com.suixing.agent.ui.automation
 
 import android.content.Intent
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -23,8 +26,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.preferredFrameRate
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,6 +64,15 @@ import kotlinx.coroutines.withContext
 const val UI_AUTOMATION_ROUTE = "ui_automation"
 
 private data class LaunchChoice(val packageName: String, val label: String)
+private val AutomationListSpacing = Arrangement.spacedBy(10.dp)
+private val AutomationCardSpacing = Arrangement.spacedBy(12.dp)
+private val AutomationPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val AutomationFadeInSpec = tween<Float>(180)
+private val AutomationFadeOutSpec = tween<Float>(120)
 
 /** Automation controls live here; the display preview remains an independent overlay. */
 @Composable
@@ -70,7 +85,8 @@ fun UiAutomationScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = AutomationListSpacing,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             item(key = "virtual-screen", contentType = "automation-card") { VirtualScreenCard() }
             item(key = "edge-light", contentType = "automation-card") { EdgeLightCard() }
@@ -154,7 +170,7 @@ private fun VirtualScreenCard() {
     SuixingCard {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = AutomationCardSpacing,
         ) {
             AutomationCardHeader(
                 title = "虚拟屏",
@@ -284,12 +300,24 @@ private fun VirtualScreenCard() {
                         }
                         apps.isNullOrEmpty() -> Text("未读取到可启动应用。")
                         choices.isEmpty() -> Text("没有匹配的应用。")
-                        else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                        else -> LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .preferredFrameRate(FrameRateCategory.High),
+                            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
+                        ) {
                             items(choices, key = { it.packageName }, contentType = { "launch-choice" }) { app ->
                                 SuixingTextButton(
                                     enabled = !closing,
                                     onClick = { if (!closing) pendingChoice = app },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .animateItem(
+                                            fadeInSpec = AutomationFadeInSpec,
+                                            placementSpec = AutomationPlacementSpec,
+                                            fadeOutSpec = AutomationFadeOutSpec,
+                                        )
+                                        .fillMaxWidth(),
                                 ) {
                                     Text((if (app.packageName == pendingChoice?.packageName) "✓ " else "") + app.label)
                                 }
@@ -357,7 +385,7 @@ private fun EdgeLightCard() {
     SuixingCard {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = AutomationCardSpacing,
         ) {
             AutomationCardHeader(
                 title = "边缘光",
@@ -412,7 +440,7 @@ private fun AutomationPromptCard() {
     SuixingCard {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = AutomationCardSpacing,
         ) {
             AutomationCardHeader(
                 title = "自动化提示",
@@ -449,7 +477,7 @@ private fun AutomationPermissionsCard(onManage: () -> Unit) {
     SuixingCard {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = AutomationCardSpacing,
         ) {
             AutomationCardHeader(title = "自动化权限", icon = R.drawable.ic_shield_user)
             SuixingHorizontalDivider()

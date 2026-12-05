@@ -3,6 +3,9 @@
 package com.suixing.agent.ui.tasks
 
 import android.widget.Toast
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -38,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.TODO_COMPLETED
@@ -124,10 +128,11 @@ fun TasksScreen(onBack: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val listState = rememberLazyListState()
     val bottomPadding = navBarContentPadding(12.dp).calculateBottomPadding()
+    val isContentScrolled = remember(listState) { { listState.canScrollBackward } }
     PageBackdropScaffold(
         title = "任务",
         onBack = onBack,
-        isContentScrolledProvider = { listState.canScrollBackward },
+        isContentScrolledProvider = isContentScrolled,
     ) { contentModifier, topPadding ->
         val listPadding = remember(topPadding, bottomPadding) {
             PaddingValues(start = 16.dp, top = topPadding, end = 16.dp, bottom = bottomPadding)
@@ -136,7 +141,8 @@ fun TasksScreen(onBack: () -> Unit) {
             state = listState,
             modifier = contentModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = TodoListSpacing,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             if (loaded && items.isEmpty()) {
                 item(key = "empty", contentType = "todo-empty") {
@@ -175,6 +181,20 @@ fun TasksScreen(onBack: () -> Unit) {
 }
 
 private val TodoCardPadding = PaddingValues(0.dp)
+private val TodoListSpacing = Arrangement.spacedBy(12.dp)
+private val TodoDotSizeModifier = Modifier.size(8.dp)
+private val TodoHeadGapModifier = Modifier.width(8.dp)
+private val TodoCountGapModifier = Modifier.width(6.dp)
+private val TodoHeadBottomGapModifier = Modifier.height(6.dp)
+private val TodoRowGapModifier = Modifier.width(10.dp)
+private val TodoRowPaddingModifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+private val TodoPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val TodoFadeInSpec = tween<Float>(180)
+private val TodoFadeOutSpec = tween<Float>(120)
 
 /** One status section: a header with its count, then that status' lines. */
 private fun LazyListScope.todoGroup(
@@ -186,23 +206,25 @@ private fun LazyListScope.todoGroup(
     onDelete: (TodoItem) -> Unit,
 ) {
     item(key = "head-$status", contentType = "todo-head") {
-        Column {
+        Column(
+            modifier = Modifier.animateItem(
+                fadeInSpec = null,
+                placementSpec = TodoPlacementSpec,
+                fadeOutSpec = null,
+            ),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .background(dot, CircleShape),
-                )
-                Spacer(Modifier.width(8.dp))
+                Box(TodoDotSizeModifier.background(dot, CircleShape))
+                Spacer(TodoHeadGapModifier)
                 Text(text = title, style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.width(6.dp))
+                Spacer(TodoCountGapModifier)
                 Text(
                     text = "${rows.size}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(TodoHeadBottomGapModifier)
         }
     }
     // key 里必须带位置：id 由模型自报（TodoTools.kt:79），而 TodoStore 只补空 id、不去重
@@ -217,7 +239,14 @@ private fun LazyListScope.todoGroup(
         val indication = if (useMiuix) LocalIndication.current else remember { ripple() }
         val handleToggle = remember(row, onToggle) { { onToggle(row) } }
         val handleDelete = remember(row, onDelete) { { onDelete(row) } }
-        SuixingCard(contentPadding = TodoCardPadding) {
+        SuixingCard(
+            modifier = Modifier.animateItem(
+                fadeInSpec = TodoFadeInSpec,
+                placementSpec = TodoPlacementSpec,
+                fadeOutSpec = TodoFadeOutSpec,
+            ),
+            contentPadding = TodoCardPadding,
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -228,15 +257,11 @@ private fun LazyListScope.todoGroup(
                         // 长按只发请求，真正写回要等确认弹窗点「删除」。
                         onLongClick = handleDelete,
                     )
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .then(TodoRowPaddingModifier),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .background(dot, CircleShape),
-                )
-                Spacer(Modifier.width(10.dp))
+                Box(TodoDotSizeModifier.background(dot, CircleShape))
+                Spacer(TodoRowGapModifier)
                 Text(
                     text = row.subject,
                     style = MaterialTheme.typography.bodyMedium,

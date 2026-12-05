@@ -367,11 +367,6 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                     )
                 }
             },
-            topBarBottomContent = {
-                Column(BreadcrumbsBarModifier) {
-                    Breadcrumbs(root = root, current = current, rootLabel = rootLabel, onJump = onBreadcrumbJump)
-                }
-            },
         ) { contentModifier, topPadding ->
             val visibleListing = fileListing
             val listPadding = remember(topPadding, bottomPadding) {
@@ -385,6 +380,9 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                 verticalArrangement = FilesListArrangement,
                 cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
             ) {
+                item(key = "breadcrumbs", contentType = "files-breadcrumbs") {
+                    Breadcrumbs(root = root, current = current, rootLabel = rootLabel, onJump = onBreadcrumbJump)
+                }
                 if (current == root) {
                     item(key = "root-hint", contentType = "files-hint") {
                         SuixingCard(
@@ -581,7 +579,6 @@ private val MiuixFilesCardMarginModifier = Modifier.padding(horizontal = Setting
 private val FilesEmptyGapModifier = Modifier.height(6.dp)
 private val FilesLoadingBoxModifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
 private val FilesTailSpacerModifier = Modifier.height(2.dp)
-private val BreadcrumbsBarModifier = Modifier.padding(bottom = 8.dp)
 private val BreadcrumbsRowBaseModifier = Modifier.fillMaxWidth()
 private val BreadcrumbChipPaddingModifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
 private val BreadcrumbChevronModifier = Modifier.size(16.dp)

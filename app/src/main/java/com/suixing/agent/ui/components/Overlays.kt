@@ -1,11 +1,36 @@
 package com.suixing.agent.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.ui.FrameRateCategory
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import com.suixing.agent.ui.PageMotion
+import com.suixing.agent.ui.chat.REVEAL_EASING
+
+private val OverlayHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val FullScreenOverlayEnter = slideInHorizontally(
+    animationSpec = PageMotion.spec(entering = true),
+) { fullWidth -> fullWidth }
+private val FullScreenOverlayExit = slideOutHorizontally(
+    animationSpec = PageMotion.spec(entering = false),
+) { fullWidth -> fullWidth }
+private val OnboardingOverlayEnter = fadeIn(tween(240, easing = REVEAL_EASING)) +
+    scaleIn(initialScale = 0.96f, animationSpec = tween(320, easing = REVEAL_EASING)) +
+    slideInVertically(tween(320, easing = REVEAL_EASING)) { (it * 0.04f).toInt() }
+private val OnboardingOverlayExit = fadeOut(tween(260, easing = REVEAL_EASING)) +
+    scaleOut(targetScale = 1.06f, animationSpec = tween(380, easing = REVEAL_EASING)) +
+    slideOutVertically(tween(380, easing = REVEAL_EASING)) { -(it * 0.04f).toInt() }
+
 /**
  * 主窗口里的全屏覆盖层：进出场与导航页使用同一套 [PageMotion]。
  *
@@ -19,12 +44,29 @@ fun FullScreenOverlay(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = slideInHorizontally(
-            animationSpec = PageMotion.spec(entering = true),
-        ) { fullWidth -> fullWidth },
-        exit = slideOutHorizontally(
-            animationSpec = PageMotion.spec(entering = false),
-        ) { fullWidth -> fullWidth },
+        modifier = OverlayHighFrameRateModifier,
+        enter = FullScreenOverlayEnter,
+        exit = FullScreenOverlayExit,
+    ) {
+        content()
+    }
+}
+
+/**
+ * 首次启动引导的专属覆盖层：
+ * - 进入引导时轻盈浮现（微缩放大 + 淡入）；
+ * - 点击「开始使用」或跳过完成时向前方放大消散，与底层主页的景深浮起形成无缝「步入应用」动效。
+ */
+@Composable
+fun OnboardingOverlay(
+    visible: Boolean,
+    content: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = OverlayHighFrameRateModifier,
+        enter = OnboardingOverlayEnter,
+        exit = OnboardingOverlayExit,
     ) {
         content()
     }

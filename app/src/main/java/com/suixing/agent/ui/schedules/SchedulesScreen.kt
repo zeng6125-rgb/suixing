@@ -1,6 +1,9 @@
 package com.suixing.agent.ui.schedules
 
 import android.widget.Toast
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.ui.components.CircleIconAction
 import com.suixing.agent.R
@@ -106,11 +110,12 @@ fun SchedulesScreen(onBack: () -> Unit) {
         }
     }
     val listState = rememberLazyListState()
+    val isContentScrolled = remember(listState) { { listState.canScrollBackward } }
     val bottomPadding = navBarContentPadding(12.dp).calculateBottomPadding()
     PageBackdropScaffold(
         title = "定时任务",
         onBack = onBack,
-        isContentScrolledProvider = { listState.canScrollBackward },
+        isContentScrolledProvider = isContentScrolled,
     ) { contentModifier, topPadding ->
         val listPadding = remember(topPadding, bottomPadding) {
             PaddingValues(start = 16.dp, top = topPadding, end = 16.dp, bottom = bottomPadding)
@@ -119,7 +124,7 @@ fun SchedulesScreen(onBack: () -> Unit) {
             state = listState,
             modifier = contentModifier,
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = ScheduleListSpacing,
             cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             if (loaded && schedules.isEmpty()) {
@@ -128,7 +133,11 @@ fun SchedulesScreen(onBack: () -> Unit) {
                         title = "还没有定时任务",
                         subtitle = "让JAgent帮你建就行，例如「每天早上八点提醒我把今天的待办念一遍」——" +
                             "到点它会在一个新会话里执行，并发一条通知。",
-                        modifier = ScheduleEmptyModifier,
+                        modifier = ScheduleEmptyModifier.animateItem(
+                            fadeInSpec = ScheduleFadeInSpec,
+                            placementSpec = SchedulePlacementSpec,
+                            fadeOutSpec = ScheduleFadeOutSpec,
+                        ),
                     )
                 }
             }
@@ -147,6 +156,11 @@ fun SchedulesScreen(onBack: () -> Unit) {
                     schedule = schedule,
                     onToggle = onToggle,
                     onDelete = onDelete,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = ScheduleFadeInSpec,
+                        placementSpec = SchedulePlacementSpec,
+                        fadeOutSpec = ScheduleFadeOutSpec,
+                    ),
                 )
             }
         }
@@ -176,21 +190,31 @@ fun SchedulesScreen(onBack: () -> Unit) {
  * about it. The prompt itself is deliberately not shown — it is a sentence meant for the
  * model, and two lines of it per row would push the timing off the row it belongs to.
  */
+private val ScheduleListSpacing = Arrangement.spacedBy(10.dp)
 private val ScheduleEmptyModifier = Modifier.padding(top = 56.dp)
 private val ScheduleActionGapModifier = Modifier.width(8.dp)
 private val ScheduleRowPadding = PaddingValues(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+private val SchedulePlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val ScheduleFadeInSpec = tween<Float>(180)
+private val ScheduleFadeOutSpec = tween<Float>(120)
 
 @Composable
 private fun ScheduleRow(
     schedule: Schedule,
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
     // 这一行要做两轮日期格式化（describeSchedule + formatScheduleMoment）。Schedule 是数据类，
     // 整条当 key 最省事也最稳：文案只由它的字段决定，字段没变就不必重算。文案本身完全不变。
     val line = remember(schedule) { scheduleLine(schedule) }
     SuixingCard(
+        modifier = modifier,
         contentPadding = ScheduleRowPadding,
     ) {
         Row(

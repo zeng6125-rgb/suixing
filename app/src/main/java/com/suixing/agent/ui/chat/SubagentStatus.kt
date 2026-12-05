@@ -1,5 +1,8 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -13,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.suixing.agent.ui.drawer.drawerScrollPriority
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.agent.ChildRunSummary
@@ -37,6 +41,14 @@ private val SubagentChipNameModifier = Modifier.widthIn(max = 136.dp)
 private val SubagentChipArrangement = Arrangement.spacedBy(8.dp)
 private val SubagentQueueOuterModifier = Modifier.fillMaxWidth().padding(horizontal = STEER_QUEUE_INSET)
 private val SubagentQueueGapModifier = Modifier.height(3.dp)
+private val SubagentChipPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val SubagentChipFadeInSpec = tween<Float>(180)
+private val SubagentChipFadeOutSpec = tween<Float>(120)
+private val SubagentQueueArrangement = Arrangement.spacedBy(6.dp)
 
 @Composable
 private fun SubagentQueueChipContent(
@@ -84,15 +96,25 @@ internal fun SubagentInlineQueue(chatId: String, runId: String, running: Boolean
         LazyRow(state = queueScroll, modifier = Modifier.drawerScrollPriority { delta ->
             if (delta < 0f) queueScroll.canScrollForward else queueScroll.canScrollBackward
         },
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            horizontalArrangement = SubagentQueueArrangement, verticalAlignment = Alignment.CenterVertically) {
             items(queue, key = { it.id }, contentType = { "subagent-queue" }) { task ->
                 val click = remember(task.id, onSelect) { { onSelect(task.id) } }
+                // Chips glide into place as child runs start and finish instead of snapping.
+                val chipModifier = remember(this) {
+                    Modifier
+                        .animateItem(
+                            fadeInSpec = SubagentChipFadeInSpec,
+                            placementSpec = SubagentChipPlacementSpec,
+                            fadeOutSpec = SubagentChipFadeOutSpec,
+                        )
+                        .then(SubagentChipModifier)
+                }
                 if (useMiuix) {
                     MiuixSurfaceContainer(
                         onClick = click,
                         shape = SubagentQueueChipShape,
                         color = scheme.surfaceContainerHigh,
-                        modifier = SubagentChipModifier,
+                        modifier = chipModifier,
                     ) {
                         SubagentQueueChipContent(task, scheme.primary, scheme.onSurfaceVariant)
                     }
@@ -101,7 +123,7 @@ internal fun SubagentInlineQueue(chatId: String, runId: String, running: Boolean
                         onClick = click,
                         shape = SubagentQueueChipShape,
                         color = scheme.surfaceContainerHigh,
-                        modifier = SubagentChipModifier,
+                        modifier = chipModifier,
                     ) {
                         SubagentQueueChipContent(task, scheme.primary, scheme.onSurfaceVariant)
                     }

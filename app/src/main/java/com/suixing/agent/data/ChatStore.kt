@@ -234,7 +234,7 @@ internal class ChatStore(private val root: File) {
     )
 
     /** The chat's directory. Created on demand, never on a read. */
-    private val dir: File get() = File(root, STORE_DIR)
+    private val dir: File = File(root, STORE_DIR)
 
     private fun logFile(meta: ConversationMeta): File = File(dir, "${meta.id}.${meta.gen}$LOG_SUFFIX")
 
@@ -282,14 +282,17 @@ internal class ChatStore(private val root: File) {
         return MetaKey(file.absolutePath, attributes.size(), attributes.lastModifiedTime(), attributes.fileKey())
     }
 
-    fun readMeta(id: String): ConversationMeta? {
-        val file = metaFile(id)
+    fun readMeta(id: String): ConversationMeta? = readMetaFromFile(id, metaFile(id))
+
+    internal fun readMetaFromFile(id: String, file: File): ConversationMeta? {
         val key = metaKey(file) ?: run {
             committedMetas.remove(id)
             return null
         }
         synchronized(metaCache) { metaCache[key] }?.let {
-            committedMetas[id] = CommittedMeta(it, key)
+            if (committedMetas[id]?.key != key) {
+                committedMetas[id] = CommittedMeta(it, key)
+            }
             return it
         }
         val text = Files.readAllBytes(file.toPath()).decodeToString()
@@ -660,7 +663,7 @@ internal class ChatStore(private val root: File) {
         if (end == 0L) return MessageWindow(emptyList(), 0, atStart = true)
         NativeChatLog.windowStart(file, end, turns, checkpoint)?.takeIf { end - it <= Int.MAX_VALUE }?.let { start ->
             val entries = readEntries(file, name, start, end, checkpoint)
-            return MessageWindow(entries.map { it.message }, entries.firstOrNull()?.offset ?: start, atStart = start == 0L)
+            return MessageWindow(entries.messagesFrom(0), entries.firstOrNull()?.offset ?: start, atStart = start == 0L)
         }
 
         var budget = INITIAL_WINDOW_BYTES
@@ -675,29 +678,56 @@ internal class ChatStore(private val root: File) {
             val from = if (atStart) 0 else minOf(parsedFrom, startOfNextLine(file, rawFrom, end))
             // Each complete line is decoded once, even when a huge turn requires expansion.
             val prefix = readEntries(file, name, from, parsedFrom, checkpoint)
-            if (prefix.isNotEmpty()) entries = prefix + entries
-            parsedFrom = from
-            val cut = NativeChatLog.cut(entries, turns, atStart) ?: run {
-                val starts = entries.indices.filter { isTurnStart(entries[it].message) }
-                when {
-                    atStart && starts.size <= turns -> 0
-                    starts.size >= turns -> starts[starts.size - turns]
-                    else -> -1
+            if (prefix.isNotEmpty()) {
+                entries = if (entries.isEmpty()) {
+                    prefix
+                } else {
+                    ArrayList<Entry>(prefix.size + entries.size).apply {
+                        addAll(prefix)
+                        addAll(entries)
+                    }
                 }
             }
+            parsedFrom = from
+            val cut = NativeChatLog.cut(entries, turns, atStart) ?: findWindowCut(entries, turns, atStart)
             if (cut >= 0) {
                 val first = entries[cut].offset
                 return MessageWindow(
-                    messages = entries.subList(cut, entries.size).map { it.message },
+                    messages = entries.messagesFrom(cut),
                     startOffset = first,
                     atStart = atStart && cut == 0,
                 )
             }
-            if (atStart) return MessageWindow(entries.map { it.message }, 0, atStart = true)
+            if (atStart) return MessageWindow(entries.messagesFrom(0), 0, atStart = true)
             // On longer logs, try 512 KiB before 1 MiB to avoid decoding extra messages.
             val growth = if (end > INITIAL_WINDOW_BYTES * 4 && budget < INITIAL_WINDOW_BYTES * 4) 2 else 4
             budget = (budget * growth).coerceAtMost(end)
         }
+    }
+
+    private fun findWindowCut(entries: List<Entry>, turns: Int, atStart: Boolean): Int {
+        if (entries.isEmpty()) return -1
+        var nthCut = -1
+        var seen = 0
+        for (i in entries.lastIndex downTo 0) {
+            if (isTurnStart(entries[i].message)) {
+                seen++
+                if (seen == turns) {
+                    nthCut = i
+                    if (!atStart) return nthCut
+                } else if (seen > turns) {
+                    return nthCut
+                }
+            }
+        }
+        return if (atStart) 0 else -1
+    }
+
+    private fun List<Entry>.messagesFrom(startIndex: Int): List<StoredMessage> {
+        if (startIndex >= size) return emptyList()
+        val out = ArrayList<StoredMessage>(size - startIndex)
+        for (i in startIndex until size) out.add(this[i].message)
+        return out
     }
 
     /**

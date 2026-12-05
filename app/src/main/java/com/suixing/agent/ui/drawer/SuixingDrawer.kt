@@ -168,7 +168,11 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
 
     internal suspend fun observeContentUpdates(onAllowed: (Boolean) -> Unit) {
         try {
-            snapshotFlow { isMoving to homeShieldActive }.collectLatest { (moving, exposed) ->
+            snapshotFlow {
+                (if (isMoving) 2 else 0) or (if (homeShieldActive) 1 else 0)
+            }.collectLatest { flags ->
+                val moving = (flags and 2) != 0
+                val exposed = (flags and 1) != 0
                 if (exposed) {
                     retainClosingFrame = true
                 } else if (retainClosingFrame) {
@@ -478,7 +482,7 @@ internal fun Modifier.drawerScrollPriority(canScroll: (Float) -> Boolean): Modif
             state.priorityPointerId = down.id
             state.priorityCanScroll = { delta -> canScrollNow(delta) }
             try {
-                while (currentEvent.changes.any { it.pressed }) awaitPointerEvent(PointerEventPass.Final)
+                while (anyChangePressed(currentEvent.changes)) awaitPointerEvent(PointerEventPass.Final)
             } finally {
                 if (state.priorityPointerId == down.id) {
                     state.priorityPointerId = null
@@ -553,12 +557,13 @@ private fun anyChangePressed(changes: List<PointerInputChange>): Boolean {
 /** Keep the window exclusion update out of the drawer's gesture and content scope. */
 @Composable
 private fun BoxScope.DrawerEdgeGestureExclusion(state: SuixingDrawerState, widthPx: Float) {
+    val plainModifier = remember { Modifier.matchParentSize() }
     val exclusionModifier = remember(widthPx) {
         Modifier.matchParentSize().systemGestureExclusion { coordinates ->
             Rect(0f, 0f, widthPx, coordinates.size.height.toFloat())
         }
     }
-    Box(if (state.homeShieldActive) Modifier.matchParentSize() else exclusionModifier)
+    Box(if (state.homeShieldActive) plainModifier else exclusionModifier)
 }
 
 /**

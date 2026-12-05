@@ -33,10 +33,10 @@ internal fun appendToWireBatch(
             prepared.addAll(native.messages)
             native.counts.copyInto(counts, offset)
         } else {
-            for ((index, message) in batch.withIndex()) {
+            for (index in batch.indices) {
                 checkpoint?.invoke()
                 val from = prepared.size
-                appendToWire(prepared, message, settings)
+                appendToWire(prepared, batch[index], settings)
                 counts[offset + index] = prepared.size - from
             }
         }
@@ -55,10 +55,10 @@ internal fun renderSummaryBatch(messages: List<ChatMessage>, checkpoint: (() -> 
     val sources = messages.toList()
     NativeWireText.summary(sources, checkpoint)?.let { checkpoint?.invoke(); return it }
     return buildString {
-        for ((index, message) in sources.withIndex()) {
+        for (index in sources.indices) {
             checkpoint?.invoke()
             if (index > 0) append('\n')
-            append(renderForSummary(message))
+            append(renderForSummary(sources[index]))
         }
         checkpoint?.invoke()
     }
@@ -67,13 +67,19 @@ internal fun renderSummaryBatch(messages: List<ChatMessage>, checkpoint: (() -> 
     internal fun renderForSummary(message: ChatMessage): String = buildString {
         append(message.role).append(": ")
         append(message.text)
-        message.toolCalls.forEach { call ->
+        val calls = message.toolCalls
+        for (i in calls.indices) {
+            val call = calls[i]
             append("\n  [调用工具 ").append(call.name).append(' ').append(call.arguments).append(']')
         }
         if (message.imageCount > 0) append("\n  （含截图，已省略）")
     }
 
-    internal fun wireChars(wire: List<ChatMessage>): Int = wire.sumOf { messageChars(it) }
+    internal fun wireChars(wire: List<ChatMessage>): Int {
+        var total = 0
+        for (i in wire.indices) total += messageChars(wire[i])
+        return total
+    }
 
     /**
      * What one message costs in characters: its text and the arguments of any tool call it asks
@@ -104,7 +110,7 @@ internal fun renderSummaryBatch(messages: List<ChatMessage>, checkpoint: (() -> 
     ) {
         // Images only go out when the configured model can read them; a text-only
         // endpoint rejects the whole request otherwise.
-        val imageList = message.allImages.takeIf { settings.imageInput }.orEmpty()
+        val imageList = if (settings.imageInput && message.imageCount > 0) message.allImages else emptyList()
         val note = if (message.imageCount > 0 && imageList.isEmpty()) {
             "\n（图片已省略：当前未开启「模型支持图片输入」）"
         } else {
@@ -165,7 +171,11 @@ internal fun renderSummaryBatch(messages: List<ChatMessage>, checkpoint: (() -> 
      * 一轮里可能同时发生两件事：先重试，最后又被上游切断。块只有一行，两件事都得说，
      * 所以按发生顺序用「；」连起来；都没有就是 null（不留空块）。
      */
-    internal fun traceNoteOf(retries: Int, reason: String, cut: String?): String? =
-        listOfNotNull(retryTraceNote(retries, reason), cut)
-            .takeIf { it.isNotEmpty() }
-            ?.joinToString("；")
+    internal fun traceNoteOf(retries: Int, reason: String, cut: String?): String? {
+        val retry = retryTraceNote(retries, reason)
+        return when {
+            retry == null -> cut
+            cut == null -> retry
+            else -> "$retry；$cut"
+        }
+    }

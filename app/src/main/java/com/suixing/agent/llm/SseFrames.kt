@@ -26,7 +26,16 @@ internal fun isSseDone(data: String): Boolean {
 
 internal fun readSseLine(source: BufferedSource): String? {
     val newline = source.indexOf('\n'.code.toByte(), 0L, MAX_SSE_LINE_BYTES + 1L)
-    if (newline >= 0L) return source.readUtf8LineStrict(MAX_SSE_LINE_BYTES)
+    if (newline == 0L) {
+        source.skip(1L)
+        return ""
+    }
+    if (newline > 0L) {
+        val hasCr = source.buffer[newline - 1L] == '\r'.code.toByte()
+        val line = source.buffer.readUtf8(if (hasCr) newline - 1L else newline)
+        source.buffer.skip(if (hasCr) 2L else 1L)
+        return line
+    }
     if (source.buffer.size > MAX_SSE_LINE_BYTES) {
         throw LlmException("流式响应无法解析：单行 SSE 数据过大，端点格式可能不兼容")
     }

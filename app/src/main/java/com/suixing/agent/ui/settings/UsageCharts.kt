@@ -430,11 +430,16 @@ private fun UsageLegend(label: String, color: Color) {
 }
 
 @Composable
-internal fun UsageModelBar(model: ModelUsage, total: Long, onClick: () -> Unit) {
+internal fun UsageModelBar(
+    model: ModelUsage,
+    total: Long,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val scheme = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0]
     val fraction = if (total > 0) (model.tokens.total.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f
-    SuixingCard(onClick = onClick, contentPadding = UsageModelCardPadding) {
+    SuixingCard(modifier = modifier, onClick = onClick, contentPadding = UsageModelCardPadding) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(model.model, modifier = Modifier.weight(1f), style = SettingsStyle.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(UsageModelGapModifier)

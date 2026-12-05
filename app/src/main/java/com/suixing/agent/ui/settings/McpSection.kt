@@ -62,6 +62,7 @@ internal fun McpSection(
     listModifier: Modifier = Modifier.fillMaxSize(),
     contentPadding: androidx.compose.foundation.layout.PaddingValues = settingsPagePadding(),
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    header: (@Composable () -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val servers by Core.mcp.servers.collectAsStateWithLifecycle()
@@ -78,6 +79,9 @@ internal fun McpSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
+        if (header != null) {
+            item(key = "tools-tabs", contentType = "tools-tabs") { header() }
+        }
         item(key = "mcp-intro", contentType = "mcp-intro") { McpIntroCard(infoCardColor) }
 
         if (servers.isEmpty()) {

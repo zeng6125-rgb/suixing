@@ -13,9 +13,15 @@ internal fun ensureQuestionKept(
 ): List<StoredMessage> {
     // **`steer` 不算"问题在 wire 里"**（评审 18 的 A3）：插话在请求里是「（用户在任务进行中说：…）」
     // 包装，不是用户提问；若后缀恰好从一条 steer 开始，真问题已被裁掉，这里必须把它补回来。
-    if (wire.any { it.role == Roles.USER && !it.steer }) return wire
-    val question = history.lastOrNull { it.role == Roles.USER && !it.steer } ?: return wire
-    return wire + question
+    for (i in wire.indices) {
+        val msg = wire[i]
+        if (msg.role == Roles.USER && !msg.steer) return wire
+    }
+    for (i in history.lastIndex downTo 0) {
+        val msg = history[i]
+        if (msg.role == Roles.USER && !msg.steer) return wire + msg
+    }
+    return wire
 }
 
 /**

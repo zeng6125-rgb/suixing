@@ -82,6 +82,8 @@ internal class DrawerFreezeCache {
     private var size = Size.Zero
     private var closeToken: Int? = null
 
+    fun hasFrame(): Boolean = recorded
+
     fun record(size: Size, closeToken: Int? = null) {
         recorded = true
         this.size = size

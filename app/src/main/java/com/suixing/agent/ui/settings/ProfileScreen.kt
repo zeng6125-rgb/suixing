@@ -2,6 +2,8 @@ package com.suixing.agent.ui.settings
 
 import com.suixing.agent.ui.components.settingsPagePadding
 import com.suixing.agent.ui.components.SettingsStyle
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,8 +36,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.agent.ProfileSummary
@@ -59,6 +63,16 @@ import java.util.Locale
  * 一整块纯文本（[com.suixing.agent.agent.ProfileSummarizer]），所以是一篇可以整篇重写的
  * 自述，而不是一条条键值。用户仍然可以在这里手改，那是补充与纠正。
  */
+private val ProfileScrollModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val ProfileListSpacing = Arrangement.spacedBy(10.dp)
+private val ProfileCardColumnModifier = Modifier.fillMaxWidth()
+private val ProfileCardSpacing = Arrangement.spacedBy(12.dp)
+private val ProfileFieldModifier = Modifier
+    .fillMaxWidth()
+    .heightIn(min = 112.dp, max = 360.dp)
+private val ProfileIntervalValueModifier = Modifier.widthIn(min = 44.dp)
+private val ProfileStepperAlphaTween = tween<Float>(durationMillis = 160)
+
 @Composable
 fun ProfileScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -78,28 +92,104 @@ fun ProfileScreen(onBack: () -> Unit) {
     val over = text.length > UserProfileStore.MAX_LENGTH
 
     val scrollState = rememberScrollState()
+    val isScrolledProvider: () -> Boolean = remember(scrollState) { { scrollState.canScrollBackward } }
+    val onDraftChange: (String) -> Unit = remember { { value -> draft = value } }
+    val onSummarize = remember(scope, snackbar) {
+        {
+            // 先置位再 launch：这一位决定按钮换成转圈，置在协程里会留出一帧
+            // 连点窗口，两次 summarizeProfileNow 并发写同一份画像。
+            summarizing = true
+            scope.launch {
+                // 画像页可能先于会话页被打开：chats 还没 load 过就没有对话可总结。
+                if (Core.chats.conversations.value.isEmpty()) Core.chats.load()
+                // **列表里没有正文了**（#30：load() 只读 meta）⇒ 画像总结要自己读全文。
+                // 这里本来就要把整份对话喂给总结，readAll 是唯一正确的读法。
+                val newest = Core.chats.conversations.value.maxByOrNull { it.updatedAt }
+                val messages = newest?.let { Core.chats.readAll(it.id) }.orEmpty()
+                val outcome = Core.engine.summarizeProfileNow(
+                    store = Core.profile,
+                    settings = Core.settings.current(),
+                    messages = messages,
+                )
+                summarizing = false
+                snackbar.showSnackbar(
+                    when (outcome) {
+                        ProfileSummary.Updated -> "画像已更新"
+                        ProfileSummary.Unchanged -> "没有新信息，画像未变"
+                        is ProfileSummary.Failed -> outcome.reason
+                    },
+                )
+            }
+            Unit
+        }
+    }
+    val onSaveProfile = remember(scope, snackbar, text) {
+        {
+            scope.launch {
+                val ok = Core.profile.write(text)
+                // 写失败时草稿留在输入框里：把用户的字换成盘上的旧值才是更糟的失败。
+                if (ok) draft = null
+                snackbar.showSnackbar(if (ok) "已保存" else "保存失败")
+            }
+            Unit
+        }
+    }
+    val onToggleAutoProfile: (Boolean) -> Unit = remember(scope) {
+        { on ->
+            scope.persist { it.copy(autoProfile = on) }
+        }
+    }
+    val onDecrementTurns: () -> Unit = remember(scope) {
+        {
+            scope.persist { s ->
+                s.copy(
+                    profileEveryTurns =
+                        (s.profileTurnThreshold - PROFILE_STEP_TURNS)
+                            .coerceIn(PROFILE_MIN_TURNS, PROFILE_MAX_TURNS),
+                )
+            }
+        }
+    }
+    val onIncrementTurns: () -> Unit = remember(scope) {
+        {
+            scope.persist { s ->
+                s.copy(
+                    profileEveryTurns =
+                        (s.profileTurnThreshold + PROFILE_STEP_TURNS)
+                            .coerceIn(PROFILE_MIN_TURNS, PROFILE_MAX_TURNS),
+                )
+            }
+        }
+    }
+    val stepperAlpha = animateFloatAsState(
+        targetValue = if (settings.autoProfile) 1f else 0.38f,
+        animationSpec = ProfileStepperAlphaTween,
+        label = "profile-stepper-alpha",
+    )
+
     PageBackdropScaffold(
         title = "用户画像",
         onBack = onBack,
-        isContentScrolledProvider = { scrollState.canScrollBackward },
+        isContentScrolledProvider = isScrolledProvider,
         snackbarHost = {
             SnackbarHost(snackbar, modifier = Modifier.navBarPaddingExcludingIme())
         },
     ) { contentModifier, topPadding ->
         Column(
             modifier = contentModifier
+                .then(ProfileScrollModifier)
                 .verticalScroll(scrollState)
                 .padding(settingsPagePadding(topPadding)),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = ProfileListSpacing,
         ) {
             SectionHeader("画像内容", first = true)
             SuixingCard {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = ProfileCardColumnModifier,
+                    verticalArrangement = ProfileCardSpacing,
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = ProfileCardColumnModifier,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -118,34 +208,7 @@ fun ProfileScreen(onBack: () -> Unit) {
                                 strokeWidth = 2.dp,
                             )
                         } else {
-                            SuixingTextButton(
-                                onClick = {
-                                    // 先置位再 launch：这一位决定按钮换成转圈，置在协程里会留出一帧
-                                    // 连点窗口，两次 summarizeProfileNow 并发写同一份画像。
-                                    summarizing = true
-                                    scope.launch {
-                                        // 画像页可能先于会话页被打开：chats 还没 load 过就没有对话可总结。
-                                        if (Core.chats.conversations.value.isEmpty()) Core.chats.load()
-                                        // **列表里没有正文了**（#30：load() 只读 meta）⇒ 画像总结要自己读全文。
-                                        // 这里本来就要把整份对话喂给总结，readAll 是唯一正确的读法。
-                                        val newest = Core.chats.conversations.value.maxByOrNull { it.updatedAt }
-                                        val messages = newest?.let { Core.chats.readAll(it.id) }.orEmpty()
-                                        val outcome = Core.engine.summarizeProfileNow(
-                                            store = Core.profile,
-                                            settings = Core.settings.current(),
-                                            messages = messages,
-                                        )
-                                        summarizing = false
-                                        snackbar.showSnackbar(
-                                            when (outcome) {
-                                                ProfileSummary.Updated -> "画像已更新"
-                                                ProfileSummary.Unchanged -> "没有新信息，画像未变"
-                                                is ProfileSummary.Failed -> outcome.reason
-                                            },
-                                        )
-                                    }
-                                },
-                            ) { Text("重新总结") }
+                            SuixingTextButton(onClick = onSummarize) { Text("重新总结") }
                         }
                     }
                     SuixingHorizontalDivider()
@@ -159,17 +222,15 @@ fun ProfileScreen(onBack: () -> Unit) {
                     OutlinedTextField(
                         textStyle = SettingsStyle.fieldText,
                         value = text,
-                        onValueChange = { draft = it },
+                        onValueChange = onDraftChange,
                         label = { Text("画像") },
                         placeholder = { Text("例如：叫我老王；住杭州；回复尽量短，别客套。") },
                         isError = over,
                         minLines = 4,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 112.dp, max = 360.dp),
+                        modifier = ProfileFieldModifier,
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = ProfileCardColumnModifier,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -193,14 +254,7 @@ fun ProfileScreen(onBack: () -> Unit) {
                         }
                         SuixingButton(
                             enabled = !over,
-                            onClick = {
-                                scope.launch {
-                                    val ok = Core.profile.write(text)
-                                    // 写失败时草稿留在输入框里：把用户的字换成盘上的旧值才是更糟的失败。
-                                    if (ok) draft = null
-                                    snackbar.showSnackbar(if (ok) "已保存" else "保存失败")
-                                }
-                            },
+                            onClick = onSaveProfile,
                         ) { Text("保存") }
                     }
                 }
@@ -211,8 +265,8 @@ fun ProfileScreen(onBack: () -> Unit) {
             SectionHeader("自动整理")
             SuixingCard {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = ProfileCardColumnModifier,
+                    verticalArrangement = ProfileCardSpacing,
                 ) {
                     SettingRow(
                         title = "自动整理用户画像",
@@ -223,7 +277,7 @@ fun ProfileScreen(onBack: () -> Unit) {
                         control = {
                             SettingsSwitch(
                                 checked = settings.autoProfile,
-                                onCheckedChange = { on -> scope.persist { it.copy(autoProfile = on) } },
+                                onCheckedChange = onToggleAutoProfile,
                             )
                         },
                     )
@@ -236,37 +290,21 @@ fun ProfileScreen(onBack: () -> Unit) {
                         control = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.graphicsLayer { alpha = if (settings.autoProfile) 1f else 0.38f },
+                                modifier = Modifier.graphicsLayer { alpha = stepperAlpha.value },
                             ) {
                                 SuixingIconButton(
                                     enabled = settings.autoProfile,
-                                    onClick = {
-                                        scope.persist { s ->
-                                            s.copy(
-                                                profileEveryTurns =
-                                                    (s.profileTurnThreshold - PROFILE_STEP_TURNS)
-                                                        .coerceIn(PROFILE_MIN_TURNS, PROFILE_MAX_TURNS),
-                                            )
-                                        }
-                                    },
+                                    onClick = onDecrementTurns,
                                 ) { Text("−", style = MaterialTheme.typography.titleLarge) }
                                 Text(
                                     text = "${settings.profileTurnThreshold} 轮",
                                     style = SettingsStyle.rowTitle,
                                     textAlign = TextAlign.Center,
-                                    modifier = Modifier.widthIn(min = 44.dp),
+                                    modifier = ProfileIntervalValueModifier,
                                 )
                                 SuixingIconButton(
                                     enabled = settings.autoProfile,
-                                    onClick = {
-                                        scope.persist { s ->
-                                            s.copy(
-                                                profileEveryTurns =
-                                                    (s.profileTurnThreshold + PROFILE_STEP_TURNS)
-                                                        .coerceIn(PROFILE_MIN_TURNS, PROFILE_MAX_TURNS),
-                                            )
-                                        }
-                                    },
+                                    onClick = onIncrementTurns,
                                 ) { Text("+", style = MaterialTheme.typography.titleLarge) }
                             }
                         },

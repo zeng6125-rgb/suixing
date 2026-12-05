@@ -1,5 +1,10 @@
 package com.suixing.agent.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,10 +12,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -33,11 +40,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,6 +75,7 @@ import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SettingsSwitch
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingDialog
+import com.suixing.agent.ui.components.SuixingMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -246,6 +260,16 @@ private val SubagentApprovalModes = listOf(null, ApprovalMode.ASK, ApprovalMode.
 private val SubagentApprovalOptions = listOf("继承", "询问", "自动", "禁止")
 private val SubagentToolScopeOptions = listOf("继承父工具", "自选工具")
 private val SubagentRoundOptions = listOf("继承", "不限制", "指定")
+private val SubagentToolPlacementSpec = spring<IntOffset>(
+    dampingRatio = 0.88f,
+    stiffness = 560f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val SubagentToolFadeInSpec = tween<Float>(180)
+private val SubagentToolFadeOutSpec = tween<Float>(120)
+private val SubagentChevronTween = tween<Float>(220)
+private val SubagentChevronGapModifier = Modifier.width(4.dp)
+private val SubagentChevronIconModifier = Modifier.size(16.dp)
 
 /** Shared by template editing and per-task creation; callers own scrolling and confirmation. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -256,6 +280,7 @@ internal fun SubagentConfigEditor(
     settings: AppSettings,
     toolNames: List<String>,
 ) {
+    val haptic = LocalHapticFeedback.current
     val providers = remember(settings.providers) {
         settings.providers.filter { it.baseUrl.isNotBlank() && it.enabled.any(String::isNotBlank) }
     }
@@ -317,36 +342,71 @@ internal fun SubagentConfigEditor(
                     allowedActions = if (chosen == null) profile.allowedActions else profile.allowedActions.filterKeys { it in chosen }))
             })
         if (profile.allowedTools != null) {
-            SuixingTextButton(onClick = { toolsExpanded = !toolsExpanded }) {
+            val toolsChevronRotation = animateFloatAsState(
+                targetValue = if (toolsExpanded) 180f else 0f,
+                animationSpec = SubagentChevronTween,
+                label = "subagent-tools-chevron",
+            )
+            SuixingTextButton(onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                toolsExpanded = !toolsExpanded
+            }) {
                 Text(if (toolsExpanded) "收起工具列表" else "选择工具 · ${profile.allowedTools.size}个")
+                Spacer(SubagentChevronGapModifier)
+                Icon(
+                    com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down),
+                    contentDescription = null,
+                    modifier = SubagentChevronIconModifier.graphicsLayer { rotationZ = toolsChevronRotation.value },
+                )
             }
             if (profile.allowedTools.isEmpty()) Text("未选择工具时，子任务只生成文字。", style = SettingsStyle.description,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (toolsExpanded) {
-                CompactOutlinedTextField(query, { query = it }, label = { Text("搜索工具名称") },
-                    placeholder = { Text("输入工具名筛选") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                val options = remember(toolNames, profile.allowedTools, query) {
-                    val needle = query.trim()
-                    (toolNames + profile.allowedTools).distinct().filter { it.contains(needle, true) }
-                }
-                val allowedSet = remember(profile.allowedTools) { profile.allowedTools.toHashSet() }
-                val toolNameSet = remember(toolNames) { toolNames.toHashSet() }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
-                    SuixingTextButton(onClick = { onChange(profile.copy(allowedTools = (profile.allowedTools + options).distinct())) }) { Text("全选当前列表") }
-                    SuixingTextButton(onClick = { onChange(profile.copy(allowedTools = emptyList(), allowedActions = emptyMap())) }) { Text("清空选择") }
-                }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 230.dp)) {
-                    items(options, key = { it }, contentType = { "tool-choice" }) { name ->
-                        val checked = name in allowedSet
-                        fun setSelected(selected: Boolean) {
-                            val chosen = if (selected) (profile.allowedTools + name).distinct() else profile.allowedTools - name
-                            onChange(profile.copy(allowedTools = chosen,
-                                allowedActions = profile.allowedActions.filterKeys { it in chosen }))
+            AnimatedVisibility(
+                visible = toolsExpanded,
+                enter = SuixingMotion.PanelEnter,
+                exit = SuixingMotion.PanelExit,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
+                    CompactOutlinedTextField(query, { query = it }, label = { Text("搜索工具名称") },
+                        placeholder = { Text("输入工具名筛选") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    val options = remember(toolNames, profile.allowedTools, query) {
+                        val needle = query.trim()
+                        (toolNames + profile.allowedTools).distinct().filter { it.contains(needle, true) }
+                    }
+                    val allowedSet = remember(profile.allowedTools) { profile.allowedTools.toHashSet() }
+                    val toolNameSet = remember(toolNames) { toolNames.toHashSet() }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
+                        SuixingTextButton(onClick = { onChange(profile.copy(allowedTools = (profile.allowedTools + options).distinct())) }) { Text("全选当前列表") }
+                        SuixingTextButton(onClick = { onChange(profile.copy(allowedTools = emptyList(), allowedActions = emptyMap())) }) { Text("清空选择") }
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 230.dp)
+                            .preferredFrameRate(FrameRateCategory.High),
+                        cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
+                    ) {
+                        items(options, key = { it }, contentType = { "tool-choice" }) { name ->
+                            val checked = name in allowedSet
+                            fun setSelected(selected: Boolean) {
+                                val chosen = if (selected) (profile.allowedTools + name).distinct() else profile.allowedTools - name
+                                onChange(profile.copy(allowedTools = chosen,
+                                    allowedActions = profile.allowedActions.filterKeys { it in chosen }))
+                            }
+                            SettingRow(
+                                title = name,
+                                titleMaxLines = 2,
+                                subtitle = if (name in toolNameSet) Core.tools.groupOf(name).ifBlank { if (name.startsWith("mcp_")) "MCP" else "插件或扩展" }
+                                    else "当前未连接或不可用",
+                                onClick = { setSelected(!checked) },
+                                control = { SuixingCheckbox(checked, { setSelected(it) }) },
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = SubagentToolFadeInSpec,
+                                    placementSpec = SubagentToolPlacementSpec,
+                                    fadeOutSpec = SubagentToolFadeOutSpec,
+                                ),
+                            )
                         }
-                        SettingRow(title = name, titleMaxLines = 2,
-                            subtitle = if (name in toolNameSet) Core.tools.groupOf(name).ifBlank { if (name.startsWith("mcp_")) "MCP" else "插件或扩展" }
-                                else "当前未连接或不可用",
-                            onClick = { setSelected(!checked) }, control = { SuixingCheckbox(checked, { setSelected(it) }) })
                     }
                 }
             }
@@ -357,24 +417,54 @@ internal fun SubagentConfigEditor(
                 toolActions[name]?.let { name to it }
             }
         }
-        if (actionOptions.isNotEmpty()) SuixingTextButton(onClick = { actionsExpanded = !actionsExpanded }) {
-            Text(if (actionsExpanded) "收起动作限制" else "动作限制 · ${profile.allowedActions.size}个工具")
+        if (actionOptions.isNotEmpty()) {
+            val actionsChevronRotation = animateFloatAsState(
+                targetValue = if (actionsExpanded) 180f else 0f,
+                animationSpec = SubagentChevronTween,
+                label = "subagent-actions-chevron",
+            )
+            SuixingTextButton(onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                actionsExpanded = !actionsExpanded
+            }) {
+                Text(if (actionsExpanded) "收起动作限制" else "动作限制 · ${profile.allowedActions.size}个工具")
+                Spacer(SubagentChevronGapModifier)
+                Icon(
+                    com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_down),
+                    contentDescription = null,
+                    modifier = SubagentChevronIconModifier.graphicsLayer { rotationZ = actionsChevronRotation.value },
+                )
+            }
         }
-        if (actionsExpanded) actionOptions.forEach { (name, actions) ->
-            val restricted = name in profile.allowedActions
-            SettingRow(title = "$name 的动作", subtitle = if (restricted) "仅允许所选动作" else "允许此工具的所有动作",
-                control = { SettingsSwitch(restricted, { selected ->
-                    onChange(profile.copy(allowedActions = if (selected) profile.allowedActions + (name to emptyList()) else profile.allowedActions - name))
-                }) })
-            if (restricted) FlowRow(horizontalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
-                actions.forEach { action ->
-                    val checked = action in profile.allowedActions[name].orEmpty()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SuixingCheckbox(checked, { selected ->
-                            val values = if (selected) (profile.allowedActions[name].orEmpty() + action).distinct() else profile.allowedActions[name].orEmpty() - action
-                            onChange(profile.copy(allowedActions = profile.allowedActions + (name to values)))
-                        })
-                        Text(actionLabel(name, action), style = SettingsStyle.description)
+        AnimatedVisibility(
+            visible = actionsExpanded && actionOptions.isNotEmpty(),
+            enter = SuixingMotion.PanelEnter,
+            exit = SuixingMotion.PanelExit,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
+                actionOptions.forEach { (name, actions) ->
+                    val restricted = name in profile.allowedActions
+                    SettingRow(title = "$name 的动作", subtitle = if (restricted) "仅允许所选动作" else "允许此工具的所有动作",
+                        control = { SettingsSwitch(restricted, { selected ->
+                            onChange(profile.copy(allowedActions = if (selected) profile.allowedActions + (name to emptyList()) else profile.allowedActions - name))
+                        }) })
+                    AnimatedVisibility(
+                        visible = restricted,
+                        enter = SuixingMotion.PanelEnter,
+                        exit = SuixingMotion.PanelExit,
+                    ) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
+                            actions.forEach { action ->
+                                val checked = action in profile.allowedActions[name].orEmpty()
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SuixingCheckbox(checked, { selected ->
+                                        val values = if (selected) (profile.allowedActions[name].orEmpty() + action).distinct() else profile.allowedActions[name].orEmpty() - action
+                                        onChange(profile.copy(allowedActions = profile.allowedActions + (name to values)))
+                                    })
+                                    Text(actionLabel(name, action), style = SettingsStyle.description)
+                                }
+                            }
+                        }
                     }
                 }
             }

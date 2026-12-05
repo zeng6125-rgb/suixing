@@ -295,21 +295,22 @@ internal fun SettingsRoot(
             state = listState,
             modifier = listModifier,
             contentPadding = listPadding,
+            cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
-            item { SettingsStatusCard() }
-            item {
+            item(key = "settings-status", contentType = "settings-status") { SettingsStatusCard() }
+            item(key = "settings-group-model", contentType = "settings-group") {
                 SettingsGroup(
                     title = "模型与对话",
                     rows = modelRows,
                 )
             }
-            item {
+            item(key = "settings-group-connection", contentType = "settings-group") {
                 SettingsGroup(
                     title = "能力与连接",
                     rows = connectionRows,
                 )
             }
-            item {
+            item(key = "settings-group-data", contentType = "settings-group") {
                 SettingsGroup(
                     title = "数据与关于",
                     rows = dataRows,
@@ -528,6 +529,7 @@ internal fun ConversationRow(
     onDelete: () -> Unit,
     /** 只有已归档的行给这个动作：取消归档（归档的入口在抽屉的行菜单里）。 */
     onUnarchive: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val useMiuix = LocalUseMiuix.current
     val rowContent: @Composable () -> Unit = {
@@ -626,7 +628,7 @@ internal fun ConversationRow(
     }
     if (useMiuix) {
         MiuixSurfaceContainer(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth(),
             onClick = onOpen,
             content = rowContent,
         )
@@ -634,7 +636,7 @@ internal fun ConversationRow(
         Surface(
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth(),
             content = rowContent,
         )
     }

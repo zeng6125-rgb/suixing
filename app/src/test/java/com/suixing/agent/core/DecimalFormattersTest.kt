@@ -42,4 +42,14 @@ class DecimalFormattersTest {
         assertEquals("a b c", collapseAsciiWhitespace("a\n\t  b\r\nc"))
         assertEquals("plain", collapseAsciiWhitespace("plain"))
     }
+
+    @Test fun localizedSeparatorUpdatesAcrossLocaleSwitchesAndFallbacks() {
+        assertEquals("1,5s", formatFixed1(1.5, Locale.GERMANY, "s"))
+        assertEquals("1,50s", formatFixed2(1.5, Locale.FRANCE, "s"))
+        assertEquals("1.5s", formatFixed1(1.5, Locale.SIMPLIFIED_CHINESE, "s"))
+        assertEquals("1,5s", formatFixed1(1.5, Locale.GERMANY, "s"))
+        assertEquals("1.5s", formatFixed1(1.5, Locale.US, "s"))
+        assertEquals("-1.5", formatFixed1(-1.5, Locale.US))
+        assertEquals(String.format(Locale.US, "%.2f", Double.NaN), formatFixed2(Double.NaN, Locale.US))
+    }
 }

@@ -85,12 +85,18 @@ internal class ChatRuntime(
         // The window of the model this conversation would send with, not the app-wide
         // default's: a chat that picked a smaller-window endpoint must not read its own
         // usage against the wrong denominator.
-        val assistant = settings.assistant(snapshot.assistantId) ?: settings.activeAssistant()
         val model = settings.choiceFor(snapshot.providerId, snapshot.model).model
         val window = settings.contextWindowFor(model)
         // **缓存键用盘上的条数/更新时间，不用窗口的条数**：窗口会随「加载更早」变，
         // 而整个会话的总账不变。
-        val meta = chats.firstOrNull { it.id == snapshot.conversationId }
+        var meta: Conversation? = null
+        for (i in chats.indices) {
+            val chat = chats[i]
+            if (chat.id == snapshot.conversationId) {
+                meta = chat
+                break
+            }
+        }
         StatsRequest(
             chat = snapshot.conversationId,
             key = "${meta?.messageCount ?: 0}:${meta?.updatedAt ?: 0}",
@@ -330,14 +336,17 @@ internal class ChatRuntime(
      * 而这里只想知道“有多长”，所以全部取长度、不取内容 —— `LivePart.Text` 读缓冲长度、
      * `reasoning` 读字符串长度、还没发布的那段用 `DeltaBuffer.sizes()`（同样只给长度）。
      */
-    internal fun RunSession.draftChars(pending: Pair<Int, Int>): Int =
+    internal fun RunSession.draftChars(pending: Pair<Int, Int>): Int {
         // 正文与思考**都在 `parts` 里**（`Text.buffer` / `Thinking.buffer`），逐块取长度即可，
         // 不必再读一份字符串副本（issue #57 §3）。
-        parts.sumOf { part ->
-            when (part) {
+        var chars = pending.first + pending.second
+        for (index in parts.indices) {
+            chars += when (val part = parts[index]) {
                 is LivePart.Text -> part.buffer.length()
                 is LivePart.Thinking -> part.buffer.length()
                 else -> 0
             }
-        } + pending.first + pending.second
+        }
+        return chars
+    }
 }
