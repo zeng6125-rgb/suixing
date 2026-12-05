@@ -437,7 +437,8 @@ class LiveMessagePreparationTest {
         suspend fun close() = withContext(NonCancellable) {
             lifecycle.destroy()
             composition.dispose()
-            recomposer.close()
+            recomposer.cancel()
+            recomposer.join()
             runner.cancelAndJoin()
             unmockkAll()
         }

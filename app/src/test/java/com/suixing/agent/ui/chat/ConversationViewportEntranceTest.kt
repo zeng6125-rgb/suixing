@@ -440,7 +440,8 @@ class ConversationViewportEntranceTest {
         suspend fun close() = withContext(NonCancellable) {
             release.countDown()
             composition.dispose()
-            recomposer.close()
+            recomposer.cancel()
+            recomposer.join()
             runner.cancelAndJoin()
             unmockkObject(Core, NativeMarkdown)
         }

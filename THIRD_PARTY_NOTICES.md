@@ -69,9 +69,9 @@ GPL 要求分发二进制时提供对应源码的获取途径。上面的上游�
 
 ## Rust 内核与标准库
 
-本项目的 Rust crate 位于 `app/src/main/rust/suixing-search`，自有源码依本仓库 MIT 许可发布，Termux 终端移植模块沿用上游 Apache-2.0 许可。该 crate 承载文件内容搜索、目录查找、文本读取与编辑、已提交 JSONL 用量只读投影、共享 JSON 解码与文档编码、上下文预算与运行规则、用量聚合、历史重放与摘要组装、Skill 文档与列表顺序、记忆提示词、历史 Markdown 冷解析、Android PTY 与终端仿真。CMake 为每种 ABI 构建一个 Rust 静态归档，链接到 `libsuixing_search.so` 与 `libsuixing_terminal.so`；C++ 提供 JNI 参数、字节和异常桥接。
+本项目的 Rust crate 位于 `app/src/main/rust/suixing-search`，自有源码依本仓库 MIT 许可发布，Termux 终端移植模块沿用上游 Apache-2.0 许可。该 crate 承载文件内容搜索、目录查找、文本读取与编辑、已提交 JSONL 用量只读投影、共享 JSON 解码与文档编码、上下文预算与运行规则、用量聚合、历史重放与摘要组装、Skill 文档与列表顺序、记忆提示词、历史 Markdown 冷解析、Android PTY 与终端仿真等核心模块。CMake 为每种 ABI 构建一个启用 `lto = "fat"` 的 Rust 静态归档，连同终端仿真与全部 C++ JNI 桥接合并链接到单一 `libsuixing_search.so`；C++ 仅提供 JNI 参数、字节与异常桥接。
 
-两个 JNI 库使用固定 Rust 1.100.0 的标准库。Rust 标准库默认许可为 `Apache-2.0 OR MIT`，版权归 Rust Project Developers 及各原作者。固定上游源码为 https://github.com/rust-lang/rust/tree/1.100.0/library 。
+该 JNI 库使用固定 Rust 1.100.0 的标准库。Rust 标准库默认许可为 `Apache-2.0 OR MIT`，版权归 Rust Project Developers 及各原作者。固定上游源码为 https://github.com/rust-lang/rust/tree/1.100.0/library 。
 
 原工具链中的标准库专用 `COPYRIGHT-library.html` 与相邻 12 份许可正文已原样保留在 `app/src/main/assets/licenses/rust-1.100.0/`，随 APK 提供作者归属、Unicode 数据及相关第三方声明。该上游清单包含跨平台和构建时条目，并不表示其中每个组件都链接进 Android 原生库；它也不以构建工具 Cargo 或整套编译器的许可清单代替运行库声明。
 
@@ -146,6 +146,8 @@ PRoot 版权包括 STMicroelectronics 和上游贡献者；talloc 版权包括 A
 
 镜像内各软件的许可、版权和源码来源应依发行版包记录查询，不将整个镜像标为某一种许可证。Alpine 包信息与源码构建配方见 https://pkgs.alpinelinux.org/ 、 https://gitlab.alpinelinux.org/alpine/aports ；Debian 包与源码见 https://packages.debian.org/bookworm/ 、 https://sources.debian.org/ 。
 
-## Miuix UI 组件库
+## Miuix UI 组件库与图标资源
 
-Android 客户端的「MIUIX」内置主题接入了官方第三方库 [`top.yukonga.miuix.kmp`](https://github.com/compose-miuix-ui/miuix)（`miuix-ui-android`、`miuix-preference-android`、`miuix-icons-android` 与 `miuix-glass-android`，版本 `0.9.5-rc02`，连带传递 `miuix-core-android`、`miuix-squircle-android`、`miuix-material-android`、`miuix-blur-android` 等模块）。上游项目以 Apache-2.0 许可发布（Copyright compose-miuix-ui Contributors）。
+Android 客户端的「MIUIX」内置主题接入了官方第三方库 [`top.yukonga.miuix.kmp`](https://github.com/compose-miuix-ui/miuix)（`miuix-ui-android`、`miuix-preference-android`、`miuix-icons-symbol-android` 与 `miuix-glass-android`，版本 `0.9.5-rc03`，连带传递 `miuix-core-android`、`miuix-squircle-android`、`miuix-material-android`、`miuix-blur-android` 等模块）。上游项目以 Apache-2.0 许可发布（Copyright compose-miuix-ui Contributors）。
+
+界面通用矢量图标来自 [Lucide](https://lucide.dev)（ISC License）；引导页与模型选择器中的模型服务商品牌矢量图标（`app/src/main/res/drawable/ic_brand_*.xml`）改编自 [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons)（MIT License）。
