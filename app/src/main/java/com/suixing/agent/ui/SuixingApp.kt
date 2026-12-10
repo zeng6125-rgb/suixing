@@ -2,6 +2,7 @@
 
 package com.suixing.agent.ui
 
+import android.app.ActivityManager
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
@@ -596,6 +597,13 @@ fun SuixingApp() {
             label = "onboarding-app-reveal",
         )
         val blurCache = remember { BlurEffectCache() }
+        val enableOnboardingBlur = remember(context) {
+            val activityManager = context.getSystemService(ActivityManager::class.java)
+            shouldEnableOnboardingBlur(
+                sdkInt = Build.VERSION.SDK_INT,
+                isLowRamDevice = activityManager?.isLowRamDevice == true,
+            )
+        }
         val onUseAssistant = remember(chat) { { assistant: Assistant -> chat.useAssistant(assistant) } }
         val onSetDefaultAssistant = remember(chat) { { assistant: Assistant -> chat.setDefaultAssistant(assistant) } }
         val onSaveAssistant = remember(chat) { { assistant: Assistant -> chat.saveAssistant(assistant) } }
@@ -604,6 +612,7 @@ fun SuixingApp() {
             onboardingAppReveal,
             onboardingPortalReveal,
             blurCache,
+            enableOnboardingBlur,
             screenHeightPx,
             useMiuix,
             darkShell,
@@ -622,7 +631,7 @@ fun SuixingApp() {
                         scaleY = s
                         translationY = (1f - p) * 20.dp.toPx()
                         alpha = 0.72f + 0.28f * p
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (enableOnboardingBlur) {
                             val blurPx = (1f - p) * 14.dp.toPx()
                             if (blurPx > 0.5f) {
                                 // 按 1px 步进缓存 BlurEffect，避免动画每帧反复构造 RenderEffect 对象。
@@ -638,6 +647,10 @@ fun SuixingApp() {
                                 blurCache.step = -1
                                 blurCache.effect = null
                             }
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            renderEffect = null
+                            blurCache.step = -1
+                            blurCache.effect = null
                         }
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         renderEffect = null
@@ -1133,6 +1146,13 @@ private fun AssistantEditorHost(
         onDismiss = onDismiss,
     )
 }
+
+/**
+ * Enable the 14dp offscreen onboarding [BlurEffect] only on Android 12+ (API 31+) devices that
+ * are not marked as low-RAM; low-RAM devices fall back to scale, translation, and alpha dimming.
+ */
+internal fun shouldEnableOnboardingBlur(sdkInt: Int, isLowRamDevice: Boolean): Boolean =
+    sdkInt >= Build.VERSION_CODES.S && !isLowRamDevice
 
 private class BlurEffectCache {
     var step: Int = -1

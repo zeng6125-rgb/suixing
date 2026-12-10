@@ -100,7 +100,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.AppSettings
@@ -287,6 +290,10 @@ internal fun onboardingStepIndexAt(
     val visualFraction = if (rtl) 1f - fraction else fraction
     return (visualFraction * totalSteps).toInt().coerceIn(0, totalSteps - 1)
 }
+
+/** Infinite decorative animations in onboarding only run while at least STARTED. */
+internal fun shouldAnimateOnboardingTransition(lifecycleState: Lifecycle.State): Boolean =
+    lifecycleState.isAtLeast(Lifecycle.State.STARTED)
 
 /**
  * 引导页这一趟里用户填过的东西。
@@ -1148,20 +1155,30 @@ private fun OnboardingHeader(
 @Composable
 private fun WelcomePage(scroll: ScrollState) {
     val scheme = MaterialTheme.colorScheme
-    val infiniteTransition = rememberInfiniteTransition(label = "welcome-breath")
-    // 保持 State<Float> 不拆箱，只在 drawBehind 与 graphicsLayer 里读取，120Hz 下零重组开销。
-    val breath = infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = WelcomeBreathSpec,
-        label = "breath-phase",
-    )
-    val orbitAngle = infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = WelcomeOrbitSpec,
-        label = "orbit-angle",
-    )
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val breath: State<Float>?
+    val orbitAngle: State<Float>?
+    if (shouldAnimateOnboardingTransition(lifecycleState)) {
+        val infiniteTransition = rememberInfiniteTransition(label = "welcome-breath")
+        // 保持 State<Float> 不拆箱，只在 drawBehind 与 graphicsLayer 里读取，120Hz 下零重组开销。
+        breath = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = WelcomeBreathSpec,
+            label = "breath-phase",
+        )
+        orbitAngle = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = WelcomeOrbitSpec,
+            label = "orbit-angle",
+        )
+    } else {
+        breath = null
+        orbitAngle = null
+    }
+    val breathState = rememberUpdatedState(breath)
+    val orbitAngleState = rememberUpdatedState(orbitAngle)
 
     Column(
         Modifier
@@ -1192,8 +1209,8 @@ private fun WelcomePage(scroll: ScrollState) {
                         radius = baseR.coerceAtLeast(1f),
                     )
                     onDrawBehind {
-                        val phase = breath.value
-                        val angleDeg = orbitAngle.value
+                        val phase = breathState.value?.value ?: 0f
+                        val angleDeg = orbitAngleState.value?.value ?: 0f
                         val auraScale = 0.94f + phase * 0.14f
                         withTransform({
                             scale(scaleX = auraScale, scaleY = auraScale, pivot = c)
@@ -1250,7 +1267,7 @@ private fun WelcomePage(scroll: ScrollState) {
             SuixingOrb(
                 size = 156.dp,
                 modifier = Modifier.graphicsLayer {
-                    val phase = breath.value
+                    val phase = breathState.value?.value ?: 0f
                     translationY = (phase - 0.5f) * -6.dp.toPx()
                     val s = 1f + phase * 0.024f
                     scaleX = s

@@ -53,7 +53,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -374,10 +373,9 @@ fun FlatIconButton(
     iconSize: Dp = 20.dp,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     // The same two boxes as [CircleActionButton]: the outer one is the whole 48dp touch
-    // target, the inner one only the drawing — a pressed disc lifts, the box it lives in
-    // does not move.
+    // target, the inner one only the drawing — press feedback stays in graphicsLayer with
+    // fixed 6.dp shadow elevation so pressed frames avoid shadow outline recomputation.
     val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
     Box(
         modifier = modifier
@@ -404,7 +402,7 @@ fun FlatIconButton(
                 .size(size)
                 .suixingPressScale(interaction, pressedScale = 0.92f)
                 .shadow(
-                    elevation = if (pressed) 8.dp else 6.dp,
+                    elevation = 6.dp,
                     shape = CircleShape,
                     ambientColor = DiscShadowTint,
                     spotColor = DiscShadowTint,
@@ -471,17 +469,17 @@ fun FlatPainterButton(
     iconSize: Dp = 20.dp,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     // Same two boxes as [FlatIconButton]: a 40dp disc drawn inside a 48dp touch target,
-    // lifting 2dp while held. The disc had no size parameter before, so it stayed 44dp
-    // wherever it was used and could not sit beside the 40dp discs it was drawn with.
+    // scaling in graphicsLayer while held with fixed 8.dp shadow elevation. The disc had no
+    // size parameter before, so it stayed 44dp wherever it was used and could not sit beside
+    // the 40dp discs it was drawn with.
     val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
     Box(
         modifier = modifier
             .touchTargetMinSize()
             .clickable(
                 interactionSource = interaction,
-                // The press lift gives immediate feedback. A platform ripple would
+                // The press scale gives immediate feedback. A platform ripple would
                 // keep redrawing the cached chat behind the opening drawer.
                 indication = null,
                 role = Role.Button,
@@ -495,12 +493,12 @@ fun FlatPainterButton(
                 .size(size)
                 .suixingPressScale(interaction, pressedScale = 0.92f)
                 .shadow(
-                    // 6dp → 8dp（按下 8 → 10）：用户说主页顶栏那两枚按钮的阴影「再深一点点」。
+                    // 6dp → 8dp：用户说主页顶栏那两枚按钮的阴影「再深一点点」，按下态固定 8.dp 避免重算阴影 Outline。
                     // 这两枚与标题胶囊（[PressPill]）是同一条基线上的三个元素，所以两处一起抬，
                     // 免得只有按钮变深、胶囊还浮在原来的高度上。颜色不动：加深靠高度，不靠墨色。
                     // （同文件 :651 的 [FlatIconButton] 是同一个数值的兄弟，但它不在聊天页顶栏上，
                     // 所以没跟着动 —— 要一起抬说一声。）
-                    elevation = if (pressed) 10.dp else 8.dp,
+                    elevation = 8.dp,
                     shape = CircleShape,
                     ambientColor = DiscShadowTint,
                     spotColor = DiscShadowTint,

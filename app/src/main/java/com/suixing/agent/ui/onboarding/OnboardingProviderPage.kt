@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +60,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.AppSettings
@@ -233,7 +237,8 @@ fun ProviderPage(
                     val darkTheme = LocalDarkTheme.current
                     val identityAccent = activeBrand.accent(darkTheme)
                     val washColor = remember(identityAccent) { identityAccent.copy(alpha = 0.08f) }
-                    val pulsePhase = if (testing) {
+                    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+                    val pulsePhase = if (shouldRunProviderConnectPulse(testing = testing, lifecycleState = lifecycleState)) {
                         rememberInfiniteTransition(label = "connect-pulse").animateFloat(
                             initialValue = 0f,
                             targetValue = 1f,
@@ -243,6 +248,7 @@ fun ProviderPage(
                     } else {
                         null
                     }
+                    val pulsePhaseState = rememberUpdatedState(pulsePhase)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -267,7 +273,7 @@ fun ProviderPage(
                                     val travelR = size.minDimension * 0.30f
                                     val stroke = Stroke(width = 1.6.dp.toPx())
                                     onDrawBehind {
-                                        val p = pulsePhase?.value ?: return@onDrawBehind
+                                        val p = pulsePhaseState.value?.value ?: return@onDrawBehind
                                         drawCircle(
                                             color = identityAccent.copy(alpha = (1f - p) * 0.45f),
                                             radius = baseR + travelR * p,
@@ -642,3 +648,9 @@ private fun PresetTile(
         }
     }
 }
+
+/** Provider test pulse animation only ticks while testing and the lifecycle is at least STARTED. */
+internal fun shouldRunProviderConnectPulse(
+    testing: Boolean,
+    lifecycleState: Lifecycle.State,
+): Boolean = testing && shouldAnimateOnboardingTransition(lifecycleState)

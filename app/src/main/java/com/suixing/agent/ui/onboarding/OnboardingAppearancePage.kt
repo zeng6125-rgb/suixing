@@ -47,7 +47,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +71,8 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.suixing.agent.R
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.FONT_PRESET_SYSTEM
@@ -419,13 +423,18 @@ private fun AppearanceLivePreviewCard(
         MaterialTheme.shapes.medium
     }
 
-    val liveDotTransition = rememberInfiniteTransition(label = "preview-dot")
-    val liveDotAlpha = liveDotTransition.animateFloat(
-        initialValue = 0.38f,
-        targetValue = 1f,
-        animationSpec = PreviewDotSpec,
-        label = "preview-dot-alpha",
-    )
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val liveDotAlpha = if (shouldAnimateOnboardingTransition(lifecycleState)) {
+        rememberInfiniteTransition(label = "preview-dot").animateFloat(
+            initialValue = 0.38f,
+            targetValue = 1f,
+            animationSpec = PreviewDotSpec,
+            label = "preview-dot-alpha",
+        )
+    } else {
+        null
+    }
+    val liveDotAlphaState = rememberUpdatedState(liveDotAlpha)
 
     // Keep animated colors & padding as State objects read only in draw/layout phases:
     // theme/palette/style toggles morph at 120Hz without recomposing this preview card every frame.
@@ -490,7 +499,7 @@ private fun AppearanceLivePreviewCard(
                     val dotColor = scheme.primary
                     Spacer(
                         PreviewLiveDotModifier.drawBehind {
-                            drawCircle(color = dotColor.copy(alpha = liveDotAlpha.value))
+                            drawCircle(color = dotColor.copy(alpha = liveDotAlphaState.value?.value ?: 1f))
                         },
                     )
                     Text(

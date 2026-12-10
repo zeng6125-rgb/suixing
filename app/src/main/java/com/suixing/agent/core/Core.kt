@@ -1,6 +1,11 @@
 package com.suixing.agent.core
 
 import android.content.Context
+import android.widget.Toast
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.suixing.agent.agent.AgentEngine
 import com.suixing.agent.agent.ApprovalGate
 import com.suixing.agent.agent.SubagentRecords
@@ -28,6 +33,7 @@ import com.suixing.agent.skills.SkillStore
 import com.suixing.agent.tools.ToolRegistry
 import com.suixing.agent.voice.Speaker
 import com.suixing.agent.llm.LlmClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -138,6 +144,7 @@ object Core {
     /** Outlives any screen: MCP servers keep running while the UI is gone. */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val startup = StartupReadiness()
+    internal val usageRefreshPolicy = UsageRefreshPolicy()
 
     /** One lazily prepared network owner for runs, setup and model metadata. */
     val llm: LlmClient by lazy { LlmClient() }
@@ -158,8 +165,17 @@ object Core {
     lateinit var engine: AgentEngine
         private set
 
+    internal fun showToast(message: String, duration: Int = Toast.LENGTH_SHORT) {
+        if (!initialized || message.isBlank()) return
+        val context = appContext
+        appScope.launch(Dispatchers.Main.immediate) {
+            Toast.makeText(context, message, duration).show()
+        }
+    }
+
     internal suspend fun beforeConversationDeleted(id: String) {
         check(!engine.isRunning(id)) { "这个会话正在执行任务，先停止或等当前任务结束再删除" }
+        check(!engine.hasActiveStandaloneSubagent(id)) { "这个会话仍有子任务正在运行，先停止或等结束后再删除" }
         usage.preserveBeforeDeletion(id)
     }
 
@@ -187,6 +203,7 @@ object Core {
                 conversationReads.forget(id)
                 conversationViewports.forget(id)
                 SubagentRecords.delete(id)
+                usageRefreshPolicy.markDirty()
             }, beforeDeleted = ::beforeConversationDeleted)
             memory = MemoryStore(appContext)
             profile = UserProfileStore(appContext)
@@ -201,7 +218,10 @@ object Core {
             engine = AgentEngine(
                 llm = llm,
                 scope = appScope,
-                onCompleted = conversationReads::completed,
+                onCompleted = { id ->
+                    conversationReads.completed(id)
+                    usageRefreshPolicy.markDirty()
+                },
                 goals = goals,
             )
             appScope.launch(Dispatchers.IO) {
@@ -218,26 +238,52 @@ object Core {
                     }
                 }
             }
-            appScope.launch {
-                memory.load()
-                profile.load()
+            appScope.launch(Dispatchers.Main.immediate) {
+                runCatching {
+                    val lifecycle = ProcessLifecycleOwner.get().lifecycle
+                    usageRefreshPolicy.onForegroundChanged(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+                    lifecycle.addObserver(
+                        object : DefaultLifecycleObserver {
+                            override fun onStart(owner: LifecycleOwner) {
+                                usageRefreshPolicy.onForegroundChanged(true)
+                            }
+
+                            override fun onStop(owner: LifecycleOwner) {
+                                usageRefreshPolicy.onForegroundChanged(false)
+                            }
+                        },
+                    )
+                }
+            }
+            appScope.launch(Dispatchers.IO) {
+                startup.maintenance {
+                    memory.load()
+                    profile.load()
+                }
             }
             // **用量缓存的周期刷新**（issue #41）：`refresh()` 原来只在用量页的
             // LaunchedEffect 里调 —— 页面不开就永远不写盘，实测 usage.json 三天没更新，
-            // 用量页一打开才补算。这里开机先跑一次，之后每 30 分钟一次；内部是
-            // 水位增量（只扫新落盘的 meta），代价与新增会话数成正比。
+            // 用量页一打开才补算。这里开机先跑一次，之后每 30 分钟按前台态或完成/删除脏标记门控，
+            // 避免纯后台静默且无新任务时唤醒扫盘；内部是水位增量，只扫新落盘的 meta。
             appScope.launch {
                 while (true) {
-                    runCatching { startup.maintenance { usage.refresh() } }
-                        .onFailure {
-                            android.util.Log.w("suixing-usage", "periodic refresh failed", it)
-                        }
+                    if (usageRefreshPolicy.shouldRefresh()) {
+                        val observedEpoch = usageRefreshPolicy.snapshotDirtyEpoch()
+                        runCatching { startup.maintenance { usage.refresh() } }
+                            .onSuccess { usageRefreshPolicy.markRefreshed(observedEpoch) }
+                            .onFailure {
+                                if (it is CancellationException) throw it
+                                android.util.Log.w("suixing-usage", "periodic refresh failed", it)
+                            }
+                    }
                     kotlinx.coroutines.delay(30L * 60L * 1000L)
                 }
             }
             // Alarms are dropped when the app is updated or force-stopped, so aiming the next
             // one on every launch is what keeps a reminder set weeks ago from going quiet.
-            appScope.launch(Dispatchers.IO) { SchedulerService.arm(appContext) }
+            appScope.launch(Dispatchers.IO) {
+                startup.maintenance { SchedulerService.arm(appContext) }
+            }
             // 插件链路 clinit 探针（FEEDBACK v0.8.112 P0#1 / 真机 ExceptionInInitializerError）：
             // 启动时主动碰一次两个门面类，clinit 炸就把 cause 链写进 plugin-trace.log —— 这台真机
             // logcat 读不出来，不主动记就永远拿不到真凶。探针只读不写业务状态，失败也只落日志。
@@ -248,6 +294,7 @@ object Core {
                     { com.suixing.agent.plugins.PluginRuntime.probeClinit() },
                 )) {
                     val error = runCatching { probe() }.exceptionOrNull()
+                    if (error is CancellationException) throw error
                     if (error != null) {
                         val chain = buildString {
                             append(error::class.java.simpleName)
@@ -268,6 +315,57 @@ object Core {
             }
             initDurationNanos = (System.nanoTime() - initStartNanos).coerceAtLeast(0L)
             initialized = true
+        }
+    }
+}
+
+/** Pure predicate governing whether the periodic background usage refresh should execute. */
+internal fun shouldRunPeriodicUsageRefresh(
+    initialDone: Boolean,
+    inForeground: Boolean,
+    dirty: Boolean,
+): Boolean = !initialDone || inForeground || dirty
+
+/** Tracks startup completion, process foreground state, and completed/deleted conversation epochs. */
+internal class UsageRefreshPolicy(
+    initialForeground: Boolean = false,
+) {
+    @Volatile
+    private var initialDone: Boolean = false
+
+    @Volatile
+    private var foreground: Boolean = initialForeground
+
+    @Volatile
+    private var dirtyEpoch: Long = 0L
+
+    @Volatile
+    private var lastRefreshedEpoch: Long = -1L
+
+    fun onForegroundChanged(inForeground: Boolean) {
+        foreground = inForeground
+    }
+
+    @Synchronized
+    fun markDirty() {
+        dirtyEpoch++
+    }
+
+    @Synchronized
+    fun snapshotDirtyEpoch(): Long = dirtyEpoch
+
+    @Synchronized
+    fun shouldRefresh(): Boolean = shouldRunPeriodicUsageRefresh(
+        initialDone = initialDone,
+        inForeground = foreground,
+        dirty = dirtyEpoch != lastRefreshedEpoch,
+    )
+
+    @Synchronized
+    fun markRefreshed(observedEpoch: Long) {
+        initialDone = true
+        if (observedEpoch > lastRefreshedEpoch) {
+            lastRefreshedEpoch = observedEpoch
         }
     }
 }
