@@ -5,6 +5,7 @@ plugins {
 }
 
 val rustAbi = providers.gradleProperty("rustAbi").orNull
+val splitAbis = providers.gradleProperty("splitAbis").orNull?.toBooleanStrictOrNull() == true && rustAbi == null
 
 android {
     namespace = "com.suixing.agent"
@@ -22,6 +23,17 @@ android {
         versionCode = 743
         versionName = "0.9.15"
         resourceConfigurations += listOf("zh", "en")
+    }
+
+    if (splitAbis) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+                isUniversalApk = true
+            }
+        }
     }
 
     signingConfigs {
@@ -123,22 +135,23 @@ dependencies {
     androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.53.0")
     implementation("androidx.core:core-ktx:1.20.0-rc01")
     implementation("androidx.appcompat:appcompat:1.8.0")
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
-    implementation("androidx.lifecycle:lifecycle-process:2.11.1")
+    implementation("androidx.activity:activity-compose:1.14.0-alpha03")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.12.0-alpha07")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.12.0-alpha07")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.12.0-alpha07")
+    implementation("androidx.lifecycle:lifecycle-process:2.12.0-alpha07")
     implementation("androidx.navigation:navigation-compose:2.10.2")
     implementation("androidx.datastore:datastore-preferences:1.3.0")
     implementation("androidx.documentfile:documentfile:1.1.0")
     implementation("androidx.webkit:webkit:1.18.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
-    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation(platform("androidx.compose:compose-bom-alpha:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    val miuixVersion = "0.9.5-rc03"
+    val miuixVersion = "0.9.5-rc05"
     implementation("top.yukonga.miuix.kmp:miuix-ui-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-preference-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:$miuixVersion")

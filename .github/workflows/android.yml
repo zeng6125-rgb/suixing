@@ -102,6 +102,40 @@ jobs:
       - name: Assemble release
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
+      - name: Verify Compose stability report
+        run: |
+          python3 - <<'PY'
+          import csv
+          import pathlib
+          import sys
+
+          report = pathlib.Path("app/build/compose-reports/app-composables.csv")
+          if not report.is_file() or report.stat().st_size == 0:
+              print(f"Missing or empty Compose stability report: {report}", file=sys.stderr)
+              sys.exit(1)
+
+          with report.open(newline="", encoding="utf-8") as f:
+              rows = list(csv.DictReader(f))
+
+          if not rows:
+              print(f"Compose stability report has no rows: {report}", file=sys.stderr)
+              sys.exit(1)
+
+          offenders = [
+              row for row in rows
+              if row.get("restartable") == "1" and row.get("skippable") == "0"
+          ]
+          print(f"Checked {len(rows)} composables; restartable-non-skippable count = {len(offenders)}")
+          if offenders:
+              for row in offenders:
+                  print(
+                      f"UNSKIPPABLE: {row.get('package', '')}.{row.get('name', '')} "
+                      f"(restartable={row.get('restartable')}, skippable={row.get('skippable')})",
+                      file=sys.stderr,
+                  )
+              sys.exit(1)
+          PY
+
       - name: Upload release APK
         uses: actions/upload-artifact@v7
         with:
