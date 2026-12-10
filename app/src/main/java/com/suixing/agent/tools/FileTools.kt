@@ -260,6 +260,8 @@ class FileTools(private val context: Context) : ToolGroup() {
                 fileActivities = listOf(FileActivity(file.absolutePath,
                     if (existed) FileActivityKind.MODIFIED else FileActivityKind.CREATED,
                     addedLines = counts?.first, removedLines = counts?.second, sizeBytes = file.length())))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             ToolResult.failure("写入失败：${error.message ?: error.javaClass.simpleName}")
         }
@@ -372,6 +374,8 @@ class FileTools(private val context: Context) : ToolGroup() {
             ToolResult(true, "已交付 ${file.absolutePath}（${humanSize(size)}）",
                 fileActivities = listOf(FileActivity(file.absolutePath, FileActivityKind.DELIVERED,
                     sizeBytes = size, description = args.str("description").orEmpty().trim().take(500))))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             ToolResult.failure("交付失败：${error.message ?: error.javaClass.simpleName}")
         }
@@ -406,28 +410,6 @@ class FileTools(private val context: Context) : ToolGroup() {
             out[target] = line
         }
         return out
-    }
-
-    private fun deleteRecursive(file: File): Int {
-        var count = 0
-        if (file.isDirectory) {
-            file.listFiles()?.forEach { count += deleteRecursive(it) }
-        }
-        if (file.delete()) count++
-        return count
-    }
-
-    private fun copyRecursive(from: File, to: File): Boolean = try {
-        if (from.isDirectory) {
-            if (!to.mkdirs() && !to.isDirectory) false
-            else from.listFiles()?.all { copyRecursive(it, File(to, it.name)) } ?: true
-        } else {
-            to.parentFile?.mkdirs()
-            from.inputStream().use { input -> to.outputStream().use { output -> input.copyTo(output) } }
-            true
-        }
-    } catch (error: Exception) {
-        false
     }
 
     // ─── 原生目录/查找/搜索（不 fork 子进程）──────────────────────────────────
@@ -467,6 +449,8 @@ class FileTools(private val context: Context) : ToolGroup() {
             }
             val suffix = if (entries.size > limit) "\n…共 ${entries.size} 项，已截断" else ""
             ToolResult.success(dir.absolutePath + "（" + entries.size + " 项）：\n" + body + suffix)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             ToolResult.failure("列出目录失败：" + (error.message ?: error.javaClass.simpleName))
         }

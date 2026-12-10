@@ -1,7 +1,7 @@
 package com.suixing.agent.terminal
 
 import android.content.Context
-import android.util.AtomicFile
+import com.suixing.agent.core.AtomicFiles
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,7 +45,7 @@ internal class TerminalSessionManager(
     val backgroundWarning = _backgroundWarning.asStateFlow()
     private var loaded = false
     var selectedId: String? = null
-    private val metadata = AtomicFile(File(context.noBackupFilesDir, "terminal-sessions.json"))
+    private val metadataFile = File(context.noBackupFilesDir, "terminal-sessions.json")
     private val json = Json { ignoreUnknownKeys = true }
     private val logs = File(context.noBackupFilesDir, "terminal-logs")
 
@@ -54,7 +54,8 @@ internal class TerminalSessionManager(
         if (loaded) return
         _entries.value = withContext(runtime.io) {
             runCatching {
-                json.decodeFromString<List<TerminalInfo>>(metadata.openRead().use { it.readBytes().toString(Charsets.UTF_8) })
+                if (!metadataFile.isFile) return@runCatching emptyList()
+                json.decodeFromString<List<TerminalInfo>>(metadataFile.readBytes().toString(Charsets.UTF_8))
                     .takeLast(16).map { info ->
                         TerminalEntry(if (info.phase in listOf("starting", "running", "stopping"))
                             info.copy(phase = "interrupted", pid = null, note = "应用进程已结束，请新建会话") else info.copy(pid = null))
@@ -105,7 +106,7 @@ internal class TerminalSessionManager(
             _backgroundWarning.value = runtime.ensureForeground(context)
             saveLocked()
             val activeIds = _entries.value.mapTo(HashSet()) { it.info.id }
-            retained.forEach { if (it.info.id !in activeIds) it.session?.releaseOutput() }
+            retained.forEach { if (it.info.id !in activeIds) closeSessionResources(it.session) }
             entry
         } catch (failure: Throwable) {
             if (publishedId != null) {
@@ -117,7 +118,7 @@ internal class TerminalSessionManager(
                 try {
                     val owner = ownedSession
                     if (owner == null) runtime.releaseUnclaimed(native) else {
-                        try { owner.stop() } finally { owner.releaseOutput() }
+                        try { owner.stop() } finally { closeSessionResources(owner) }
                     }
                 } catch (cleanup: Throwable) {
                     if (cleanup !== failure) failure.addSuppressed(cleanup)
@@ -149,11 +150,15 @@ internal class TerminalSessionManager(
         val removed = _entries.value.filter { it.info.id == id }
         _entries.value = _entries.value.filterNot { it.info.id == id }
         saveLocked()
-        removed.forEach { entry ->
-            entry.session?.let { session ->
-                session.releaseOutput()
-                session.display.emulator.close()
-            }
+        removed.forEach { entry -> closeSessionResources(entry.session) }
+    }
+
+    private fun closeSessionResources(session: TerminalSession?) {
+        session ?: return
+        try {
+            session.releaseOutput()
+        } finally {
+            try { session.display.emulator.close() } catch (_: Throwable) {}
         }
     }
 
@@ -167,9 +172,7 @@ internal class TerminalSessionManager(
     private suspend fun saveLocked() = withContext(runtime.io) {
         val bytes = json.encodeToString(_entries.value.map { it.info }).toByteArray()
         runCatching {
-            val stream = metadata.startWrite()
-            try { stream.write(bytes); metadata.finishWrite(stream) }
-            catch (error: Exception) { metadata.failWrite(stream); throw error }
+            AtomicFiles.writeBytes(metadataFile, bytes)
         }.onFailure { _backgroundWarning.value = "终端状态保存失败：" + it.message }
         Unit
     }

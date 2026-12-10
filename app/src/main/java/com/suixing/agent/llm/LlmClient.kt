@@ -431,7 +431,13 @@ class LlmClient(http: OkHttpClient? = null) {
         val protocol = settings.protocol
         val url = endpoint(settings.baseUrl, protocol)
         val strings = WireStringParts()
-        val payload = JsonStreamingBody(buildRequestBody(settings, messages, tools, protocol, strings), strings, JSON_MEDIA, currentCoroutineContext())
+        val payload = JsonStreamingBody(
+            buildRequestBody(settings, messages, tools, protocol, strings),
+            strings,
+            JSON_MEDIA,
+            currentCoroutineContext(),
+            ownDocument = true,
+        )
         val builder = Request.Builder()
             .url(url)
             .header("Content-Type", "application/json")

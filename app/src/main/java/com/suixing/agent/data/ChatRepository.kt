@@ -2,6 +2,7 @@ package com.suixing.agent.data
 
 import android.content.Context
 import android.util.Log
+import com.suixing.agent.core.AtomicFiles
 import com.suixing.agent.core.decodeCoreValue
 import com.suixing.agent.core.encodeCoreBytes
 import kotlinx.coroutines.CancellationException
@@ -19,11 +20,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.encodeToStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.UUID
-import java.nio.channels.FileChannel
-import java.nio.file.StandardOpenOption
 
 /**
  * `<chatId>.live.json` — a draft beside its conversation, never inside it. Top-level because
@@ -826,10 +824,12 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
             // 会把缓存项淘汰掉（issue #56 R34），此时 previous 为 null，下面那句
             // `previous != null && …` 永不成立 ⇒ 旧 payload 永远不删，长会话每次换 payload
             // 都留一个 MB 级孤儿文件。manifest 是磁盘上的真凭证，按它的名字删才准。
-            val storedPayloadName = previous?.name ?: runCatching {
-                json.decodeCoreValue(LiveDraft.serializer(), liveFile(draft.chatId).readText())
-                    .messageSnapshot
-            }.getOrNull()
+            val manifest = liveFile(draft.chatId)
+            val storedPayloadName = previous?.name ?: if (manifest.isFile) {
+                runCatching {
+                    json.decodeCoreValue(LiveDraft.serializer(), manifest.readText()).messageSnapshot
+                }.getOrNull()
+            } else null
             val root = ensureDir()
             val payload = if (draft.messages.isEmpty()) null else {
                 previous?.takeIf { it.sameContentAs(draft.runId, draft.messages) }
@@ -1150,47 +1150,10 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
      * `.tmp` on purpose: [load] only picks up `*.json` (and skips [LIVE_SUFFIX]).
      */
     private fun writeAtomically(target: File, text: String) =
-        writeAtomically(target, text.toByteArray(Charsets.UTF_8))
+        AtomicFiles.writeText(target, text)
 
-    private fun writeAtomically(target: File, bytes: ByteArray) {
-        val temp = File(target.parentFile, "${target.name}.tmp")
-        writeAndSync(temp, bytes)
-        if (!temp.renameTo(target)) {
-            // renameTo reports failure by returning false instead of throwing. Fall back
-            // to a direct write and let its exception surface: a silently swallowed save
-            // is how a finished turn disappears from disk.
-            try {
-                writeAndSync(target, bytes)
-            } finally {
-                temp.delete()
-            }
-        }
-        // **目录也要 sync**（评审 S-6）：只 sync 文件时，"rename 已经改了目录项"这件事
-        // 仍在页缓存里；断电后可能出现"文件存在但名字没生效"，草稿就凭空消失。
-        // `ChatStore.writeAtomically` 早就是这么做的，这份漏了。
-        try {
-            FileChannel.open(target.parentFile!!.toPath(), StandardOpenOption.READ).use { it.force(true) }
-        } catch (_: Throwable) {}
-    }
-
-    /**
-     * 写文件并 **fsync**（评审 S6）。
-     *
-     * 这里写的是 `last-opened` 与 `<id>.live.json`（草稿）。原来只有 `writeText`，
-     * 断电/被杀时**长度已更新、内容还在页缓存里**，重启后就是一份半截 JSON：
-     * 而 `readLive` 解析失败会**直接删掉草稿** —— 于是"唯一副本"变成"读到坏的就丢"。
-     * `ChatStore.writeAtomically` 早就带 `fd.sync()`，这份漏了。
-     */
-    private fun writeAndSync(target: File, text: String) =
-        writeAndSync(target, text.toByteArray(Charsets.UTF_8))
-
-    private fun writeAndSync(target: File, bytes: ByteArray) {
-        FileOutputStream(target).use { out ->
-            out.write(bytes)
-            out.flush()
-            out.fd.sync()
-        }
-    }
+    private fun writeAtomically(target: File, bytes: ByteArray) =
+        AtomicFiles.writeBytes(target, bytes)
 
     /**
      * Keeps an unreadable transcript as `<id>.json.corrupt` rather than skipping it

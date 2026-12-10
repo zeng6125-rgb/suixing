@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.RejectedExecutionException
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -73,7 +74,7 @@ class McpManager(
     private val store: McpStore,
     private val registry: ToolRegistry,
     private val clientVersion: String = store.appVersionName(),
-    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val managerJob = SupervisorJob(scope.coroutineContext[Job])
     private val scope = CoroutineScope(scope.coroutineContext + managerJob)
@@ -245,7 +246,7 @@ class McpManager(
             toolsByServer.remove(name)
         }
         publishTools()
-        val client = McpClient(buildTransport(config))
+        val client = McpClient(buildTransport(config, notifyDisconnect = true))
         mutex.withLock {
             if (closed) { client.close(); return false }
             connectingClients += client
@@ -332,17 +333,22 @@ class McpManager(
      * so the server heals without the user noticing, but only from READY — a loop
      * already running must not be doubled up.
      */
-    private fun onTransportFailure(name: String) {
+    private fun onTransportFailure(name: String, expectedClient: McpClient? = null) {
+        if (closed) return
         val status = synchronized(stateLock) { _servers.value.firstOrNull { it.config.name == name }?.status }
         if (status != McpStatus.READY) return
-        update(name) { it.copy(status = McpStatus.RECONNECTING, toolCount = 0) }
-        cancelReconnect(name)
-        setAttempt(name, 0)
         scope.launch {
-            mutex.withLock {
-                clients.remove(name)?.close()
+            val stale = mutex.withLock {
+                if (closed) return@withLock null
+                val live = clients[name]
+                if (expectedClient != null && live !== expectedClient) return@withLock null
+                if (stateOf(name)?.status != McpStatus.READY) return@withLock null
+                update(name) { it.copy(status = McpStatus.RECONNECTING, toolCount = 0, attempt = 0) }
+                cancelReconnect(name)
                 toolsByServer.remove(name)
-            }
+                clients.remove(name)
+            } ?: return@launch
+            stale.close()
             publishTools()
             scheduleReconnect(name)
         }
@@ -399,16 +405,20 @@ class McpManager(
             } catch (error: McpException) {
                 // Transport-level, not a tool-level error: the link is down, so start
                 // healing it in the background and tell the model this call was lost.
-                onTransportFailure(server)
+                onTransportFailure(server, client)
                 ToolResult.failure("MCP 连接中断，正在后台重连：${error.message.orEmpty()}")
+            } catch (error: RejectedExecutionException) {
+                onTransportFailure(server, client)
+                ToolResult.failure("MCP 连接已关闭，正在后台重连：${error.message.orEmpty()}")
             }
         }
     }
 
-    private fun buildTransport(config: McpServerConfig): McpTransport = if (config.isStdio) {
+    private fun buildTransport(config: McpServerConfig, notifyDisconnect: Boolean = false): McpTransport = if (config.isStdio) {
         StdioTransport(
             command = McpProtocol.splitCommand(config.command),
             environment = McpProtocol.parseEnv(config.env),
+            onDisconnect = if (notifyDisconnect) ({ onTransportFailure(config.name) }) else null,
         )
     } else {
         HttpTransport(config.url.trim(), McpProtocol.parseHeaders(config.headers))

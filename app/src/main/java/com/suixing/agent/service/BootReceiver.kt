@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.suixing.agent.core.Core
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
@@ -21,15 +22,18 @@ class BootReceiver : BroadcastReceiver() {
         // runs on the app's own scope, so the alarm is still aimed before the process may go.
         Core.startup.backgroundStarting()
         val pending = goAsync()
-        Core.appScope.launch {
+        Core.appScope.launch(Dispatchers.IO) {
             // `refresh` is the documented entry for this (see its KDoc): it asks the service to
             // re-read the board, which is the same call the app makes on launch. A background
             // receiver is not always allowed to start a service — Android 12+ refuses
             // `startService` unless the broadcast is one of the exempted ones — so a refused
             // start falls back to aiming the alarm here, which is the work the service would
             // have done anyway.
-            runCatching { SchedulerService.refresh(context) }
-                .onFailure { runCatching { SchedulerService.arm(context) } }
+            try {
+                SchedulerService.refresh(context)
+            } catch (_: Throwable) {
+                try { SchedulerService.arm(context) } catch (_: Throwable) {}
+            }
             pending.finish()
         }
     }

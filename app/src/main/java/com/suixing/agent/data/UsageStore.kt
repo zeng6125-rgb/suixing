@@ -338,15 +338,10 @@ class UsageStore(private val context: Context) {
 
     private fun writeCache(next: UsageSnapshot) {
         val text = json.encodeToString(UsageSnapshot.serializer(), next)
-        // Same temp+rename as every other store: a kill mid-write must not leave a cache that no
+        // Same atomic write as every other store: a kill mid-write must not leave a cache that no
         // longer parses. (It would only cost a full rescan of the transcripts, but there is no
         // reason to allow the window at all.)
-        val temp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-        java.io.FileOutputStream(temp).use {
-            it.write(text.toByteArray(Charsets.UTF_8))
-            it.fd.sync()
-        }
-        java.nio.file.Files.move(temp.toPath(), cacheFile.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        com.suixing.agent.core.AtomicFiles.writeText(cacheFile, text)
     }
 
     private companion object {

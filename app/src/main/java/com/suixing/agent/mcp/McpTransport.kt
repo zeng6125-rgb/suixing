@@ -74,6 +74,7 @@ class StdioTransport(
     private val command: List<String>,
     private val environment: Map<String, String> = emptyMap(),
     private val workingDir: String? = null,
+    private val onDisconnect: ((String) -> Unit)? = null,
 ) : McpTransport {
     override val label: String = command.joinToString(" ")
 
@@ -194,6 +195,7 @@ class StdioTransport(
                     // A line shaped as a JSON object is a broken protocol response.
                     if (line.trimStart().startsWith('{')) {
                         failAll("MCP 服务器返回了无效 JSON：$label")
+                        break
                     }
                     continue
                 }
@@ -218,8 +220,23 @@ class StdioTransport(
         } catch (_: Exception) {
             // The stream ends when the process dies; the finally below reports it.
         } finally {
+            var disconnectedReason: String? = null
             synchronized(lifecycleLock) {
-                if (process === started) failAll("MCP 进程已退出：$label${stderrHint()}")
+                if (process === started) {
+                    process = null
+                    writer = null
+                    outThread = null
+                    errThread = null
+                    val reason = "MCP 进程已退出：$label${stderrHint()}"
+                    failAll(reason)
+                    disconnectedReason = reason
+                }
+            }
+            if (disconnectedReason != null) {
+                try { started.inputStream.close() } catch (_: Throwable) {}
+                try { started.errorStream.close() } catch (_: Throwable) {}
+                try { started.outputStream.close() } catch (_: Throwable) {}
+                onDisconnect?.invoke(disconnectedReason)
             }
         }
     }

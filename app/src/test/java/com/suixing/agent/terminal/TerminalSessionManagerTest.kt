@@ -106,6 +106,8 @@ class TerminalSessionManagerTest {
         assertNull(manager.selectedId)
         assertEquals(0, runtime.released)
         coVerify(exactly = 1) { runtime.session.stop() }
+        verify(exactly = 1) { runtime.session.releaseOutput() }
+        verify(exactly = 1) { runtime.session.display.emulator.close() }
         assertTrue(generateSequence(caught) { it.cause }.any { it === failure })
     }
 
@@ -136,6 +138,48 @@ class TerminalSessionManagerTest {
         assertTrue(generateSequence(caught) { it.cause }.any { it === failure })
         assertTrue(generateSequence(caught) { it.cause }
             .flatMap { it.suppressed.asSequence() }.any { it.message == "cleanup failed" })
+    }
+
+    @Test fun exitedEvictionClosesEmulatorAndReloadsMetadataViaAtomicFiles() = runBlocking {
+        val createdSessions = mutableListOf<TerminalSession>()
+        val endedCallbacks = mutableListOf<(Int, String?) -> Unit>()
+        val dir = temporary.newFolder()
+        val files = temporary.newFolder()
+        val context = mockk<Context>(relaxed = true) {
+            every { filesDir } returns files
+            every { noBackupFilesDir } returns files
+        }
+        val runtime = object : TerminalSessionRuntime {
+            override val main = Dispatchers.Unconfined
+            override val io = Dispatchers.Unconfined
+            override suspend fun androidPlan(context: Context) = TerminalLaunch(
+                listOf("bash", "-i"), emptyMap(), dir.absolutePath, "bash",
+            )
+            override fun openProcess(plan: TerminalLaunch) = longArrayOf(10, 100)
+            override fun createSession(
+                id: String, masterFd: Int, pid: Int, plan: TerminalLaunch, policy: TerminalPolicy,
+                scope: CoroutineScope, log: TerminalLog, onEnded: (Int, String?) -> Unit,
+            ): TerminalSession {
+                val mockSession = mockk<TerminalSession>(relaxed = true)
+                createdSessions += mockSession
+                endedCallbacks += onEnded
+                return mockSession
+            }
+            override fun ensureForeground(context: Context): String? = null
+            override suspend fun releaseUnclaimed(native: LongArray) = Unit
+        }
+        val manager = TerminalSessionManager(context, appScope, LinuxInstaller(context, appScope), runtime)
+        repeat(13) { idx ->
+            manager.open()
+            endedCallbacks[idx].invoke(0, null)
+        }
+        verify(atLeast = 1) { createdSessions.first().releaseOutput() }
+        verify(atLeast = 1) { createdSessions.first().display.emulator.close() }
+
+        val reloaded = TerminalSessionManager(context, appScope, LinuxInstaller(context, appScope), runtime)
+        reloaded.load()
+        assertEquals(12, reloaded.entries.value.size)
+        assertTrue(reloaded.entries.value.all { it.info.phase == "exited" })
     }
 
 }

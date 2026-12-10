@@ -6,6 +6,7 @@ import com.suixing.agent.data.FileActivity
 import com.suixing.agent.data.FileActivityKind
 import com.suixing.agent.data.SettingsRepository
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -130,6 +131,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                     ToolResult.success("$url\n\n$head$suffix")
                 }
             }.getOrElse { error ->
+                if (error is CancellationException) throw error
                 ToolResult.failure("Fetch failed: ${error.message ?: error::class.java.simpleName}")
             }
         }
@@ -191,6 +193,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                         fileActivities = listOf(FileActivity(target.absolutePath, FileActivityKind.DOWNLOADED, sizeBytes = size)))
                 }
             }.getOrElse { error ->
+                if (error is CancellationException) throw error
                 ToolResult.failure("Download failed: ${error.message ?: error::class.java.simpleName}")
             }
         }
@@ -247,6 +250,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                     )
                 }
             }.getOrElse { error ->
+                if (error is CancellationException) throw error
                 ToolResult.failure("Search failed: ${error.message ?: error::class.java.simpleName}")
             }
         }
@@ -276,6 +280,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                 ToolResult.success(hits.joinToString("\n\n"))
             }
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
             ToolResult.failure(
                 "Built-in search failed: ${error.message ?: error::class.java.simpleName}. " +
                     "You can set a Tavily-compatible endpoint under 「设置 → 搜索接口」.",

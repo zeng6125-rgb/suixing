@@ -45,7 +45,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -108,26 +112,46 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
     // Overlay permission lives in the system settings app, not in our process, so it has
     // to be re-read when the user comes back rather than remembered in state.
     val context = LocalContext.current
-    var overlayGranted by remember { mutableStateOf(FloatConsoleService.canDrawOverlays(context)) }
-    var batteryExempt by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var overlayGranted by remember { mutableStateOf(false) }
+    var batteryExempt by remember { mutableStateOf(false) }
+    var allFilesGranted by remember { mutableStateOf(false) }
+    val refreshPermissions: suspend () -> Unit = {
+        val (overlay, battery, allFiles) = withContext(Dispatchers.IO) {
+            Triple(
+                FloatConsoleService.canDrawOverlays(context),
+                isIgnoringBatteryOptimizations(context),
+                supportsAllFiles && Environment.isExternalStorageManager(),
+            )
+        }
+        overlayGranted = overlay
+        batteryExempt = battery
+        allFilesGranted = allFiles
+    }
     val overlayLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
-    ) { overlayGranted = FloatConsoleService.canDrawOverlays(context) }
+    ) { scope.launch { refreshPermissions() } }
 
-    // Same story for "all files access": the grant is decided in the system settings app, so
-    // it is re-read on the way back. Both reads stay guarded by the API check — the call only
-    // exists from Android 11, and below that the card has to keep saying 不支持, not 未授予.
-    var allFilesGranted by remember {
-        mutableStateOf(supportsAllFiles && Environment.isExternalStorageManager())
-    }
     val allFiles = supportsAllFiles && allFilesGranted
     val allFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
-    ) { allFilesGranted = supportsAllFiles && Environment.isExternalStorageManager() }
+    ) { scope.launch { refreshPermissions() } }
 
     // refresh() 不是 suspend，里面是同步的 PackageManager 查询加两次 binder 调用：直接在这里
     // 调用就是主线程等 IPC，冷启动进这一页会顿一下。它没有回调可等，所以只是挪走，不改成异步。
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Core.capabilities.refresh() } }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { Core.capabilities.refresh() }
+        refreshPermissions()
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { refreshPermissions() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     PageListBackdropScaffold(
         title = "能力",
@@ -262,8 +286,11 @@ fun CapabilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
                     onAction = {
                         scope.launch {
                             probing = true
-                            Core.capabilities.probeRoot()
-                            probing = false
+                            try {
+                                Core.capabilities.probeRoot()
+                            } finally {
+                                probing = false
+                            }
                         }
                     },
                 )

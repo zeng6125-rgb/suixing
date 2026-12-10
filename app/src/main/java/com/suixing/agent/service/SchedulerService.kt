@@ -20,6 +20,7 @@ import com.suixing.agent.data.Schedule
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.data.nextTriggerAfter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,12 +55,12 @@ class SchedulerService : Service() {
             // Runs are keyed by conversation now, so a reminder always gets its own run in
             // its own fresh conversation: nothing else on the engine can make it busy.
             startForeground(REMINDER_ID, buildNotification(id))
-            Core.appScope.launch {
+            Core.appScope.launch(Dispatchers.IO) {
                 // A run that fails throws: the engine publishes Failed and rethrows, and this
                 // scope has no exception handler, so an unguarded call would kill the process
                 // before the reminder was put back on the board — one bad reminder would then
                 // silence every later one until the app was opened again.
-                runCatching { fire(id) }
+                try { fire(id) } catch (_: Throwable) {}
                 // Deliberately outside the guard above: these two have to run even after a
                 // failure, or a foreground notification would be left with nobody to take it
                 // down and the reminder would keep its foreground flag forever.
@@ -67,7 +68,7 @@ class SchedulerService : Service() {
                 stopSelf(startId)
             }
         } else {
-            Core.appScope.launch {
+            Core.appScope.launch(Dispatchers.IO) {
                 arm(this@SchedulerService)
                 stopSelf(startId)
             }

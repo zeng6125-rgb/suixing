@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
@@ -99,6 +100,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -313,9 +316,11 @@ internal fun BrowserScreen(
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val navigation = remember { arrayOfNulls<Job>(1) }
+    val latestTarget by rememberUpdatedState(target)
+    val latestToolRequest by rememberUpdatedState(toolRequest)
     fun navigate(target: BrowserTarget, request: BrowserOpenRequest? = null) {
         navigation[0]?.cancel()
-        if (request == null) toolRequest?.fail("用户切换了网页")
+        if (request == null) latestToolRequest?.fail("用户切换了网页")
         session.error = null
         session.address = target.inputAddress
         navigation[0] = scope.launch {
@@ -347,7 +352,7 @@ internal fun BrowserScreen(
     BackHandler {
         val web = session.view
         if (web?.canGoBack() == true) {
-            toolRequest?.fail("用户切换了网页")
+            latestToolRequest?.fail("用户切换了网页")
             web.goBack()
         } else onBack()
     }
@@ -355,8 +360,6 @@ internal fun BrowserScreen(
 
     val pageColor = MaterialTheme.colorScheme.background
     val backdrop = rememberGlassTopBarBackdrop(pageColor)
-    val latestTarget by rememberUpdatedState(target)
-    val latestToolRequest by rememberUpdatedState(toolRequest)
     val onReload = remember(session) {
         {
             latestToolRequest?.fail("用户重新加载了网页")
@@ -649,24 +652,29 @@ private fun BrowserLoadingProgressBar(
     session: BrowserSession,
     modifier: Modifier = Modifier,
 ) {
-    val loading by remember(session) { derivedStateOf { session.progress < 100 } }
-    val visible = loading && session.error == null
-    val rawProgress = when {
-        session.error != null -> 0f
-        loading -> session.progress.coerceIn(0, 100) / 100f
-        else -> 1f
-    }
     val progressAnim = remember(session) { Animatable(0f) }
     val alphaAnim = remember(session) { Animatable(0f) }
-    LaunchedEffect(visible) {
-        if (visible && progressAnim.value >= 0.99f) progressAnim.snapTo(0f)
-        alphaAnim.animateTo(if (visible) 1f else 0f, BrowserProgressFadeTween)
-    }
-    LaunchedEffect(rawProgress, visible) {
-        if (rawProgress < progressAnim.value) {
-            progressAnim.snapTo(rawProgress)
-        } else {
-            progressAnim.animateTo(rawProgress, BrowserProgressTween)
+    LaunchedEffect(session) {
+        launch {
+            snapshotFlow { session.progress < 100 && session.error == null }
+                .distinctUntilChanged()
+                .collect { visible ->
+                    if (visible && progressAnim.value >= 0.99f) progressAnim.snapTo(0f)
+                    alphaAnim.animateTo(if (visible) 1f else 0f, BrowserProgressFadeTween)
+                }
+        }
+        snapshotFlow {
+            when {
+                session.error != null -> 0f
+                session.progress < 100 -> session.progress.coerceIn(0, 100) / 100f
+                else -> 1f
+            }
+        }.distinctUntilChanged().collectLatest { targetProgress ->
+            if (targetProgress < progressAnim.value) {
+                progressAnim.snapTo(targetProgress)
+            } else {
+                progressAnim.animateTo(targetProgress, BrowserProgressTween)
+            }
         }
     }
     val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current

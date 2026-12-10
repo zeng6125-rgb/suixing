@@ -179,6 +179,7 @@ class PluginStore(private val baseDir: File) {
         val dir = pluginDir(id)
         if (!dir.isDirectory) return@withContext
         writeState(dir, PluginState(enabled = false, installedAt = System.currentTimeMillis()))
+        PluginRuntime.invalidateEnabled()
     }
 
     /**
@@ -190,6 +191,7 @@ class PluginStore(private val baseDir: File) {
         if (!dir.isDirectory) return@withContext
         val current = readState(dir)
         writeState(dir, current.copy(enabled = enabled))
+        PluginRuntime.invalidateEnabled()
     }
 
     /**
@@ -211,6 +213,7 @@ class PluginStore(private val baseDir: File) {
         }
         purgeTrash()
         writeKnown(KnownPlugins(ids = installedIds(), updatedAt = System.currentTimeMillis()))
+        PluginRuntime.invalidateEnabled()
     }
 
     /**

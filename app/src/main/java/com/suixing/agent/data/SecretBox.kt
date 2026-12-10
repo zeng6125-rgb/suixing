@@ -105,6 +105,7 @@ internal object SecretBox {
             val out = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             PREFIX + Base64.encodeToString(cipher.iv + out, Base64.NO_WRAP)
         }.getOrElse { error ->
+            cachedKey = null
             // 不落盘明文是硬约束：这里只记一条警告，由调用方把该字段写成空。
             android.util.Log.w("SecretBox", "加密不可用，该字段不落盘（本次会话内存里仍可用）", error)
             null
@@ -119,25 +120,40 @@ internal object SecretBox {
                 GCMParameterSpec(GCM_TAG_BITS, raw.copyOfRange(0, IV_BYTES)),
             )
             String(cipher.doFinal(raw.copyOfRange(IV_BYTES, raw.size)), Charsets.UTF_8)
-        }.getOrElse { "" }
+        }.getOrElse {
+            cachedKey = null
+            ""
+        }
     }
 
+    private val keyLock = Any()
+
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                // **不能开用户认证**：后台任务（定时任务、悬浮窗）也要读 Key。
-                .setUserAuthenticationRequired(false)
-                .build(),
-        )
-        return generator.generateKey()
+        cachedKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedKey?.let { return it }
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val resolved = (store.getKey(ALIAS, null) as? SecretKey) ?: run {
+                val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+                generator.init(
+                    KeyGenParameterSpec.Builder(
+                        ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        // **不能开用户认证**：后台任务（定时任务、悬浮窗）也要读 Key。
+                        .setUserAuthenticationRequired(false)
+                        .build(),
+                )
+                generator.generateKey()
+            }
+            cachedKey = resolved
+            resolved
+        }
     }
 }

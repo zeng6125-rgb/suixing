@@ -403,6 +403,7 @@ internal fun FloatConsoleService.sendFromPanel() {
         // A run that fails throws, and this scope has no handler of its own: unguarded, one
         // refused endpoint would take the process down with the question already saved.
         runCatching { startRunFor(chatId, text) }.onFailure { error ->
+            if (error is CancellationException) throw error
             // 失败必须说出来：输入框已经被清空，用户只能靠这一行知道消息没发出去。
             val reason = error.message ?: error::class.java.simpleName
             scope.launch { showStats("发送失败：$reason") }

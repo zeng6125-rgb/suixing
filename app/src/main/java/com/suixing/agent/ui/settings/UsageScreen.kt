@@ -121,6 +121,10 @@ fun UsageScreen(onBack: () -> Unit) {
         },
     ) { listModifier, listPadding, listState ->
         val current = data
+        val activeWindow = remember(current, range) { current?.windows?.getValue(range) }
+        val visibleModels = remember(activeWindow, modelsExpanded) {
+            activeWindow?.let { if (modelsExpanded) it.models else it.models.take(COLLAPSED_MODEL_COUNT) }.orEmpty()
+        }
         LazyColumn(
             state = listState,
             modifier = listModifier,
@@ -184,18 +188,20 @@ fun UsageScreen(onBack: () -> Unit) {
                         )
                     }
                 }
-                val visibleModels = if (modelsExpanded) window.models else window.models.take(COLLAPSED_MODEL_COUNT)
                 items(visibleModels, key = { "model:${it.model}" }, contentType = { "model-usage" }) { model ->
                     val onInspect = remember(model) { { inspectedModel = model } }
+                    val itemModifier = remember(this) {
+                        Modifier.animateItem(
+                            fadeInSpec = UsageModelFadeInSpec,
+                            placementSpec = UsageModelPlacementSpec,
+                            fadeOutSpec = UsageModelFadeOutSpec,
+                        )
+                    }
                     UsageModelBar(
                         model = model,
                         total = window.usage.tokens.total,
                         onClick = onInspect,
-                        modifier = Modifier.animateItem(
-                            fadeInSpec = UsageModelFadeInSpec,
-                            placementSpec = UsageModelPlacementSpec,
-                            fadeOutSpec = UsageModelFadeOutSpec,
-                        ),
+                        modifier = itemModifier,
                     )
                 }
                 if (window.models.size > COLLAPSED_MODEL_COUNT) item(key = "models-toggle", contentType = "action") {

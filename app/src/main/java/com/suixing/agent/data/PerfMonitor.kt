@@ -155,17 +155,11 @@ class PerfMonitor(private val file: File) {
         }
     }
 
-    /** 先写临时文件再改名：写到一半被杀掉时，旧文件还完整。 */
+    /** 原子写盘：写到一半被杀掉时，旧文件还完整。 */
     private fun persist() {
         try {
-            val tmp = File(file.absolutePath + ".tmp")
-            tmp.parentFile?.mkdirs()
             val bytes = json.encodeCoreBytes(PerfRecord.serializer().let { kotlinx.serialization.builtins.ListSerializer(it) }, records.toList())
-            java.io.FileOutputStream(tmp).use {
-                it.write(bytes)
-                it.fd.sync()
-            }
-            java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            com.suixing.agent.core.AtomicFiles.writeBytes(file, bytes)
         } catch (_: Throwable) {}
     }
 }

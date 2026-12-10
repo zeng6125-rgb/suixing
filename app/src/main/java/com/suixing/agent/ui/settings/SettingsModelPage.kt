@@ -638,6 +638,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                             shape = MaterialTheme.shapes.small,
                             onClick = {
                                 scope.launch {
+                                    flushEndpointFields()
                                     // 内网地址且还没授权时，先弹系统授权；不发出注定超时的请求。
                                     if (!ensureLocalNetwork()) return@launch
                                     loadingModels = true

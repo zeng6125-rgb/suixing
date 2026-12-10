@@ -1,6 +1,8 @@
 package com.suixing.agent.mcp
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -51,6 +53,22 @@ class McpClientTest {
                 "expected an McpException, got $failure",
                 failure is McpException,
             )
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun stdioTransportNotifiesDisconnectOnUnexpectedIdleExit() = runBlocking {
+        val exited = CompletableDeferred<String>()
+        val transport = StdioTransport(
+            command = listOf(javaExecutable(), "-version"),
+            onDisconnect = { reason -> exited.complete(reason) },
+        )
+        try {
+            transport.start()
+            val reason = withTimeout(5_000) { exited.await() }
+            assertTrue("expected exit reason, got $reason", reason.contains("已退出"))
         } finally {
             transport.close()
         }

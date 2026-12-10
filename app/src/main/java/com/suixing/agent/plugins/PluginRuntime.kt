@@ -116,7 +116,7 @@ object PluginRuntime {
      */
     @Volatile private var enabledCache: List<PluginSpec>? = null
     @Volatile private var enabledCachedAt = 0L
-    private const val ENABLED_TTL_MS = 2_000L
+    private const val ENABLED_TTL_MS = 30_000L
 
     fun invalidateEnabled() {
         enabledCache = null
@@ -422,16 +422,17 @@ object PluginRuntime {
         // 变成第二条命令。代价是「一个参数里塞多个 flag」的模板不管用了 —— 那种插件得把固定
         // 部分写在 command 里。
         val command = renderMode(exec.command, vars, missing, NativePluginOps.MODE_SHELL_QUOTE, ::shellQuote)
-        val cwd = exec.cwd?.takeIf { it.isNotBlank() }?.let {
-            renderMode(it, vars, missing, NativePluginOps.MODE_SHELL_QUOTE, ::shellQuote)
-        } ?: shellQuote(dir.absolutePath)
+        val rawCwd = exec.cwd?.takeIf { it.isNotBlank() }?.let {
+            renderMode(it, vars, missing, NativePluginOps.MODE_RAW)
+        } ?: dir.absolutePath
         if (missing.isNotEmpty()) return missingFailure(spec, decl, missing)
 
+        val cwd = shellQuote(rawCwd)
         val label = if (exec.needsRoot) "root" else "local(app)"
         // 固定 local 档，只有 needsRoot 才走 root（引擎那边已经按 TIER_ROOT 把过关）。
         // **工作目录交给 ProcessBuilder**（Shell.local 的 cwd 参数），不再拼 `cd X &&`：
         // 少一层命令拼接，命令本身直接进 shell。
-        val workDir = java.io.File(cwd.trim().trim('\'').trim('"'))
+        val workDir = java.io.File(rawCwd.trim())
         return observeFileChanges(fileObservationRoots(runCatching { workspaceDir(Core.appContext) }.getOrNull(), command, observePaths, workDir)) {
             val result = try {
                 withTimeout(exec.timeoutSeconds.coerceIn(1, 600) * 1000L) {
