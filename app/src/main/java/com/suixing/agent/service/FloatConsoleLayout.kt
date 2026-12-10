@@ -210,7 +210,12 @@ internal fun FloatConsoleService.onResizeTouch(event: MotionEvent): Boolean = wh
         // A wider panel may no longer fit where a narrower one did, so the window is pulled
         // back inside the screen with the width it just got.
         clampX(width)
-        if (attached) runCatching { windowManager.updateViewLayout(root, params) }
+        if (attached) {
+            try {
+                windowManager.updateViewLayout(root, params)
+            } catch (_: Throwable) {
+            }
+        }
         true
     }
 
@@ -239,7 +244,10 @@ internal fun FloatConsoleService.setExpanded(expanded: Boolean) {
         root.post {
             if (attached) {
                 clampX(panelWidth())
-                runCatching { windowManager.updateViewLayout(root, params) }
+                try {
+                    windowManager.updateViewLayout(root, params)
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -259,7 +267,12 @@ internal fun FloatConsoleService.setExpanded(expanded: Boolean) {
     } else {
         WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
     }
-    if (attached) runCatching { windowManager.updateViewLayout(root, params) }
+    if (attached) {
+        try {
+            windowManager.updateViewLayout(root, params)
+        } catch (_: Throwable) {
+        }
+    }
     if (expanded) {
         renderLiveAnswer()
         if (!historyPositioned) {

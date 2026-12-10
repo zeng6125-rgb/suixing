@@ -1041,7 +1041,7 @@ object TouchFx {
         // Event/tool fields are retained. Explicit event provenance replaces a full stack capture.
         val source = line.substringBefore(' ')
         traceWorker.execute {
-            runCatching {
+            try {
                 val entry = "${traceStamp(at, zone)} $line source=event:$source overlay=$overlay " +
                     "episode=$edge fg=${if (foreground) "self" else "other"} " +
                     "alpha=${formatFixed2(alpha.toDouble(), Locale.US)} runs=$runCount"
@@ -1057,6 +1057,7 @@ object TouchFx {
                     file.writeText("— 已截断，仅保留最近一段 —\n$tail\n")
                 }
                 file.appendText("$entry\n")
+            } catch (_: Throwable) {
             }
         }
     }
@@ -1243,7 +1244,10 @@ object TouchFx {
                 if (bounds != null && !bounds.isEmpty) return bounds
             } else {
                 val size = android.graphics.Point()
-                runCatching { manager.defaultDisplay.getRealSize(size) }
+                try {
+                    manager.defaultDisplay.getRealSize(size)
+                } catch (_: Throwable) {
+                }
                 if (size.x > 0 && size.y > 0) return Rect(0, 0, size.x, size.y)
             }
         }

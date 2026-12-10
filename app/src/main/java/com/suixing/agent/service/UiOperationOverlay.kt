@@ -136,7 +136,10 @@ internal object UiOperationOverlay {
         if (layout.flags != nextFlags || layout.alpha != nextAlpha) {
             layout.flags = nextFlags
             layout.alpha = nextAlpha
-            runCatching { manager?.updateViewLayout(container, layout) }
+            try {
+                manager?.updateViewLayout(container, layout)
+            } catch (_: Throwable) {
+            }
         }
         if (!hidden && !wasVisible && current != null) {
             container.alpha = 1f
@@ -158,7 +161,12 @@ internal object UiOperationOverlay {
         stop = null
         container?.animate()?.cancel()
         container?.visibility = View.GONE
-        if (container != null) runCatching { windowManager?.removeView(container) }
+        if (container != null) {
+            try {
+                windowManager?.removeView(container)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun create(host: Context, accessibility: Boolean): LinearLayout? {

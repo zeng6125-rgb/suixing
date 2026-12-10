@@ -167,7 +167,12 @@ internal fun ChatRuntime.dispose() {
     // 先打开哪个会话。
     lastOpenedJob?.cancel()
     lastOpenedId?.takeIf { it.isNotEmpty() }?.let { id ->
-        environment.appScope.launch { runCatching { environment.chats.saveLastOpened(id) } }
+        environment.appScope.launch {
+            try {
+                environment.chats.saveLastOpened(id)
+            } catch (_: Throwable) {
+            }
+        }
     }
     // Every prompt this screen's runs put on screen is answered "refused" as the
     // screen dies; other conversations' prompts belong to their own screens.

@@ -146,7 +146,10 @@ class FloatConsoleService : Service() {
         }
 
         fun stop(context: Context) {
-            runCatching { context.stopService(Intent(context, FloatConsoleService::class.java)) }
+            try {
+                context.stopService(Intent(context, FloatConsoleService::class.java))
+            } catch (_: Throwable) {
+            }
         }
 
         /**
@@ -318,7 +321,10 @@ class FloatConsoleService : Service() {
     private fun unregisterScreenReceiver() {
         if (!screenReceiverRegistered) return
         screenReceiverRegistered = false
-        runCatching { unregisterReceiver(screenStateReceiver) }.getOrNull()
+        try {
+            unregisterReceiver(screenStateReceiver)
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -400,7 +406,12 @@ class FloatConsoleService : Service() {
         // 旋转/分屏后窗口高也变了：用户拖的固定高度可能超出新窗口，重新夹一次。
         applyPanelHeight()
         clampX(panelWidth())
-        if (attached) runCatching { windowManager.updateViewLayout(root, params) }
+        if (attached) {
+            try {
+                windowManager.updateViewLayout(root, params)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 窗口
@@ -518,7 +529,10 @@ class FloatConsoleService : Service() {
             getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(steerInput.windowToken, 0)
             steerInput.clearFocus()
         }
-        runCatching { windowManager.removeView(root) }
+        try {
+            windowManager.removeView(root)
+        } catch (_: Throwable) {
+        }
         attached = false
         // Stop the eye loop with the window it draws into. A delayed frame callback against a
         // detached view would keep invalidating an overlay that is no longer on screen.
@@ -582,7 +596,7 @@ class FloatConsoleService : Service() {
         val resident = consoleSettings.resident
         val runCount = Core.engine.runsFlow.value.size
         traceWorker.execute {
-            runCatching {
+            try {
                 // Permission is checked on the worker; other fields describe the queued event.
                 val entry = "${traceStamp(at, zone)} $line canDrawOverlays=${Settings.canDrawOverlays(this)} " +
                     "accessibility=$accessibility resident=$resident runs=$runCount\n"
@@ -596,6 +610,7 @@ class FloatConsoleService : Service() {
                     file.writeText("$head\n— 中间已截断（上限 ${CONSOLE_TRACE_MAX_BYTES / 1024}KB）—\n$tail")
                 }
                 file.appendText(entry)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -636,7 +651,12 @@ class FloatConsoleService : Service() {
                     // 拖拽期两个方向都要夹（issue #56 R11）：原来只夹 Y，X 可以拖出屏幕，
                     // 松手（ACTION_UP）才跳回来。`clampX` 内部已经含 `clampY`。
                     clampX(if (panel.visibility == View.VISIBLE) panelWidth() else 0)
-                    if (attached) runCatching { windowManager.updateViewLayout(root, params) }
+                    if (attached) {
+                        try {
+                            windowManager.updateViewLayout(root, params)
+                        } catch (_: Throwable) {
+                        }
+                    }
                 }
             }
             true
@@ -649,7 +669,12 @@ class FloatConsoleService : Service() {
             } else if (wasDragging) {
                 // The ball may be dropped anywhere; the panel is what has to stay reachable.
                 clampX(if (panel.visibility == View.VISIBLE) panelWidth() else 0)
-                if (attached) runCatching { windowManager.updateViewLayout(root, params) }
+                if (attached) {
+                    try {
+                        windowManager.updateViewLayout(root, params)
+                    } catch (_: Throwable) {
+                    }
+                }
             }
             true
         }
@@ -675,12 +700,18 @@ class FloatConsoleService : Service() {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        runCatching { pending.send() }
+        try {
+            pending.send()
+        } catch (_: Throwable) {
+        }
     }
 
     internal fun hideKeyboard() {
         val manager = getSystemService(InputMethodManager::class.java) ?: return
-        runCatching { manager.hideSoftInputFromWindow(steerInput.windowToken, 0) }
+        try {
+            manager.hideSoftInputFromWindow(steerInput.windowToken, 0)
+        } catch (_: Throwable) {
+        }
     }
 
 

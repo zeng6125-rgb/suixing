@@ -647,12 +647,12 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
             // 声明"我手里是整份历史"却又比盘上少、且首条也对不上 —— 那就是窗口冒充全量，
             // 和没有这个开关时一样危险，必须拒绝。
             if (allowShrink && fullHistory && diskHasLog) {
-                val known = diskMeta?.messageCount ?: 0
+                val known = diskMeta.messageCount
                 // **条数相等也要核对末条 id**（评审 9 建议项）：编辑不改 id，这个核对零成本；
                 // 少了它，"另一个会话恰好同长的窗口"会被当成全文写进 `rewrite`（gen+1、旧代被删）。
-                val tailMatches = conversation.messages.lastOrNull()?.id == diskMeta?.lastMessageId
+                val tailMatches = conversation.messages.lastOrNull()?.id == diskMeta.lastMessageId
                 if (conversation.messages.size < known || !tailMatches) {
-                    val headOnDisk = runCatching { store.firstMessageId(diskMeta!!) }.getOrNull()
+                    val headOnDisk = runCatching { store.firstMessageId(diskMeta) }.getOrNull()
                     val headMatches = headOnDisk != null &&
                         conversation.messages.firstOrNull()?.id == headOnDisk
                     if (!headMatches) {
@@ -670,7 +670,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
                 }
             }
             if (allowShrink && !fullHistory && diskHasLog) {
-                val known = diskMeta?.messageCount ?: 0
+                val known = diskMeta.messageCount
                 if (conversation.messages.size < known) {
                     Log.w(
                         TAG,
@@ -700,8 +700,8 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
 
             if (diskHasLog && !allowShrink) {
                 val meta = diskMeta
-                val cut = meta?.lastMessageId
-                    ?.takeIf { it.isNotEmpty() }
+                val cut = meta.lastMessageId
+                    .takeIf { it.isNotEmpty() }
                     ?.let { lastId -> conversation.messages.indexOfFirst { it.id == lastId } }
                     ?: -1
                 if (cut >= 0) {
@@ -711,7 +711,7 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
                     // 再核对一次**首条** —— 如果首条也不等于盘上的首条，那这份数据是
                     // 一个"从中间开始"的窗口，写进去就是截断。
                     val headOnDisk = runCatching {
-                        store.firstMessageId(meta!!)
+                        store.firstMessageId(meta)
                     }.getOrNull()
                     val headMatches = headOnDisk != null &&
                         conversation.messages.firstOrNull()?.id == headOnDisk

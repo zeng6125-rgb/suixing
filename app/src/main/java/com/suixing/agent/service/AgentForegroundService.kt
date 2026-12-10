@@ -55,12 +55,13 @@ class AgentForegroundService : Service() {
 
         fun start(context: Context, text: String = "正在执行任务") {
             val intent = Intent(context, AgentForegroundService::class.java).putExtra(EXTRA_TEXT, text)
-            runCatching {
+            try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
+            } catch (_: Throwable) {
             }
         }
 
@@ -70,7 +71,10 @@ class AgentForegroundService : Service() {
             // finish would take the notification, the process's foreground protection and the
             // console down while the other was still working.
             if (Core.engine.runsFlow.value.isNotEmpty()) return
-            runCatching { context.stopService(Intent(context, AgentForegroundService::class.java)) }
+            try {
+                context.stopService(Intent(context, AgentForegroundService::class.java))
+            } catch (_: Throwable) {
+            }
         }
 
         private const val EXTRA_TEXT = "text"
@@ -194,11 +198,19 @@ class AgentForegroundService : Service() {
                 wakeLock = this
             }
         }
-        runCatching { lock.acquire(WAKE_LOCK_TIMEOUT_MS) }.getOrNull()
+        try {
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun releaseWakeLock() {
-        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() }.getOrNull() }
+        wakeLock?.let { lock ->
+            try {
+                if (lock.isHeld) lock.release()
+            } catch (_: Throwable) {
+            }
+        }
         wakeLock = null
     }
 

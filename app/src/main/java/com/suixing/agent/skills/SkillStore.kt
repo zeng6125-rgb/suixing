@@ -389,7 +389,7 @@ class SkillStore(private val context: Context) {
                 if (!response.isSuccessful) {
                     throw IllegalStateException("下载失败：HTTP ${response.code} ${response.message}")
                 }
-                val body = response.body ?: throw IllegalStateException("下载失败：响应为空")
+                val body = response.body
                 val declared = body.contentLength()
                 if (declared > MAX_IMPORT_BYTES) {
                     throw IllegalStateException("文件太大（${declared / 1024} KB），上限 ${MAX_IMPORT_BYTES / 1024} KB")
@@ -487,10 +487,16 @@ class SkillStore(private val context: Context) {
         } catch (error: Exception) {
             val safe = lastDisabled ?: scanSkills(root, includeBody = false).map { it.id }.toSet()
             lastDisabled = safe
-            runCatching { stateFile.copyTo(File(stateFile.parentFile, stateFile.name + ".corrupt"), overwrite = true) }
+            try {
+                stateFile.copyTo(File(stateFile.parentFile, stateFile.name + ".corrupt"), overwrite = true)
+            } catch (_: Throwable) {
+            }
             // Keep the corrupt original if recovery cannot be persisted; the next read
             // must take the same safe path rather than treating it as a missing file.
-            runCatching { writeAtomically(stateFile, json.encodeToString(DISABLED_SERIALIZER, safe)) }
+            try {
+                writeAtomically(stateFile, json.encodeToString(DISABLED_SERIALIZER, safe))
+            } catch (_: Throwable) {
+            }
             safe
         }
     }

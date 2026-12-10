@@ -171,7 +171,12 @@ fun SettingsScreen(
     /** 「重新看一遍引导」：把首启那五页再放出来一次（走的是外壳上的覆盖层，不是路由）。 */
     onOpenOnboarding: () -> Unit = {},
 ) {
-    LaunchedEffect(Unit) { runCatching { Core.settings.warmDecryptedCache() } }
+    LaunchedEffect(Unit) {
+        try {
+            Core.settings.warmDecryptedCache()
+        } catch (_: Throwable) {
+        }
+    }
     SettingsRoot(
         onBack = onBack,
         onOpen = onOpen,

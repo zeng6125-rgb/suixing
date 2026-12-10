@@ -1505,6 +1505,7 @@ fn parse_str_inline_reusing(
 }
 
 impl<'a> InlineParser<'a> {
+    #[cfg(any(test, feature = "rust-app"))]
     fn new(text: &str, cancelled: &'a AtomicBool) -> Self {
         let mut units = Vec::with_capacity(text.len());
         if text.is_ascii() {

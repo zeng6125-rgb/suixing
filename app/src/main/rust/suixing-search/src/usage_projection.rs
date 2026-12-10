@@ -132,6 +132,7 @@ struct LineProjector {
 }
 
 impl LineProjector {
+    #[cfg(test)]
     fn new() -> Self {
         Self::with_capacity_hint(256)
     }
@@ -175,6 +176,7 @@ struct ProjectionResponse {
 }
 
 impl ProjectionResponse {
+    #[cfg(test)]
     fn new() -> Self {
         Self::with_capacity(256)
     }

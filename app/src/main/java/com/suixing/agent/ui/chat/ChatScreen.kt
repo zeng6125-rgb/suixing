@@ -295,7 +295,12 @@ fun ChatScreen(
                     scroll.stickToBottom &&
                     listState.canScrollForward
                 ) {
-                    runCatching { listState.pinToBottomForced(latestTranscript.value.itemCount) }
+                    try {
+                        listState.pinToBottomForced(latestTranscript.value.itemCount)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                    }
                 }
             } finally {
                 if (token == currentTranscript.navigationToken[0] &&

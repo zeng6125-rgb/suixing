@@ -479,7 +479,12 @@ private fun TerminalContent(
                 session.takeOver()
                 val bytes = keyBytes(key, modifierKey)
                 modifierKey = TerminalModifier.NONE
-                scope.launch { runCatching { session.writeBytes(bytes) } }
+                scope.launch {
+                    try {
+                        session.writeBytes(bytes)
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         }, onKeyboard = { keyboard() })
     }

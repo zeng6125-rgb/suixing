@@ -177,9 +177,18 @@ object VirtualScreenManager {
         val closingReader = reader
         reader = null
         closingReader?.setOnImageAvailableListener(null, null)
-        runCatching { display?.release() }
-        runCatching { closingReader?.close() }
-        runCatching { thread?.quitSafely() }
+        try {
+            display?.release()
+        } catch (_: Throwable) {
+        }
+        try {
+            closingReader?.close()
+        } catch (_: Throwable) {
+        }
+        try {
+            thread?.quitSafely()
+        } catch (_: Throwable) {
+        }
         display = null
         reader = null
         thread = null
@@ -328,7 +337,10 @@ object VirtualScreenManager {
         } catch (error: Throwable) {
             // 一帧坏了不影响后面的帧：丢掉这次，等下一帧。
         } finally {
-            runCatching { image.close() }
+            try {
+                image.close()
+            } catch (_: Throwable) {
+            }
         }
     }
 

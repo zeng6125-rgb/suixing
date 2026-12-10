@@ -239,7 +239,7 @@ object Core {
                 }
             }
             appScope.launch(Dispatchers.Main.immediate) {
-                runCatching {
+                try {
                     val lifecycle = ProcessLifecycleOwner.get().lifecycle
                     usageRefreshPolicy.onForegroundChanged(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
                     lifecycle.addObserver(
@@ -253,6 +253,7 @@ object Core {
                             }
                         },
                     )
+                } catch (_: Throwable) {
                 }
             }
             appScope.launch(Dispatchers.IO) {

@@ -27,7 +27,10 @@ class SuixingApplication : Application() {
         // 文件本身也按同一窗口过期。只认这两个固定名字，绝不碰会话与工具输出。
         Core.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             Core.startup.maintenance {
-                runCatching { com.suixing.agent.llm.expireDiagnosticFiles(filesDir) }.getOrNull()
+                try {
+                    com.suixing.agent.llm.expireDiagnosticFiles(filesDir)
+                } catch (_: Throwable) {
+                }
             }
         }
         // **会话落盘自愈**（0.8.308）：0.8.307 那版误把会话写进了新格式（`chats/store/`），

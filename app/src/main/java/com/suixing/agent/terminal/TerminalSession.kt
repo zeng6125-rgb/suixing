@@ -62,7 +62,12 @@ internal class TerminalSession(
     val display = TerminalDisplay(object : TerminalDisplay.Host {
         override fun input(bytes: ByteArray, fromUser: Boolean) {
             if (fromUser) policy.takeOver()
-            scope.launch { runCatching { writeBytes(bytes) } }
+            scope.launch {
+                try {
+                    writeBytes(bytes)
+                } catch (_: Throwable) {
+                }
+            }
         }
         override fun resize(columns: Int, rows: Int) {
             // Keyboard animation may request many sizes. One worker preserves order,
@@ -79,8 +84,11 @@ internal class TerminalSession(
         _status.value = SessionStatus.RUNNING
         resizer = scope.launch(Dispatchers.IO) {
             for (size in resizes) synchronized(nativeLock) {
-                if (!closing.get()) runCatching {
-                    TerminalNative.nativeResize(masterFd, size.columns, size.rows)
+                if (!closing.get()) {
+                    try {
+                        TerminalNative.nativeResize(masterFd, size.columns, size.rows)
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
@@ -196,9 +204,15 @@ internal class TerminalSession(
         resizes.close()
         try {
             if (force) {
-                runCatching { TerminalNative.nativeSignalOwned(masterFd, pid, SIGTERM) }
+                try {
+                    TerminalNative.nativeSignalOwned(masterFd, pid, SIGTERM)
+                } catch (_: Throwable) {
+                }
                 delay(200)
-                runCatching { TerminalNative.nativeSignalOwned(masterFd, pid, SIGKILL) }
+                try {
+                    TerminalNative.nativeSignalOwned(masterFd, pid, SIGKILL)
+                } catch (_: Throwable) {
+                }
             }
             reader?.join()
             chunks.close()
@@ -214,16 +228,27 @@ internal class TerminalSession(
             // keep running; do not leave it in an uninterruptible natural-exit wait.
             var code = runCatching { TerminalNative.nativeWaitOwned(masterFd, pid, 300) }.getOrDefault(-1)
             if (code == -2) {
-                runCatching { TerminalNative.nativeSignalOwned(masterFd, pid, SIGTERM) }
+                try {
+                    TerminalNative.nativeSignalOwned(masterFd, pid, SIGTERM)
+                } catch (_: Throwable) {
+                }
                 delay(200)
-                runCatching { TerminalNative.nativeSignalOwned(masterFd, pid, SIGKILL) }
+                try {
+                    TerminalNative.nativeSignalOwned(masterFd, pid, SIGKILL)
+                } catch (_: Throwable) {
+                }
                 code = runCatching { TerminalNative.nativeWaitOwned(masterFd, pid, -1) }.getOrDefault(-1)
             }
             _ended.value = failure?.let { "终端已断开：$it" } ?: "会话已结束（退出码 $code）"
             _status.value = SessionStatus.EXITED
             onEnded(code, failure)
         } finally {
-            synchronized(nativeLock) { runCatching { TerminalNative.nativeClose(masterFd) } }
+            synchronized(nativeLock) {
+                try {
+                    TerminalNative.nativeClose(masterFd)
+                } catch (_: Throwable) {
+                }
+            }
             try { log.close() } finally { finished.complete(Unit) }
         }
     }

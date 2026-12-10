@@ -660,8 +660,7 @@ pub unsafe extern "C" fn sx_pty_read(
                 return Ok(());
             }
             let mut bytes = vec![0u8; max as usize];
-            let n =
-                unsafe { libc::read(io.fd.as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len()) };
+            let n = libc::read(io.fd.as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len());
             if n < 0 {
                 let e = errno();
                 if e == libc::EAGAIN || e == libc::EWOULDBLOCK || e == libc::EINTR {
@@ -680,12 +679,10 @@ pub unsafe extern "C" fn sx_pty_read(
                 }
                 let owned = bytes.into_boxed_slice();
                 let len = owned.len();
-                unsafe {
-                    output.write(SearchBuffer {
-                        data: Box::into_raw(owned) as *mut u8,
-                        len,
-                    });
-                }
+                output.write(SearchBuffer {
+                    data: Box::into_raw(owned) as *mut u8,
+                    len,
+                });
             }
             Ok(())
         })

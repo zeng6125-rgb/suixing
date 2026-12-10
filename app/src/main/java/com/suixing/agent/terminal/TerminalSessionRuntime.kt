@@ -55,10 +55,19 @@ internal object AndroidTerminalSessionRuntime : TerminalSessionRuntime {
         val fd = native[0].toInt()
         val pid = native[1].toInt()
         try {
-            runCatching { TerminalNative.nativeSignalOwned(fd, pid, SIGTERM) }
+            try {
+                TerminalNative.nativeSignalOwned(fd, pid, SIGTERM)
+            } catch (_: Throwable) {
+            }
             delay(200)
-            runCatching { TerminalNative.nativeSignalOwned(fd, pid, SIGKILL) }
-            runCatching { TerminalNative.nativeWaitOwned(fd, pid, -1) }
+            try {
+                TerminalNative.nativeSignalOwned(fd, pid, SIGKILL)
+            } catch (_: Throwable) {
+            }
+            try {
+                TerminalNative.nativeWaitOwned(fd, pid, -1)
+            } catch (_: Throwable) {
+            }
         } finally {
             TerminalNative.nativeClose(fd)
         }

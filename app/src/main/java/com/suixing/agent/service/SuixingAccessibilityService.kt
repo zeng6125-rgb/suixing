@@ -70,7 +70,10 @@ class SuixingAccessibilityService : AccessibilityService() {
         // SYSTEM_ALERT_WINDOW permission and MIUI keeps them visible while the app is in the
         // background, which is when the agent is operating another app. See TouchFx.overlay.
         TouchFx.bindService(this)
-        runCatching { Core.capabilities.onAccessibilityChanged(true) }
+        try {
+            Core.capabilities.onAccessibilityChanged(true)
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -79,7 +82,10 @@ class SuixingAccessibilityService : AccessibilityService() {
         // The system destroys the effects' accessibility window with this service; TouchFx has to
         // drop its reference or every later effect silently draws into a dead view.
         TouchFx.unbindService(this)
-        runCatching { Core.capabilities.onAccessibilityChanged(false) }
+        try {
+            Core.capabilities.onAccessibilityChanged(false)
+        } catch (_: Throwable) {
+        }
         return super.onUnbind(intent)
     }
 
@@ -87,7 +93,10 @@ class SuixingAccessibilityService : AccessibilityService() {
         screenshotJob.cancel()
         active = null
         TouchFx.unbindService(this)
-        runCatching { Core.capabilities.onAccessibilityChanged(false) }
+        try {
+            Core.capabilities.onAccessibilityChanged(false)
+        } catch (_: Throwable) {
+        }
         super.onDestroy()
     }
 
@@ -284,7 +293,10 @@ class SuixingAccessibilityService : AccessibilityService() {
     private fun AccessibilityNodeInfo.recycleIfLegacy() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
         @Suppress("DEPRECATION")
-        runCatching { recycle() }
+        try {
+            recycle()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun labelMatches(label: String, needle: String, exact: Boolean): Boolean {
@@ -548,8 +560,9 @@ class SuixingAccessibilityService : AccessibilityService() {
                             wrapped = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
                             software = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
                             software?.let { bitmap ->
-                                scaled = scaleTo(bitmap, maxWidth.coerceAtLeast(1))
-                                toJpeg(scaled!!, quality)
+                                val resized = scaleTo(bitmap, maxWidth.coerceAtLeast(1))
+                                scaled = resized
+                                toJpeg(resized, quality)
                             }
                         } finally {
                             if (scaled !== software) scaled?.recycle()

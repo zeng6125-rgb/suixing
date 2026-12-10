@@ -505,6 +505,7 @@ impl Output {
     fn u32(&mut self, value: u32) -> Result<(), i32> {
         self.append(&value.to_le_bytes())
     }
+    #[cfg(test)]
     fn i32(&mut self, value: i32) -> Result<(), i32> {
         self.append(&value.to_le_bytes())
     }

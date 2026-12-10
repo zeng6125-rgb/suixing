@@ -208,7 +208,12 @@ object VirtualScreenOverlay {
         val container = root
         val windowManager = manager
         clearWindow(container)
-        if (container != null) runCatching { windowManager?.removeView(container) }
+        if (container != null) {
+            try {
+                windowManager?.removeView(container)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun clearWindow(container: FrameLayout?) {
@@ -258,7 +263,10 @@ object VirtualScreenOverlay {
                     if (layoutParams.x != pendingX || layoutParams.y != pendingY) {
                         layoutParams.x = pendingX
                         layoutParams.y = pendingY
-                        runCatching { manager?.updateViewLayout(container, layoutParams) }
+                        try {
+                            manager?.updateViewLayout(container, layoutParams)
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }

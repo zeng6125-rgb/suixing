@@ -346,7 +346,7 @@ private class HorizontalOnlyOverscrollEffect(
         performFling: suspend (Velocity) -> Velocity,
     ) {
         if (abs(velocity.x) < 0.01f && !delegate.isInProgress) {
-            performFling(velocity)
+            performFling(velocity).let { Unit }
             return
         }
         delegate.applyToFling(Velocity(velocity.x, 0f)) { remainingHorizontal ->
