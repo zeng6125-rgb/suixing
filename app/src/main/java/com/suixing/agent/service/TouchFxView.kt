@@ -130,6 +130,10 @@ internal class FxView(
     /** 实际亮度，供 trace 的 `alpha=` 读 —— 见 [TouchFx.trace]。 */
     val edgeAlpha: Float get() = drawnAlpha
 
+    val hasTransientEffects: Boolean
+        get() = rings.isNotEmpty() || trails.isNotEmpty() ||
+            (edgeStart != 0L && SystemClock.uptimeMillis() - edgeStart < FX_EDGE_DURATION_MS)
+
     /**
      * What the light is aiming at, 0…1. Set by [TouchFx] (the decision), eased toward by [onDraw]
      * (the drawing). Not a boolean on purpose: two hard states is exactly what made the light blink

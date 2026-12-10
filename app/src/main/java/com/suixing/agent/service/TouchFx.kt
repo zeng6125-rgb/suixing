@@ -74,13 +74,10 @@ private const val FX_TRACE_MAX_BYTES = 256 * 1024
 private const val FX_TRACE_KEEP_BYTES = 128 * 1024
 
 /**
- * How often the light's own state is written while it does not change.
+ * 边缘光与触摸特效（[TouchFx]）。
  *
- * The `light=` line is written whenever the answer flips — that is the timeline a 「灯不该亮却亮着」
- * report is read from — and then once every this often, so a light that stays on for ten minutes
- * still says why. Ten seconds stays well inside the trace's own cap.
+ * 状态变化或心跳超时且仍处于活动期时写 `fx-trace.log`；空闲期不继续写盘。
  */
-private const val FX_LIGHT_TRACE_MS = 10_000L
 
 private fun isTouchFxSpace(c: Char): Boolean =
     c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
@@ -173,6 +170,7 @@ object TouchFx {
      * 代码以为它没了」。ticker 的停表条件必须看这个标记，而不是 `view.edgeAlpha`。
      */
     private var windowUp = false
+    private var releaseFailed = false
     private var lastEdgeFlashAt = 0L
     private val operations = UiOperationStatus.shared
     private var watchingSessions = false
@@ -459,6 +457,7 @@ object TouchFx {
         // that is already being torn down. The manager that added the view can always remove it.
         val error = runCatching { windowManager?.removeView(fx) }.exceptionOrNull()
         if (error != null) {
+            releaseFailed = true
             // **失败不能静默**（issue #8）：`removeView` 失败时窗口还留在系统里，而以前这里照样把
             // `view` 置空 —— 那块还亮着的窗口就成了孤儿，`view.edgeAlpha` 读到的是别的实例（或 0），
             // ticker 于是判「看不见」停表，`apply()` 的兜底再也等不到执行。
@@ -472,6 +471,7 @@ object TouchFx {
         view = null
         manager = null
         windowUp = false
+        releaseFailed = false
         if (app != null) noteOverlay(app, "released（$reason）")
     }
 
@@ -786,7 +786,14 @@ object TouchFx {
         // Explicitly disabling the feature clears both the breath and any in-flight flash.
         fx?.setEdgeEnabled(edgeEnabled)
         fx?.setTarget(target)
-        fx?.visibility = if (operations.hiddenForCapture) View.INVISIBLE else View.VISIBLE
+        if (fx != null) {
+            val keepVisible = target > 0f || fx.edgeAlpha > 0.01f || fx.hasTransientEffects
+            fx.visibility = when {
+                operations.hiddenForCapture -> View.INVISIBLE
+                keepVisible -> View.VISIBLE
+                else -> View.GONE
+            }
+        }
         if (operation != null && promptEnabled) UiOperationOverlay.show(app, serviceContext, operation)
         else if (!operations.hiddenForCapture) {
             UiOperationOverlay.hide()
@@ -808,6 +815,12 @@ object TouchFx {
                 release("目标归零后 ${now - targetZeroAt}ms 仍未熄灭（alpha=$stuck）")
                 trace(app, "entry=stalled-reset alpha=$stuck 停了 ${now - targetZeroAt}ms")
             }
+        }
+        if (reason != "tick" && fx != null && (fx.edgeAlpha > 0.01f || fx.hasTransientEffects || releaseFailed) &&
+            !operations.hasSession && target == 0f
+        ) {
+            main.removeCallbacks(ticker)
+            main.postDelayed(ticker, FX_BREATH_TICK_MS)
         }
         return target > 0f || (operation != null && promptEnabled)
     }
@@ -832,7 +845,7 @@ object TouchFx {
         now: Long,
         foreground: Boolean,
     ) {
-        if (target == lastTarget && now - lastLightTraceAt < FX_LIGHT_TRACE_MS) return
+        if (!shouldEmitTouchFxHeartbeat(target, lastTarget, session, view?.edgeAlpha ?: 0f, running.size, now - lastLightTraceAt)) return
         lastTarget = target
         lastLightTraceAt = now
         trace(
@@ -909,14 +922,21 @@ object TouchFx {
             // **停表条件不能看 `view.edgeAlpha`**（issue #8）：屏幕上可能挂着一块孤儿窗口，而 `view`
             // 指向的是另一个实例 —— 读到 0 就停表，`apply()` 的停摆兜底从此成了死代码。
             // 现在只要**相信窗口还在**（[windowUp]）就继续跳；1 秒一跳的代价可以忽略。
-            if (lit || operations.hasSession || drivingIds.any { it in running }) {
-                main.postDelayed(this, FX_BREATH_TICK_MS)
-            } else if (windowUp) {
-                // 窗口常驻、没有会话：放慢到 5 秒一跳。跳的意义只有一个 —— 让 [apply] 还有机会
-                // 发现「目标归零却还亮着」（issue #7 的兜底）和「removeView 失败留下的孤儿窗口」。
-                main.postDelayed(this, FX_IDLE_TICK_MS)
-            } else {
-                main.removeCallbacks(this)
+            val fx = view
+            when (
+                touchFxTickMode(
+                    lit = lit,
+                    hasSession = operations.hasSession,
+                    hasActiveDrivingRun = drivingIds.any { it in running },
+                    windowUp = windowUp,
+                    edgeAlpha = fx?.edgeAlpha ?: 0f,
+                    hasTransientEffects = fx?.hasTransientEffects == true,
+                    releaseFailed = releaseFailed,
+                )
+            ) {
+                TouchFxTickMode.Active -> main.postDelayed(this, FX_BREATH_TICK_MS)
+                TouchFxTickMode.Settle -> main.postDelayed(this, FX_IDLE_TICK_MS)
+                TouchFxTickMode.Stop -> main.removeCallbacks(this)
             }
         }
     }
@@ -976,6 +996,9 @@ object TouchFx {
             watchSettings()
             val fx = overlay(app)
             fx?.setEdgeEnabled(edgeAllowed(foreground()))
+            if (fx != null && !operations.hiddenForCapture && fx.visibility != View.VISIBLE) {
+                fx.visibility = View.VISIBLE
+            }
             trace(app, entry)
             if (fx != null) block(fx)
         }

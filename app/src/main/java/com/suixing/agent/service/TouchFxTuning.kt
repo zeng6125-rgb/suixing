@@ -257,3 +257,35 @@ internal const val FX_EDGE_INSET_PX = 0f
  */
 internal const val FX_BREATH_FRAME_MS = 40L
 internal const val FX_BREATH_TICK_MS = 1000L
+
+/** How often the light's own state is written while it stays active without target changes. */
+internal const val FX_LIGHT_TRACE_MS = 10_000L
+
+internal enum class TouchFxTickMode { Active, Settle, Stop }
+
+internal fun touchFxTickMode(
+    lit: Boolean,
+    hasSession: Boolean,
+    hasActiveDrivingRun: Boolean,
+    windowUp: Boolean,
+    edgeAlpha: Float,
+    hasTransientEffects: Boolean,
+    releaseFailed: Boolean,
+): TouchFxTickMode = when {
+    lit || hasSession || hasActiveDrivingRun -> TouchFxTickMode.Active
+    windowUp && (edgeAlpha > 0.01f || hasTransientEffects || releaseFailed) -> TouchFxTickMode.Settle
+    else -> TouchFxTickMode.Stop
+}
+
+internal fun shouldEmitTouchFxHeartbeat(
+    target: Float,
+    lastTarget: Float,
+    session: Boolean,
+    alpha: Float,
+    runningCount: Int,
+    elapsedSinceLastMs: Long,
+): Boolean {
+    if (target != lastTarget) return true
+    if (elapsedSinceLastMs < FX_LIGHT_TRACE_MS) return false
+    return target > 0f || session || alpha > 0.01f || runningCount > 0
+}

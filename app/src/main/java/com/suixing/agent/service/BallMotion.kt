@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.ContentObserver
 import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.ImageView
@@ -26,6 +27,7 @@ internal class BallMotion(
     private var mode = ambient
     private var clip: RoundIconClip? = null
     private var attached = false
+    private var interactive = true
     private var generation = 0L
     private var startedAt = 0L
     private var loadJob: Job? = null
@@ -42,7 +44,7 @@ internal class BallMotion(
 
     private val tick: Runnable = object : Runnable {
         override fun run() {
-            if (!attached) return
+            if (!attached || !interactive) return
             if (durationScale == 0f) {
                 target.setImageResource(R.drawable.brand_mark_round)
                 return
@@ -78,7 +80,20 @@ internal class BallMotion(
     )
 
     private fun playOneShot(motion: RoundIconMotion) {
-        if (attached) setMode(motion, restart = true)
+        if (attached && interactive) setMode(motion, restart = true)
+    }
+
+    fun setInteractive(active: Boolean) {
+        if (interactive == active) return
+        interactive = active
+        if (!active) {
+            generation++
+            loadJob?.cancel()
+            loadJob = null
+            handler.removeCallbacks(tick)
+        } else if (attached) {
+            setMode(mode, restart = true)
+        }
     }
 
     private fun setMode(next: RoundIconMotion, restart: Boolean = false) {
@@ -89,7 +104,7 @@ internal class BallMotion(
         loadJob = null
         handler.removeCallbacks(tick)
         clip = null
-        if (!attached) return
+        if (!attached || !interactive) return
         if (durationScale == 0f) {
             target.setImageResource(R.drawable.brand_mark_round)
             return
@@ -106,6 +121,7 @@ internal class BallMotion(
     }
 
     private fun show(loaded: RoundIconClip) {
+        if (!attached || !interactive) return
         clip = loaded
         startedAt = SystemClock.uptimeMillis()
         handler.post(tick)
@@ -113,6 +129,7 @@ internal class BallMotion(
 
     fun onAttach() {
         attached = true
+        interactive = readInteractive()
         if (!observingScale) {
             context.contentResolver.registerContentObserver(
                 Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, scaleObserver,
@@ -135,6 +152,10 @@ internal class BallMotion(
             observingScale = false
         }
     }
+
+    private fun readInteractive(): Boolean =
+        runCatching { context.getSystemService(PowerManager::class.java)?.isInteractive }
+            .getOrNull() ?: true
 
     private fun readDurationScale(): Float =
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)

@@ -5,9 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import androidx.core.content.ContextCompat
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.net.Uri
@@ -291,6 +294,33 @@ class FloatConsoleService : Service() {
         override fun onStop(owner: LifecycleOwner) = refreshVisibility()
     }
 
+    private var screenReceiverRegistered = false
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!::ballMotion.isInitialized) return
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> ballMotion.setInteractive(false)
+                Intent.ACTION_SCREEN_ON -> ballMotion.setInteractive(true)
+            }
+        }
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        ContextCompat.registerReceiver(this, screenStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        screenReceiverRegistered = true
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        screenReceiverRegistered = false
+        runCatching { unregisterReceiver(screenStateReceiver) }.getOrNull()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -332,6 +362,7 @@ class FloatConsoleService : Service() {
         trace("service=stop")
         markRunning(false)
         if (::root.isInitialized) ProcessLifecycleOwner.get().lifecycle.removeObserver(appLifecycle)
+        unregisterScreenReceiver()
         if (::ballMotion.isInitialized) ballMotion.onDetach()
         mainHandler.removeCallbacks(stopCheck)
         stopCheckPosted = false
@@ -467,7 +498,10 @@ class FloatConsoleService : Service() {
         // attached, or the console would stay invisible for the rest of the run.
         val added = runCatching { windowManager.addView(root, params) }
         attached = added.isSuccess
-        if (attached) ballMotion.onAttach()
+        if (attached) {
+            registerScreenReceiver()
+            ballMotion.onAttach()
+        }
         val error = added.exceptionOrNull()
         trace(
             "attach=${if (attached) "ok" else "failed"} " +
@@ -478,6 +512,7 @@ class FloatConsoleService : Service() {
 
     private fun detach() {
         resetBallTouchFeedback()
+        unregisterScreenReceiver()
         if (!attached) return
         if (::steerInput.isInitialized && steerInput.hasFocus()) {
             getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(steerInput.windowToken, 0)
