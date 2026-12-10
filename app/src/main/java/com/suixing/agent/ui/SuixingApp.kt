@@ -635,10 +635,14 @@ fun SuixingApp() {
                                 renderEffect = blurCache.effect
                             } else {
                                 renderEffect = null
+                                blurCache.step = -1
+                                blurCache.effect = null
                             }
                         }
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         renderEffect = null
+                        blurCache.step = -1
+                        blurCache.effect = null
                     }
                 }
                 .drawWithCache {
