@@ -15,9 +15,29 @@ import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+/**
+ * Only hold CPU wake lock while at least one run is actively executing (not parked on approval/question),
+ * or briefly during the startup grace window between `startForegroundService` and `runsFlow` registration.
+ */
+internal fun shouldHoldRunWakeLock(
+    runIds: Set<String>,
+    pendingGateIds: Set<String>,
+    inStartupGrace: Boolean,
+): Boolean = if (runIds.isNotEmpty()) {
+    runIds.any { it !in pendingGateIds }
+} else {
+    inStartupGrace
+}
 
 /** Keeps the process alive (and visible) while a long agent task is running. */
 class AgentForegroundService : Service() {
@@ -26,6 +46,9 @@ class AgentForegroundService : Service() {
         private const val CHANNEL_ID = "Suixing_agent"
         private const val NOTIFICATION_ID = 1201
         private const val GRANT_REQUEST = 1203
+        internal const val WAKE_LOCK_TIMEOUT_MS = 10L * 60L * 1000L
+        internal const val WAKE_LOCK_RENEW_MS = 8L * 60L * 1000L
+        internal const val WAKE_LOCK_STARTUP_GRACE_MS = 10_000L
 
         /** Shown instead of the usual line when the console could not start for lack of the grant. */
         private const val CONSOLE_BLOCKED_TEXT = "悬浮窗权限未开启，悬浮球无法显示：点此开启"
@@ -64,19 +87,23 @@ class AgentForegroundService : Service() {
      * 一次 run 期间持有的 partial wakelock —— **息屏后 CPU 不休眠**。
      *
      * 前台服务只保证进程不被杀，**不阻止 CPU 休眠**：息屏一段时间后设备进 doze，socket 被冻结，
-     * 表现就是"切后台/息屏后回答卡住，点亮屏幕才继续"。这是长连接流式必须自己保的事。
+     * 表现就是"切后台/息屏后回答卡住，点亮屏幕才继续"。
      *
-     * 不加超时：这个服务的寿命**就是 run 的寿命**（两个调用点都在 run 的起止），
-     * 而进程被杀时系统会自动释放任何持有的 wakelock —— 不会漏。
+     * 采用带超时的 `acquire(WAKE_LOCK_TIMEOUT_MS)` 并在真实运行期每 [WAKE_LOCK_RENEW_MS] 续期，
+     * 全部任务进入等待用户审批/提问或空闲后立即释放，避免异常/遗漏路径长时间常驻持锁。
      */
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockJob: Job? = null
+    private var observedRun = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Core.startup.backgroundStarting()
         val text = intent?.getStringExtra(EXTRA_TEXT) ?: "正在执行任务"
         ensureChannel()
+        observedRun = false
         acquireWakeLock()
         startForeground(NOTIFICATION_ID, buildNotification(text))
+        ensureWakeLockObserver()
         // Started after startForeground, not in onCreate: a process that is already
         // running a foreground service may start another one on Android 12+, and one
         // that is merely about to is not.
@@ -113,6 +140,8 @@ class AgentForegroundService : Service() {
      * `onDestroy` is a synchronous callback; the value is the one this run ended under.
      */
     override fun onDestroy() {
+        wakeLockJob?.cancel()
+        wakeLockJob = null
         releaseWakeLock()
         scope.cancel()
         Core.appScope.launch {
@@ -125,18 +154,51 @@ class AgentForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val power = getSystemService(PowerManager::class.java) ?: return
-        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "suixing:run").apply {
-            // 不计数：避免 acquire/release 次数不配对导致永远不释放
-            setReferenceCounted(false)
-            acquire()
+    private fun ensureWakeLockObserver() {
+        wakeLockJob?.cancel()
+        wakeLockJob = scope.launch {
+            combine(Core.engine.runsFlow, Core.gate.pending) { runs, pending ->
+                runs.keys to pending.keys
+            }
+                .distinctUntilChanged()
+                .collectLatest { (runIds, pendingIds) ->
+                    if (runIds.isNotEmpty()) {
+                        observedRun = true
+                        if (shouldHoldRunWakeLock(runIds, pendingIds, inStartupGrace = false)) {
+                            while (isActive) {
+                                acquireWakeLock()
+                                delay(WAKE_LOCK_RENEW_MS)
+                            }
+                        } else {
+                            releaseWakeLock()
+                        }
+                    } else if (!observedRun) {
+                        acquireWakeLock()
+                        delay(WAKE_LOCK_STARTUP_GRACE_MS)
+                        if (Core.engine.runsFlow.value.isEmpty()) {
+                            releaseWakeLock()
+                        }
+                    } else {
+                        releaseWakeLock()
+                    }
+                }
         }
     }
 
+    private fun acquireWakeLock() {
+        val lock = wakeLock ?: run {
+            val power = getSystemService(PowerManager::class.java) ?: return
+            power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "suixing:run").apply {
+                // 不计数：避免 acquire/release 次数不配对导致永远不释放
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+        }
+        runCatching { lock.acquire(WAKE_LOCK_TIMEOUT_MS) }.getOrNull()
+    }
+
     private fun releaseWakeLock() {
-        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() }.getOrNull() }
         wakeLock = null
     }
 
