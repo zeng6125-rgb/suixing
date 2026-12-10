@@ -493,19 +493,36 @@ fn utf16_len(text: &str) -> usize {
     }
 }
 
+#[inline]
+fn push_ascii_as_utf16_le(output: &mut Vec<u8>, bytes: &[u8]) {
+    let start = output.len();
+    output.resize(start + bytes.len() * 2, 0);
+    for (dst, &b) in output[start..].chunks_exact_mut(2).zip(bytes) {
+        dst[0] = b;
+    }
+}
+
 fn put_string(output: &mut Vec<u8>, text: &str, units: usize) {
     output.extend_from_slice(&(units as u32).to_le_bytes());
     if text.is_ascii() {
-        output.reserve(units * 2);
-        for &b in text.as_bytes() {
-            output.push(b);
-            output.push(0);
-        }
+        push_ascii_as_utf16_le(output, text.as_bytes());
         return;
     }
     output.reserve(units * 2);
+    let mut buf = [0u8; 64];
+    let mut buf_len = 0usize;
     for unit in text.encode_utf16() {
-        output.extend_from_slice(&unit.to_le_bytes());
+        let le = unit.to_le_bytes();
+        buf[buf_len] = le[0];
+        buf[buf_len + 1] = le[1];
+        buf_len += 2;
+        if buf_len == buf.len() {
+            output.extend_from_slice(&buf);
+            buf_len = 0;
+        }
+    }
+    if buf_len > 0 {
+        output.extend_from_slice(&buf[..buf_len]);
     }
 }
 
@@ -2019,20 +2036,636 @@ mod delta_tests {
             Ok(None)
         );
     }
+
+    #[test]
+    fn direct_json_encoder_matches_dom_oracle_byte_for_byte() {
+        let never = AtomicBool::new(false);
+        let valid_cases = [
+            "null",
+            "true",
+            "false",
+            "0",
+            "-0",
+            "42",
+            "-123456789012345678901234567890",
+            "3.141592653589793238462643383279",
+            "1e+5",
+            "-2.5E-10",
+            "\"\"",
+            "\"plain ascii string\"",
+            r#""escaped \" \\ \/ \b \f \n \r \t \u0000 \u001f \u0041 \u4e2d \uD83D\uDE00""#,
+            "\"中文🙂mixed\u{2028}text\"",
+            "[]",
+            "{}",
+            r#"{"a":1,"b":[true,false,null,"x",{"nested":[-0,1.5e2]}],"empty":{}}"#,
+            r#"{"k0":0,"k1":1,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k9":9,"k10":10,"k11":11,"k12":12,"k13":13,"k14":14,"k15":15,"k16":16,"k17":17,"k18":18}"#,
+            r#"{"a\nb":"val\t1","😀":"emoji","esc\u0020key":[1,2,3]}"#,
+        ];
+        for payload in valid_cases {
+            let (value, tokens) = parse_json(payload, &never).unwrap().unwrap();
+            let expected = encode_tree(&value, tokens, &never, false).unwrap().unwrap();
+            let mut actual = Vec::new();
+            assert!(
+                decode_value_into(payload, &never, false, &mut actual, MAX_TREE_BYTES).unwrap(),
+                "expected valid parse for {payload}"
+            );
+            assert_eq!(actual, expected, "mismatch for {payload}");
+        }
+
+        // Reject invalid syntax, duplicate keys (including via escapes/surrogates), lone surrogates,
+        // unescaped control chars, leading zeros, trailing commas, and depth > MAX_DEPTH.
+        let invalid_cases = [
+            "",
+            "   ",
+            "{\"a\":1} trailing",
+            "01",
+            "-01",
+            ".5",
+            "1.",
+            "1e",
+            "1e+",
+            "[1,]",
+            "{\"a\":1,}",
+            "{\"a\":1,\"a\":2}",
+            "{\"a\":1,\"\\u0061\":2}",
+            "{\"😀\":1,\"\\uD83D\\uDE00\":2}",
+            "\"\\uD800\"",
+            "\"\\uDC00\"",
+            "\"\\uD83D\\u0041\"",
+            "\"raw\nnewline\"",
+            "\"raw\tcontrol\"",
+            "\"bad\\xescape\"",
+            "{1:2}",
+            "{\"a\":1 \"b\":2}",
+        ];
+        for payload in invalid_cases {
+            let mut out = vec![0xAAu8; 7];
+            assert!(
+                !decode_value_into(payload, &never, false, &mut out, MAX_TREE_BYTES).unwrap(),
+                "expected reject for {payload}"
+            );
+            assert_eq!(out, vec![0xAAu8; 7], "buffer not rolled back for {payload}");
+        }
+
+        // Depth boundary: 128 containers with a leaf at depth 128 passes; 129 containers fails.
+        let ok_depth = format!("{}1{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+        let mut out = Vec::new();
+        assert!(decode_value_into(&ok_depth, &never, false, &mut out, MAX_TREE_BYTES).unwrap());
+        let bad_depth = format!("{}1{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
+        out.clear();
+        assert!(!decode_value_into(&bad_depth, &never, false, &mut out, MAX_TREE_BYTES).unwrap());
+    }
 }
 
+pub(super) fn decode_value_into(
+    payload: &str,
+    cancelled: &AtomicBool,
+    object_only: bool,
+    output: &mut Vec<u8>,
+    max_tree_bytes: usize,
+) -> Result<bool, i32> {
+    let base = output.len();
+    let max_end = base.saturating_add(max_tree_bytes);
+    let mut parser = DirectJsonEncoder {
+        payload,
+        bytes: payload.as_bytes(),
+        pos: 0,
+        output,
+        max_end,
+        nodes: 0,
+        next_cancel_at: 0,
+        cancelled,
+        keys_arena: Vec::new(),
+    };
+    let ok = parser.parse_root(object_only)?;
+    if !ok {
+        parser.output.truncate(base);
+    }
+    Ok(ok)
+}
+
+#[allow(dead_code)]
 pub(super) fn decode_value(
     payload: &str,
     cancelled: &AtomicBool,
     object_only: bool,
 ) -> Result<Option<Vec<u8>>, i32> {
-    let Some((value, tokens)) = parse_json(payload, cancelled)? else {
-        return Ok(None);
-    };
-    if object_only && !value.is_object() {
-        return Ok(None);
+    let mut output = Vec::with_capacity(
+        payload
+            .len()
+            .saturating_mul(2)
+            .clamp(64, MAX_TREE_BYTES),
+    );
+    if decode_value_into(payload, cancelled, object_only, &mut output, MAX_TREE_BYTES)? {
+        Ok(Some(output))
+    } else {
+        Ok(None)
     }
-    encode_tree(&value, tokens, cancelled, false)
+}
+
+struct DirectJsonEncoder<'a, 'b> {
+    payload: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    output: &'b mut Vec<u8>,
+    max_end: usize,
+    nodes: usize,
+    next_cancel_at: usize,
+    cancelled: &'a AtomicBool,
+    keys_arena: Vec<Cow<'a, str>>,
+}
+
+#[inline]
+fn decode_hex_nibble(b: u8) -> Option<u16> {
+    match b {
+        b'0'..=b'9' => Some(u16::from(b - b'0')),
+        b'a'..=b'f' => Some(u16::from(b - b'a' + 10)),
+        b'A'..=b'F' => Some(u16::from(b - b'A' + 10)),
+        _ => None,
+    }
+}
+
+#[inline]
+fn parse_hex4(bytes: &[u8], at: usize) -> Option<u16> {
+    let slice = bytes.get(at..at + 4)?;
+    let h0 = decode_hex_nibble(slice[0])?;
+    let h1 = decode_hex_nibble(slice[1])?;
+    let h2 = decode_hex_nibble(slice[2])?;
+    let h3 = decode_hex_nibble(slice[3])?;
+    Some((h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
+}
+
+impl<'a> DirectJsonEncoder<'a, '_> {
+    #[inline]
+    fn poll_pos(&mut self) -> Result<(), i32> {
+        if self.pos >= self.next_cancel_at {
+            check_cancel(self.cancelled)?;
+            self.next_cancel_at = self.pos.saturating_add(1024);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn skip_ws(&mut self) -> Result<(), i32> {
+        while self.pos < self.bytes.len() {
+            if self.pos >= self.next_cancel_at {
+                check_cancel(self.cancelled)?;
+                self.next_cancel_at = self.pos.saturating_add(1024);
+            }
+            if matches!(self.bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_root(&mut self, object_only: bool) -> Result<bool, i32> {
+        self.skip_ws()?;
+        let Some(&first) = self.bytes.get(self.pos) else {
+            return Ok(false);
+        };
+        if object_only && first != b'{' {
+            return Ok(false);
+        }
+        if !self.parse_value(0)? {
+            return Ok(false);
+        }
+        self.skip_ws()?;
+        if self.pos != self.bytes.len() {
+            return Ok(false);
+        }
+        check_cancel(self.cancelled)?;
+        Ok(self.output.len() <= self.max_end)
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<bool, i32> {
+        if self.nodes & 31 == 0 {
+            check_cancel(self.cancelled)?;
+        }
+        self.nodes += 1;
+        if depth > MAX_DEPTH || self.nodes > MAX_NODES || self.output.len() >= self.max_end {
+            return Ok(false);
+        }
+        let Some(&byte) = self.bytes.get(self.pos) else {
+            return Ok(false);
+        };
+        match byte {
+            b'n' => {
+                if self.bytes.get(self.pos..self.pos + 4) != Some(b"null") {
+                    return Ok(false);
+                }
+                self.pos += 4;
+                self.output.push(0);
+                Ok(true)
+            }
+            b'f' => {
+                if self.bytes.get(self.pos..self.pos + 5) != Some(b"false") {
+                    return Ok(false);
+                }
+                self.pos += 5;
+                self.output.push(1);
+                Ok(true)
+            }
+            b't' => {
+                if self.bytes.get(self.pos..self.pos + 4) != Some(b"true") {
+                    return Ok(false);
+                }
+                self.pos += 4;
+                self.output.push(2);
+                Ok(true)
+            }
+            b'"' => {
+                self.output.push(3);
+                self.parse_string_into_output(false).map(|k| k.is_some())
+            }
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            b'[' => self.parse_array(depth),
+            b'{' => self.parse_object(depth),
+            _ => Ok(false),
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<bool, i32> {
+        let start = self.pos;
+        if self.bytes[self.pos] == b'-' {
+            self.pos += 1;
+        }
+        let Some(&first_digit) = self.bytes.get(self.pos) else {
+            return Ok(false);
+        };
+        if first_digit == b'0' {
+            self.pos += 1;
+            if self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                return Ok(false);
+            }
+        } else if (b'1'..=b'9').contains(&first_digit) {
+            self.pos += 1;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.poll_pos()?;
+                self.pos += 1;
+            }
+        } else {
+            return Ok(false);
+        }
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            self.pos += 1;
+            let frac_start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.poll_pos()?;
+                self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Ok(false);
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp_start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.poll_pos()?;
+                self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Ok(false);
+            }
+        }
+        let raw = &self.bytes[start..self.pos];
+        let units = raw.len();
+        if units > MAX_FRAME_UNITS
+            || self
+                .output
+                .len()
+                .checked_add(5 + units * 2)
+                .is_none_or(|end| end > self.max_end)
+        {
+            return Ok(false);
+        }
+        self.output.push(4);
+        self.output.extend_from_slice(&(units as u32).to_le_bytes());
+        push_ascii_as_utf16_le(self.output, raw);
+        Ok(true)
+    }
+
+    fn append_validated_raw_segment(
+        &mut self,
+        start: usize,
+        end: usize,
+        units: &mut usize,
+    ) -> Result<bool, i32> {
+        let raw = &self.bytes[start..end];
+        if raw.is_empty() {
+            return Ok(true);
+        }
+        let mut high_bit = 0u8;
+        for chunk in raw.chunks(1024) {
+            check_cancel(self.cancelled)?;
+            for &b in chunk {
+                if b < 0x20 {
+                    return Ok(false);
+                }
+                high_bit |= b;
+            }
+        }
+        if high_bit < 0x80 {
+            let next_units = units.saturating_add(raw.len());
+            if next_units > MAX_FRAME_UNITS
+                || self
+                    .output
+                    .len()
+                    .checked_add(raw.len() * 2)
+                    .is_none_or(|n| n > self.max_end)
+            {
+                return Ok(false);
+            }
+            push_ascii_as_utf16_le(self.output, raw);
+            *units = next_units;
+            return Ok(true);
+        }
+        let seg = &self.payload[start..end];
+        let mut buf = [0u8; 64];
+        let mut buf_len = 0usize;
+        let mut emitted = 0usize;
+        for unit in seg.encode_utf16() {
+            if emitted & 1023 == 0 {
+                check_cancel(self.cancelled)?;
+            }
+            emitted += 1;
+            *units += 1;
+            if *units > MAX_FRAME_UNITS || self.output.len() + buf_len + 2 > self.max_end {
+                return Ok(false);
+            }
+            let le = unit.to_le_bytes();
+            buf[buf_len] = le[0];
+            buf[buf_len + 1] = le[1];
+            buf_len += 2;
+            if buf_len == buf.len() {
+                self.output.extend_from_slice(&buf);
+                buf_len = 0;
+            }
+        }
+        if buf_len > 0 {
+            self.output.extend_from_slice(&buf[..buf_len]);
+        }
+        Ok(true)
+    }
+
+    fn parse_string_into_output(&mut self, capture_key: bool) -> Result<Option<Cow<'a, str>>, i32> {
+        if self.bytes.get(self.pos) != Some(&b'"') {
+            return Ok(None);
+        }
+        self.pos += 1;
+        let str_start = self.pos;
+        let Some(rel) = memchr::memchr2(b'"', b'\\', &self.bytes[str_start..]) else {
+            return Ok(None);
+        };
+        let hit = str_start + rel;
+        if self.output.len().saturating_add(4) > self.max_end {
+            return Ok(None);
+        }
+        let len_pos = self.output.len();
+        self.output.extend_from_slice(&0u32.to_le_bytes());
+        let mut units = 0usize;
+
+        if self.bytes[hit] == b'"' {
+            if !self.append_validated_raw_segment(str_start, hit, &mut units)? {
+                return Ok(None);
+            }
+            self.output[len_pos..len_pos + 4].copy_from_slice(&(units as u32).to_le_bytes());
+            self.pos = hit + 1;
+            return Ok(Some(if capture_key {
+                Cow::Borrowed(&self.payload[str_start..hit])
+            } else {
+                Cow::Borrowed("")
+            }));
+        }
+
+        // Slow path: string contains one or more escape sequences.
+        if !self.append_validated_raw_segment(str_start, hit, &mut units)? {
+            return Ok(None);
+        }
+        let mut owned_key = if capture_key {
+            let mut s = String::with_capacity((hit - str_start).saturating_add(16));
+            s.push_str(&self.payload[str_start..hit]);
+            Some(s)
+        } else {
+            None
+        };
+        self.pos = hit;
+        loop {
+            self.poll_pos()?;
+            // Current byte is `\\`.
+            self.pos += 1;
+            let Some(&esc) = self.bytes.get(self.pos) else {
+                return Ok(None);
+            };
+            match esc {
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                    let ch = match esc {
+                        b'"' => b'"',
+                        b'\\' => b'\\',
+                        b'/' => b'/',
+                        b'b' => 0x08,
+                        b'f' => 0x0C,
+                        b'n' => b'\n',
+                        b'r' => b'\r',
+                        b't' => b'\t',
+                        _ => unreachable!(),
+                    };
+                    self.pos += 1;
+                    units += 1;
+                    if units > MAX_FRAME_UNITS || self.output.len() + 2 > self.max_end {
+                        return Ok(None);
+                    }
+                    self.output.extend_from_slice(&[ch, 0]);
+                    if let Some(ref mut key) = owned_key {
+                        key.push(ch as char);
+                    }
+                }
+                b'u' => {
+                    let Some(code) = parse_hex4(self.bytes, self.pos + 1) else {
+                        return Ok(None);
+                    };
+                    self.pos += 5;
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                            return Ok(None);
+                        }
+                        let Some(low) = parse_hex4(self.bytes, self.pos + 2) else {
+                            return Ok(None);
+                        };
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return Ok(None);
+                        }
+                        self.pos += 6;
+                        units += 2;
+                        if units > MAX_FRAME_UNITS || self.output.len() + 4 > self.max_end {
+                            return Ok(None);
+                        }
+                        self.output.extend_from_slice(&code.to_le_bytes());
+                        self.output.extend_from_slice(&low.to_le_bytes());
+                        if let Some(ref mut key) = owned_key {
+                            let scalar = 0x10000
+                                + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
+                            let Some(c) = char::from_u32(scalar) else {
+                                return Ok(None);
+                            };
+                            key.push(c);
+                        }
+                    } else if (0xDC00..=0xDFFF).contains(&code) {
+                        return Ok(None);
+                    } else {
+                        units += 1;
+                        if units > MAX_FRAME_UNITS || self.output.len() + 2 > self.max_end {
+                            return Ok(None);
+                        }
+                        self.output.extend_from_slice(&code.to_le_bytes());
+                        if let Some(ref mut key) = owned_key {
+                            let Some(c) = char::from_u32(u32::from(code)) else {
+                                return Ok(None);
+                            };
+                            key.push(c);
+                        }
+                    }
+                }
+                _ => return Ok(None),
+            }
+            let Some(next_rel) = memchr::memchr2(b'"', b'\\', &self.bytes[self.pos..]) else {
+                return Ok(None);
+            };
+            let next_hit = self.pos + next_rel;
+            if next_hit > self.pos {
+                if !self.append_validated_raw_segment(self.pos, next_hit, &mut units)? {
+                    return Ok(None);
+                }
+                if let Some(ref mut key) = owned_key {
+                    key.push_str(&self.payload[self.pos..next_hit]);
+                }
+            }
+            if self.bytes[next_hit] == b'"' {
+                self.pos = next_hit + 1;
+                break;
+            }
+            self.pos = next_hit;
+        }
+        self.output[len_pos..len_pos + 4].copy_from_slice(&(units as u32).to_le_bytes());
+        Ok(Some(match owned_key {
+            Some(key) => Cow::Owned(key),
+            None => Cow::Borrowed(""),
+        }))
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<bool, i32> {
+        if depth >= MAX_DEPTH || self.output.len().saturating_add(5) > self.max_end {
+            return Ok(false);
+        }
+        self.pos += 1;
+        self.output.push(5);
+        let count_pos = self.output.len();
+        self.output.extend_from_slice(&0u32.to_le_bytes());
+        self.skip_ws()?;
+        if self.bytes.get(self.pos) == Some(&b']') {
+            self.pos += 1;
+            return Ok(true);
+        }
+        let mut count = 0u32;
+        loop {
+            if !self.parse_value(depth + 1)? {
+                return Ok(false);
+            }
+            count += 1;
+            self.skip_ws()?;
+            match self.bytes.get(self.pos) {
+                Some(&b',') => {
+                    self.pos += 1;
+                    self.skip_ws()?;
+                }
+                Some(&b']') => {
+                    self.pos += 1;
+                    break;
+                }
+                _ => return Ok(false),
+            }
+        }
+        self.output[count_pos..count_pos + 4].copy_from_slice(&count.to_le_bytes());
+        Ok(true)
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<bool, i32> {
+        const SMALL_OBJECT_KEYS: usize = 16;
+        if depth >= MAX_DEPTH || self.output.len().saturating_add(5) > self.max_end {
+            return Ok(false);
+        }
+        self.pos += 1;
+        self.output.push(6);
+        let count_pos = self.output.len();
+        self.output.extend_from_slice(&0u32.to_le_bytes());
+        self.skip_ws()?;
+        if self.bytes.get(self.pos) == Some(&b'}') {
+            self.pos += 1;
+            return Ok(true);
+        }
+        let arena_base = self.keys_arena.len();
+        let mut overflow: Option<HashSet<Cow<'a, str>>> = None;
+        let mut count = 0u32;
+        let result = (|| -> Result<bool, i32> {
+            loop {
+                let Some(key) = self.parse_string_into_output(true)? else {
+                    return Ok(false);
+                };
+                if let Some(set) = overflow.as_mut() {
+                    if !set.insert(key) {
+                        return Ok(false);
+                    }
+                } else {
+                    let slice = &self.keys_arena[arena_base..];
+                    if slice.iter().any(|existing| existing == &key) {
+                        return Ok(false);
+                    }
+                    if slice.len() >= SMALL_OBJECT_KEYS {
+                        let mut set = HashSet::with_capacity(SMALL_OBJECT_KEYS * 2);
+                        for existing in self.keys_arena.drain(arena_base..) {
+                            set.insert(existing);
+                        }
+                        set.insert(key);
+                        overflow = Some(set);
+                    } else {
+                        self.keys_arena.push(key);
+                    }
+                }
+                self.skip_ws()?;
+                if self.bytes.get(self.pos) != Some(&b':') {
+                    return Ok(false);
+                }
+                self.pos += 1;
+                self.skip_ws()?;
+                if !self.parse_value(depth + 1)? {
+                    return Ok(false);
+                }
+                count += 1;
+                self.skip_ws()?;
+                match self.bytes.get(self.pos) {
+                    Some(&b',') => {
+                        self.pos += 1;
+                        self.skip_ws()?;
+                    }
+                    Some(&b'}') => {
+                        self.pos += 1;
+                        break;
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            self.output[count_pos..count_pos + 4].copy_from_slice(&count.to_le_bytes());
+            Ok(true)
+        })();
+        self.keys_arena.truncate(arena_base);
+        result
+    }
 }
 
 fn parse_json<'a>(
@@ -2132,24 +2765,38 @@ impl Encoder<'_> {
     }
 
     fn string(&mut self, text: &str) -> Result<bool, i32> {
-        let units = utf16_len(text);
-        if self.output.len() + 4 + units * 2 > self.max_bytes {
+        let is_ascii = text.is_ascii();
+        let units = if is_ascii {
+            text.len()
+        } else {
+            text.encode_utf16().count()
+        };
+        if units > MAX_FRAME_UNITS || self.output.len() + 4 + units * 2 > self.max_bytes {
             return Ok(false);
         }
         self.output.reserve(4 + units * 2);
         self.output.extend_from_slice(&(units as u32).to_le_bytes());
-        if text.is_ascii() {
-            for &b in text.as_bytes() {
-                self.output.push(b);
-                self.output.push(0);
-            }
+        if is_ascii {
+            push_ascii_as_utf16_le(&mut self.output, text.as_bytes());
             return Ok(true);
         }
+        let mut buf = [0u8; 64];
+        let mut buf_len = 0usize;
         for (index, unit) in text.encode_utf16().enumerate() {
-            if index % 1024 == 0 {
+            if index & 1023 == 0 {
                 check_cancel(self.cancelled)?;
             }
-            self.output.extend_from_slice(&unit.to_le_bytes());
+            let le = unit.to_le_bytes();
+            buf[buf_len] = le[0];
+            buf[buf_len + 1] = le[1];
+            buf_len += 2;
+            if buf_len == buf.len() {
+                self.output.extend_from_slice(&buf);
+                buf_len = 0;
+            }
+        }
+        if buf_len > 0 {
+            self.output.extend_from_slice(&buf[..buf_len]);
         }
         Ok(true)
     }

@@ -130,10 +130,19 @@ internal object NativeFileEdits {
         valid(replacementUnits <= maxUnits)
         val expectedUnits = textUnits.toLong() + count.toLong() * (replacementUnits.toLong() - oldUnits)
         valid(changedUnits.toLong() == expectedUnits && (changedUnits != 0 || hash == 0))
-        val changed = CharArray(changedUnits) { at ->
-            if ((at and 8191) == 0) context.ensureActive()
-            input.short.toInt().and(0xffff).toChar()
-        }.concatToString()
+        val changed = if (changedUnits == 0) "" else {
+            var pos = input.position()
+            val chars = CharArray(changedUnits)
+            for (at in 0 until changedUnits) {
+                if ((at and 8191) == 0) context.ensureActive()
+                val lo = bytes[pos].toInt() and 0xff
+                val hi = bytes[pos + 1].toInt() and 0xff
+                chars[at] = ((hi shl 8) or lo).toChar()
+                pos += 2
+            }
+            input.position(pos)
+            chars.concatToString()
+        }
         valid(!input.hasRemaining())
         context.ensureActive()
         return NativeFileEditResult(

@@ -121,6 +121,51 @@ pub unsafe extern "C" fn sx_core_trim_chunk(
     }
 }
 
+const CORE_JSON_HEADER_BYTES: usize = 20;
+const CORE_JSON_MAX_TREE_BYTES: usize = 8 * 1_048_576;
+
+fn utf16_to_utf8_for_json(units: &[u16]) -> Result<String, i32> {
+    if units.iter().all(|&u| u < 0x80) {
+        let mut bytes = Vec::with_capacity(units.len());
+        bytes.extend(units.iter().map(|&u| u as u8));
+        // SAFETY: every unit was verified `< 0x80`, so all bytes are valid ASCII UTF-8.
+        return Ok(unsafe { String::from_utf8_unchecked(bytes) });
+    }
+    String::from_utf16(units).map_err(|_| 4)
+}
+
+fn encode_core_json_envelope(
+    units: &[u16],
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<u8>, i32> {
+    let payload = utf16_to_utf8_for_json(units)?;
+    let initial_cap = CORE_JSON_HEADER_BYTES
+        + payload
+            .len()
+            .saturating_mul(2)
+            .clamp(64, CORE_JSON_MAX_TREE_BYTES);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    bytes.resize(CORE_JSON_HEADER_BYTES, 0);
+    if !crate::sse_stream::decode_value_into(
+        &payload,
+        cancelled,
+        false,
+        &mut bytes,
+        CORE_JSON_MAX_TREE_BYTES,
+    )? {
+        return Err(4);
+    }
+    check_cancelled(cancelled)?;
+    let tree_len = (bytes.len() - CORE_JSON_HEADER_BYTES) as u32;
+    for (idx, value) in [0x3153_5853u32, 0, 0, 1, tree_len]
+        .into_iter()
+        .enumerate()
+    {
+        bytes[idx * 4..idx * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
 /// Object parsing shares SSE's guarded exact-number tree ABI; compatibility leaves Kotlin parsing.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sx_core_json(
@@ -149,20 +194,50 @@ pub unsafe extern "C" fn sx_core_json(
         } else {
             unsafe { slice::from_raw_parts(text, len) }
         };
-        let payload = String::from_utf16(units).map_err(|_| 4)?;
-        let tree = crate::sse_stream::decode_value(&payload, &cancelled, false)?.ok_or(4)?;
-        check_cancelled(&cancelled)?;
-        // The existing pure Kotlin decoder consumes this envelope without creating stream state.
-        let mut header = [0u8; 20];
-        for (idx, value) in [0x3153_5853u32, 0, 0, 1, tree.len() as u32]
-            .into_iter()
-            .enumerate()
-        {
-            header[idx * 4..idx * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        let bytes = encode_core_json_envelope(units, &cancelled)?;
+        let owned = bytes.into_boxed_slice();
+        let len = owned.len();
+        unsafe {
+            output.write(SearchBuffer {
+                data: Box::into_raw(owned) as *mut u8,
+                len,
+            });
         }
-        let mut bytes = Vec::with_capacity(20 + tree.len());
-        bytes.extend_from_slice(&header);
-        bytes.extend_from_slice(&tree);
+        Ok::<(), i32>(())
+    })) {
+        Ok(Ok(())) => STATUS_OK,
+        Ok(Err(e)) => e,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
+/// Synchronous JSON tree parse without task-registry mutex round trips.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_core_json_sync(
+    text: *const u16,
+    len: usize,
+    output: *mut SearchBuffer,
+) -> i32 {
+    if output.is_null() {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(SearchBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    if (len != 0 && text.is_null()) || len > 1024 * 1024 {
+        return 4;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let units = if len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(text, len) }
+        };
+        let bytes = encode_core_json_envelope(units, &never)?;
         let owned = bytes.into_boxed_slice();
         let len = owned.len();
         unsafe {
@@ -267,5 +342,49 @@ mod tests {
             )
         };
         assert_eq!(status_0, STATUS_REQUEST_ERROR);
+    }
+
+    #[test]
+    fn sync_core_json_matches_handle_core_json_and_handles_surrogates() {
+        let payload = r#"{"tool":"read_file","args":{"path":"/sdcard/中文😀.txt","limit":50}}"#;
+        let units: Vec<u16> = payload.encode_utf16().collect();
+        let handle = crate::sx_search_create();
+        let mut with_handle = SearchBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        let mut without_handle = SearchBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(
+            unsafe { sx_core_json(handle, units.as_ptr(), units.len(), &mut with_handle) },
+            STATUS_OK
+        );
+        assert_eq!(
+            unsafe { sx_core_json_sync(units.as_ptr(), units.len(), &mut without_handle) },
+            STATUS_OK
+        );
+        let a = unsafe { slice::from_raw_parts(with_handle.data, with_handle.len) };
+        let b = unsafe { slice::from_raw_parts(without_handle.data, without_handle.len) };
+        assert_eq!(a, b);
+        assert_eq!(&a[0..4], &0x3153_5853u32.to_le_bytes());
+        unsafe {
+            crate::sx_search_free(with_handle.data, with_handle.len);
+            crate::sx_search_free(without_handle.data, without_handle.len);
+        }
+        crate::sx_search_release(handle);
+
+        // Lone UTF-16 surrogate triggers compatibility fallback (status 4).
+        let lone = [b'"' as u16, 0xD800, b'"' as u16];
+        let mut out = SearchBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(
+            unsafe { sx_core_json_sync(lone.as_ptr(), lone.len(), &mut out) },
+            4
+        );
+        assert!(out.data.is_null());
     }
 }

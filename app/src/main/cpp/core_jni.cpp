@@ -15,6 +15,7 @@ struct VelocitySample;
 float sx_drawer_velocity(const VelocitySample*, std::size_t, std::size_t, float);
 bool sx_drawer_settle_open(bool, float);
 int sx_core_json(std::uint64_t, const std::uint16_t*, std::size_t, SearchBuffer*);
+int sx_core_json_sync(const std::uint16_t*, std::size_t, SearchBuffer*);
 int sx_core_trim_chunk(const std::int32_t*, const std::uint8_t*, std::size_t, int, int, int, std::int32_t*);
 int sx_json_measure(const std::uint16_t*, std::size_t, std::uint64_t*, std::uint64_t*);
 int sx_json_write(const std::uint16_t*, std::size_t, bool, bool (*)(void*, const std::uint8_t*, std::size_t), void*);
@@ -30,6 +31,36 @@ struct Text {
     JNIEnv* env; jstring source; const jchar* chars;
     Text(JNIEnv* e, jstring s) : env(e), source(s), chars(s ? e->GetStringChars(s, nullptr) : nullptr) {}
     ~Text() { if (chars) env->ReleaseStringChars(source, chars); }
+};
+template <std::size_t StackUnits>
+struct HybridText {
+    JNIEnv* env;
+    jstring source;
+    jchar stack[StackUnits];
+    const jchar* pinned = nullptr;
+    const jchar* ptr = nullptr;
+    jsize len = 0;
+
+    HybridText(JNIEnv* e, jstring s) : env(e), source(s) {
+        if (!s) return;
+        len = e->GetStringLength(s);
+        if (e->ExceptionCheck() || len <= 0) {
+            len = 0;
+            return;
+        }
+        if (static_cast<std::size_t>(len) <= StackUnits) {
+            e->GetStringRegion(s, 0, len, stack);
+            if (!e->ExceptionCheck()) ptr = stack;
+        } else {
+            pinned = e->GetStringChars(s, nullptr);
+            if (!e->ExceptionCheck()) ptr = pinned;
+        }
+    }
+    ~HybridText() {
+        if (pinned) env->ReleaseStringChars(source, pinned);
+    }
+    HybridText(const HybridText&) = delete;
+    HybridText& operator=(const HybridText&) = delete;
 };
 struct Response { SearchBuffer value{nullptr, 0}; ~Response() { if (value.data) sx_search_free(value.data, value.len); } };
 bool succeeded(JNIEnv* env, int status) {
@@ -71,10 +102,10 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_suixing_agent_core_NativeCoreJni_
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_suixing_agent_core_NativeCoreJni_nativeTokens(JNIEnv* env, jobject, jstring source) {
     if (!source) { fail(env, "java/lang/IllegalArgumentException", "Null token text."); return 0; }
-    Text text(env, source);
-    if (!text.chars) return 0;
+    HybridText<2048> text(env, source);
+    if (env->ExceptionCheck() || (text.len > 0 && !text.ptr)) return 0;
     int result = 0;
-    const int status = sx_core_tokens(reinterpret_cast<const std::uint16_t*>(text.chars), env->GetStringLength(source), &result);
+    const int status = sx_core_tokens(reinterpret_cast<const std::uint16_t*>(text.ptr), static_cast<std::size_t>(text.len), &result);
     return succeeded(env, status) ? result : 0;
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_suixing_agent_core_NativeCoreJni_nativeRetry(JNIEnv*, jobject, jint status, jboolean present, jint attempt, jint max, jboolean received, jboolean cancelled, jboolean mid) {
@@ -124,10 +155,23 @@ extern "C" JNIEXPORT void JNICALL Java_com_suixing_agent_core_NativeCoreJni_nati
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_suixing_agent_core_NativeCoreJni_nativeParseValue(JNIEnv* env, jobject, jlong id, jstring source) {
     if (id <= 0 || !source) { fail(env, "java/io/IOException", "Invalid native core JSON request."); return nullptr; }
-    Text text(env, source);
-    if (!text.chars) return nullptr;
+    HybridText<2048> text(env, source);
+    if (env->ExceptionCheck() || (text.len > 0 && !text.ptr)) return nullptr;
     Response response;
-    const int status = sx_core_json(id, reinterpret_cast<const std::uint16_t*>(text.chars), env->GetStringLength(source), &response.value);
+    const int status = sx_core_json(id, reinterpret_cast<const std::uint16_t*>(text.ptr), static_cast<std::size_t>(text.len), &response.value);
+    if (status == 4) return nullptr;
+    if (!succeeded(env, status)) return nullptr;
+    if (!response.value.data || response.value.len < 20 || response.value.len > 8 * 1024 * 1024 + 20) { fail(env, "java/io/IOException", "Invalid native core JSON response."); return nullptr; }
+    auto bytes = env->NewByteArray(static_cast<jsize>(response.value.len));
+    if (bytes) env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(response.value.len), reinterpret_cast<const jbyte*>(response.value.data));
+    return env->ExceptionCheck() ? nullptr : bytes;
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_suixing_agent_core_NativeCoreJni_nativeParseValueSync(JNIEnv* env, jobject, jstring source) {
+    if (!source) { fail(env, "java/io/IOException", "Invalid native core JSON request."); return nullptr; }
+    HybridText<2048> text(env, source);
+    if (env->ExceptionCheck() || (text.len > 0 && !text.ptr)) return nullptr;
+    Response response;
+    const int status = sx_core_json_sync(reinterpret_cast<const std::uint16_t*>(text.ptr), static_cast<std::size_t>(text.len), &response.value);
     if (status == 4) return nullptr;
     if (!succeeded(env, status)) return nullptr;
     if (!response.value.data || response.value.len < 20 || response.value.len > 8 * 1024 * 1024 + 20) { fail(env, "java/io/IOException", "Invalid native core JSON response."); return nullptr; }

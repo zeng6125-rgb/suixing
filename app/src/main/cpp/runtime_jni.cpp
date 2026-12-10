@@ -160,12 +160,30 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_suixing_agent_ui_chat_markdown_NativeMarkdownJni_nativeRuntime(JNIEnv* env, jobject, jint op, jstring source, jint from, jint parameter, jboolean flag) {
     const auto length = env->GetStringLength(source);
     if (from < 0 || from > length) { failure(env, "Invalid native Markdown source range."); return nullptr; }
-    SmallBuffer<jchar, 1024> units;
-    auto* ptr = units.prepare(static_cast<std::size_t>(length - from));
-    if (length > from) env->GetStringRegion(source, from, length - from, ptr);
-    if (env->ExceptionCheck()) return nullptr;
+    const auto sliceLen = length - from;
+    const jchar* pinned = nullptr;
+    const jchar* ptr = nullptr;
+    SmallBuffer<jchar, 2048> units;
+    if (sliceLen > 0) {
+        if (static_cast<std::size_t>(sliceLen) <= 2048 || from > sliceLen) {
+            auto* dst = units.prepare(static_cast<std::size_t>(sliceLen));
+            env->GetStringRegion(source, from, sliceLen, dst);
+            if (env->ExceptionCheck()) return nullptr;
+            ptr = units.data();
+        } else {
+            pinned = env->GetStringChars(source, nullptr);
+            if (!pinned || env->ExceptionCheck()) {
+                if (pinned) env->ReleaseStringChars(source, pinned);
+                return nullptr;
+            }
+            ptr = pinned + from;
+        }
+    }
     SearchBuffer output{};
-    const auto status = sx_markdown_runtime(op, units.data(), units.size(), parameter, flag, &output);
+    const auto status = sx_markdown_runtime(
+        op, reinterpret_cast<const std::uint16_t*>(ptr), static_cast<std::size_t>(sliceLen),
+        parameter, flag, &output);
+    if (pinned) env->ReleaseStringChars(source, pinned);
     if (status == 4) return nullptr;
     if (status != 0) { failure(env, "Native streaming Markdown computation failed."); return nullptr; }
     return resultBytes(env, output);

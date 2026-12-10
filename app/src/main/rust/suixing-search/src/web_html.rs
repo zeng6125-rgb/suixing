@@ -1,6 +1,8 @@
 //! Bounded HTML-to-text stripper and entity decoder matching `WebTools.kt`.
 
-use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, java_whitespace};
+use crate::{
+    STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, Utf16Buffer, java_whitespace,
+};
 use memchr::memchr;
 use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -31,6 +33,98 @@ pub unsafe extern "C" fn sx_web_decode_entities(
     output: *mut SearchBuffer,
 ) -> i32 {
     run_utf16_op(input, len, output, decode_entities)
+}
+
+/// Aligned UTF-16 variant avoiding an extra C++ alignment copy before JNI `NewString`.
+///
+/// # Safety
+/// `input` must point to `len` readable UTF-16 units and `output` must be writable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_web_html_to_text_u16(
+    input: *const u16,
+    len: usize,
+    output: *mut Utf16Buffer,
+) -> i32 {
+    run_utf16_op_aligned(input, len, output, html_to_text)
+}
+
+/// Aligned UTF-16 variant avoiding an extra C++ alignment copy before JNI `NewString`.
+///
+/// # Safety
+/// `input` must point to `len` readable UTF-16 units and `output` must be writable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_web_decode_entities_u16(
+    input: *const u16,
+    len: usize,
+    output: *mut Utf16Buffer,
+) -> i32 {
+    run_utf16_op_aligned(input, len, output, decode_entities)
+}
+
+fn run_utf16_op_aligned(
+    input: *const u16,
+    len: usize,
+    output: *mut Utf16Buffer,
+    op: fn(&str) -> Result<String, i32>,
+) -> i32 {
+    if output.is_null() {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    if len > MAX_INPUT_UNITS || (len != 0 && input.is_null()) {
+        return STATUS_REQUEST_ERROR;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let units = if len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(input, len) }
+        };
+        let utf8 = String::from_utf16(units).map_err(|_| COMPATIBILITY)?;
+        let processed = op(&utf8)?;
+        let out_units = encode_utf16_units(&processed, MAX_OUTPUT_BYTES / 2)?;
+        if out_units.is_empty() {
+            return Ok(());
+        }
+        let owned = out_units.into_boxed_slice();
+        let out_len = owned.len();
+        let data = Box::into_raw(owned) as *mut u16;
+        unsafe { output.write(Utf16Buffer { data, len: out_len }) };
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
+pub(crate) fn encode_utf16_units(text: &str, max_units: usize) -> Result<Vec<u16>, i32> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        if bytes.len() > max_units {
+            return Err(COMPATIBILITY);
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        out.extend(bytes.iter().map(|&b| u16::from(b)));
+        return Ok(out);
+    }
+    let mut out = Vec::with_capacity(text.len().min(max_units));
+    for unit in text.encode_utf16() {
+        if out.len() >= max_units {
+            return Err(COMPATIBILITY);
+        }
+        out.push(unit);
+    }
+    Ok(out)
 }
 
 fn run_utf16_op(
@@ -1323,7 +1417,40 @@ mod tests {
             let actual = encode_utf16_le(sample).unwrap();
             let expected: Vec<u8> = sample.encode_utf16().flat_map(u16::to_le_bytes).collect();
             assert_eq!(actual, expected);
+            let aligned = encode_utf16_units(sample, MAX_OUTPUT_BYTES / 2).unwrap();
+            let expected_units: Vec<u16> = sample.encode_utf16().collect();
+            assert_eq!(aligned, expected_units);
         }
+
+        // Aligned FFI roundtrip parity for HTML-to-text and entity decoding.
+        let html_units: Vec<u16> = "<p>中文 &amp; <b>😀</b></p>".encode_utf16().collect();
+        let mut out = Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(
+            unsafe { sx_web_html_to_text_u16(html_units.as_ptr(), html_units.len(), &mut out) },
+            STATUS_OK
+        );
+        let decoded = String::from_utf16(unsafe { slice::from_raw_parts(out.data, out.len) })
+            .expect("valid utf16");
+        assert_eq!(decoded, "中文 & 😀");
+        unsafe { crate::sx_utf16_free(out.data, out.len) };
+
+        let ent_units: Vec<u16> = "a &lt; b &amp; &#x4E2D;".encode_utf16().collect();
+        let mut ent_out = Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(
+            unsafe { sx_web_decode_entities_u16(ent_units.as_ptr(), ent_units.len(), &mut ent_out) },
+            STATUS_OK
+        );
+        let decoded_ent =
+            String::from_utf16(unsafe { slice::from_raw_parts(ent_out.data, ent_out.len) })
+                .expect("valid utf16");
+        assert_eq!(decoded_ent, "a < b & 中");
+        unsafe { crate::sx_utf16_free(ent_out.data, ent_out.len) };
     }
 
     #[test]

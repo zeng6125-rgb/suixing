@@ -109,7 +109,10 @@ internal class FileListingEntry(
     private val metadata: FileListingMetadata,
 ) {
     val name = file.name
-    val sortName = name.lowercase()
+    @Volatile
+    private var cachedSortName: String? = null
+    val sortName: String
+        get() = cachedSortName ?: name.lowercase().also { cachedSortName = it }
     val isDirectory get() = metadata.directory
     fun sizeLabel(): String = if (isDirectory) "文件夹" else humanSize(metadata.size)
     fun modifiedLabel(format: SimpleDateFormat): String = format.format(Date(metadata.modified))
@@ -139,8 +142,14 @@ private val FILE_TIME_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
 }
 
 internal suspend fun readFileListing(directory: File): FileListing? {
-    val files = directory.listFiles() ?: return null
     val timeFormat = FILE_TIME_FORMAT.get()!!
+    if (directory.javaClass == File::class.java) {
+        NativeFileList.listDirectory(directory)?.let { listed ->
+            if (!listed.sorted) sortFileListingEntries(listed.entries)
+            return FileListing(listed.entries, timeFormat)
+        }
+    }
+    val files = directory.listFiles() ?: return null
     if (files.isEmpty()) return FileListing(emptyList(), timeFormat)
     suspend fun readRange(start: Int, end: Int): ArrayList<FileListingEntry> {
         val context = currentCoroutineContext()
@@ -310,6 +319,7 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
         rootMenu = rootMenuState,
         parentDirectory = parentDirectory,
         onNavigateParent = onNavigateParent,
+        onDismissRootMenu = closeRootMenu,
     ) { pageModifier ->
         PageBackdropScaffold(
             title = "文件",
@@ -546,10 +556,14 @@ private fun FilesPageLayout(
     rootMenu: State<Boolean>,
     parentDirectory: File?,
     onNavigateParent: (File) -> Unit,
+    onDismissRootMenu: () -> Unit,
     content: @Composable (Modifier) -> Unit,
 ) {
     val useMiuix = LocalUseMiuix.current
     val overlayOpen = useMiuix && rootMenu.value
+    BackHandler(enabled = overlayOpen) {
+        onDismissRootMenu()
+    }
     BackHandler(enabled = parentDirectory != null && !overlayOpen) {
         parentDirectory?.let(onNavigateParent)
     }

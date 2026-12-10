@@ -47,7 +47,20 @@ internal object NativeWebHtml {
             if (buf.remaining() < 4) return null
             val unitLen = buf.int
             if (unitLen < 0 || buf.remaining() < unitLen * 2) return null
-            hits += CharArray(unitLen) { buf.short.toInt().and(0xffff).toChar() }.concatToString()
+            if (unitLen == 0) {
+                hits += ""
+            } else {
+                var pos = buf.position()
+                val chars = CharArray(unitLen)
+                for (i in 0 until unitLen) {
+                    val lo = bytes[pos].toInt() and 0xff
+                    val hi = bytes[pos + 1].toInt() and 0xff
+                    chars[i] = ((hi shl 8) or lo).toChar()
+                    pos += 2
+                }
+                buf.position(pos)
+                hits += chars.concatToString()
+            }
         }
         return if (buf.hasRemaining()) null else hits
     }

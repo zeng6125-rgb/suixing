@@ -457,19 +457,34 @@ fn read_content(
             return Ok(());
         }
         let text = std::str::from_utf8(line).map_err(|_| 4)?;
-        let tree = if text.len() <= 1_048_576 || text.encode_utf16().count() <= 1_048_576 {
-            crate::sse_stream::decode_value(text, &cancelled, false)
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
         output.extend_from_slice(&offset.to_le_bytes());
         output.extend_from_slice(&(line.len() as u32).to_le_bytes());
-        output.extend_from_slice(&u32::from(tree.is_none()).to_le_bytes());
-        let data = tree.as_deref().unwrap_or(text.as_bytes());
-        output.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        output.extend_from_slice(data);
+        let flag_pos = output.len();
+        output.extend_from_slice(&0u32.to_le_bytes());
+        let size_pos = output.len();
+        output.extend_from_slice(&0u32.to_le_bytes());
+        let data_start = output.len();
+        let encoded = if text.len() <= 1_048_576 || text.encode_utf16().count() <= 1_048_576 {
+            crate::sse_stream::decode_value_into(
+                text,
+                &cancelled,
+                false,
+                &mut output,
+                8 * 1_048_576,
+            )
+            .unwrap_or(false)
+        } else {
+            false
+        };
+        if encoded {
+            let tree_len = (output.len() - data_start) as u32;
+            output[size_pos..size_pos + 4].copy_from_slice(&tree_len.to_le_bytes());
+        } else {
+            output.truncate(data_start);
+            output[flag_pos..flag_pos + 4].copy_from_slice(&1u32.to_le_bytes());
+            output[size_pos..size_pos + 4].copy_from_slice(&(text.len() as u32).to_le_bytes());
+            output.extend_from_slice(text.as_bytes());
+        }
         count += 1;
         if count >= 16 || output.len() >= 512 * 1024 {
             flush(&mut output, &mut count, consume, context)?;

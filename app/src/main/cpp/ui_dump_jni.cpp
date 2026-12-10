@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <exception>
 #include <new>
-#include <vector>
 
 extern "C" {
 struct SearchBuffer {
@@ -39,25 +38,33 @@ struct RustResponse {
     }
 };
 
-template <typename T, std::size_t StackCapacity>
-struct SmallBuffer {
-    T stack[StackCapacity];
-    std::vector<T> heap;
-    T* dataPtr = stack;
+template <std::size_t StackCapacity>
+struct HybridUtf16Input {
+    JNIEnv* env;
+    jstring source;
+    jchar stack[StackCapacity];
+    const jchar* pinned = nullptr;
+    const jchar* dataPtr = nullptr;
     std::size_t count = 0;
 
-    T* prepare(std::size_t size) {
-        count = size;
-        if (size <= StackCapacity) {
-            dataPtr = stack;
-        } else {
-            heap.resize(size);
-            dataPtr = heap.data();
+    HybridUtf16Input(JNIEnv* e, jstring s, jsize length) : env(e), source(s), count(static_cast<std::size_t>(length)) {
+        if (length <= 0) {
+            count = 0;
+            return;
         }
-        return dataPtr;
+        if (count <= StackCapacity) {
+            e->GetStringRegion(s, 0, length, stack);
+            if (!e->ExceptionCheck()) dataPtr = stack;
+        } else {
+            pinned = e->GetStringChars(s, nullptr);
+            if (!e->ExceptionCheck()) dataPtr = pinned;
+        }
     }
-    const T* data() const noexcept { return dataPtr; }
-    std::size_t size() const noexcept { return count; }
+    ~HybridUtf16Input() {
+        if (pinned != nullptr) env->ReleaseStringChars(source, pinned);
+    }
+    HybridUtf16Input(const HybridUtf16Input&) = delete;
+    HybridUtf16Input& operator=(const HybridUtf16Input&) = delete;
 };
 
 jbyteArray runUtf16(
@@ -71,12 +78,10 @@ jbyteArray runUtf16(
     const jsize length = env->GetStringLength(input);
     if (env->ExceptionCheck() || length < 0 || length > kMaxUnits) return nullptr;
     try {
-        SmallBuffer<jchar, 1024> units;
-        auto* ptr = units.prepare(static_cast<std::size_t>(length));
-        if (length > 0) env->GetStringRegion(input, 0, length, ptr);
-        if (env->ExceptionCheck()) return nullptr;
+        HybridUtf16Input<2048> units(env, input, length);
+        if (env->ExceptionCheck() || (units.count > 0 && units.dataPtr == nullptr)) return nullptr;
         RustResponse response;
-        const int status = fn(reinterpret_cast<const std::uint16_t*>(units.data()), units.size(), &response.value);
+        const int status = fn(reinterpret_cast<const std::uint16_t*>(units.dataPtr), units.count, &response.value);
         if (status == 4) return nullptr;
         if (status != 0) {
             throwJava(env, "java/io/IOException", status == 3 ? "Native UI dump core panicked." : errorMessage);

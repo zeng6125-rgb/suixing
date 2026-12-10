@@ -104,7 +104,7 @@ add_library(suixing_search SHARED
     file_observe_jni.cpp run_ledger_jni.cpp tool_preview_jni.cpp plugin_ops_jni.cpp
     profile_ops_jni.cpp shell_inspect_jni.cpp compaction_plan_jni.cpp
     perf_stats_jni.cpp domain_rules_jni.cpp glob_match_jni.cpp tool_batch_jni.cpp
-    wire_sanitize_jni.cpp mcp_ops_jni.cpp
+    wire_sanitize_jni.cpp mcp_ops_jni.cpp file_list_jni.cpp live_metrics_jni.cpp
     terminal_rust_jni.cpp terminal_core_jni.cpp)
 set_source_files_properties(terminal_rust_jni.cpp terminal_core_jni.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
 target_compile_features(suixing_search PRIVATE cxx_std_17)

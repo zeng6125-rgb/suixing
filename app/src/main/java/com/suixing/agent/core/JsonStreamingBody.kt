@@ -54,9 +54,10 @@ internal class JsonStreamingBody(
     strings: WireStringParts = WireStringParts(),
     private val mediaType: MediaType? = null,
     private val context: CoroutineContext = EmptyCoroutineContext,
+    ownDocument: Boolean = false,
 ) : RequestBody() {
-    // Containers are copied; immutable Strings and primitive identities (image bindings) are shared.
-    private var document: JsonElement? = snapshotDocument(document)
+    // Containers are copied unless caller created and owns an unshared JSON tree.
+    private var document: JsonElement? = if (ownDocument) document else snapshotDocument(document)
     private var strings: WireStringParts? = strings.snapshot()
     private data class Size(val bytes: Long, val chars: Long) {
         operator fun plus(other: Size) = Size(Math.addExact(bytes, other.bytes), Math.addExact(chars, other.chars))

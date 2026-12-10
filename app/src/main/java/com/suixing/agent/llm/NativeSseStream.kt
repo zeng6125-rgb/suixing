@@ -4,7 +4,6 @@ import java.io.IOException
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.atomic.AtomicLong
 import com.suixing.agent.core.NativeJsonTree
 import com.suixing.agent.data.PROTOCOL_ANTHROPIC
 import com.suixing.agent.data.PROTOCOL_RESPONSES
@@ -52,30 +51,50 @@ internal data class NativeSseEvent(
 
 /** Rust projects text and reasoning deltas and decodes other events for StreamTurn. */
 internal class NativeSseStream private constructor(id: Long) : Closeable {
-    private val handle = AtomicLong(id)
+    private val lifeLock = Any()
+    private var handle: Long = id
+    private var activeFeeds: Int = 0
+    private var closing: Boolean = false
 
     fun cancel() {
-        handle.get().takeIf { it > 0L }?.let(NativeSseStreamJni::nativeCancel)
+        synchronized(lifeLock) {
+            if (!closing && handle > 0L) NativeSseStreamJni.nativeCancel(handle)
+        }
     }
 
     override fun close() {
-        handle.getAndSet(0L).takeIf { it > 0L }?.let(NativeSseStreamJni::nativeRelease)
+        val releaseId = synchronized(lifeLock) {
+            closing = true
+            if (activeFeeds > 0) 0L else handle.also { handle = 0L }
+        }
+        if (releaseId > 0L) NativeSseStreamJni.nativeRelease(releaseId)
     }
 
     /** Return after at most one event. The caller immediately delivers it before feeding more. */
     fun feed(bytes: ByteArray, offset: Int, length: Int, eof: Boolean = false): NativeSseEvent {
-        val id = handle.get()
-        if (id <= 0L) throw LlmException("原生流式解析任务已释放")
-        val response = decode(NativeSseStreamJni.nativeFeed(id, bytes, offset, length, if (eof) 1 else 0), length)
-        if (response is NativeSseEvent) return response
-        val raw = response as RawLineRetry
-        // readSseLine used the platform's UTF-8 replacement rules. An invalid byte sequence is
-        // normalized once here, preserving that behavior without moving ordinary JSON parsing back
-        // to Kotlin or replaying any frames already delivered by this native stream.
-        val normalized = raw.rawLine.toString(Charsets.UTF_8).toByteArray(Charsets.UTF_8)
-        val resumed = decode(NativeSseStreamJni.nativeFeed(id, normalized, 0, normalized.size, 2), normalized.size)
-        valid(resumed is NativeSseEvent && resumed.consumed == normalized.size)
-        return (resumed as NativeSseEvent).copy(consumed = raw.consumed)
+        val id = synchronized(lifeLock) {
+            if (closing || handle <= 0L) throw LlmException("原生流式解析任务已释放")
+            activeFeeds++
+            handle
+        }
+        return try {
+            val response = decode(NativeSseStreamJni.nativeFeed(id, bytes, offset, length, if (eof) 1 else 0), length)
+            if (response is NativeSseEvent) return response
+            val raw = response as RawLineRetry
+            // readSseLine used the platform's UTF-8 replacement rules. An invalid byte sequence is
+            // normalized once here, preserving that behavior without moving ordinary JSON parsing back
+            // to Kotlin or replaying any frames already delivered by this native stream.
+            val normalized = raw.rawLine.toString(Charsets.UTF_8).toByteArray(Charsets.UTF_8)
+            val resumed = decode(NativeSseStreamJni.nativeFeed(id, normalized, 0, normalized.size, 2), normalized.size)
+            valid(resumed is NativeSseEvent && resumed.consumed == normalized.size)
+            (resumed as NativeSseEvent).copy(consumed = raw.consumed)
+        } finally {
+            val releaseId = synchronized(lifeLock) {
+                activeFeeds--
+                if (closing && activeFeeds == 0) handle.also { handle = 0L } else 0L
+            }
+            if (releaseId > 0L) NativeSseStreamJni.nativeRelease(releaseId)
+        }
     }
 
     private class RawLineRetry(val consumed: Int, val rawLine: ByteArray)

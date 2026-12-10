@@ -18,7 +18,7 @@ internal fun <T> Json.encodeCoreBytes(serializer: SerializationStrategy<T>, valu
     }
     val document = encodeToJsonElement(serializer, value)
     val buffer = Buffer()
-    JsonStreamingBody(document).writeTo(buffer)
+    JsonStreamingBody(document, ownDocument = true).writeTo(buffer)
     return buffer.readByteArray()
 }
 

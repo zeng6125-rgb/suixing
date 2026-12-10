@@ -1,7 +1,9 @@
 //! Single-pass multi-stage Markdown cleanup for `Speaker.cleanForSpeech`, preserving exact
 //! Java regex precedence over standard LF-normalized UTF-8 strings.
 
-use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, java_whitespace};
+use crate::{
+    STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, Utf16Buffer, java_whitespace,
+};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
@@ -78,6 +80,53 @@ pub unsafe extern "C" fn sx_speech_clean_utf16(
         let out_len = owned.len();
         let data = Box::into_raw(owned) as *mut u8;
         unsafe { output.write(SearchBuffer { data, len: out_len }) };
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
+/// Aligned UTF-16 variant avoiding an extra C++ alignment copy before JNI `NewString`.
+///
+/// # Safety
+/// `input` must point to `len` readable UTF-16 units and `output` must be writable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_speech_clean_u16(
+    input: *const u16,
+    len: usize,
+    output: *mut Utf16Buffer,
+) -> i32 {
+    if output.is_null() {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    if len > MAX_INPUT_UNITS || (len != 0 && input.is_null()) {
+        return STATUS_REQUEST_ERROR;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let units = if len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(input, len) }
+        };
+        let utf8 = String::from_utf16(units).map_err(|_| COMPATIBILITY)?;
+        let cleaned = clean_for_speech_str(&utf8)?;
+        let out_units = crate::web_html::encode_utf16_units(&cleaned, MAX_OUTPUT_BYTES / 2)?;
+        if out_units.is_empty() {
+            return Ok(());
+        }
+        let owned = out_units.into_boxed_slice();
+        let out_len = owned.len();
+        let data = Box::into_raw(owned) as *mut u16;
+        unsafe { output.write(Utf16Buffer { data, len: out_len }) };
         Ok(())
     }));
     match result {
@@ -1009,5 +1058,28 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(total > 0);
         assert!(elapsed.as_secs_f64() < 2.0, "took {:?}", elapsed);
+    }
+
+    #[test]
+    fn speech_clean_u16_ffi_matches_string_output() {
+        let input: Vec<u16> = "## 标题\n\n- **重点** `code` [链接](https://example.com) 😀"
+            .encode_utf16()
+            .collect();
+        let mut out = Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(
+            unsafe { sx_speech_clean_u16(input.as_ptr(), input.len(), &mut out) },
+            STATUS_OK
+        );
+        let actual = String::from_utf16(unsafe { slice::from_raw_parts(out.data, out.len) })
+            .expect("valid utf16");
+        unsafe { crate::sx_utf16_free(out.data, out.len) };
+        assert_eq!(
+            actual,
+            clean_for_speech_str("## 标题\n\n- **重点** `code` [链接](https://example.com) 😀")
+                .unwrap()
+        );
     }
 }

@@ -39,6 +39,13 @@ pub struct SearchBuffer {
     pub len: usize,
 }
 
+/// Owned UTF-16 output storage aligned for JNI `jchar`. Release with `sx_utf16_free`.
+#[repr(C)]
+pub struct Utf16Buffer {
+    pub data: *mut u16,
+    pub len: usize,
+}
+
 #[derive(Default)]
 struct Tasks {
     last_id: u64,
@@ -168,6 +175,21 @@ pub unsafe extern "C" fn sx_search_free(data: *mut u8, len: usize) {
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the ABI owner returns the unchanged Box<[u8]> pointer and length exactly once.
+        let owned = unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(data, len)) };
+        drop(owned);
+    }));
+}
+
+/// # Safety
+/// A non-null pointer must be the exact `Utf16Buffer` pointer and unit length returned by an
+/// `sx_*_u16` FFI function, released once. Null with length zero is allowed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_utf16_free(data: *mut u16, len: usize) {
+    if data.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the ABI owner returns the unchanged Box<[u16]> pointer and length exactly once.
         let owned = unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(data, len)) };
         drop(owned);
     }));
@@ -901,11 +923,13 @@ pub mod drawer_gesture;
 mod drawer_order;
 mod edit_ops;
 mod file_find;
+mod file_list;
 mod file_observe;
 mod file_path_ops;
 mod glob_match;
 mod json_document;
 mod json_encode;
+mod live_metrics;
 mod llm_ops;
 mod loop_policy;
 pub mod markdown_native;

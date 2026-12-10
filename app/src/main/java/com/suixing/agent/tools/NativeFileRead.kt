@@ -54,7 +54,18 @@ internal object NativeFileRead {
         val lines = List(count) {
             val units = integer()
             valid(units in 0..length && units.toLong() * 2 <= input.remaining())
-            CharArray(units) { input.short.toInt().and(0xffff).toChar() }.concatToString()
+            if (units == 0) "" else {
+                var pos = input.position()
+                val chars = CharArray(units)
+                for (i in 0 until units) {
+                    val lo = bytes[pos].toInt() and 0xff
+                    val hi = bytes[pos + 1].toInt() and 0xff
+                    chars[i] = ((hi shl 8) or lo).toChar()
+                    pos += 2
+                }
+                input.position(pos)
+                chars.concatToString()
+            }
         }
         valid(!input.hasRemaining())
         return TextWindow(total, lines, "${length.toString(16)}-${hash.toUInt().toString(16)}")

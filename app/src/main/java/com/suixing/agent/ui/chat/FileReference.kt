@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.chat
 
+import com.suixing.agent.ui.files.NativeFileList
 import java.io.File
 import java.util.PriorityQueue
 import kotlinx.coroutines.currentCoroutineContext
@@ -124,6 +125,9 @@ internal suspend fun fileReferenceSuggestions(root: File, query: String): List<F
         directoryPath.isEmpty() -> root
         absoluteReferencePath(directoryPath) -> File(directoryPath)
         else -> File(root, directoryPath)
+    }
+    if (directory.javaClass == File::class.java) {
+        NativeFileList.suggestTop(directory, name, limit = 24)?.let { return it }
     }
     val ranking = compareBy<FileReferenceCandidate>({ !it.directory }, { it.sortName }, { it.order })
     val best = PriorityQueue(24, ranking.reversed())

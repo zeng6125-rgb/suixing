@@ -117,6 +117,23 @@ class JsonStreamingBodyTest {
         assertEquals(written.decodeToString().length.toLong(), body.characterLength)
     }
 
+    @Test fun `ownDocument skips redundant snapshot copy and emits identical JSON bytes`() {
+        every { NativeCore.available } returns false
+        every { NativeJsonDocument.prepare(any(), any(), any()) } returns null
+        val payload = buildJsonObject {
+            put("model", JsonPrimitive("test"))
+            put("items", kotlinx.serialization.json.buildJsonArray {
+                add(JsonPrimitive("a"))
+                add(JsonPrimitive(123))
+            })
+        }
+        val clonedBuffer = Buffer()
+        val ownedBuffer = Buffer()
+        JsonStreamingBody(payload, ownDocument = false).writeTo(clonedBuffer)
+        JsonStreamingBody(payload, ownDocument = true).writeTo(ownedBuffer)
+        assertEquals(clonedBuffer.readUtf8(), ownedBuffer.readUtf8())
+    }
+
     private fun prepared(encoded: String): NativeJsonDocument = mockk<NativeJsonDocument>().also { native ->
         val bytes = encoded.toByteArray(Charsets.UTF_8)
         every { native.byteLength } returns bytes.size.toLong()

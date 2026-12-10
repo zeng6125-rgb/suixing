@@ -18,6 +18,7 @@ internal object NativeCoreJni {
     external fun nativeTokens(text: String): Int
     external fun nativeRetry(status: Int, present: Boolean, attempt: Int, max: Int, received: Boolean, cancelled: Boolean, midStream: Boolean): Boolean
     external fun nativeParseValue(handle: Long, text: String): ByteArray?
+    external fun nativeParseValueSync(text: String): ByteArray?
     external fun nativeTrimChunk(costs: IntArray, users: ByteArray, count: Int, budget: Int, used: Int, kept: Int): IntArray
     external fun nativeMeasureString(text: String): LongArray
     external fun nativeWriteString(text: String, sink: NativeJsonSink, scratch: ByteArray, quoted: Boolean)
@@ -38,10 +39,7 @@ internal object NativeCore {
     /** Unsupported syntax, lone surrogates and bounded-tree cases request the original parser. */
     fun parseValue(text: String): JsonElement? {
         if (!available || text.length > 1_048_576) return null
-        val handle = NativeCoreJni.nativeCreate()
-        try {
-            return NativeCoreJni.nativeParseValue(handle, text)?.let(NativeJsonTree::envelope)
-        } finally { NativeCoreJni.nativeRelease(handle) }
+        return NativeCoreJni.nativeParseValueSync(text)?.let(NativeJsonTree::envelope)
     }
     fun parseObject(text: String): JsonObject? = parseValue(text) as? JsonObject
 

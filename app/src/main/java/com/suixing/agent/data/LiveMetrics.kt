@@ -83,12 +83,41 @@ class LiveSampler {
     private var gpuProbed = false
     private var gpuBusyPath: String? = null
     private var gpuFreqPath: String? = null
+    private var nativeGpuProbed = false
+    private var nativeGpuBusyBytes: ByteArray? = null
+    private var nativeGpuFreqBytes: ByteArray? = null
+    private val nativeOut = LongArray(6)
 
     fun sample(): LiveMetrics {
         val wall = System.nanoTime() / 1_000_000L
         val processCpu = runCatching { Process.getElapsedCpuTime() }.getOrDefault(-1L)
-        val stat = systemStat()
         val runtime = Runtime.getRuntime()
+        val usedNative = sampleNativeIntoOut()
+        val stat: Pair<Long, Long>?
+        val threads: Int?
+        val gpuPercent: Int?
+        val gpuFreq: Int?
+        if (usedNative) {
+            stat = when (nativeOut[0]) {
+                NativeLiveMetrics.STAT_OK -> {
+                    systemStatReadable = true
+                    nativeOut[1] to nativeOut[2]
+                }
+                NativeLiveMetrics.STAT_UNREADABLE -> {
+                    systemStatReadable = false
+                    null
+                }
+                else -> null
+            }
+            threads = if (nativeOut[3] >= 0L) nativeOut[3].toInt() else Thread.activeCount()
+            gpuPercent = if (nativeOut[4] >= 0L) nativeOut[4].toInt() else null
+            gpuFreq = if (nativeOut[5] > 0L) nativeOut[5].toInt() else null
+        } else {
+            stat = systemStat()
+            threads = threadCount()
+            gpuPercent = gpuBusyPercent()
+            gpuFreq = gpuFreqMhz()
+        }
 
         val metrics = LiveMetrics(
             processCpuPercent = percentBetween(lastProcessCpuMs, processCpu, lastWallMs, wall),
@@ -104,9 +133,9 @@ class LiveSampler {
             javaHeapMb = ((runtime.totalMemory() - runtime.freeMemory()) / MB).toInt(),
             javaHeapMaxMb = (runtime.maxMemory() / MB).toInt(),
             pssMb = pssMb(wall),
-            threads = threadCount(),
-            gpuPercent = gpuBusyPercent(),
-            gpuFreqMhz = gpuFreqMhz(),
+            threads = threads,
+            gpuPercent = gpuPercent,
+            gpuFreqMhz = gpuFreq,
         )
 
         lastWallMs = wall
@@ -116,6 +145,21 @@ class LiveSampler {
             lastSysIdle = idle
         }
         return metrics
+    }
+
+    private fun sampleNativeIntoOut(): Boolean {
+        if (!nativeGpuProbed) {
+            val probe = NativeLiveMetrics.probeGpu() ?: return false
+            nativeGpuProbed = true
+            nativeGpuBusyBytes = probe.busyPathUtf8
+            nativeGpuFreqBytes = probe.freqPathUtf8
+        }
+        return NativeLiveMetrics.sample(
+            readStat = systemStatReadable != false,
+            busyPathUtf8 = nativeGpuBusyBytes,
+            freqPathUtf8 = nativeGpuFreqBytes,
+            outValues = nativeOut,
+        )
     }
 
     private fun percentBetween(prevCpu: Long, cpu: Long, prevWall: Long, wall: Long): Int? {

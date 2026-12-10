@@ -2,26 +2,30 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <exception>
 #include <new>
-#include <vector>
 
 extern "C" {
 struct SearchBuffer {
     std::uint8_t* data;
     std::size_t len;
 };
-int sx_web_html_to_text(const std::uint16_t* input, std::size_t len, SearchBuffer* output);
-int sx_web_decode_entities(const std::uint16_t* input, std::size_t len, SearchBuffer* output);
+struct Utf16Buffer {
+    std::uint16_t* data;
+    std::size_t len;
+};
+int sx_web_html_to_text_u16(const std::uint16_t* input, std::size_t len, Utf16Buffer* output);
+int sx_web_decode_entities_u16(const std::uint16_t* input, std::size_t len, Utf16Buffer* output);
 int sx_web_parse_ddg(const std::uint16_t* input, std::size_t len, std::int32_t count,
                      SearchBuffer* output);
 void sx_search_free(std::uint8_t* data, std::size_t len);
+void sx_utf16_free(std::uint16_t* data, std::size_t len);
 }
 
 namespace {
 constexpr jsize kMaxInputUnits = 4 * 1024 * 1024;
 constexpr std::size_t kMaxOutputBytes = 16 * 1024 * 1024;
+constexpr std::size_t kMaxOutputUnits = kMaxOutputBytes / 2;
 static_assert(sizeof(jchar) == sizeof(std::uint16_t));
 
 void throwJava(JNIEnv* env, const char* type, const char* message) {
@@ -42,30 +46,48 @@ struct RustResponse {
     }
 };
 
-template <typename T, std::size_t StackCapacity>
-struct SmallBuffer {
-    T stack[StackCapacity];
-    std::vector<T> heap;
-    T* dataPtr = stack;
+struct RustUtf16Response {
+    Utf16Buffer value{nullptr, 0};
+    RustUtf16Response() = default;
+    RustUtf16Response(const RustUtf16Response&) = delete;
+    RustUtf16Response& operator=(const RustUtf16Response&) = delete;
+    ~RustUtf16Response() {
+        if (value.data != nullptr) sx_utf16_free(value.data, value.len);
+    }
+};
+
+template <std::size_t StackCapacity>
+struct HybridUtf16Input {
+    JNIEnv* env;
+    jstring source;
+    jchar stack[StackCapacity];
+    const jchar* pinned = nullptr;
+    const jchar* dataPtr = nullptr;
     std::size_t count = 0;
 
-    T* prepare(std::size_t size) {
-        count = size;
-        if (size <= StackCapacity) {
-            dataPtr = stack;
-        } else {
-            heap.resize(size);
-            dataPtr = heap.data();
+    HybridUtf16Input(JNIEnv* e, jstring s, jsize length) : env(e), source(s), count(static_cast<std::size_t>(length)) {
+        if (length <= 0) {
+            count = 0;
+            return;
         }
-        return dataPtr;
+        if (count <= StackCapacity) {
+            e->GetStringRegion(s, 0, length, stack);
+            if (!e->ExceptionCheck()) dataPtr = stack;
+        } else {
+            pinned = e->GetStringChars(s, nullptr);
+            if (!e->ExceptionCheck()) dataPtr = pinned;
+        }
     }
-    const T* data() const noexcept { return dataPtr; }
-    std::size_t size() const noexcept { return count; }
+    ~HybridUtf16Input() {
+        if (pinned != nullptr) env->ReleaseStringChars(source, pinned);
+    }
+    HybridUtf16Input(const HybridUtf16Input&) = delete;
+    HybridUtf16Input& operator=(const HybridUtf16Input&) = delete;
 };
 
 jstring runUtf16(
         JNIEnv* env, jstring input,
-        int (*fn)(const std::uint16_t*, std::size_t, SearchBuffer*),
+        int (*fn)(const std::uint16_t*, std::size_t, Utf16Buffer*),
         const char* errorMessage) {
     if (input == nullptr) {
         throwJava(env, "java/lang/IllegalArgumentException", "Null HTML input.");
@@ -74,31 +96,27 @@ jstring runUtf16(
     const jsize length = env->GetStringLength(input);
     if (env->ExceptionCheck() || length < 0 || length > kMaxInputUnits) return nullptr;
     try {
-        SmallBuffer<jchar, 2048> units;
-        auto* ptr = units.prepare(static_cast<std::size_t>(length));
-        if (length > 0) env->GetStringRegion(input, 0, length, ptr);
-        if (env->ExceptionCheck()) return nullptr;
-        RustResponse response;
-        const int status = fn(reinterpret_cast<const std::uint16_t*>(units.data()), units.size(), &response.value);
+        HybridUtf16Input<2048> units(env, input, length);
+        if (env->ExceptionCheck() || (units.count > 0 && units.dataPtr == nullptr)) return nullptr;
+        RustUtf16Response response;
+        const int status = fn(reinterpret_cast<const std::uint16_t*>(units.dataPtr), units.count, &response.value);
         if (status == 4) return nullptr;
         if (status != 0) {
             throwJava(env, "java/io/IOException", status == 3 ? "Native web HTML core panicked." : errorMessage);
             return nullptr;
         }
-        if (response.value.len > kMaxOutputBytes || (response.value.len & 1U) != 0U ||
+        if (response.value.len > kMaxOutputUnits ||
             (response.value.len > 0 && response.value.data == nullptr)) {
             throwJava(env, "java/io/IOException", errorMessage);
             return nullptr;
         }
-        const std::size_t unitCount = response.value.len / 2;
-        if (unitCount == 0) {
+        if (response.value.len == 0) {
             static const jchar kEmpty = 0;
             return env->NewString(&kEmpty, 0);
         }
-        SmallBuffer<jchar, 2048> outUnits;
-        auto* outPtr = outUnits.prepare(unitCount);
-        std::memcpy(outPtr, response.value.data, response.value.len);
-        return env->NewString(outPtr, static_cast<jsize>(unitCount));
+        return env->NewString(
+            reinterpret_cast<const jchar*>(response.value.data),
+            static_cast<jsize>(response.value.len));
     } catch (const std::bad_alloc&) {
         throwJava(env, "java/lang/OutOfMemoryError", "Unable to allocate native web HTML buffer.");
     } catch (const std::exception&) {
@@ -112,12 +130,12 @@ jstring runUtf16(
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeHtmlToText(JNIEnv* env, jobject, jstring html) {
-    return runUtf16(env, html, sx_web_html_to_text, "Native HTML-to-text conversion failed.");
+    return runUtf16(env, html, sx_web_html_to_text_u16, "Native HTML-to-text conversion failed.");
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeDecodeEntities(JNIEnv* env, jobject, jstring text) {
-    return runUtf16(env, text, sx_web_decode_entities, "Native HTML entity decoding failed.");
+    return runUtf16(env, text, sx_web_decode_entities_u16, "Native HTML entity decoding failed.");
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -127,14 +145,12 @@ Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeParseDuckDuckGo(
     const jsize length = env->GetStringLength(html);
     if (env->ExceptionCheck() || length < 0 || length > kMaxInputUnits) return nullptr;
     try {
-        SmallBuffer<jchar, 4096> units;
-        auto* ptr = units.prepare(static_cast<std::size_t>(length));
-        if (length > 0) env->GetStringRegion(html, 0, length, ptr);
-        if (env->ExceptionCheck()) return nullptr;
+        HybridUtf16Input<4096> units(env, html, length);
+        if (env->ExceptionCheck() || (units.count > 0 && units.dataPtr == nullptr)) return nullptr;
         RustResponse response;
         const int status = sx_web_parse_ddg(
-                reinterpret_cast<const std::uint16_t*>(ptr),
-                static_cast<std::size_t>(length),
+                reinterpret_cast<const std::uint16_t*>(units.dataPtr),
+                units.count,
                 count,
                 &response.value);
         if (status != 0) return nullptr;
