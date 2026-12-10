@@ -343,7 +343,15 @@ private fun MemoryEditorDialog(
     )
 }
 
-private val MEMORY_TIME_FORMAT = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+private val MEMORY_TIME_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+}
+private val MEMORY_TIME_DATE = object : ThreadLocal<Date>() {
+    override fun initialValue(): Date = Date(0L)
+}
 
-private fun formatMemoryTime(timestamp: Long): String =
-    MEMORY_TIME_FORMAT.format(Date(timestamp))
+private fun formatMemoryTime(timestamp: Long): String {
+    val date = MEMORY_TIME_DATE.get()!!
+    date.time = timestamp
+    return MEMORY_TIME_FORMAT.get()!!.format(date)
+}

@@ -115,12 +115,12 @@ internal class FileListingEntry(
         get() = cachedSortName ?: name.lowercase().also { cachedSortName = it }
     val isDirectory get() = metadata.directory
     fun sizeLabel(): String = if (isDirectory) "文件夹" else humanSize(metadata.size)
-    fun modifiedLabel(format: SimpleDateFormat): String = format.format(Date(metadata.modified))
+    fun modifiedLabel(): String = formatFileModified(metadata.modified)
 }
 
+@androidx.compose.runtime.Immutable
 internal class FileListing(
     val entries: List<FileListingEntry>,
-    val timeFormat: SimpleDateFormat,
 )
 
 internal data class FileListingMetadata(val directory: Boolean, val size: Long, val modified: Long)
@@ -140,17 +140,25 @@ private val fileAttributeDispatcher = Dispatchers.IO.limitedParallelism(FILE_ATT
 private val FILE_TIME_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat = SimpleDateFormat("M月d日 HH:mm", Locale.getDefault())
 }
+private val FILE_TIME_DATE = object : ThreadLocal<Date>() {
+    override fun initialValue(): Date = Date(0L)
+}
+
+private fun formatFileModified(modifiedMillis: Long): String {
+    val date = FILE_TIME_DATE.get()!!
+    date.time = modifiedMillis
+    return FILE_TIME_FORMAT.get()!!.format(date)
+}
 
 internal suspend fun readFileListing(directory: File): FileListing? {
-    val timeFormat = FILE_TIME_FORMAT.get()!!
     if (directory.javaClass == File::class.java) {
         NativeFileList.listDirectory(directory)?.let { listed ->
             if (!listed.sorted) sortFileListingEntries(listed.entries)
-            return FileListing(listed.entries, timeFormat)
+            return FileListing(listed.entries)
         }
     }
     val files = directory.listFiles() ?: return null
-    if (files.isEmpty()) return FileListing(emptyList(), timeFormat)
+    if (files.isEmpty()) return FileListing(emptyList())
     suspend fun readRange(start: Int, end: Int): ArrayList<FileListingEntry> {
         val context = currentCoroutineContext()
         val entries = ArrayList<FileListingEntry>(end - start)
@@ -175,7 +183,7 @@ internal suspend fun readFileListing(directory: File): FileListing? {
     currentCoroutineContext().ensureActive()
     // A stable sort keeps the original enumeration order of equal names.
     sortFileListingEntries(entries)
-    return FileListing(entries, timeFormat)
+    return FileListing(entries)
 }
 
 internal fun sortFileListingEntries(entries: MutableList<FileListingEntry>) {
@@ -518,7 +526,7 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                             }
                         }
                     }
-                    EntryRow(entry, visibleListing.timeFormat, onEntryClick)
+                    EntryRow(entry, onEntryClick)
                 }
                 item(key = "files-tail", contentType = "files-spacer") { Spacer(FilesTailSpacerModifier) }
             }
@@ -667,10 +675,10 @@ private fun Breadcrumbs(root: File, current: File, rootLabel: String, onJump: (F
 }
 
 @Composable
-private fun EntryRow(entry: FileListingEntry, timeFormat: SimpleDateFormat, onClick: () -> Unit) {
+private fun EntryRow(entry: FileListingEntry, onClick: () -> Unit) {
     val (iconRes, tint) = remember(entry) { iconFor(entry.isDirectory, entry.file.extension) }
-    val subtitle = remember(entry, timeFormat) {
-        "${entry.sizeLabel()} · ${entry.modifiedLabel(timeFormat)}"
+    val subtitle = remember(entry) {
+        "${entry.sizeLabel()} · ${entry.modifiedLabel()}"
     }
     val icon = com.suixing.agent.ui.components.suixingIcon(iconRes)
     val leadingIcon: @Composable () -> Unit = remember(icon, tint) {

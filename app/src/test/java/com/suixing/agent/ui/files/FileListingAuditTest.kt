@@ -66,7 +66,7 @@ class FileListingAuditTest {
             entry.name,
             entry.isDirectory,
             entry.sizeLabel(),
-            entry.modifiedLabel(timeFormat),
+            entry.modifiedLabel(),
             icon,
             tint,
         )
@@ -121,7 +121,7 @@ class FileListingAuditTest {
                             }.awaitAll().flatten().toMutableList()
                         }
                         entries.sortWith(compareBy({ !it.isDirectory }, { it.sortName }))
-                        FileListing(entries, SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()))
+                        FileListing(entries)
                     }
                     val first = listing.entries.take(18).map { listing.row(it) }
                     val duration = System.nanoTime() - start

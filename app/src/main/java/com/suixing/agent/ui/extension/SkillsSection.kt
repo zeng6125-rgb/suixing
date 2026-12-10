@@ -51,8 +51,13 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 
-/** 一份就够：只在组合里读（主线程），每次重组现建等于白花一次 Locale 查询与分配。 */
-private val SKILL_DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+/** ThreadLocal 复用 SimpleDateFormat 与 Date，避免每次格式化新建对象且保持线程安全。 */
+private val SKILL_DATE_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+}
+private val SKILL_DATE = object : ThreadLocal<Date>() {
+    override fun initialValue(): Date = Date(0L)
+}
 
 /**
  * Skills are instruction documents. Only their names and one-line descriptions
@@ -191,7 +196,9 @@ private fun SkillGroupHeader(title: String, count: Int) {
  */
 private fun downloadedLine(skill: Skill): String {
     val stamp = if (skill.sourceAt > 0L) {
-        " · " + SKILL_DATE_FORMAT.format(Date(skill.sourceAt))
+        val date = SKILL_DATE.get()!!
+        date.time = skill.sourceAt
+        " · " + SKILL_DATE_FORMAT.get()!!.format(date)
     } else {
         ""
     }
