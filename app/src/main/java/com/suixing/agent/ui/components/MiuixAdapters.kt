@@ -85,7 +85,10 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription as semanticsContentDescription
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.onClick as semanticsOnClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.paneTitle
@@ -101,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.max
 import kotlin.math.roundToInt
+import com.suixing.agent.ui.drawer.LocalDrawerGestureState
 import com.suixing.agent.ui.theme.LocalMiuixCornerScale
 import com.suixing.agent.ui.theme.LocalMiuixGlass
 import com.suixing.agent.ui.theme.miuixScaledCorner
@@ -147,6 +151,7 @@ import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.glass.glassPress
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
@@ -157,6 +162,8 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.layout.BottomSheetDefaults
 import top.yukonga.miuix.kmp.layout.DialogDefaults
 import top.yukonga.miuix.kmp.material.GlassShadows
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
@@ -374,6 +381,138 @@ internal fun MiuixGlassCircleButton(
                 modifier = Modifier.size(glyphSize),
                 tint = tint,
             )
+        }
+    }
+}
+
+@Composable
+internal fun MiuixGlassFloatingCircleButton(
+    painter: Painter,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    size: Dp = GlassTopAppBarDefaults.ButtonSize,
+    touchSize: Dp = 48.dp,
+    glyphSize: Dp = 22.dp,
+    tint: Color = MiuixTheme.colorScheme.onSurface,
+    backdrop: Backdrop? = LocalGlassTopBarBackdrop.current,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val currentOnClick = rememberUpdatedState(onClick)
+    val drawerState = LocalDrawerGestureState.current
+    val tapModifier = if (enabled) {
+        Modifier.pointerInput(interaction, drawerState) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (drawerState != null) {
+                    drawerState.priorityPointerId = down.id
+                    drawerState.priorityCanScroll = null
+                }
+                down.consume()
+                val press = PressInteraction.Press(down.position)
+                interaction.tryEmit(press)
+                var active = true
+                val slop = viewConfiguration.touchSlop
+                try {
+                    while (active) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        var change: PointerInputChange? = null
+                        val changes = event.changes
+                        for (i in changes.indices) {
+                            if (changes[i].id == down.id) {
+                                change = changes[i]
+                                break
+                            }
+                        }
+                        if (change == null) {
+                            interaction.tryEmit(PressInteraction.Cancel(press))
+                            active = false
+                        } else {
+                            val bounds = this@awaitEachGesture.size
+                            val inside = change.position.x in -slop..(bounds.width + slop) &&
+                                change.position.y in -slop..(bounds.height + slop)
+                            change.consume()
+                            if (!change.pressed) {
+                                interaction.tryEmit(
+                                    if (inside) PressInteraction.Release(press) else PressInteraction.Cancel(press),
+                                )
+                                active = false
+                                if (inside) currentOnClick.value()
+                            }
+                        }
+                    }
+                } finally {
+                    if (active) interaction.tryEmit(PressInteraction.Cancel(press))
+                    if (drawerState != null && drawerState.priorityPointerId == down.id) {
+                        drawerState.priorityPointerId = null
+                        drawerState.priorityCanScroll = null
+                    }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+    val glassShape = remember(size) { GlassShape(size / 2) }
+    val material = GlassTopAppBarDefaults.buttonMaterial()
+    val fill = GlassTopAppBarDefaults.buttonFill()
+    val stroke = GlassTopAppBarDefaults.buttonStroke()
+    val fallback = if (backdrop == null || !isRuntimeShaderSupported()) {
+        Modifier.clip(glassShape).background(fill)
+    } else {
+        null
+    }
+    val feedback = if (enabled) {
+        Modifier.clip(CircleShape).indication(interaction, rememberGlassPressIndication())
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = modifier
+            .size(touchSize)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                if (contentDescription != null) semanticsContentDescription = contentDescription
+                if (!enabled) {
+                    disabled()
+                } else {
+                    semanticsOnClick(label = contentDescription) {
+                        currentOnClick.value()
+                        true
+                    }
+                }
+            }
+            .then(tapModifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .then(if (enabled) Modifier else DisabledGlassAlphaModifier)
+                .glassPress(interactionSource = interaction, enabled = enabled)
+                .glassPanel(
+                    backdrop = backdrop,
+                    shape = glassShape,
+                    material = material,
+                    stroke = stroke,
+                    shadow = GlassShadows.Regular,
+                    shading = false,
+                    fallback = fallback,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize().then(feedback),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painter,
+                    contentDescription = contentDescription,
+                    modifier = Modifier.size(glyphSize),
+                    tint = tint,
+                )
+            }
         }
     }
 }
@@ -796,17 +935,22 @@ internal fun MiuixDialog(
     val styles = MiuixTheme.textStyles
     val latestDismiss by rememberUpdatedState(onDismissRequest)
     var visible by remember { mutableStateOf(true) }
+    var closing by remember { mutableStateOf(false) }
     var pendingAfter by remember { mutableStateOf<(() -> Unit)?>(null) }
     val scope = remember {
         DialogScope { after ->
-            pendingAfter = after
-            visible = false
+            if (!closing) {
+                closing = true
+                pendingAfter = after
+                visible = false
+            }
         }
     }
     val corner = miuixScaledCorner(DialogDefaults.CornerRadius, LocalMiuixCornerScale.current)
     val dismiss = remember(scope) { { scope.closeThen { latestDismiss() } } }
     val finish: () -> Unit = remember {
         {
+            closing = false
             pendingAfter?.invoke()
             pendingAfter = null
         }
@@ -869,6 +1013,9 @@ internal fun MiuixDialog(
             content = dialogContent,
         )
     } else {
+        androidx.activity.compose.BackHandler(enabled = properties.dismissOnBackPress && !closing && !properties.dismissOnClickOutside) {
+            dismiss()
+        }
         WindowDialog(
             show = visible,
             onDismissRequest = dismiss.takeIf { properties.dismissOnClickOutside },
@@ -914,8 +1061,8 @@ internal fun MiuixActionMenu(
             ProvideDualContentColor(scheme.onSurfaceContainer) {
                 val menuModifier = when {
                     overlayPaneTitle != null -> modifier.semantics { paneTitle = overlayPaneTitle }
-                    anchorWidth != null && anchorWidth > 0.dp -> Modifier.width(anchorWidth)
-                    else -> Modifier
+                    anchorWidth != null && anchorWidth > 0.dp -> modifier.width(anchorWidth)
+                    else -> modifier
                 }
                 val sizedModifier = if (anchorWidth != null && anchorWidth > 0.dp) {
                     menuModifier

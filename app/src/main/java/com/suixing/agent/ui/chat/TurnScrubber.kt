@@ -54,7 +54,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import com.suixing.agent.ui.drawer.LocalDrawerGestureState
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -263,6 +265,31 @@ internal fun scrubberPullSlots(
     ),
 )
 
+/**
+ * Resolves the target turn when lifting a finger off the rail. Plain taps jump directly to the
+ * visually tapped row from [railRows], while dragged/pulled gestures evaluate against the latest
+ * [totalTurns] and [drawnTurns] anchored at gesture start so >12-turn windows never read stale state.
+ */
+internal fun resolveScrubberReleaseTarget(
+    railRows: List<Int>,
+    destinationRow: Int,
+    dragged: Boolean,
+    pull: Int,
+    totalTurns: Int,
+    anchorTurn: Int,
+    drawnTurns: Int,
+): Int? {
+    if (!dragged && pull == 0) {
+        railRows.getOrNull(destinationRow)?.takeIf { it > 0 }?.let { return it }
+    }
+    return scrubberPullSlots(
+        totalTurns = totalTurns,
+        currentTurn = anchorTurn,
+        drawnTurns = drawnTurns,
+        pull = pull,
+    ).getOrNull(destinationRow)?.takeIf { it > 0 }
+}
+
 @Composable
 private fun TurnScrubberTick(
     conversationId: String,
@@ -467,7 +494,9 @@ internal fun TurnScrubber(
     val latestRows by rememberUpdatedState(rows)
     val latestJump by rememberUpdatedState(onJumpTo)
     val latestCurrentTurn by rememberUpdatedState(currentTurn)
-    val latestWindowCurrentTurn by rememberUpdatedState(windowCurrentTurn)
+    val latestTotalTurns by rememberUpdatedState(totalTurns)
+    val latestDrawnTurns by rememberUpdatedState(drawnTurns)
+    val latestDrawerState by rememberUpdatedState(LocalDrawerGestureState.current)
     // Which row the finger is on, which row the label names, and whether the label is out.
     // All three are cleared when the finger lifts, so no frame can leave the rail stuck open.
     var pressRow by remember(conversationId, rowCount) { mutableIntStateOf(-1) }
@@ -623,15 +652,19 @@ internal fun TurnScrubber(
                     val dragPx = SCRUBBER_DRAG_THRESHOLD.toPx()
                     val exitPx = SCRUBBER_EXIT_TOLERANCE.toPx()
                     awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         val railRows = latestRows
                         if (railRows.isEmpty()) return@awaitEachGesture
-                        val down = awaitFirstDown(requireUnconsumed = false)
                         val startRow =
                             scrubberRowFor(down.position.y, hitRowPx, hitPitchPx, railRows.size)
                         if (railRows[startRow] <= 0) return@awaitEachGesture
                         down.consume()
+                        val claimedDrawer = latestDrawerState
+                        claimedDrawer?.priorityPointerId = down.id
+                        claimedDrawer?.priorityCanScroll = null
+                        val gestureAnchorTurn = latestCurrentTurn
                         try {
-                            pinnedCurrentTurn = latestCurrentTurn
+                            pinnedCurrentTurn = gestureAnchorTurn
                             pressRow = startRow
                             selectionRow = startRow
                             labelVisibility.targetState = false
@@ -648,9 +681,11 @@ internal fun TurnScrubber(
                             var holdJumped: Int? = null
                             while (pressed) {
                                 val event = if (waiting) {
-                                    withTimeoutOrNull(SCRUBBER_LONG_PRESS_MS) { awaitPointerEvent() }
+                                    withTimeoutOrNull(SCRUBBER_LONG_PRESS_MS) {
+                                        awaitPointerEvent(PointerEventPass.Initial)
+                                    }
                                 } else {
-                                    awaitPointerEvent()
+                                    awaitPointerEvent(PointerEventPass.Initial)
                                 }
                                 if (event == null) {
                                     // 长按到底：标签亮起，并且**当场定位**到手指所在的这一轮
@@ -736,17 +771,22 @@ internal fun TurnScrubber(
                             if (!cancelled) {
                                 // Resolve the actual turn before releasing the pin; comparing a
                                 // turn number also avoids a duplicate jump after a held preview.
-                                val target = scrubberPullSlots(
-                                    totalTurns = totalTurns,
-                                    currentTurn = latestWindowCurrentTurn,
-                                    drawnTurns = drawnTurns,
+                                val target = resolveScrubberReleaseTarget(
+                                    railRows = railRows,
+                                    destinationRow = destinationRow,
+                                    dragged = dragged,
                                     pull = unlocked,
+                                    totalTurns = latestTotalTurns,
+                                    anchorTurn = gestureAnchorTurn,
+                                    drawnTurns = latestDrawnTurns,
                                 )
-                                    .getOrNull(destinationRow)
-                                    ?.takeIf { it > 0 }
                                 if (target != null && target != holdJumped) latestJump(target)
                             }
                         } finally {
+                            if (claimedDrawer?.priorityPointerId == down.id) {
+                                claimedDrawer.priorityPointerId = null
+                                claimedDrawer.priorityCanScroll = null
+                            }
                             // Also runs when pointerInput is cancelled (including a slot-count
                             // change), so a hold cannot leave its window pinned or rail highlighted.
                             pressRow = -1

@@ -36,4 +36,6 @@ internal data class RunSession(
     /** What the live bubble draws, in arrival order. */
     val parts: List<LivePart> = emptyList(),
     val error: String? = null,
+    val retriesThisRun: Int = 0,
+    val compressStartedAt: Long = 0L,
 )

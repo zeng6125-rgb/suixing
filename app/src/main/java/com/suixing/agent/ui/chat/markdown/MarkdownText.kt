@@ -1233,7 +1233,7 @@ internal fun rememberGrowingMarkdown(
     val owned = remember { retained?.let(::lazyOf) ?: lazy(LazyThreadSafetyMode.NONE) { LiveBlocks() } }
     val live = retained ?: owned.takeIf { it.isInitialized() }?.value
     if (settled) {
-        val ready = live?.cachedBlocksFor(text) ?: LocalPreparedMarkdown.current[text]
+        val ready = live?.cachedBlocksFor(text) ?: LocalPreparedMarkdown.current[text] ?: peekPreparedMarkdown(text)
         if (ready != null) {
             // Only mounted documents enter the settled cache. Size the immutable
             // blocks off Main, once per result, without delaying their display.
@@ -1262,8 +1262,23 @@ internal fun rememberGrowingMarkdown(
     // and inline syntax in a formatted tail still have a growing-input cost.
     val parser = live ?: owned.value
     val source = androidx.compose.runtime.rememberUpdatedState(GrowingMarkdownSource(text, appendFrom, sourceId))
+    val syncSettled = LocalSyncSettledMarkdown.current
+    val initialSync = remember(parser, settled, if (settled) text else null, sourceId) {
+        if (settled && retained == null && syncSettled()) {
+            parseMarkdown(text).also { SettledBlocks.put(text, it) }
+        } else {
+            null
+        }
+    }
+    if (initialSync != null) {
+        com.suixing.agent.ui.chat.InitialViewportContentReady(true)
+        return initialSync
+    }
     val blocks = remember(parser, settled, if (settled) text else null, sourceId) {
         mutableStateOf(parser.cachedPrefixBlocksFor(text).orEmpty(), referentialEqualityPolicy())
+    }
+    if (settled) {
+        com.suixing.agent.ui.chat.InitialViewportContentReady(blocks.value.isNotEmpty() || text.isBlank())
     }
     LaunchedEffect(parser, blocks) {
         // One parser owns its mutable prefix. Cold settled rows use the same background path.
@@ -1831,23 +1846,20 @@ private fun InlineText(
     // Releasing the handoff provider must not switch already-displayed inline
     // spans to the cold path and synchronously rescan every short block.
     val mountedWithLiveParser = remember { retained != null }
-    val annotated = if (settled && !cursor && retained == null && !mountedWithLiveParser &&
-        text.length < SettledBlocks.MIN_CHARS
-    ) {
-        if (literalInlineSource(text)) {
-            remember(text) { AnnotatedString(text) }
-        } else {
-            remember(text, palette, onUrlClick, pathClick) {
-                scanInlineMarkdown(
-                    text = text,
-                    codeBackground = palette.codeBackground,
-                    codeColor = palette.codeColor,
-                    linkColor = palette.linkColor,
-                    onUrlClick = onUrlClick,
-                    onPathClick = pathClick,
-                    codeFontSize = palette.codeFontSize,
-                )
-            }
+    val directSettled = settled && !cursor && retained == null && !mountedWithLiveParser
+    val annotated = if (directSettled && literalInlineSource(text)) {
+        remember(text) { AnnotatedString(text) }
+    } else if (directSettled && text.length < SettledBlocks.MIN_CHARS) {
+        remember(text, palette, onUrlClick, pathClick) {
+            scanInlineMarkdown(
+                text = text,
+                codeBackground = palette.codeBackground,
+                codeColor = palette.codeColor,
+                linkColor = palette.linkColor,
+                onUrlClick = onUrlClick,
+                onPathClick = pathClick,
+                codeFontSize = palette.codeFontSize,
+            )
         }
     } else {
         rememberInlineMarkdown(InlineMarkdownSource(
@@ -1880,23 +1892,47 @@ internal data class InlineMarkdownSource(
             codeFontSize == other.codeFontSize && cursor == other.cursor
 }
 
-private fun preparedInlineMarkdown(source: InlineMarkdownSource): AnnotatedString? {
-    val runs = NativeMarkdown.inlineRuns(source.text) ?: return null
-    return InlineScanner(
+private fun preparedInlineMarkdown(
+    source: InlineMarkdownSource,
+    allowSyncFallback: Boolean = false,
+): AnnotatedString? {
+    val runs = NativeMarkdown.inlineRuns(source.text)
+    if (runs != null) {
+        return InlineScanner(
+            text = source.text,
+            codeBackground = source.codeBackground,
+            codeColor = source.codeColor,
+            linkColor = source.linkColor,
+            baseWeight = null,
+            onUrlClick = source.onUrlClick,
+            onPathClick = source.onPathClick,
+            codeFontSize = source.codeFontSize,
+        ).scan(source.cursor, runs)
+    }
+    if (literalInlineSource(source.text)) {
+        return codeBlockAnnotatedText(source.text, source.cursor)
+    }
+    if (!allowSyncFallback || source.cursor) return null
+    return scanInlineMarkdown(
         text = source.text,
         codeBackground = source.codeBackground,
         codeColor = source.codeColor,
         linkColor = source.linkColor,
-        baseWeight = null,
         onUrlClick = source.onUrlClick,
         onPathClick = source.onPathClick,
         codeFontSize = source.codeFontSize,
-    ).scan(source.cursor, runs)
+    )
 }
 
 /** One displayed result per reading block, shared only during the live-to-stored handoff. */
-internal class InlineMarkdownState(var source: InlineMarkdownSource) {
-    val annotated = mutableStateOf(preparedInlineMarkdown(source), referentialEqualityPolicy())
+internal class InlineMarkdownState(
+    var source: InlineMarkdownSource,
+    allowSyncFallback: Boolean = false,
+) {
+    val annotated = mutableStateOf(
+        preparedInlineMarkdown(source, allowSyncFallback),
+        referentialEqualityPolicy(),
+    )
 }
 
 private class InlineMarkdownWorkerStart {
@@ -1912,9 +1948,13 @@ internal fun rememberInlineMarkdown(
     val source = androidx.compose.runtime.rememberUpdatedState(requestedSource)
     val isSettled = androidx.compose.runtime.rememberUpdatedState(settled)
     val retained = LocalRetainedLiveMarkdown.current
+    val syncSettled = LocalSyncSettledMarkdown.current
     val rendered = remember(readingKey) {
         if (retained != null && readingKey != null) retained.inlineStateFor(readingKey, requestedSource)
-        else InlineMarkdownState(requestedSource)
+        else InlineMarkdownState(
+            requestedSource,
+            allowSyncFallback = settled && !requestedSource.cursor && syncSettled(),
+        )
     }
     val annotated = rendered.annotated
     val worker = remember(rendered) { InlineMarkdownWorkerStart() }

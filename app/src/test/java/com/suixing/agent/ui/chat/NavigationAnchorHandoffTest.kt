@@ -353,4 +353,15 @@ class NavigationAnchorHandoffTest {
         owner.viewportPlaced(root)
         verify(exactly = 0) { list.requestScrollToItem(any(), any()) }
     }
+
+    @Test fun `rowTopInsetPx measures leading header height above row content`() {
+        every { layout.beforeContentPadding } returns 200
+        val contentCoords = mockk<LayoutCoordinates>()
+        every { contentCoords.isAttached } returns true
+        every { viewport.localPositionOf(contentCoords, Offset.Zero) } returns Offset(0f, 464f)
+        owner.rowContentPlaced("row", contentCoords)
+        // Item top in viewport is beforeContentPadding(200) + itemOffset(180) = 380; content starts at 464 -> 84px header.
+        assertEquals(84, owner.rowTopInsetPx("row", itemOffset = 180))
+        assertEquals(0, owner.rowTopInsetPx("missing", itemOffset = 180))
+    }
 }

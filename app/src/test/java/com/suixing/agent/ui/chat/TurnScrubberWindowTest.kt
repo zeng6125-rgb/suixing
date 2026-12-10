@@ -113,4 +113,67 @@ class TurnScrubberWindowTest {
         assertEquals(40, TurnMarks.currentAtRow(99, turns, 4, 40))
         assertEquals(40, TurnMarks.currentAtRow(0, emptyList(), 0, 40))
     }
+
+    @Test fun `release target taps topmost visible turn when conversation exceeds twelve turns`() {
+        // Conversation grew from 12 to 15 turns (drawn = 12, window = 4..15): tapping row 0 must target turn 4.
+        val grownRows = scrubberSlots(scrubberWindow(totalTurns = 15, currentTurn = 15, drawnTurns = 12))
+        assertEquals(4, grownRows.first())
+        assertEquals(
+            4,
+            resolveScrubberReleaseTarget(
+                railRows = grownRows,
+                destinationRow = 0,
+                dragged = false,
+                pull = 0,
+                totalTurns = 15,
+                anchorTurn = 15,
+                drawnTurns = 12,
+            ),
+        )
+
+        // After loading earlier on a 24-turn chat (drawn = 24), tapping row 0 reaches turns above the old 12-turn cap.
+        val midRows = scrubberSlots(scrubberWindow(totalTurns = 24, currentTurn = 9, drawnTurns = 24))
+        assertEquals(3, midRows.first())
+        assertEquals(
+            3,
+            resolveScrubberReleaseTarget(
+                railRows = midRows,
+                destinationRow = 0,
+                dragged = false,
+                pull = 0,
+                totalTurns = 24,
+                anchorTurn = 9,
+                drawnTurns = 24,
+            ),
+        )
+
+        val topRows = scrubberSlots(scrubberWindow(totalTurns = 24, currentTurn = 3, drawnTurns = 24))
+        assertEquals(1, topRows.first())
+        assertEquals(
+            1,
+            resolveScrubberReleaseTarget(
+                railRows = topRows,
+                destinationRow = 0,
+                dragged = false,
+                pull = 0,
+                totalTurns = 24,
+                anchorTurn = 3,
+                drawnTurns = 24,
+            ),
+        )
+
+        // Pulling upward past row 0 on a 24-turn loaded chat unlocks turns above the anchored window.
+        assertEquals(
+            9,
+            resolveScrubberReleaseTarget(
+                railRows = scrubberSlots(scrubberWindow(totalTurns = 24, currentTurn = 24, drawnTurns = 24)),
+                destinationRow = 0,
+                dragged = true,
+                pull = 4,
+                totalTurns = 24,
+                anchorTurn = 24,
+                drawnTurns = 24,
+            ),
+        )
+    }
 }

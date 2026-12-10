@@ -32,6 +32,32 @@ internal fun <T> openingViewportRows(rows: List<T>, anchorIndex: Int): List<T> {
     return rows.subList((center - 3).coerceAtLeast(0), (center + 4).coerceAtMost(rows.size))
 }
 
+/**
+ * Warm a deeper slice above [anchorIndex] before revealing a prepended earlier page: on frame 1,
+ * LazyList fills beforeContentPadding + the space vacated by LoadEarlierRow + CacheWindow behind
+ * the anchor, so cold markdown blocks above the anchor would otherwise mount empty and jump on frame 2.
+ */
+internal fun <T> earlierPageWarmRows(rows: List<T>, anchorIndex: Int): List<T> {
+    if (rows.isEmpty()) return emptyList()
+    val center = anchorIndex.coerceIn(0, rows.lastIndex)
+    return rows.subList((center - 10).coerceAtLeast(0), (center + 4).coerceAtMost(rows.size))
+}
+
+/**
+ * Same window as [earlierPageWarmRows], ordered furthest-first so rows immediately above the
+ * anchor (`anchorIndex - 1`, `anchorIndex - 2`, ...) are warmed last and hold highest LRU recency.
+ */
+internal fun <T> earlierPageWarmOrder(rows: List<T>, anchorIndex: Int): List<T> {
+    if (rows.isEmpty()) return emptyList()
+    val center = anchorIndex.coerceIn(0, rows.lastIndex)
+    val start = (center - 10).coerceAtLeast(0)
+    val end = (center + 3).coerceAtMost(rows.lastIndex)
+    val ordered = ArrayList<T>(end - start + 1)
+    for (i in end downTo center) ordered.add(rows[i])
+    for (i in start until center) ordered.add(rows[i])
+    return ordered
+}
+
 internal sealed interface RowMarkdownPlan {
     data object Cached : RowMarkdownPlan
 

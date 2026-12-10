@@ -45,13 +45,17 @@ import java.util.UUID
 internal fun ChatRuntime.retryTrace(line: String) {
     val context = runCatching { environment.appContext }.getOrNull() ?: return
     viewModelScope.launch(Dispatchers.IO) {
-        runCatching {
+        retryTraceLock.lock()
+        try {
             val file = java.io.File(context.filesDir, RETRY_TRACE_FILE)
             if (file.length() > RETRY_TRACE_MAX_BYTES) {
                 val tail = file.readText().takeLast(RETRY_TRACE_KEEP_CHARS)
                 file.writeText(tail)
             }
             file.appendText("${System.currentTimeMillis()} $line\n")
+        } catch (_: Throwable) {
+        } finally {
+            retryTraceLock.unlock()
         }
     }
 }
@@ -62,7 +66,7 @@ internal fun ChatRuntime.stop() {
     val chatId = _state.value.conversationId
     // 中断原因（用户：「中断提示不要这么简单，由 xxx 原因，对话中断」）：由这里落下的停止
     // 标成「用户停止」，落盘那条半截回答的尾部就写得出原因；引擎自己取消的轮次用默认文案。
-    cancelReason = "用户停止"
+    cancelReasons[chatId] = "用户停止"
     // 停止不是失败：见 start() 里 catch 的用法（用户：「点击中断按钮中断的不必弹出错误提示」）。
     userStopped += chatId
     if (speakingChatId == chatId) {

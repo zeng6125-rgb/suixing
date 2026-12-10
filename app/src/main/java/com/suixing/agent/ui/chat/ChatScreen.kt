@@ -22,6 +22,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.preferredFrameRate
@@ -44,6 +45,8 @@ import com.suixing.agent.ui.components.LocalHeldImePx
 import com.suixing.agent.ui.components.LocalSetSelectionActive
 import com.suixing.agent.ui.components.MiuixGlassSceneHost
 import com.suixing.agent.ui.theme.LocalDarkTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -207,54 +210,98 @@ fun ChatScreen(
     val bubbleMaxWidth = with(LocalConfiguration.current) { screenWidthDp.dp } *
         settings.bubbleWidthFraction
 
-    val latestVisibleRows = rememberUpdatedState(visible)
+    val latestTranscript = rememberUpdatedState(transcript)
     val latestPrepareRows = rememberUpdatedState(prepareRows)
+
     fun jumpToLatest() {
         scroll.latestRequestGeneration++
         viewport.followOverride = true
-        scroll.allowBottomResume = true
-        scroll.stickToBottom = true
+        val conversationId = scroll.conversationId
+        val currentTranscript = latestTranscript.value
+        val token = ++currentTranscript.navigationToken[0]
+        currentTranscript.navigationJob[0]?.cancel()
+        val totalItems = maxOf(listState.layoutInfo.totalItemsCount, currentTranscript.itemCount)
         val mode = chooseLatestNavigationMode(
             presented = viewport.presented,
             entranceProgress = viewport.entrance.value,
             canScrollForward = listState.canScrollForward,
-            totalItemsCount = listState.layoutInfo.totalItemsCount,
+            totalItemsCount = totalItems,
         )
         if (mode == LatestNavigationMode.ImmediatePin) {
-            transcript.navigationJob[0]?.cancel()
+            scroll.allowBottomResume = true
+            scroll.stickToBottom = true
             if (viewport.presented) scroll.restoring = false
             transcriptPosition.requestLatest()
+            val syncLast = totalItems - 1
+            if (syncLast >= 0) {
+                listState.requestScrollToItem(syncLast, TRANSCRIPT_END_OFFSET)
+            }
+            currentTranscript.navigationJob[0] = scope.launch {
+                try {
+                    if (token != currentTranscript.navigationToken[0] ||
+                        scroll.conversationId != conversationId ||
+                        !scroll.stickToBottom
+                    ) return@launch
+                    if (listState.canScrollForward) {
+                        listState.pinToBottomForced(latestTranscript.value.itemCount)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                } finally {
+                    if (token == currentTranscript.navigationToken[0] &&
+                        scroll.conversationId == conversationId &&
+                        scroll.stickToBottom
+                    ) {
+                        if (viewport.presented) scroll.restoring = false
+                        transcriptPosition.requestLatest()
+                    }
+                }
+            }
             return
         }
-        val conversationId = state.conversationId
-        val token = ++transcript.navigationToken[0]
-        val previousNavigation = transcript.navigationJob[0]
-        previousNavigation?.cancel()
+
+        scroll.allowBottomResume = true
+        scroll.stickToBottom = true
         scroll.restoring = true
-        transcript.navigationJob[0] = scope.launch {
+        transcriptPosition.rebaseAfterNavigation()
+        val tailRows = openingViewportRows(currentTranscript.visible, currentTranscript.visible.lastIndex)
+        currentTranscript.navigationJob[0] = scope.launch {
             try {
-                previousNavigation?.join()
-                if (token != transcript.navigationToken[0] ||
-                    actions.state.value.conversationId != conversationId ||
-                    !scroll.stickToBottom
-                ) return@launch
-                val tailSource = latestVisibleRows.value
-                val tailRows = if (tailSource.isEmpty()) emptyList()
-                else openingViewportRows(tailSource, tailSource.lastIndex)
                 navigateTranscriptToLatest(
                     listState = listState,
                     navigation = viewport.navigation,
                     tailRows = tailRows,
                     prepareRows = latestPrepareRows.value,
                     shouldContinue = {
-                        token == transcript.navigationToken[0] &&
-                            actions.state.value.conversationId == conversationId &&
+                        token == currentTranscript.navigationToken[0] &&
+                            scroll.conversationId == conversationId &&
                             scroll.stickToBottom
                     },
+                    prepScope = scope,
                 )
+                if (token == currentTranscript.navigationToken[0] &&
+                    scroll.conversationId == conversationId &&
+                    scroll.stickToBottom &&
+                    listState.canScrollForward
+                ) {
+                    listState.pinToBottomForced(latestTranscript.value.itemCount)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                if (token == currentTranscript.navigationToken[0] &&
+                    scroll.conversationId == conversationId &&
+                    scroll.stickToBottom &&
+                    listState.canScrollForward
+                ) {
+                    runCatching { listState.pinToBottomForced(latestTranscript.value.itemCount) }
+                }
             } finally {
-                if (token == transcript.navigationToken[0] && scroll.conversationId == conversationId) {
-                    scroll.restoring = false
+                if (token == currentTranscript.navigationToken[0] &&
+                    scroll.conversationId == conversationId
+                ) {
+                    if (viewport.presented) scroll.restoring = false
                     if (scroll.stickToBottom) {
                         transcriptPosition.requestLatest()
                     } else {
@@ -267,8 +314,9 @@ fun ChatScreen(
     val onComposerHeightChanged: (Dp) -> Unit = remember {
         { if (composerH != it) composerH = it }
     }
-    val jumpToLatestState = rememberUpdatedState(::jumpToLatest)
-    val onJumpToLatest: () -> Unit = remember { { jumpToLatestState.value() } }
+    val onJumpToLatest: () -> Unit = remember(scroll, viewport, transcriptPosition, listState, scope) {
+        { jumpToLatest() }
+    }
 
     // 顶部提示条已移除，这里不再需要倒计时收起它的定时器（失败原因画在转录里的红色回执卡上）。
     // HTML 路径进入内置浏览器，其余路径保留文件菜单。回调稳定，流式文本不因路由重排。
@@ -278,7 +326,12 @@ fun ChatScreen(
         val document = browserDocument(path)
         if (document != null && openBrowser != null) openBrowser(document) else pathMenuPath = path
     } }
-    CompositionLocalProvider(LocalPathClick provides onPathMenu, LocalAccessibleChatActions provides accessibleActions) {
+    val onOpenSubagent = remember(subagentUi) { { id: String -> subagentUi.show(id) } }
+    CompositionLocalProvider(
+        LocalPathClick provides onPathMenu,
+        LocalAccessibleChatActions provides accessibleActions,
+        LocalOpenSubagent provides onOpenSubagent,
+    ) {
     Scaffold(
         modifier = ChatScreenHighFrameRateModifier,
         containerColor = MaterialTheme.colorScheme.background,

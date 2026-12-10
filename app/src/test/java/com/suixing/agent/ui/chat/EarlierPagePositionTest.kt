@@ -75,4 +75,74 @@ class EarlierPagePositionTest {
         assertFalse(reveal.isReady(12, null))
         assertTrue(reveal.isReady(24, null))
     }
+
+    @Test fun `removed boundary time label shifts target scroll offset on frame 1`() {
+        val visible = listOf(Item("load-earlier", 0, 0), Item("message", 180, 1))
+        val target = earlierPageTarget(
+            visibleItems = visible,
+            incomingIndex = mapOf<Any, Int>("message" to 25)::get,
+            removedTopInset = { key, _ -> if (key == "message") 84 else 0 },
+        )
+        assertEquals(EarlierPageTarget(25, -264, "message"), target)
+        assertEquals(-264, earlierPageScrollOffset(180, oldShowTimeLabel = true, newShowTimeLabel = false, topInsetPx = 84))
+        assertEquals(-180, earlierPageScrollOffset(180, oldShowTimeLabel = true, newShowTimeLabel = true, topInsetPx = 84))
+        assertEquals(-180, earlierPageScrollOffset(180, oldShowTimeLabel = false, newShowTimeLabel = false, topInsetPx = 84))
+    }
+
+    @Test fun `earlierPageWarmRows warms ten rows above and three rows below anchor`() {
+        val rows = (0 until 30).toList()
+        assertEquals((10..23).toList(), earlierPageWarmRows(rows, 20))
+        assertEquals((0..5).toList(), earlierPageWarmRows(rows, 2))
+        assertEquals((18..29).toList(), earlierPageWarmRows(rows, 28))
+        assertEquals(emptyList<Int>(), earlierPageWarmRows(emptyList<Int>(), 0))
+    }
+
+    @Test fun `earlierPageWarmOrder puts rows immediately above anchor last for LRU recency`() {
+        val rows = (0 until 30).toList()
+        val ordered = earlierPageWarmOrder(rows, 20)
+        assertEquals(earlierPageWarmRows(rows, 20).toSet(), ordered.toSet())
+        assertEquals(earlierPageWarmRows(rows, 20).size, ordered.size)
+        // Below-anchor rows first (furthest to anchor), then above-anchor rows ending at anchor - 1.
+        assertEquals(listOf(23, 22, 21, 20, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19), ordered)
+        assertEquals(listOf(3, 2, 1, 0), earlierPageWarmOrder(rows, 0))
+        assertEquals(emptyList<Int>(), earlierPageWarmOrder(emptyList<Int>(), 0))
+    }
+
+    @Test fun `RowMarkdownCache isRowPrepared detects documents evicted to emptyMap`() {
+        val longText = "a".repeat(500)
+        val row = ChatRow(
+            message = StoredMessage(id = "earlier-1", role = Roles.ASSISTANT, text = longText),
+            showTimeLabel = false,
+            parts = listOf(Part.Text(longText)),
+        )
+        val cache = RowMarkdownCache()
+        assertFalse(cache.isRowPrepared(row))
+        cache.publish(row.message.id, mapOf(longText to listOf(com.suixing.agent.ui.chat.markdown.MdBlock.Paragraph(longText))))
+        assertTrue(cache.isRowPrepared(row))
+        // retainDocuments resets excluded entries to emptyMap() rather than null; isRowPrepared must catch it.
+        cache.retainDocuments(setOf("other-visible-row"))
+        assertEquals(emptyMap<String, List<com.suixing.agent.ui.chat.markdown.MdBlock>>(), cache.peek(row.message.id))
+        assertFalse(cache.isRowPrepared(row))
+    }
+
+    @Test fun `RowMarkdownCache retentionPaused protects pre-warmed earlier rows until resumed`() {
+        val longText = "b".repeat(500)
+        val row = ChatRow(
+            message = StoredMessage(id = "earlier-paused", role = Roles.ASSISTANT, text = longText),
+            showTimeLabel = false,
+            parts = listOf(Part.Text(longText)),
+        )
+        val cache = RowMarkdownCache()
+        val blocks = listOf(com.suixing.agent.ui.chat.markdown.MdBlock.Paragraph(longText))
+        cache.retentionPaused = true
+        cache.publish(row.message.id, mapOf(longText to blocks))
+        cache.retainDocuments(setOf("old-visible-row"))
+        cache.retainRows(setOf("old-visible-row"))
+        assertTrue(cache.isRowPrepared(row))
+        assertEquals(blocks, cache.peek(row.message.id)?.get(longText))
+
+        cache.retentionPaused = false
+        cache.retainDocuments(setOf("old-visible-row"))
+        assertFalse(cache.isRowPrepared(row))
+    }
 }

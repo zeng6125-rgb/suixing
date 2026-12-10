@@ -233,6 +233,14 @@ internal class TranscriptPosition(private val list: LazyListState) {
         rebaseAfterNavigation()
         earlierPage = EarlierPagePlacement(target, incomingIndex, point, contentY)
         list.requestScrollToItem(target.index, target.scrollOffset)
+        invalidate?.invoke()
+    }
+
+    /** Measured height above a row's bubble content (e.g. a leading time label + spacer). */
+    fun rowTopInsetPx(rowKey: Any, itemOffset: Int): Int {
+        val contentY = captureRowContentY(rowKey) ?: return 0
+        val itemTopY = list.layoutInfo.beforeContentPadding + itemOffset
+        return (contentY - itemTopY).roundToInt().coerceAtLeast(0)
     }
 
     fun finishEarlierPage(target: EarlierPageTarget) {

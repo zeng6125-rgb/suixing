@@ -200,7 +200,8 @@ class StreamingToolPreparationTest {
 
     @Test fun roundRestartClearsOnlyTheToolPreparationStatus() = withFixture { fixture ->
         fixture.runtime.handleEvent("chat", AgentEvent.Compressing(true))
-        fixture.runtime.compressStartedAt = System.currentTimeMillis() - 1200L
+        val active = fixture.runtime.sessions.getValue("chat")
+        fixture.runtime.putSession(active.copy(compressStartedAt = System.currentTimeMillis() - 1200L))
         fixture.runtime.handleEvent("chat", AgentEvent.Compressing(false))
         val completedCompression = fixture.runtime.state.value.status
         assertTrue(completedCompression.startsWith("已压缩上下文，用时 "))
@@ -241,6 +242,31 @@ class StreamingToolPreparationTest {
         assertEquals("", fixture.runtime.currentLiveContent().runId)
         assertNull(fixture.runtime.state.value.runningTool)
         assertFalse(fixture.runtime.sessions.containsKey("chat"))
+    }
+
+    @Test fun concurrentSessionsIsolateRetriesCompressAndCancelReasons() = withFixture { fixture ->
+        fixture.runtime.putSession(
+            RunSession(
+                chatId = "other",
+                title = "Other",
+                assistantId = "",
+                runId = "run-other",
+                messages = emptyList(),
+                activeRuns = emptyMap(),
+            ),
+        )
+        fixture.runtime.cancelReasons["chat"] = "用户停止"
+        fixture.runtime.handleEvent("chat", AgentEvent.Retrying(2, 3, 1000L, "429", 429))
+        fixture.runtime.handleEvent("chat", AgentEvent.Compressing(true))
+
+        fixture.runtime.handleEvent("other", AgentEvent.Retrying(1, 3, 1000L, "502", 502))
+        fixture.runtime.handleEvent("other", AgentEvent.Finished("ok"))
+
+        assertEquals(2, fixture.runtime.sessions.getValue("chat").retriesThisRun)
+        assertTrue(fixture.runtime.sessions.getValue("chat").compressStartedAt > 0L)
+        assertEquals(0, fixture.runtime.sessions.getValue("other").retriesThisRun)
+        assertEquals("任务被停止", fixture.runtime.consumeCancelReason("other"))
+        assertEquals("用户停止", fixture.runtime.consumeCancelReason("chat"))
     }
 
     private fun assertPreparation(protocol: String, reasoning: String, tool: String, arguments: List<String>) = withFixture { fixture ->

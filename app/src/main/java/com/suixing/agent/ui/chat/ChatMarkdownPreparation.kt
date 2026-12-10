@@ -124,7 +124,6 @@ internal fun rememberChatMarkdownPreparation(
                     rowDocuments.publish(row.id, row.documentsFrom(prepared), row.segments)
                 }
             } else if (readyToPublish != null) {
-                if (!sourceIsCurrent()) return
                 publishReadyDocuments(rowDocuments, readyToPublish)
             }
             if (!sourceIsCurrent()) return

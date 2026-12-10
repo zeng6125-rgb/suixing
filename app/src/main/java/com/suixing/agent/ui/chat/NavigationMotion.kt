@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.lazy.LazyLayoutScrollScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.layout.LazyLayoutScrollScope as LazyLayoutScrollSession
@@ -43,16 +44,25 @@ internal class NavigationMotion {
                 )
             }
         } else null
+        val canForward: (() -> Boolean)? = if (alignTargetBottom) ({ list.canScrollForward }) else null
 
         var terminalResult = NavigationMotionResult.TimedOut
         val completed = withTimeoutOrNull(MAX_NAVIGATION_WALL_MILLIS) {
-            list.scroll {
+            list.scroll(MutatePriority.UserInput) {
                 val scope = LazyLayoutScrollScope(list, this)
-                val landing = NavigationLandingController(index, targetOffset, measuredDistance)
+                val landing = NavigationLandingController(
+                    targetIndex = index,
+                    targetOffset = targetOffset,
+                    canScrollForward = canForward,
+                    measuredDistance = measuredDistance,
+                )
                 var previousFrameNanos: Long? = null
                 var frameDeltaNanos = 0L
+                var stalledFrames = 0
 
                 while (true) {
+                    val beforeIndex = list.firstVisibleItemIndex
+                    val beforeOffset = list.firstVisibleItemScrollOffset
                     // A zero-delta first pass still returns an already-aligned target at once.
                     // Later frames calculate geometry once, rather than repeating the same
                     // estimate in a zero-delta preflight and again after the frame clock.
@@ -74,7 +84,18 @@ internal class NavigationMotion {
                             terminalResult = NavigationMotionResult.TargetUnavailable
                             return@scroll
                         }
-                        NavigationFrameResult.Continue -> Unit
+                        NavigationFrameResult.Continue -> {
+                            if (frameDeltaNanos > 0L) {
+                                val moved = list.firstVisibleItemIndex != beforeIndex ||
+                                    list.firstVisibleItemScrollOffset != beforeOffset
+                                if (moved) {
+                                    stalledFrames = 0
+                                } else if (++stalledFrames >= MAX_STALLED_FRAMES) {
+                                    terminalResult = NavigationMotionResult.ScrollClamped
+                                    return@scroll
+                                }
+                            }
+                        }
                     }
 
                     val frameNanos = withFrameNanos { it }
@@ -92,7 +113,8 @@ internal class NavigationMotion {
 
     private companion object {
         const val DEFAULT_FRAME_DELTA_NANOS = 16_666_667L
-        const val MAX_NAVIGATION_WALL_MILLIS = 15_000L
+        const val MAX_NAVIGATION_WALL_MILLIS = 4_000L
+        const val MAX_STALLED_FRAMES = 5
     }
 }
 
@@ -118,6 +140,7 @@ internal enum class NavigationFrameResult {
 internal class NavigationLandingController(
     private val targetIndex: Int,
     private val targetOffset: Int,
+    private val canScrollForward: (() -> Boolean)? = null,
     private val measuredDistance: ((LazyLayoutScrollSession) -> Int)? = null,
 ) {
     private var velocityPxPerSecond = 0f
@@ -141,23 +164,24 @@ internal class NavigationLandingController(
 
         val targetVisible = targetIsVisible(scope)
         val distance = distanceToTarget(scope)
+        if (targetVisible && distance <= 0 && canScrollForward?.invoke() == true) {
+            return NavigationFrameResult.ScrollClamped
+        }
         if (targetVisible && distance == 0) return NavigationFrameResult.Arrived
 
         // LazyLayoutScrollScope only approximates the position of offscreen items. A degenerate
         // layout (for example, an empty or zero-sized viewport during a resize) can report zero
-        // before the target is visible. Keep moving in the known item direction at the normal
-        // speed limit until placement gives us measured geometry.
-        var effectiveDistance = if (!targetVisible && distance == 0) {
-            when {
-                targetIndex > scope.lastVisibleItemIndex -> viewportHeight.coerceAtLeast(1)
-                targetIndex < scope.firstVisibleItemIndex -> -viewportHeight.coerceAtLeast(1)
-                else -> 0
-            }
-        } else {
-            distance
+        // or a wrong-sign estimate before the target is visible. Keep moving in the known item
+        // direction at the normal speed limit until placement gives us measured geometry.
+        var effectiveDistance = when {
+            !targetVisible && targetIndex > scope.lastVisibleItemIndex && distance <= 0 ->
+                viewportHeight.coerceAtLeast(1)
+            !targetVisible && targetIndex < scope.firstVisibleItemIndex && distance >= 0 ->
+                -viewportHeight.coerceAtLeast(1)
+            else -> distance
         }
 
-        if (distance < 0 && scope.firstVisibleItemIndex == 0) {
+        if (effectiveDistance < 0 && scope.firstVisibleItemIndex == 0) {
             // At the physical top, only the current first-item scroll offset is reachable. Ease
             // toward that boundary instead of driving into an impossible negative offset.
             effectiveDistance = maxOf(effectiveDistance, -scope.firstVisibleItemScrollOffset)
@@ -169,7 +193,7 @@ internal class NavigationLandingController(
 
         val consumed = scope.scrollBy(requested)
         if (targetIndex !in 0 until scope.itemCount) return NavigationFrameResult.TargetUnavailable
-        if (abs(consumed - requested) > SCROLL_TOLERANCE_PX) return NavigationFrameResult.ScrollClamped
+        if (consumed == 0f || abs(consumed - requested) > SCROLL_TOLERANCE_PX) return NavigationFrameResult.ScrollClamped
 
         if (targetIsVisible(scope) && distanceToTarget(scope) == 0) return NavigationFrameResult.Arrived
         return NavigationFrameResult.Continue

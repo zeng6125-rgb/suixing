@@ -76,13 +76,13 @@ internal object NativeMarkdown {
 
     private fun warmInlineBlock(block: MdBlock) {
         when (block) {
-            is MdBlock.Heading -> if (block.text.length >= SettledBlocks.MIN_CHARS && inlineRuns(block.text) == null) {
+            is MdBlock.Heading -> if (block.text.length >= SettledBlocks.MIN_CHARS && !literalInlineSource(block.text) && inlineRuns(block.text) == null) {
                 parseInline(block.text)
             }
-            is MdBlock.Paragraph -> if (block.text.length >= SettledBlocks.MIN_CHARS && inlineRuns(block.text) == null) {
+            is MdBlock.Paragraph -> if (block.text.length >= SettledBlocks.MIN_CHARS && !literalInlineSource(block.text) && inlineRuns(block.text) == null) {
                 parseInline(block.text)
             }
-            is MdBlock.Quote -> if (block.text.length >= SettledBlocks.MIN_CHARS && inlineRuns(block.text) == null) {
+            is MdBlock.Quote -> if (block.text.length >= SettledBlocks.MIN_CHARS && !literalInlineSource(block.text) && inlineRuns(block.text) == null) {
                 parseInline(block.text)
             }
             is MdBlock.Bullet -> warmBulletInline(block)
@@ -92,7 +92,7 @@ internal object NativeMarkdown {
 
     private fun warmBulletInline(bullet: MdBlock.Bullet) {
         for (item in bullet.items) {
-            if (item.length >= SettledBlocks.MIN_CHARS && inlineRuns(item) == null) {
+            if (item.length >= SettledBlocks.MIN_CHARS && !literalInlineSource(item) && inlineRuns(item) == null) {
                 parseInline(item)
             }
         }
@@ -141,12 +141,12 @@ internal object NativeMarkdown {
 
     private fun rememberInline(text: String, runs: List<NativeInlineRun>) {
         val weight = text.length * 2L + runs.sumOf { 40L + 2L * it.text.length + 2L * (it.link?.length ?: 0) }
-        if (weight > 512L * 1024) return
+        if (weight > 2L * 1024 * 1024) return
         synchronized(inlineLock) {
             inline.remove(text)?.let { inlineWeight -= it.weight }
             inline[text] = InlineEntry(runs, weight)
             inlineWeight += weight
-            while (inline.size > 512 || inlineWeight > 512L * 1024) {
+            while (inline.size > 1024 || inlineWeight > 2L * 1024 * 1024) {
                 val iterator = inline.entries.iterator()
                 inlineWeight -= iterator.next().value.weight
                 iterator.remove()

@@ -121,9 +121,9 @@ internal fun BoxScope.ChatTurnNavigation(
                 val token = ++navigationToken[0]
                 val previousNavigation = navigationJob[0]
                 previousNavigation?.cancel()
+                val jumpingToOldestDrawn = inWindow == 0
                 navigationJob[0] = scope.launch {
                     try {
-                        previousNavigation?.join()
                         if (withTimeoutOrNull(NAVIGATION_PRESENT_TIMEOUT_MS) {
                                 snapshotFlow { viewport.presented }.first { it }
                             } == null) return@launch
@@ -140,6 +140,13 @@ internal fun BoxScope.ChatTurnNavigation(
                             val layout = listState.layoutInfo
                             viewport.navigation.navigate(listState, target.first,
                                 TurnMarks.navigationScrollOffset(layout.viewportStartOffset, layout.viewportEndOffset))
+                            if (jumpingToOldestDrawn &&
+                                token == navigationToken[0] &&
+                                listState.firstVisibleItemIndex == 0 &&
+                                listState.firstVisibleItemScrollOffset in 1..12
+                            ) {
+                                listState.scrollToItem(0, 0)
+                            }
                         } else {
                             viewport.navigation.navigate(listState, target.first, TRANSCRIPT_END_OFFSET)
                         }
@@ -209,18 +216,9 @@ internal suspend fun navigateTranscriptToLatest(
     tailRows: List<ChatRow>,
     prepareRows: suspend (List<ChatRow>) -> Unit,
     shouldContinue: () -> Boolean,
-): Unit = coroutineScope {
-    val prepJob = if (tailRows.isNotEmpty()) {
-        launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                prepareRows(tailRows)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-            }
-        }
-    } else null
-    try {
+    prepScope: CoroutineScope? = null,
+) {
+    suspend fun driveNavigation() {
         var lastMissingCount = -1
         while (shouldContinue()) {
             val count = listState.layoutInfo.totalItemsCount
@@ -240,7 +238,42 @@ internal suspend fun navigateTranscriptToLatest(
                 NavigationMotionResult.TimedOut -> break
             }
         }
-    } finally {
-        prepJob?.cancel()
+    }
+
+    if (prepScope != null) {
+        val prepJob = if (tailRows.isNotEmpty()) {
+            prepScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    prepareRows(tailRows)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                }
+            }
+        } else null
+        try {
+            driveNavigation()
+        } finally {
+            prepJob?.cancel()
+        }
+        return
+    }
+
+    coroutineScope {
+        val prepJob = if (tailRows.isNotEmpty()) {
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    prepareRows(tailRows)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                }
+            }
+        } else null
+        try {
+            driveNavigation()
+        } finally {
+            prepJob?.cancel()
+        }
     }
 }

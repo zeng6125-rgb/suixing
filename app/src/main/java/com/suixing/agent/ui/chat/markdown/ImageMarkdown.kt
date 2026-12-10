@@ -61,6 +61,16 @@ internal fun rememberImageSegments(
     }
     val cached = complete.value
     if (!streaming && cached.source.text == text && !cached.source.streaming) return cached.segments
+    if (!streaming) {
+        val settled = remember(text) { splitImageSegments(text, streaming = false) }
+        SideEffect {
+            val prev = complete.value
+            if (prev.segments !== settled || prev.source != source) {
+                complete.value = CompletedImageSegments(source, settled)
+            }
+        }
+        return settled
+    }
     val current = rememberUpdatedState(source)
     LaunchedEffect(complete) {
         snapshotFlow { current.value }.conflate().collect { requested ->

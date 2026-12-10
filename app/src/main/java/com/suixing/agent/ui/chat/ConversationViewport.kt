@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +84,12 @@ internal fun bookmarkRow(bookmark: ViewportBookmark?, keys: List<String>, rows: 
 @OptIn(ExperimentalFoundationApi::class)
 internal val TranscriptCacheWindow = LazyLayoutCacheWindow(aheadFraction = 1f, behindFraction = 0.5f)
 
+/**
+ * Per-conversation scroll, entrance, and prepared-row state.
+ * Composition only observes snapshot/stable fields; `bookmark` is read inside effects and
+ * `transcriptRows` is an internal memo slot read only within `remember(visibleShape)`.
+ */
+@Stable
 internal class ConversationViewport(val conversationId: String, var bookmark: ViewportBookmark?) {
     val listState = LazyListState()
     // The restored transcript and rail share one short, stationary reveal.
@@ -92,6 +99,7 @@ internal class ConversationViewport(val conversationId: String, var bookmark: Vi
     var prepared by mutableStateOf(false)
     var presented by mutableStateOf(false)
     var followOverride by mutableStateOf(false)
+    var pagingEarlier by mutableStateOf(false)
 
     var transcriptRows: ViewportTranscriptRows? = null
 
@@ -391,7 +399,9 @@ internal fun BindConversationViewport(
         snapshotFlow {
             // Start nearby preparation from the settled viewport. A gesture cancels work
             // already in flight and stops subscribing to per-frame list geometry.
-            if (!viewport.presented || drawer?.homeShieldActive == true || viewport.listState.isScrollInProgress) {
+            if (!viewport.presented || viewport.pagingEarlier || drawer?.homeShieldActive == true ||
+                viewport.listState.isScrollInProgress
+            ) {
                 null
             } else {
                 val items = viewport.listState.layoutInfo.visibleItemsInfo

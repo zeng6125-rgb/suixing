@@ -293,7 +293,95 @@ class InlineMarkdownWorkerTest {
         }
     }
 
-    private class Harness(scope: CoroutineScope, initial: InlineMarkdownSource, private val retainParser: Boolean = false) {
+    @Test fun plainLongInlineTextIsVisibleOnFirstCompositionWithoutNativeRuns() = runBlocking {
+        withTimeout(10_000) {
+            val plainLong = "这是一段没有任何行内格式标记的纯中文长段落。".repeat(30)
+            assertTrue(plainLong.length >= SettledBlocks.MIN_CHARS)
+            mockkObject(NativeMarkdown)
+            every { NativeMarkdown.inlineRuns(any()) } returns null
+            val harness = Harness(this, InlineMarkdownSource(plainLong)).apply { settled.value = true }
+            try {
+                harness.start()
+                assertEquals(
+                    "plain settled text >= 400 chars must not mount empty on frame 1",
+                    plainLong,
+                    harness.firstOutput?.text,
+                )
+            } finally {
+                harness.close()
+                unmockkObject(NativeMarkdown)
+            }
+        }
+    }
+
+    @Test fun syncSettledFallbackRendersColdFormattedInlineTextOnFirstComposition() = runBlocking {
+        withTimeout(10_000) {
+            val formattedLong = "**重点** " + "说明文字。".repeat(100)
+            assertTrue(formattedLong.length >= SettledBlocks.MIN_CHARS)
+            mockkObject(NativeMarkdown)
+            every { NativeMarkdown.inlineRuns(any()) } returns null
+            val harness = Harness(this, InlineMarkdownSource(formattedLong), syncSettled = true).apply {
+                settled.value = true
+            }
+            try {
+                harness.start()
+                val first = checkNotNull(harness.firstOutput)
+                assertTrue(
+                    "cold formatted settled text during earlier-page reveal must render on frame 1",
+                    first.text.startsWith("重点 说明文字。"),
+                )
+                assertEquals(FontWeight.SemiBold, first.spanStyles.first().item.fontWeight)
+            } finally {
+                harness.close()
+                unmockkObject(NativeMarkdown)
+            }
+        }
+    }
+
+    @Test fun syncSettledFallbackRendersColdGrowingMarkdownOnFirstComposition() = runBlocking {
+        withTimeout(10_000) {
+            val uniqueLong = "## 标题\n\n" + "历史页冷段落_${System.nanoTime()} ".repeat(40)
+            assertTrue(uniqueLong.length >= SettledBlocks.MIN_CHARS)
+            var firstBlocks: List<MdBlock>? = null
+            val clock = BroadcastFrameClock()
+            val recomposer = Recomposer(coroutineContext)
+            val composition = Composition(object : AbstractApplier<Unit>(Unit) {
+                override fun insertTopDown(index: Int, instance: Unit) = Unit
+                override fun insertBottomUp(index: Int, instance: Unit) = Unit
+                override fun move(from: Int, to: Int, count: Int) = Unit
+                override fun remove(index: Int, count: Int) = Unit
+                override fun onClear() = Unit
+            }, recomposer)
+            val runner = launch(clock, CoroutineStart.UNDISPATCHED) {
+                recomposer.runRecomposeAndApplyChanges()
+            }
+            try {
+                composition.setContent {
+                    CompositionLocalProvider(LocalSyncSettledMarkdown provides { true }) {
+                        val blocks = rememberGrowingMarkdown(uniqueLong, settled = true)
+                        SideEffect { if (firstBlocks == null) firstBlocks = blocks }
+                    }
+                }
+                val blocks = checkNotNull(firstBlocks)
+                assertTrue("cold settled markdown during earlier-page reveal must not mount empty", blocks.isNotEmpty())
+                assertTrue(blocks.first() is MdBlock.Heading)
+            } finally {
+                withContext(NonCancellable) {
+                    composition.dispose()
+                    recomposer.cancel()
+                    recomposer.join()
+                    runner.cancelAndJoin()
+                }
+            }
+        }
+    }
+
+    private class Harness(
+        scope: CoroutineScope,
+        initial: InlineMarkdownSource,
+        private val retainParser: Boolean = false,
+        private val syncSettled: Boolean = false,
+    ) {
         val source = mutableStateOf(initial)
         val owner = mutableStateOf(0)
         val settled = mutableStateOf(false)
@@ -323,6 +411,7 @@ class InlineMarkdownWorkerTest {
                 CompositionLocalProvider(
                     LocalRetainedLiveMarkdown provides if (retainParser) parser else null,
                     LocalReadingTextKey provides if (retainParser) "run:text:0:block:0" else null,
+                    LocalSyncSettledMarkdown provides { syncSettled },
                 ) {
                     key(owner.value) {
                         val prepared = rememberInlineMarkdown(source.value, settled = settled.value)

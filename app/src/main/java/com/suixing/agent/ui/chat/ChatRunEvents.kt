@@ -107,8 +107,7 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
             // 需要看的是网关实际回了什么 —— 而这条消息里现在带着 finish_reason 的**原文**与
             // 它自己报的 completion_tokens（见 AgentEngine 的 length 分支），所以这一行就是那次
             // 复现的原始证据，不必再靠推测。重试次数由 [Retrying] 设下的计数器给出，不解析文案。
-            val attempts = retriesThisRun
-            retriesThisRun = 0
+            val attempts = base.retriesThisRun
             retryTrace(
                 "turn-failed" + (if (attempts > 0) " attempts=$attempts" else "") +
                     " message=${event.message}",
@@ -138,7 +137,11 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
             }
             // 用户自己按了中断：取消路径上引擎仍可能报 Failed，那不是失败 —— 不落回执、
             // 不留红色提示（用户：「点击中断按钮中断的不必弹出错误提示」）。
-            if (chatId in userStopped) base else base.copy(error = event.message, messages = messages)
+            if (chatId in userStopped) {
+                base.copy(retriesThisRun = 0)
+            } else {
+                base.copy(error = event.message, messages = messages, retriesThisRun = 0)
+            }
         }
 
         // A failed attempt that is being repeated. The run is still going — it is waiting — and
@@ -146,7 +149,6 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
         // exactly how a retrying run got read as one that had stopped. Whatever event comes next
         // overwrites the line.
         is AgentEvent.Retrying -> {
-            retriesThisRun = event.attempt
             retryTrace(
                 "retry-start attempt=${event.attempt} max=${event.maxAttempts} " +
                     "code=${event.code ?: "none"} delayMs=${event.delayMs} reason=${event.reason} " +
@@ -161,6 +163,7 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
                     "，${event.delayMs / 1000} 秒后重试（第 ${event.attempt} 次）· ${event.reason}",
                 // 过程块：连续重试更新同一块（「自动重试 1 次」→「自动重试 2 次」），不叠成两行。
                 parts = base.parts.traceRetry("自动重试 ${event.attempt} 次 · ${event.reason}"),
+                retriesThisRun = event.attempt,
             )
         }
 
@@ -172,11 +175,10 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
         }
 
         is AgentEvent.Finished -> {
-            retriesThisRun = 0
             // 这一轮成功了：屏幕上不该再挂着任何错误。重试成功的轮次走的是过程留痕
             // （StoredMessage.traceNote），从不设 error；这里清一次是给所有成功路径的保证
             // （用户：「整轮对话是成功的话 就不要有 错误提示卡片存在」）。
-            base.copy(error = null)
+            base.copy(error = null, retriesThisRun = 0)
         }
 
         // 这一轮作废重来（收到内容之后流断了、而且还能重试）：把本段已经流出去的内容撤掉，
@@ -194,10 +196,10 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
         // 压缩要再发一次模型请求，几秒钟里什么都不写，状态行一消失就又像卡住了。
         // 现在把这段耗时写进状态行，它会一直留到后续事件把它覆盖（或本轮结束）。
         is AgentEvent.Compressing -> if (event.on) {
-            compressStartedAt = System.currentTimeMillis()
-            base.copy(status = "正在压缩上下文")
+            base.copy(status = "正在压缩上下文", compressStartedAt = System.currentTimeMillis())
         } else {
-            val elapsed = (System.currentTimeMillis() - compressStartedAt).coerceAtLeast(0L)
+            val started = base.compressStartedAt
+            val elapsed = if (started > 0L) (System.currentTimeMillis() - started).coerceAtLeast(0L) else 0L
             val seconds = elapsed / 1000.0
             base.copy(
                 status = if (elapsed > 0L) {
@@ -205,6 +207,7 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
                 } else {
                     ""
                 },
+                compressStartedAt = 0L,
             )
         }
 

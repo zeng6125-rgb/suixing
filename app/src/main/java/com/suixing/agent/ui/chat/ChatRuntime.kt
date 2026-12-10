@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
@@ -218,21 +219,16 @@ internal class ChatRuntime(
      */
     internal val pendingTurns = PendingMessageQueues<PendingTurn> { it.id }
 
-    /**
-     * How many attempts the run in flight has spent on retries; 0 when none.
-     *
-     * Set by [AgentEvent.Retrying] and read when the run finally fails, so the give-up line can say
-     * how many tries it took. A counter rather than a flag: "已重试 2 次" is the number the user
-     * needs, and it is the same number the failure text carries.
-     */
-    internal var retriesThisRun = 0
+    /** Guards serialized appends and trims on the retry trace diagnostic log. */
+    internal val retryTraceLock = Mutex()
 
     /**
-     * 这一轮被中断的原因，写进落盘那条半截回答的尾部（用户：「中断提示不要这么简单，由 xxx 原因，
-     * 对话中断」）。[stop] 置「用户停止」；引擎自己取消（轮数上限、网关结束等）用默认文案。
-     * 消费一次就复位，避免下一次中断顶着上一次的原因。
+     * 这一轮被中断的原因，按 chatId 隔离（多会话并行时不互相覆盖）。
      */
-    internal var cancelReason = "任务被停止"
+    internal val cancelReasons = ConcurrentHashMap<String, String>()
+
+    internal fun consumeCancelReason(chatId: String): String =
+        cancelReasons.remove(chatId) ?: "任务被停止"
 
     /**
      * 哪些会话的运行是**用户按中断按钮**停的：停止不是失败，不写回执、不留红色提示。
@@ -305,9 +301,6 @@ internal class ChatRuntime(
     /** 正在手动压缩的会话，防止连点。 */
     // **并发结构**（#36 准备）：压缩协程写，事件线程判定。
     internal val compressing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    /** 本轮压缩摘要请求的起点：结束后要用它算出「已压缩上下文，用时 x.xs」。 */
-    internal var compressStartedAt: Long = 0L
 
     internal var contextOverheadJob: Job? = null
 

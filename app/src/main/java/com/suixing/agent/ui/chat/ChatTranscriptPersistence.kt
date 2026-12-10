@@ -169,12 +169,13 @@ internal suspend fun ChatRuntime.mergeLiveDraftLocked(chatId: String, baseFromDi
     // paragraph that was still being written. Until the run ends they exist nowhere else,
     // and leaving them out is what brought the card back as a bare sentence with no chain
     // of thought and no tool row — the answer with its reasoning and its work removed.
+    val reason = if (chatId in userStopped) "" else consumeCancelReason(chatId)
     val restored = liveDraftRecovery(
         draft,
         messages,
         // 用户自己按停：留空串 ⇒ 尾部不写任何说明（见 liveDraftRecovery）。引擎/超时那种
         // 被动中断仍写原因，用户才知道为什么断了。
-        cancelReason = if (chatId in userStopped) "" else cancelReason,
+        cancelReason = reason,
     )
     // Nothing this draft holds is missing from the transcript; clearing it is all that is
     // left.
@@ -202,12 +203,12 @@ internal suspend fun ChatRuntime.mergeLiveDraftLocked(chatId: String, baseFromDi
     // 切回来命中缓存、不再读盘 ⇒ 屏幕上只显示那几条。
     // 草稿留着，等下一次真正带着 base 的合并。
     if (shouldSkipEmptBaseMerge(messages.isEmpty(), baseFromDisk, stored?.messageCount)) {
+        if (reason.isNotEmpty() && reason != "任务被停止") {
+            cancelReasons.putIfAbsent(chatId, reason)
+        }
         Log.i(TAG, "live draft kept for $chatId: no base to merge into yet")
         return
     }
-    // 原因消费一次即复位（**放在守卫之后**：早退时还没"消费"，别把这次的原因弄丢 ——
-    // 否则下一次真合并会把用户主动停止误写成"（由「任务被停止」原因，对话中断）"）。
-    cancelReason = "任务被停止"
     val next = messages + restored
     // 自愈时 `_state.messageCount` 还是 0 ⇒ `loadEarlier` 每次触顶都白读一次。
     if (shown != null) {

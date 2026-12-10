@@ -58,9 +58,7 @@ internal fun ChatScreenHeader(
         )
     }
     val onNewConversation = remember(actions) { { actions.newConversation() } }
-    val onViewSubagents = remember(subagentUi, state.runningHere) {
-        if (state.runningHere) null else { { subagentUi.show() } }
-    }
+    val onViewSubagents = remember(subagentUi) { { subagentUi.show() } }
     val scrimModifier = remember(statusBarInset, scrimBrush) {
         HeaderScrimWidthModifier
             .height(statusBarInset + 96.dp)

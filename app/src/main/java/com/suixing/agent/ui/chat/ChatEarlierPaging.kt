@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -10,10 +11,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
+import com.suixing.agent.ui.chat.markdown.NativeMarkdown
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class ChatEarlierPaging(val loading: State<Boolean>, val onLoad: () -> Unit)
@@ -56,11 +61,34 @@ internal fun rememberChatEarlierPaging(
     val earlierRequestToken = remember(state.conversationId) { intArrayOf(0) }
     var earlierReveal by remember(state.conversationId) { mutableStateOf<EarlierPageReveal?>(null) }
     var pendingSettle by remember(state.conversationId) { mutableStateOf<EarlierPageSettleRequest?>(null) }
+    val preRevealTimeLabels = remember(state.conversationId) { arrayOf<Set<String>>(emptySet()) }
     val latestRowKeyIndices = rememberUpdatedState(rowKeyIndices)
     val latestRowOffset = rememberUpdatedState(rowOffset)
     val latestItemCount = rememberUpdatedState(itemCount)
     val latestLive = rememberUpdatedState(live)
     val latestState = rememberUpdatedState(state)
+    val latestVisible = rememberUpdatedState(visible)
+    val latestPrepareRows = rememberUpdatedState(prepareRows)
+
+    fun setPagingEarlier(active: Boolean) {
+        transcript.viewport.pagingEarlier = active
+        transcript.rowDocuments.retentionPaused = active
+    }
+
+    suspend fun warmInlineForRows(rows: List<ChatRow>) {
+        if (!NativeMarkdown.runtimeAvailable || rows.isEmpty()) return
+        val docsToWarm = rows.mapNotNull { transcript.rowDocuments.peek(it.message.id) }
+        if (docsToWarm.isEmpty()) return
+        withContext(Dispatchers.Default) {
+            for (docMap in docsToWarm) {
+                for (blocks in docMap.values) NativeMarkdown.warmInline(blocks)
+            }
+        }
+    }
+
+    DisposableEffect(transcript.viewport, transcript.rowDocuments, state.conversationId) {
+        onDispose { setPagingEarlier(false) }
+    }
 
     fun incomingIndex(key: Any): Int? {
         latestRowKeyIndices.value[key]?.let { return latestRowOffset.value + it }
@@ -77,18 +105,34 @@ internal fun rememberChatEarlierPaging(
         val reveal = earlierReveal
         if (reveal != null && reveal.isReady(shownTurns, state.messages.firstOrNull())) {
             earlierReveal = null
-            val target = if (viewportIdle() && !scroll.stickToBottom) {
-                earlierPageTarget(listState.layoutInfo.visibleItemsInfo, ::incomingIndex)
+            val previousTimeLabeled = preRevealTimeLabels[0]
+            preRevealTimeLabels[0] = emptySet()
+            val target = if (!scroll.stickToBottom) {
+                earlierPageTarget(
+                    visibleItems = listState.layoutInfo.visibleItemsInfo,
+                    incomingIndex = ::incomingIndex,
+                    removedTopInset = { key, itemOffset ->
+                        val rowIdx = rowKeyIndices[key]
+                        val hadTimeLabel = key is String && key in previousTimeLabeled
+                        val hasTimeLabel = rowIdx != null && visible.getOrNull(rowIdx)?.showTimeLabel == true
+                        if (hadTimeLabel && !hasTimeLabel) {
+                            transcriptPosition.rowTopInsetPx(key, itemOffset)
+                        } else {
+                            0
+                        }
+                    },
+                )
             } else null
             if (target != null) {
                 transcriptPosition.placeEarlierPage(target, ::incomingIndex)
                 pendingSettle = EarlierPageSettleRequest(
                     token = earlierRequestToken[0],
                     target = target,
-                    rowsToPrepare = openingViewportRows(visible, target.index - rowOffset),
+                    rowsToPrepare = earlierPageWarmOrder(visible, target.index - rowOffset),
                 )
             } else {
                 loadingEarlier = false
+                setPagingEarlier(false)
             }
         }
     }
@@ -97,7 +141,7 @@ internal fun rememberChatEarlierPaging(
         val req = pendingSettle ?: return@LaunchedEffect
         try {
             withTimeoutOrNull(1_200L) {
-                if (req.rowsToPrepare.isNotEmpty()) prepareRows(req.rowsToPrepare)
+                if (req.rowsToPrepare.isNotEmpty()) latestPrepareRows.value(req.rowsToPrepare)
                 withFrameNanos { }
                 contentReadiness.awaitReady()
             }
@@ -106,6 +150,7 @@ internal fun rememberChatEarlierPaging(
             if (earlierRequestToken[0] == req.token) {
                 pendingSettle = null
                 loadingEarlier = false
+                setPagingEarlier(false)
             }
         }
     }
@@ -121,29 +166,165 @@ internal fun rememberChatEarlierPaging(
         val needsDiskPage = page.from == 0
         val previousHead = state.messages.firstOrNull().takeIf { needsDiskPage }
         val reveal = EarlierPageReveal(shownTurns + PAGE_TURNS, previousHead)
+        setPagingEarlier(true)
         heldEarlierHead = previousHead
         loadingEarlier = true
         fun finish(added: Boolean) {
             if (actions.state.value.conversationId != chatId || earlierRequestToken[0] != token) return
             if (added) {
                 scope.launch {
-                    // requestScrollToItem cancels an active scroll.
-                    // Keep drawing the old suffix until the current
-                    // drag/fling ends, then insert the page in one pass.
-                    snapshotFlow {
-                        displayedChat.value != chatId ||
-                            (viewportIdle() && reveal.hasLoadedPrefix(latestState.value.messages.firstOrNull()))
-                    }.first { it }
-                    if (displayedChat.value != chatId ||
-                        actions.state.value.conversationId != chatId ||
-                        earlierRequestToken[0] != token) return@launch
-                    earlierReveal = reveal
-                    shownTurnsByConversation = shownTurnsByConversation + (chatId to reveal.shownTurns)
-                    heldEarlierHead = null
+                    var committed = false
+                    try {
+                        // Wait until the loaded prefix (when disk-paged) and its messagesRevision have
+                        // reached composition while heldEarlierHead keeps the old viewport frozen.
+                        snapshotFlow {
+                            displayedChat.value != chatId || (
+                                reveal.hasLoadedPrefix(latestState.value.messages.firstOrNull()) &&
+                                    latestState.value.messagesRevision == actions.screenState.value.messagesRevision
+                                )
+                        }.first { it }
+                        if (displayedChat.value != chatId ||
+                            actions.state.value.conversationId != chatId ||
+                            earlierRequestToken[0] != token
+                        ) return@launch
+
+                        // Pre-project the incoming page off-Main and warm markdown blocks + inline runs
+                        // for rows around (especially above) the current anchor BEFORE exposing them,
+                        // preventing cold empty-height rows above the anchor from expanding on frame 2.
+                        val warmState = latestState.value
+                        val incomingPage = turnPage(warmState.messages, reveal.shownTurns)
+                        val incomingProjection = withContext(Dispatchers.Default) {
+                            ViewportTranscriptRows(warmState, incomingPage.from)
+                        }
+                        if (displayedChat.value != chatId ||
+                            actions.state.value.conversationId != chatId ||
+                            earlierRequestToken[0] != token
+                        ) return@launch
+
+                        val incomingHasEarlier = maxOf(warmState.turnCount, incomingPage.turns) > incomingPage.drawn
+                        val incomingRowOffset = if (incomingHasEarlier) 1 else 0
+                        val preWarmTarget = earlierPageTarget(listState.layoutInfo.visibleItemsInfo) { key ->
+                            incomingProjection.keyIndices[key]?.let { incomingRowOffset + it }
+                        }
+                        val anchorRowIndex = preWarmTarget?.let { it.index - incomingRowOffset }
+                            ?: (incomingProjection.rows.size - latestVisible.value.size).coerceAtLeast(0)
+                        val rowsToWarm = earlierPageWarmOrder(incomingProjection.rows, anchorRowIndex)
+                        if (rowsToWarm.isNotEmpty()) {
+                            withTimeoutOrNull(1_200L) {
+                                latestPrepareRows.value(rowsToWarm)
+                                warmInlineForRows(rowsToWarm)
+                            }
+                        }
+
+                        // requestScrollToItem cancels an active scroll. Keep drawing the old suffix
+                        // until any drag/fling/overscroll ends, then reveal the pre-warmed page in one pass.
+                        snapshotFlow {
+                            displayedChat.value != chatId ||
+                                (viewportIdle() && reveal.hasLoadedPrefix(latestState.value.messages.firstOrNull()))
+                        }.first { it }
+                        if (displayedChat.value != chatId ||
+                            actions.state.value.conversationId != chatId ||
+                            earlierRequestToken[0] != token
+                        ) return@launch
+
+                        // Verify every row in the reveal window still has prepared documents (including
+                        // checking against emptyMap() placeholders left by earlier cache eviction).
+                        if (rowsToWarm.any { !transcript.rowDocuments.isRowPrepared(it) }) {
+                            withTimeoutOrNull(600L) {
+                                latestPrepareRows.value(rowsToWarm)
+                                warmInlineForRows(rowsToWarm)
+                            }
+                            if (displayedChat.value != chatId ||
+                                actions.state.value.conversationId != chatId ||
+                                earlierRequestToken[0] != token
+                            ) return@launch
+                        }
+
+                        val finalState = latestState.value
+                        val finalPage = turnPage(finalState.messages, reveal.shownTurns)
+                        val finalMatches = incomingProjection.matches(finalState, finalPage.from)
+                        if (finalMatches) {
+                            transcript.viewport.transcriptRows = incomingProjection
+                        }
+                        val timeLabeled = HashSet<String>(4)
+                        val oldKeyIndices = latestRowKeyIndices.value
+                        val oldRows = latestVisible.value
+                        val currentVisibleItems = listState.layoutInfo.visibleItemsInfo
+                        for (item in currentVisibleItems) {
+                            val key = item.key as? String ?: continue
+                            val idx = oldKeyIndices[key] ?: continue
+                            if (oldRows.getOrNull(idx)?.showTimeLabel == true) {
+                                timeLabeled.add(key)
+                            }
+                        }
+                        val finalHasEarlier = maxOf(finalState.turnCount, finalPage.turns) > finalPage.drawn
+                        val finalRowOffset = if (finalHasEarlier) 1 else 0
+                        val atomicTarget = if (finalMatches && !scroll.stickToBottom) {
+                            earlierPageTarget(
+                                visibleItems = currentVisibleItems,
+                                incomingIndex = { key ->
+                                    incomingProjection.keyIndices[key]?.let { finalRowOffset + it }
+                                },
+                                removedTopInset = { key, itemOffset ->
+                                    val rowIdx = incomingProjection.keyIndices[key]
+                                    val hadTimeLabel = key is String && key in timeLabeled
+                                    val hasTimeLabel = rowIdx != null &&
+                                        incomingProjection.rows.getOrNull(rowIdx)?.showTimeLabel == true
+                                    if (hadTimeLabel && !hasTimeLabel) {
+                                        transcriptPosition.rowTopInsetPx(key, itemOffset)
+                                    } else {
+                                        0
+                                    }
+                                },
+                            )
+                        } else null
+                        val canCommitAtomically = finalMatches && (
+                            scroll.stickToBottom ||
+                                atomicTarget != null ||
+                                (!latestLive.value && !finalState.runningHere)
+                            )
+                        committed = true
+                        if (canCommitAtomically) {
+                            // Commit scrollPosition, pendingSettle, and the expanded window in one
+                            // snapshot so LazyList recomposes directly against the target index/offset.
+                            Snapshot.withMutableSnapshot {
+                                if (atomicTarget != null) {
+                                    transcriptPosition.placeEarlierPage(atomicTarget, ::incomingIndex)
+                                    pendingSettle = EarlierPageSettleRequest(
+                                        token = token,
+                                        target = atomicTarget,
+                                        rowsToPrepare = earlierPageWarmOrder(
+                                            incomingProjection.rows,
+                                            atomicTarget.index - finalRowOffset,
+                                        ),
+                                    )
+                                } else {
+                                    loadingEarlier = false
+                                    setPagingEarlier(false)
+                                }
+                                shownTurnsByConversation = shownTurnsByConversation + (chatId to reveal.shownTurns)
+                                heldEarlierHead = null
+                            }
+                        } else {
+                            preRevealTimeLabels[0] = timeLabeled
+                            Snapshot.withMutableSnapshot {
+                                earlierReveal = reveal
+                                shownTurnsByConversation = shownTurnsByConversation + (chatId to reveal.shownTurns)
+                                heldEarlierHead = null
+                            }
+                        }
+                    } finally {
+                        if (!committed && earlierRequestToken[0] == token) {
+                            heldEarlierHead = null
+                            loadingEarlier = false
+                            setPagingEarlier(false)
+                        }
+                    }
                 }
             } else {
                 heldEarlierHead = null
                 loadingEarlier = false
+                setPagingEarlier(false)
             }
         }
         if (!needsDiskPage) finish(true)

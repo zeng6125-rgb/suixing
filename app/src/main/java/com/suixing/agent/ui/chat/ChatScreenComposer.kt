@@ -2,11 +2,12 @@ package com.suixing.agent.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -27,20 +28,22 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.R
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.ui.components.LocalComposerImeReservePx
-import com.suixing.agent.ui.components.MiuixGlassCircleButton
+import com.suixing.agent.ui.components.MiuixGlassFloatingCircleButton
 import com.suixing.agent.ui.components.SuixingMotion
 import com.suixing.agent.ui.components.suixingIcon
 import com.suixing.agent.ui.components.suixingPressScale
+import com.suixing.agent.ui.drawer.LocalDrawerGestureState
 import com.suixing.agent.ui.theme.LocalMiuixGlass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -103,14 +106,22 @@ internal fun BoxScope.ChatComposerPanel(
             },
     ) {
         val onShowSubagent = remember(subagentUi) { { id: String -> subagentUi.show(id) } }
+        val onManageSubagents = remember(subagentUi) { { subagentUi.show(null) } }
         val subagentQueue: @Composable () -> Unit = remember(
             state.conversationId,
             state.liveRunId,
             state.runningHere,
             onShowSubagent,
+            onManageSubagents,
         ) {
             {
-                SubagentInlineQueue(state.conversationId, state.liveRunId, state.runningHere, onShowSubagent)
+                SubagentInlineQueue(
+                    state.conversationId,
+                    state.liveRunId,
+                    state.runningHere,
+                    onShowSubagent,
+                    onOpenList = onManageSubagents,
+                )
             }
         }
         ComposerDraftText(actions, state.conversationId) { input ->
@@ -248,6 +259,18 @@ private val JumpButtonShadowColor = Color.Black.copy(alpha = 0.18f)
 // The visibility transition composites within its measured bounds during the fade.
 private val JumpButtonShadowInset = 18.dp
 
+internal fun jumpToLatestBottomSpacePx(
+    imePx: Int,
+    navBarPx: Int,
+    composerOuterHeightPx: Int,
+    shadowInsetPx: Int,
+    gapAboveComposerPx: Int,
+): Int {
+    val navigationPad = (navBarPx - imePx).coerceAtLeast(0)
+    return (imePx + navigationPad + composerOuterHeightPx + gapAboveComposerPx - shadowInsetPx)
+        .coerceAtLeast(0)
+}
+
 @Composable
 internal fun BoxScope.JumpToLatestButton(
     scroll: ChatScroll,
@@ -257,48 +280,81 @@ internal fun BoxScope.JumpToLatestButton(
     navBarPx: Int,
     onClick: () -> Unit,
 ) {
-    AnimatedVisibility(
-        visible = !scroll.atBottom && !loading,
+    // Keep AnimatedVisibility's LayoutNode aligned with its visual bounds so hit-testing
+    // is never clipped when positioned above the composer and IME.
+    Box(
         modifier = Modifier
             .align(Alignment.BottomEnd)
             .zIndex(1f)
-            .offset {
-                val ime = imePxState.value
-                val navigationPad = (navBarPx - ime).coerceAtLeast(0)
+            .layout { measurable, constraints ->
                 // onHeightChanged is inside Composer's padding: its reported height
                 // excludes both the 6dp top and COMPOSER_BOTTOM_PAD below the pill.
                 val composerOuterHeight = composerHeight().roundToPx() +
                     6.dp.roundToPx() + COMPOSER_BOTTOM_PAD.roundToPx()
-                // Former top = composerTop - 56dp; a 48dp target ends 8dp above it.
-                IntOffset(0, -ime - navigationPad - composerOuterHeight +
-                    48.dp.roundToPx() - 56.dp.roundToPx() + JumpButtonShadowInset.roundToPx())
+                val bottomSpace = jumpToLatestBottomSpacePx(
+                    imePx = imePxState.value,
+                    navBarPx = navBarPx,
+                    composerOuterHeightPx = composerOuterHeight,
+                    shadowInsetPx = JumpButtonShadowInset.roundToPx(),
+                    gapAboveComposerPx = 8.dp.roundToPx(),
+                )
+                val placeable = measurable.measure(constraints)
+                if (placeable.width == 0 || placeable.height == 0) {
+                    return@layout layout(0, 0) {}
+                }
+                val height = (placeable.height + bottomSpace).coerceAtMost(constraints.maxHeight)
+                layout(placeable.width, height) {
+                    placeable.placeRelative(0, 0)
+                }
             }
             .padding(end = 24.dp - JumpButtonShadowInset),
-        enter = SuixingMotion.FloatingEnter,
-        exit = SuixingMotion.FloatingExit,
-        label = "jumpToLatest",
     ) {
+        AnimatedVisibility(
+            visible = !scroll.atBottom && !loading,
+            enter = SuixingMotion.FloatingEnter,
+            exit = SuixingMotion.FloatingExit,
+            label = "jumpToLatest",
+        ) {
         if (LocalMiuixGlass.current) {
-            Box(
-                Modifier.padding(JumpButtonShadowInset).size(48.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                MiuixGlassCircleButton(
-                    painter = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_arrow_down),
-                    contentDescription = "回到最新",
-                    onClick = onClick,
-                    size = 44.dp,
-                    glyphSize = 22.dp,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+            MiuixGlassFloatingCircleButton(
+                painter = com.suixing.agent.ui.components.suixingIconPainter(R.drawable.ic_arrow_down),
+                contentDescription = "回到最新",
+                onClick = onClick,
+                modifier = Modifier.padding(JumpButtonShadowInset),
+                size = 44.dp,
+                touchSize = 48.dp,
+                glyphSize = 22.dp,
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
             return@AnimatedVisibility
         }
         val interaction = remember { MutableInteractionSource() }
+        val drawerState = LocalDrawerGestureState.current
+        val claimTapFromDrawer = if (drawerState != null) {
+            Modifier.pointerInput(drawerState) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    drawerState.priorityPointerId = down.id
+                    drawerState.priorityCanScroll = null
+                    try {
+                        while (currentEvent.changes.any { it.pressed }) {
+                            awaitPointerEvent(PointerEventPass.Final)
+                        }
+                    } finally {
+                        if (drawerState.priorityPointerId == down.id) {
+                            drawerState.priorityPointerId = null
+                            drawerState.priorityCanScroll = null
+                        }
+                    }
+                }
+            }
+        } else {
+            Modifier
+        }
         // A direct child of the chat viewport, above the composer and rail. This is a
         // real 48dp button; its painted disc is a separate, non-interactive sibling.
         Box(
-            Modifier.padding(JumpButtonShadowInset).size(48.dp),
+            Modifier.padding(JumpButtonShadowInset).size(48.dp).then(claimTapFromDrawer),
             contentAlignment = Alignment.Center,
         ) {
             val onSurfaceShadow = JumpButtonShadowColor
@@ -324,5 +380,6 @@ internal fun BoxScope.JumpToLatestButton(
                 )
             }
         }
+    }
     }
 }

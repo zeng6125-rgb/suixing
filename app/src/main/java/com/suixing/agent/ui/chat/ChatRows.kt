@@ -961,39 +961,50 @@ internal fun AssistantRow(
                     }
                 }
             }
+            val footerActions: (@Composable () -> Unit)? = if (message == null) null else {
+                val accessible = LocalAccessibleChatActions.current
+                val compactWidth = LocalConfiguration.current.screenWidthDp < 360
+                val largeFont = LocalDensity.current.fontScale >= 1.3f
+                remember(
+                    message, branch, onEdit, onRegenerate, onBranch,
+                    runElapsedMs, engineLabel, usage, accessible, compactWidth, largeFont,
+                ) {
+                    @Composable {
+                        Row(
+                            modifier = ReplyFooterActionsModifier,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (accessible || compactWidth || largeFont) {
+                                ReplyActionsMenu(message, branch, onEdit, onRegenerate, onBranch)
+                            } else {
+                                MessageActions(message = message, onEdit = onEdit)
+                                if (!LocalChatReadOnly.current && branch?.canRegenerate == true) {
+                                    Spacer(InlineActionGapModifier)
+                                    RegenerateAction(onRegenerate = onRegenerate)
+                                }
+                                Spacer(InlineActionGapModifier)
+                                if (!LocalChatReadOnly.current) ActionBar(branch = branch, onBranch = onBranch)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            TurnMetrics(
+                                elapsedMs = if (runElapsedMs > 0) runElapsedMs else message.elapsedMs,
+                                firstTokenMs = message.firstTokenMs,
+                                promptTokens = message.promptTokens,
+                                completionTokens = message.completionTokens,
+                                cachedTokens = message.cachedTokens,
+                                engineLabel = engineLabel,
+                                // 官方口径 TPS：usage 是这个 run 所有轮的聚合（Σcompletion、ΣdecodeMs），
+                                // perSecond 已按 decodeMs 算好。null（端点没报 usage）就不画那一行。
+                                tps = usage?.perSecond ?: 0.0,
+                            )
+                        }
+                    }
+                }
+            }
             AssistantReplyFooter(
                 activities = files,
                 streaming = streaming,
-                actions = if (message == null) null else { {
-                    Row(
-                        modifier = ReplyFooterActionsModifier,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (LocalAccessibleChatActions.current || LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.3f) {
-                            ReplyActionsMenu(message, branch, onEdit, onRegenerate, onBranch)
-                        } else {
-                            MessageActions(message = message, onEdit = onEdit)
-                            if (!LocalChatReadOnly.current && branch?.canRegenerate == true) {
-                                Spacer(InlineActionGapModifier)
-                                RegenerateAction(onRegenerate = onRegenerate)
-                            }
-                            Spacer(InlineActionGapModifier)
-                            if (!LocalChatReadOnly.current) ActionBar(branch = branch, onBranch = onBranch)
-                        }
-                        Spacer(Modifier.weight(1f))
-                        TurnMetrics(
-                            elapsedMs = if (runElapsedMs > 0) runElapsedMs else message.elapsedMs,
-                            firstTokenMs = message.firstTokenMs,
-                            promptTokens = message.promptTokens,
-                            completionTokens = message.completionTokens,
-                            cachedTokens = message.cachedTokens,
-                            engineLabel = engineLabel,
-                            // 官方口径 TPS：usage 是这个 run 所有轮的聚合（Σcompletion、ΣdecodeMs），
-                            // perSecond 已按 decodeMs 算好。null（端点没报 usage）就不画那一行。
-                            tps = usage?.perSecond ?: 0.0,
-                        )
-                    }
-                } },
+                actions = footerActions,
             )
         }
     }

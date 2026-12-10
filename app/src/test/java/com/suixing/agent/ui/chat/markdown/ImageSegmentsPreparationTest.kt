@@ -85,6 +85,26 @@ class ImageSegmentsPreparationTest {
         }
     }
 
+    @Test fun coldSettledImageSegmentsSplitImmediatelyOnFirstComposition() = runBlocking {
+        withTimeout(5_000) {
+            val source = "before\n![cold](https://example.test/cold.png)\nafter"
+            val expected = listOf(
+                MessageSegment.Text("before\n"),
+                MessageSegment.Image("cold", "https://example.test/cold.png"),
+                MessageSegment.Text("\nafter"),
+            )
+            val harness = Harness(this, source)
+            try {
+                harness.start()
+                assertEquals(
+                    "a cold settled image source must render on its first composition instead of mounting empty",
+                    expected,
+                    harness.output,
+                )
+            } finally { harness.close() }
+        }
+    }
+
     private class Harness(scope: CoroutineScope, initial: String) {
         val text = mutableStateOf(initial)
         val version = mutableStateOf(1)

@@ -1,5 +1,7 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.lazy.LazyLayoutScrollScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +38,27 @@ internal const val TRANSCRIPT_END_OFFSET = Int.MAX_VALUE / 2
 internal suspend fun LazyListState.pinToBottom() {
     val last = layoutInfo.totalItemsCount - 1
     if (last >= 0) scrollToItem(last, TRANSCRIPT_END_OFFSET)
+}
+
+/**
+ * Forces the transcript to its newest item under [MutatePriority.UserInput], preempting any
+ * in-flight fling or default scroll, and drives [scrollBy] if [canScrollForward] remains true.
+ */
+internal suspend fun LazyListState.pinToBottomForced(
+    expectedItemCount: Int = layoutInfo.totalItemsCount,
+) {
+    scroll(MutatePriority.UserInput) {
+        val last = maxOf(layoutInfo.totalItemsCount, expectedItemCount) - 1
+        if (last >= 0) {
+            LazyLayoutScrollScope(this@pinToBottomForced, this).snapToItem(last, TRANSCRIPT_END_OFFSET)
+        }
+        var attempts = 0
+        while (canScrollForward && attempts < 8) {
+            attempts++
+            val consumed = scrollBy(100_000f)
+            if (consumed <= 0f) break
+        }
+    }
 }
 
 @Composable

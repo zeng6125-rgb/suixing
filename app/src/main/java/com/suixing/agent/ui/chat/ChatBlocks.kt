@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +42,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import com.suixing.agent.ui.components.SuixingTextButton
+import com.suixing.agent.agent.SUBAGENT_TOOL_NAMES
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import androidx.compose.material3.Icon
 import com.suixing.agent.ui.components.SuixingIconButton
 import androidx.compose.material3.MaterialTheme
@@ -1004,6 +1013,48 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
             }
         }
     }
+    val openSubagent = LocalOpenSubagent.current
+    if (openSubagent != null) {
+        val refs = remember(line.name, output) { extractSubagentRefs(line.name, output) }
+        if (refs.isNotEmpty()) {
+            SubagentLinksRow(refs = refs, onOpen = openSubagent)
+        }
+    }
+}
+
+private val SubagentRefJson = Json { ignoreUnknownKeys = true }
+
+/** Parse child `(id, name)` references from subagent orchestration tool JSON results. */
+internal fun extractSubagentRefs(toolName: String, output: String?): List<Pair<String, String>> {
+    if (toolName !in SUBAGENT_TOOL_NAMES || output.isNullOrBlank()) return emptyList()
+    val trimmed = output.trim()
+    if (!trimmed.startsWith("[")) return emptyList()
+    val array = runCatching { SubagentRefJson.parseToJsonElement(trimmed) as? JsonArray }.getOrNull() ?: return emptyList()
+    return array.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: id
+        id to name
+    }.distinctBy { it.first }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubagentLinksRow(
+    refs: List<Pair<String, String>>,
+    onOpen: (String) -> Unit,
+) {
+    FlowRow(
+        modifier = FillMaxWidthModifier.padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        refs.forEach { (id, name) ->
+            val click = remember(id, onOpen) { { onOpen(id) } }
+            SuixingTextButton(onClick = click) {
+                Text("查看「$name」对话")
+            }
+        }
+    }
 }
 
 /**
@@ -1017,6 +1068,7 @@ private val TOOL_ICON_EDIT = listOf("edit", "write", "patch")
 private val TOOL_ICON_FILE = listOf("file", "read", "dir", "doc")
 
 internal fun toolIconRes(name: String): Int {
+    if (name in SUBAGENT_TOOL_NAMES) return R.drawable.ic_bot
     val n = name.lowercase()
     return when {
         // 网页与搜索：web_search / web_fetch / browse / open_url / 插件搜索…

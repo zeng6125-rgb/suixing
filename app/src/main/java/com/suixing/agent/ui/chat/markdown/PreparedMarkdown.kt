@@ -12,6 +12,12 @@ import kotlinx.coroutines.withContext
 internal val LocalPreparedMarkdown = staticCompositionLocalOf<Map<String, List<MdBlock>>> { emptyMap() }
 
 /**
+ * Non-subscribing query enabling synchronous settled markdown fallback during earlier-page reveal
+ * so cold blocks above the anchor never mount at 0px on frame 1 and expand on frame 2.
+ */
+internal val LocalSyncSettledMarkdown = staticCompositionLocalOf<() -> Boolean> { { false } }
+
+/**
  * A small LRU for work done ahead of row mounting. It deliberately has its own lower budget than
  * [SettledBlocks]: a prepared result is also held by the row window, and the settled cache serves
  * the longer-lived scroll-back case. Oversize documents are still returned to the caller but are
@@ -208,6 +214,9 @@ internal class PreparedMarkdownCache(
         }
     }
 
+    /** Non-suspending read for rows mounting on frame 1 even if per-row cache was evicted. */
+    internal fun peek(text: String): List<MdBlock>? = synchronized(lock) { entries[text]?.blocks }
+
     /** Precomputed size for an exact prepared result so mounting skips tree traversal on Main. */
     internal fun estimatedBytesFor(text: String, blocks: List<MdBlock>): Long? = synchronized(lock) {
         entries[text]?.takeIf { it.blocks === blocks }?.estimatedBytes
@@ -218,9 +227,9 @@ internal class PreparedMarkdownCache(
     internal fun maxEstimatedBytesForTest(): Long = maxEstimatedBytes
 
     private companion object {
-        const val DEFAULT_MAX_ENTRIES = 32
-        const val DEFAULT_MAX_SOURCE_CHARS = 128 * 1024
-        const val DEFAULT_MAX_ESTIMATED_BYTES = 512L * 1024
+        const val DEFAULT_MAX_ENTRIES = 64
+        const val DEFAULT_MAX_SOURCE_CHARS = 256 * 1024
+        const val DEFAULT_MAX_ESTIMATED_BYTES = 2L * 1024 * 1024
     }
 }
 
@@ -230,6 +239,9 @@ private val preparedMarkdownCache = PreparedMarkdownCache()
 
 internal fun preparedMarkdownEstimatedBytes(text: String, blocks: List<MdBlock>): Long? =
     preparedMarkdownCache.estimatedBytesFor(text, blocks)
+
+internal fun peekPreparedMarkdown(text: String): List<MdBlock>? =
+    preparedMarkdownCache.peek(text)
 
 internal suspend fun prepareMarkdownTexts(texts: List<String>): Map<String, List<MdBlock>> {
     if (texts.isEmpty()) return emptyMap()
