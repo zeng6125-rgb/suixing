@@ -1,17 +1,20 @@
 package com.suixing.agent.agent
 
+import com.suixing.agent.core.AtomicFiles
 import com.suixing.agent.core.decodeCoreObject
 import com.suixing.agent.core.encodeCoreBytes
-import android.util.AtomicFile
 import androidx.compose.runtime.Immutable
 import com.suixing.agent.core.Core
 import com.suixing.agent.core.NativeCore
 import com.suixing.agent.data.ChildRunConfig
+import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.data.TranscriptRedaction
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,6 +69,11 @@ internal data class ChildRunSummary(
     val config: ChildRunConfig,
     val createdAt: Long,
     val updatedAt: Long,
+    val task: String = "",
+    val currentTool: String = "",
+    val statusLine: String = "",
+    val finishedAt: Long? = null,
+    val totalTokens: Int = 0,
 )
 
 internal data class ChildUsageSource(val key: String, val stamp: String, val messages: List<StoredMessage>?)
@@ -74,7 +82,8 @@ internal data class ChildUsageRead(val sources: List<ChildUsageSource>, val issu
 /** Persistent independent child conversations. Only the selected record emits token progress. */
 internal object SubagentRecords {
     private class Entry(initial: ChildRunRecord, val flow: MutableStateFlow<ChildRunRecord?>,
-        var runnerActive: Boolean = false) {
+        var runnerActive: Boolean = false,
+        var filesDirOverride: File? = null) {
         val lock = Any()
         val writeLock = Mutex()
         var value = initial
@@ -90,6 +99,7 @@ internal object SubagentRecords {
         var saveJob: Job? = null
         var dirty = false
         var saving = false
+        var saveFailures = 0
         var lastAccessAt = System.nanoTime()
     }
 
@@ -97,7 +107,7 @@ internal object SubagentRecords {
     private val entries = ConcurrentHashMap<String, Entry>()
     private val flows = ConcurrentHashMap<String, MutableStateFlow<ChildRunRecord?>>()
     private val flowWatchers = ConcurrentHashMap<String, Job>()
-    private val loadingRecords = ConcurrentHashMap.newKeySet<String>()
+    private val loadingRecords = ConcurrentHashMap<String, CompletableDeferred<Entry?>>()
     private val loadedChats = ConcurrentHashMap.newKeySet<String>()
     private val deletedChats = ConcurrentHashMap.newKeySet<String>()
     private val deletedRecords = ConcurrentHashMap.newKeySet<String>()
@@ -140,16 +150,67 @@ internal object SubagentRecords {
     }
 
     fun create(parentChatId: String, parentRunId: String, task: SubagentTask, config: ChildRunConfig = task.config): ChildRunRecord {
-        val input = buildString {
-            append("Task:\n").append(task.task)
-            if (task.context.isNotBlank()) append("\n\nRelevant context:\n").append(task.context)
-        }
-        val value = ChildRunRecord(task.id, parentChatId, parentRunId, task.name, task.task, task.context, config,
-            messages = listOf(StoredMessage(id = task.id + "_input", role = "user", text = input)))
+        val input = formatChildTaskInput(task.task, task.context)
+        return createRecord(
+            id = task.id,
+            parentChatId = parentChatId,
+            parentRunId = parentRunId,
+            name = task.name,
+            task = task.task,
+            context = task.context,
+            config = config,
+            status = SubagentStatus.QUEUED,
+            inputText = input,
+        )
+    }
+
+    fun createStandalone(
+        id: String,
+        parentChatId: String,
+        parentRunId: String,
+        name: String,
+        task: String,
+        context: String,
+        config: ChildRunConfig,
+    ): ChildRunRecord = createRecord(
+        id = id,
+        parentChatId = parentChatId,
+        parentRunId = parentRunId,
+        name = name,
+        task = task,
+        context = context,
+        config = config,
+        status = SubagentStatus.RUNNING,
+        inputText = formatChildTaskInput(task, context),
+    )
+
+    private fun createRecord(
+        id: String,
+        parentChatId: String,
+        parentRunId: String,
+        name: String,
+        task: String,
+        context: String,
+        config: ChildRunConfig,
+        status: SubagentStatus,
+        inputText: String,
+    ): ChildRunRecord {
+        val value = ChildRunRecord(
+            id = id,
+            parentChatId = parentChatId,
+            parentRunId = parentRunId,
+            name = name,
+            task = task,
+            context = context,
+            config = config,
+            status = status,
+            messages = listOf(StoredMessage(id = id + "_input", role = Roles.USER, text = inputText)),
+        )
         val entry = synchronized(summaryLock) {
             check(parentChatId !in deletedChats) { "父会话已删除，无法创建子任务。" }
-            Entry(value, flows.computeIfAbsent(task.id) { MutableStateFlow(null) }, runnerActive = true).also {
-                check(entries.putIfAbsent(task.id, it) == null) { "子任务记录已存在" }
+            deletedRecords.remove(id)
+            Entry(value, flows.computeIfAbsent(id) { MutableStateFlow(null) }, runnerActive = true).also {
+                check(entries.putIfAbsent(id, it) == null) { "子任务记录已存在" }
             }
         }
         publish(entry)
@@ -210,9 +271,13 @@ internal object SubagentRecords {
                 is AgentEvent.Compressing -> entry.value = entry.value.copy(statusLine = if (event.on) "正在压缩上下文" else "")
             }
             entry.dirty = true
+            saveSoonLocked(entry)
+            if (streaming) publishSoonLocked(entry)
         }
-        if (streaming) publishSoon(entry) else { publish(entry); summary(entry) }
-        saveSoon(entry)
+        if (!streaming) {
+            publish(entry)
+            summary(entry)
+        }
     }
 
     /** Exact engine messages replace matching event messages, including the initial input. */
@@ -230,6 +295,7 @@ internal object SubagentRecords {
             entry.dirty = true
         }
         publish(entry)
+        summary(entry)
         saveSoon(entry)
     }
 
@@ -260,6 +326,192 @@ internal object SubagentRecords {
         trimCache()
     }
 
+    /** Immediately hide/tombstone a single terminal child record and remove its disk file. */
+    suspend fun deleteRecord(parentChatId: String, id: String, filesDir: File? = defaultFilesDirOrNull()): Boolean {
+        val removed = synchronized(summaryLock) {
+            val active = entries[id]?.let { entry ->
+                synchronized(entry.lock) { entry.runnerActive || entry.value.status.isActive() }
+            } == true
+            val existingSummary = summariesByChat[parentChatId]?.get(id)
+            if (active || existingSummary?.status?.isActive() == true) return false
+            if (existingSummary == null && entries[id] == null) return false
+            deletedRecords.add(id)
+            val entry = entries.remove(id)
+            summaryValues.remove(id)
+            summariesByChat[parentChatId]?.remove(id)
+            loadingRecords.remove(id)?.complete(null)
+            flowWatchers.remove(id)?.cancel()
+            flows.remove(id)?.value = null
+            summaryFlows[parentChatId]?.value = summariesForChatLocked(parentChatId)
+            entry
+        }
+        removed?.let { entry ->
+            synchronized(entry.lock) {
+                entry.dirty = false
+                entry.publishJob?.cancel()
+                entry.saveJob?.cancel()
+                entry.flow.value = null
+            }
+        }
+        if (filesDir != null) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                parentFileLock(parentChatId).withLock {
+                    val file = File(parentDirectory(parentChatId, filesDir), "$id.json")
+                    if (file.exists() && !file.delete()) {
+                        throw IOException("无法删除子任务记录。")
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /** Delete all non-active child records belonging to [parentChatId]. */
+    suspend fun clearFinished(parentChatId: String, filesDir: File? = defaultFilesDirOrNull()): Int {
+        val ids = synchronized(summaryLock) {
+            summariesByChat[parentChatId].orEmpty().values
+                .filter { !it.status.isActive() }
+                .map { it.id }
+        }
+        var deleted = 0
+        for (id in ids) {
+            if (deleteRecord(parentChatId, id, filesDir)) deleted++
+        }
+        return deleted
+    }
+
+    /** Read a non-active child record snapshot for validation before mutating its state. */
+    suspend fun snapshotForContinuation(
+        parentChatId: String,
+        id: String,
+        filesDir: File? = defaultFilesDirOrNull(),
+    ): ChildRunRecord? {
+        if (entries[id] == null) {
+            if (synchronized(summaryLock) { id !in summaryValues }) load(parentChatId, filesDir)
+            ensureLoaded(id, filesDir)
+        }
+        val entry = synchronized(summaryLock) {
+            if (parentChatId in deletedChats || id in deletedRecords) return null
+            entries[id] ?: return null
+        }
+        return synchronized(entry.lock) {
+            if (!retained(entry) || entry.runnerActive || entry.value.status.isActive()) null
+            else if (entry.value.parentChatId != parentChatId) null
+            else snapshot(entry)
+        }
+    }
+
+    /** Re-open a finished/failed/cancelled child conversation so it can run a follow-up or retry. */
+    suspend fun reopenForContinuation(
+        parentChatId: String,
+        id: String,
+        followUp: StoredMessage?,
+        filesDir: File? = defaultFilesDirOrNull(),
+    ): ChildRunRecord? {
+        if (entries[id] == null) {
+            if (synchronized(summaryLock) { id !in summaryValues }) load(parentChatId, filesDir)
+            ensureLoaded(id, filesDir)
+        }
+        val entry = synchronized(summaryLock) {
+            if (parentChatId in deletedChats || id in deletedRecords) return null
+            val existing = entries[id] ?: return null
+            synchronized(existing.lock) {
+                if (!retained(existing) || existing.runnerActive || existing.value.status.isActive()) return null
+                if (existing.value.parentChatId != parentChatId) return null
+                existing.runnerActive = true
+                if (filesDir != null) existing.filesDirOverride = filesDir
+                existing.text.setLength(0)
+                existing.reasoning.setLength(0)
+                if (existing.messages.isEmpty() && existing.value.task.isNotBlank()) {
+                    val seed = StoredMessage(
+                        id = "${id}_input",
+                        role = Roles.USER,
+                        text = formatChildTaskInput(existing.value.task, existing.value.context),
+                    )
+                    existing.messages[seed.id] = seed
+                    existing.messagesChanged = true
+                    existing.transcriptVersion++
+                }
+                if (repairUnansweredToolCallsLocked(existing.messages)) {
+                    existing.messagesChanged = true
+                    existing.transcriptVersion++
+                }
+                if (followUp != null) {
+                    existing.messages[followUp.id] = followUp
+                    existing.messagesChanged = true
+                    existing.transcriptVersion++
+                }
+                existing.value = existing.value.copy(
+                    status = SubagentStatus.RUNNING,
+                    liveText = "",
+                    liveReasoning = "",
+                    currentTool = "",
+                    currentToolArgs = "",
+                    statusLine = "",
+                    result = "",
+                    finishedAt = null,
+                    saveError = "",
+                )
+                existing.dirty = true
+            }
+            existing
+        }
+        val resultSnapshot = snapshot(entry)
+        publish(entry)
+        summary(entry)
+        writeLatest(entry)
+        return resultSnapshot
+    }
+
+    private fun repairUnansweredToolCallsLocked(messages: LinkedHashMap<String, StoredMessage>): Boolean {
+        if (messages.isEmpty()) return false
+        val ordered = messages.values.toList()
+        val rebuilt = LinkedHashMap<String, StoredMessage>(ordered.size + 4)
+        var pendingAssistant: StoredMessage? = null
+        val answeredIds = HashSet<String>()
+        var modified = false
+        fun flushPending() {
+            val assistant = pendingAssistant ?: return
+            for (call in assistant.toolCalls) {
+                if (call.id !in answeredIds) {
+                    val repairId = "${assistant.id}_interrupted_${call.id}"
+                    rebuilt[repairId] = StoredMessage(
+                        id = repairId,
+                        role = Roles.TOOL,
+                        toolName = call.name,
+                        toolArgs = TranscriptRedaction.argumentsForTranscript(call.name, call.arguments),
+                        toolOutput = INTERRUPTED_TOOL_OUTPUT,
+                        toolOk = false,
+                        toolCallId = call.id,
+                        runId = assistant.runId,
+                    )
+                    modified = true
+                }
+            }
+            pendingAssistant = null
+            answeredIds.clear()
+        }
+        for (message in ordered) {
+            if (message.role == Roles.ASSISTANT && message.toolCalls.isNotEmpty()) {
+                flushPending()
+                rebuilt[message.id] = message
+                pendingAssistant = message
+            } else if (message.role == Roles.TOOL) {
+                rebuilt[message.id] = message
+                message.toolCallId?.let { answeredIds.add(it) }
+            } else {
+                flushPending()
+                rebuilt[message.id] = message
+            }
+        }
+        flushPending()
+        if (modified) {
+            messages.clear()
+            messages.putAll(rebuilt)
+        }
+        return modified
+    }
+
     /** Immediately hide/tombstone records; serialize disk removal with any in-flight save. */
     suspend fun delete(chatId: String) {
         val removed = synchronized(summaryLock) {
@@ -272,7 +524,7 @@ internal object SubagentRecords {
             ids.forEach { id ->
                 entries.remove(id)
                 summaryValues.remove(id)
-                loadingRecords.remove(id)
+                loadingRecords.remove(id)?.complete(null)
                 flowWatchers.remove(id)?.cancel()
                 flows.remove(id)?.value = null
             }
@@ -296,11 +548,12 @@ internal object SubagentRecords {
         }
     }
 
-    suspend fun load(chatId: String) = withContext(Dispatchers.IO) {
+    suspend fun load(chatId: String, filesDirOverride: File? = null) = withContext(Dispatchers.IO) {
         val admitted = synchronized(summaryLock) { chatId !in deletedChats && loadedChats.add(chatId) }
         if (!admitted) return@withContext
         try {
-            parentDirectory(chatId).listFiles().orEmpty().filter { it.extension == "json" }.forEach { file ->
+            val rootDir = filesDirOverride ?: defaultFilesDirOrNull() ?: return@withContext
+            parentDirectory(chatId, rootDir).listFiles().orEmpty().filter { it.extension == "json" }.forEach { file ->
                 val loaded = parentFileLock(chatId).withLock {
                     if (chatId in deletedChats) null else readRecord(file)
                 } ?: return@forEach
@@ -314,7 +567,7 @@ internal object SubagentRecords {
                     summary(value)
                     // Completed histories contribute only metadata until the user opens one.
                     if (interrupted) {
-                        Entry(value, flows.computeIfAbsent(value.id) { MutableStateFlow(null) }).also {
+                        Entry(value, flows.computeIfAbsent(value.id) { MutableStateFlow(null) }, filesDirOverride = rootDir).also {
                             it.dirty = true
                             entries[value.id] = it
                         }
@@ -356,24 +609,55 @@ internal object SubagentRecords {
     }
 
     private fun publishSoon(entry: Entry) {
-        synchronized(entry.lock) {
-            if (!retained(entry) || entry.flow.subscriptionCount.value == 0 || entry.publishJob?.isActive == true) return
-            val elapsedMs = (System.nanoTime() - entry.publishedAt) / 1_000_000L
-            entry.publishJob = scope.launch {
-                delay((80L - elapsedMs).coerceAtLeast(0L))
-                publish(entry)
-            }
+        synchronized(entry.lock) { publishSoonLocked(entry) }
+    }
+
+    private fun publishSoonLocked(entry: Entry) {
+        if (!retained(entry) || entry.flow.subscriptionCount.value == 0 || entry.publishJob?.isActive == true) return
+        val elapsedMs = (System.nanoTime() - entry.publishedAt) / 1_000_000L
+        entry.publishJob = scope.launch {
+            delay((80L - elapsedMs).coerceAtLeast(0L))
+            publish(entry)
         }
     }
 
-    private fun summary(entry: Entry) {
-        val value = synchronized(entry.lock) { entry.value.copy(updatedAt = System.currentTimeMillis()) }
-        summary(value)
+    private fun entryTotalTokensLocked(entry: Entry): Int {
+        var total = 0
+        for (message in entry.messages.values) {
+            if (message.role == Roles.ASSISTANT) {
+                total += (message.promptTokens + message.completionTokens).coerceAtLeast(0)
+            }
+        }
+        return total
     }
 
-    private fun summary(value: ChildRunRecord) {
-        val summary = ChildRunSummary(value.id, value.parentChatId, value.parentRunId, value.name, value.status,
-            value.result.take(240), value.config, value.createdAt, value.updatedAt)
+    private fun summary(entry: Entry) {
+        val (value, tokens) = synchronized(entry.lock) {
+            entry.value.copy(updatedAt = System.currentTimeMillis()) to entryTotalTokensLocked(entry)
+        }
+        summary(value, tokens)
+    }
+
+    private fun summary(value: ChildRunRecord, totalTokensOverride: Int? = null) {
+        val tokens = totalTokensOverride ?: value.messages.sumOf { msg ->
+            if (msg.role == Roles.ASSISTANT) (msg.promptTokens + msg.completionTokens).coerceAtLeast(0) else 0
+        }
+        val summary = ChildRunSummary(
+            id = value.id,
+            parentChatId = value.parentChatId,
+            parentRunId = value.parentRunId,
+            name = value.name,
+            status = value.status,
+            result = value.result.take(240),
+            config = value.config,
+            createdAt = value.createdAt,
+            updatedAt = value.updatedAt,
+            task = value.task.take(240),
+            currentTool = value.currentTool,
+            statusLine = value.statusLine,
+            finishedAt = value.finishedAt,
+            totalTokens = tokens,
+        )
         synchronized(summaryLock) {
             if (value.parentChatId in deletedChats) return
             // Tool status updates and repeated terminal events can arrive with identical
@@ -396,7 +680,10 @@ internal object SubagentRecords {
     private fun ChildRunSummary.sameVisibleContentAs(other: ChildRunSummary): Boolean =
         id == other.id && parentChatId == other.parentChatId && parentRunId == other.parentRunId &&
             name == other.name && status == other.status && result == other.result &&
-            config == other.config && createdAt == other.createdAt
+            config == other.config && createdAt == other.createdAt &&
+            task == other.task && currentTool == other.currentTool &&
+            statusLine == other.statusLine && finishedAt == other.finishedAt &&
+            totalTokens == other.totalTokens
 
     /** Must be called while holding [summaryLock]. */
     private fun summariesForChatLocked(chatId: String): List<ChildRunSummary> =
@@ -405,52 +692,55 @@ internal object SubagentRecords {
             .toList()
 
     private fun saveSoon(entry: Entry) {
-        synchronized(entry.lock) {
-            if (!retained(entry)) return
-            entry.dirty = true
-            if (entry.saveJob?.isActive == true) return
-            val job = scope.launch { delay(1_000L); writeLatest(entry) }
-            entry.saveJob = job
-            job.invokeOnCompletion {
-                val more = synchronized(entry.lock) { retained(entry) && entry.dirty && entry.value.saveError.isBlank() }
-                if (more) saveSoon(entry)
+        synchronized(entry.lock) { saveSoonLocked(entry) }
+    }
+
+    private fun saveSoonLocked(entry: Entry) {
+        if (!retained(entry)) return
+        entry.dirty = true
+        if (entry.saveJob?.isActive == true) return
+        val backoffMs = if (entry.saveFailures > 0) (1_000L shl entry.saveFailures.coerceAtMost(3)) else 1_000L
+        val job = scope.launch { delay(backoffMs); writeLatest(entry) }
+        entry.saveJob = job
+        job.invokeOnCompletion {
+            val retry = synchronized(entry.lock) {
+                retained(entry) && entry.dirty && (entry.value.saveError.isBlank() || entry.saveFailures in 1..3)
             }
+            if (retry) saveSoon(entry)
         }
     }
 
     private suspend fun writeLatest(entry: Entry) = entry.writeLock.withLock write@{
-        val value = synchronized(entry.lock) {
+        val (value, overrideDir) = synchronized(entry.lock) {
             if (!retained(entry) || !entry.dirty) return@write
             entry.dirty = false
             entry.saving = true
-            snapshot(entry).copy(saveError = "")
+            snapshot(entry).copy(saveError = "") to entry.filesDirOverride
         }
         var committed = false
         try {
             withContext(Dispatchers.IO) {
                 parentFileLock(value.parentChatId).withLock disk@{
                     if (!retained(entry)) return@disk
-                    val atomic = try {
-                        val directory = parentDirectory(value.parentChatId)
-                        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法创建子任务记录目录。")
-                        AtomicFile(File(directory, value.id + ".json"))
-                    } catch (failure: Exception) { saveFailed(entry, failure); return@disk }
-                    val output = try { atomic.startWrite() } catch (failure: Exception) {
-                        saveFailed(entry, failure)
+                    val rootDir = overrideDir ?: defaultFilesDirOrNull() ?: run {
+                        committed = true
                         return@disk
                     }
                     try {
-                        output.write(json.encodeCoreBytes(ChildRunRecord.serializer(), value))
-                        atomic.finishWrite(output)
+                        val directory = parentDirectory(value.parentChatId, rootDir)
+                        val bytes = json.encodeCoreBytes(ChildRunRecord.serializer(), value)
+                        AtomicFiles.writeBytes(File(directory, "${value.id}.json"), bytes)
                         committed = true
                         val recovered = synchronized(entry.lock) {
                             val hadError = entry.value.saveError.isNotBlank()
+                            entry.saveFailures = 0
                             entry.value = entry.value.copy(saveError = "")
                             hadError
                         }
                         if (recovered) publish(entry)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (failure: Exception) {
-                        atomic.failWrite(output)
                         saveFailed(entry, failure)
                     }
                 }
@@ -468,47 +758,71 @@ internal object SubagentRecords {
         synchronized(entry.lock) {
             if (!retained(entry)) return
             entry.dirty = true
+            entry.saveFailures = (entry.saveFailures + 1).coerceAtMost(4)
             entry.value = entry.value.copy(saveError = "记录保存失败：${failure.message ?: failure.javaClass.simpleName}")
         }
         publish(entry)
     }
 
-    private suspend fun ensureLoaded(id: String) {
-        if (id in deletedRecords) return
+    private suspend fun ensureLoaded(id: String, filesDirOverride: File? = null): Entry? {
+        if (id in deletedRecords) return null
         entries[id]?.let { entry ->
-            synchronized(entry.lock) { entry.lastAccessAt = System.nanoTime() }
+            synchronized(entry.lock) {
+                if (filesDirOverride != null) entry.filesDirOverride = filesDirOverride
+                entry.lastAccessAt = System.nanoTime()
+            }
             publish(entry)
-            return
+            return entry
         }
-        if (!loadingRecords.add(id)) return
+        val created = CompletableDeferred<Entry?>()
+        val inFlight = loadingRecords.putIfAbsent(id, created)
+        if (inFlight != null) {
+            return inFlight.await()
+        }
         try {
-            val summary = synchronized(summaryLock) { summaryValues[id] } ?: return
-            val loaded = withContext(Dispatchers.IO) {
-                parentFileLock(summary.parentChatId).withLock {
-                    if (summary.parentChatId in deletedChats) null else
-                        runCatching { readRecord(File(parentDirectory(summary.parentChatId), id + ".json")) }.getOrNull()
-                }
+            val resolved = performEnsureLoaded(id, filesDirOverride)
+            created.complete(resolved)
+            return resolved
+        } catch (failure: Throwable) {
+            created.completeExceptionally(failure)
+            throw failure
+        } finally {
+            loadingRecords.remove(id, created)
+        }
+    }
+
+    private suspend fun performEnsureLoaded(id: String, filesDirOverride: File?): Entry? {
+        val summary = synchronized(summaryLock) { summaryValues[id] } ?: return null
+        val rootDir = filesDirOverride ?: defaultFilesDirOrNull()
+        val loaded = if (rootDir == null) null else withContext(Dispatchers.IO) {
+            parentFileLock(summary.parentChatId).withLock {
+                if (summary.parentChatId in deletedChats) null else
+                    readRecord(File(parentDirectory(summary.parentChatId, rootDir), "$id.json"))
             }
-            val kept = synchronized(summaryLock) {
-                if (id in deletedRecords || summary.parentChatId in deletedChats) return
-                val flow = flows.computeIfAbsent(id) { MutableStateFlow(null) }
-                if (loaded == null || loaded.id != id || loaded.parentChatId != summary.parentChatId) {
-                    flow.value = ChildRunRecord(id, summary.parentChatId, summary.parentRunId, summary.name, "", "", summary.config,
-                        status = summary.status, result = summary.result, createdAt = summary.createdAt,
-                        saveError = "无法读取此子任务的完整记录。")
-                    return
-                }
-                val value = if (summary.status == SubagentStatus.CANCELLED &&
-                    loaded.status in setOf(SubagentStatus.QUEUED, SubagentStatus.RUNNING)) {
-                    loaded.copy(status = summary.status, statusLine = "应用已重启，子任务未继续运行。")
-                } else loaded
-                val entry = Entry(value, flow)
-                entries.putIfAbsent(id, entry) ?: entry
+        }
+        val kept = synchronized(summaryLock) {
+            if (id in deletedRecords || summary.parentChatId in deletedChats) return null
+            val flow = flows.computeIfAbsent(id) { MutableStateFlow(null) }
+            if (loaded == null || loaded.id != id || loaded.parentChatId != summary.parentChatId) {
+                flow.value = ChildRunRecord(id, summary.parentChatId, summary.parentRunId, summary.name, "", "", summary.config,
+                    status = summary.status, result = summary.result, createdAt = summary.createdAt,
+                    saveError = "无法读取此子任务的完整记录。")
+                return null
             }
-            synchronized(kept.lock) { kept.lastAccessAt = System.nanoTime() }
-            publish(kept)
-            trimCache()
-        } finally { loadingRecords.remove(id) }
+            val value = if (summary.status == SubagentStatus.CANCELLED &&
+                loaded.status in setOf(SubagentStatus.QUEUED, SubagentStatus.RUNNING)) {
+                loaded.copy(status = summary.status, statusLine = "应用已重启，子任务未继续运行。")
+            } else loaded
+            val entry = Entry(value, flow, filesDirOverride = filesDirOverride)
+            entries.putIfAbsent(id, entry) ?: entry
+        }
+        synchronized(kept.lock) {
+            if (filesDirOverride != null) kept.filesDirOverride = filesDirOverride
+            kept.lastAccessAt = System.nanoTime()
+        }
+        publish(kept)
+        trimCache()
+        return kept
     }
 
     /** Only persisted, unselected terminal records may leave the full-record cache. */
@@ -529,11 +843,10 @@ internal object SubagentRecords {
         }
     }
 
-    private fun readRecord(file: File): ChildRunRecord? = runCatching {
-        AtomicFile(file).openRead().use { input ->
-            json.decodeCoreObject(ChildRunRecord.serializer(), input.readBytes().toString(Charsets.UTF_8))
-        }
-    }.getOrNull()
+    private fun readRecord(file: File): ChildRunRecord? =
+        if (!file.isFile) null else runCatching {
+            json.decodeCoreObject(ChildRunRecord.serializer(), file.readBytes().toString(Charsets.UTF_8))
+        }.getOrNull()
 
     /** Read committed child messages without mounting their UI flows or flushing their files. */
     suspend fun usageSources(filesDir: File, parentIds: Set<String>, stamps: Map<String, String>): ChildUsageRead =
@@ -577,6 +890,8 @@ internal object SubagentRecords {
             } }
             ChildUsageRead(sources.values.toList(), issues.distinct())
         }
+
+    private fun defaultFilesDirOrNull(): File? = runCatching { Core.appContext.filesDir }.getOrNull()
 
     private fun parentDirectory(chatId: String, filesDir: File = Core.appContext.filesDir): File {
         val key = NativeCore.sha256Digest(chatId.toByteArray(Charsets.UTF_8))

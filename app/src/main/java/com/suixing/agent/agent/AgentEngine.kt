@@ -2,13 +2,17 @@ package com.suixing.agent.agent
 
 import com.suixing.agent.capability.CapabilityHub
 import com.suixing.agent.data.AppSettings
+import com.suixing.agent.data.ApprovalMode
 import com.suixing.agent.data.ChildRunConfig
 import com.suixing.agent.data.SubagentLaunchOptions
+import com.suixing.agent.data.resolveSubagentConfig
+import com.suixing.agent.data.resolveSubagentConfigFromChildConfig
 import com.suixing.agent.data.STEER_IMMEDIATE
 import com.suixing.agent.data.ContextCheckpoint
 import com.suixing.agent.data.GoalStore
 import com.suixing.agent.data.MemoryStore
 import com.suixing.agent.data.UserProfileStore
+import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.llm.ChatMessage
 import com.suixing.agent.llm.LlmClient
@@ -19,6 +23,9 @@ import com.suixing.agent.tools.ToolRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,8 +34,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -73,7 +83,73 @@ class AgentEngine(
         onCompleted = onCompleted,
     )
     internal val subagentAvailabilityFlow = subagentReadyChats.asStateFlow()
-    internal fun cancelSubagent(chatId: String, id: String): Boolean = runs.value[chatId]?.cancelSubagent(id) ?: false
+
+    private class StandaloneChildHandle(
+        val parentChatId: String,
+        val childId: String,
+        @Volatile var childEngine: AgentEngine? = null,
+        @Volatile var job: Job? = null,
+        @Volatile var cancelRequested: Boolean = false,
+        val pendingSteers: MutableList<String> = mutableListOf(),
+    )
+
+    private val standaloneChildren = ConcurrentHashMap<String, StandaloneChildHandle>()
+    private val standaloneLock = Any()
+    private val continuingChildren = ConcurrentHashMap.newKeySet<String>()
+    private val _continuingIds = MutableStateFlow<Set<String>>(emptySet())
+    internal val continuingIdsFlow: StateFlow<Set<String>> = _continuingIds.asStateFlow()
+
+    internal fun isSubagentContinuing(childId: String): Boolean = continuingChildren.contains(childId)
+
+    internal fun steerSubagent(chatId: String, id: String, text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isBlank() || clean.length > 8_000) return false
+        if (runs.value[chatId]?.steerSubagent(id, clean) == true) return true
+        val handle = standaloneChildren[id] ?: return false
+        val engine = synchronized(standaloneLock) {
+            if (handle.cancelRequested) return false
+            val current = handle.childEngine
+            if (current == null) {
+                handle.pendingSteers += clean
+                return true
+            }
+            current
+        }
+        return if (engine.steer(id, "steer_${UUID.randomUUID().toString().take(12)}", clean, immediate = false)) {
+            true
+        } else {
+            synchronized(standaloneLock) {
+                if (handle.cancelRequested) false
+                else {
+                    handle.pendingSteers += clean
+                    true
+                }
+            }
+        }
+    }
+
+    internal fun cancelSubagent(chatId: String, id: String): Boolean {
+        if (runs.value[chatId]?.cancelSubagent(id) == true) return true
+        val handle = standaloneChildren[id] ?: return false
+        val (job, engine) = synchronized(standaloneLock) {
+            handle.cancelRequested = true
+            handle.job to handle.childEngine
+        }
+        engine?.cancel(id)
+        job?.cancel()
+        SubagentRecords.update(id, SubagentStatus.CANCELLED, "子任务已取消")
+        return true
+    }
+
+    internal fun hasActiveStandaloneSubagent(parentChatId: String): Boolean =
+        standaloneChildren.values.any { it.parentChatId == parentChatId }
+
+    internal fun cancelStandaloneSubagents(parentChatId: String) {
+        standaloneChildren.values
+            .filter { it.parentChatId == parentChatId }
+            .forEach { cancelSubagent(parentChatId, it.childId) }
+    }
+
     internal fun canCreateSubagent(chatId: String): Boolean =
         chatId in subagentReadyChats.value && runs.value[chatId]?.hasSubagentPool() == true
     internal fun previewSubagent(chatId: String, options: SubagentLaunchOptions): ChildRunConfig =
@@ -85,6 +161,218 @@ class AgentEngine(
         name: String = "",
         options: SubagentLaunchOptions = SubagentLaunchOptions(),
     ): SubagentSnapshot = (runs.value[chatId] ?: error("主任务已结束。")).createSubagent(task, context, name, options)
+
+    /** Launch an independent child task bound to [parentChatId] when no parent run is currently running. */
+    internal fun launchStandaloneSubagent(
+        parentChatId: String,
+        parentTitle: String,
+        task: String,
+        context: String = "",
+        name: String = "",
+        options: SubagentLaunchOptions = SubagentLaunchOptions(),
+        settings: AppSettings,
+        registry: ToolRegistry,
+        capabilities: CapabilityHub,
+        skills: SkillStore,
+        memory: MemoryStore,
+        profile: UserProfileStore,
+        gate: ApprovalGate,
+    ): SubagentSnapshot {
+        val cleanTask = task.trim()
+        require(cleanTask.isNotBlank()) { "子任务内容不能为空。" }
+        require(cleanTask.length <= 8_000 && context.length <= 64_000) { "子任务说明过长，请只传递相关上下文。" }
+        val childCatalogue = registry.names().toSet() - CHILD_EXCLUDED_TOOL_NAMES
+        val resolved = settings.resolveSubagentConfig(options, childCatalogue)
+        val childId = "agent_${UUID.randomUUID().toString().take(12)}"
+        val displayName = name.trim().ifBlank {
+            cleanTask.lineSequence().first { it.isNotBlank() }.trim().take(32)
+        }.take(64)
+        val parentRunId = "manual_${UUID.randomUUID().toString().take(8)}"
+        val created = SubagentRecords.createStandalone(
+            id = childId,
+            parentChatId = parentChatId,
+            parentRunId = parentRunId,
+            name = displayName,
+            task = cleanTask,
+            context = context,
+            config = resolved.config,
+        )
+        startChildCoroutine(
+            parentChatId = parentChatId,
+            parentTitle = parentTitle,
+            childId = childId,
+            taskName = created.name,
+            config = resolved.config,
+            resolvedSettings = resolved.settings,
+            registry = registry,
+            capabilities = capabilities,
+            skills = skills,
+            memory = memory,
+            profile = profile,
+            gate = gate,
+        ) { queuedSteers ->
+            val input = formatChildTaskInput(cleanTask, context, queuedSteers = queuedSteers)
+            listOf(StoredMessage(id = "${childId}_input", role = Roles.USER, text = input))
+        }
+        return SubagentSnapshot(childId, created.name, SubagentStatus.RUNNING, config = resolved.config)
+    }
+
+    /** Continue a finished child with [followUpText], or retry a failed/cancelled child when blank/null. */
+    internal suspend fun continueSubagent(
+        parentChatId: String,
+        parentTitle: String,
+        childId: String,
+        followUpText: String? = null,
+        settings: AppSettings,
+        registry: ToolRegistry,
+        capabilities: CapabilityHub,
+        skills: SkillStore,
+        memory: MemoryStore,
+        profile: UserProfileStore,
+        gate: ApprovalGate,
+    ) {
+        check(runs.value[parentChatId]?.isSubagentActive(childId) != true && !standaloneChildren.containsKey(childId)) {
+            "这个子任务仍在运行中。"
+        }
+        val cleanFollowUp = followUpText?.trim().orEmpty()
+        require(cleanFollowUp.length <= 8_000) { "追问内容过长。" }
+        check(continuingChildren.add(childId)) { "这个子任务正在启动中，请稍候。" }
+        _continuingIds.value = continuingChildren.toSet()
+        try {
+            val current = SubagentRecords.snapshotForContinuation(parentChatId, childId)
+                ?: error("当前无法继续此子任务（可能仍在运行或记录已被移除）。")
+            val resolved = settings.resolveSubagentConfigFromChildConfig(current.config)
+            val followUpMessage = cleanFollowUp.takeIf { it.isNotEmpty() }?.let { text ->
+                StoredMessage(id = "follow_${UUID.randomUUID().toString().take(12)}", role = Roles.USER, text = text)
+            }
+            val reopened = SubagentRecords.reopenForContinuation(parentChatId, childId, followUpMessage)
+                ?: error("当前无法继续此子任务（可能仍在运行或记录已被移除）。")
+            val baseMessages = if (followUpMessage == null && reopened.messages.lastOrNull()?.role == Roles.ASSISTANT) {
+                reopened.messages + StoredMessage(
+                    id = "retry_${UUID.randomUUID().toString().take(12)}",
+                    role = Roles.USER,
+                    text = "请基于以上已完成进展继续完成此子任务。",
+                    steer = true,
+                )
+            } else {
+                reopened.messages
+            }
+            try {
+                startChildCoroutine(
+                    parentChatId = parentChatId,
+                    parentTitle = parentTitle,
+                    childId = childId,
+                    taskName = reopened.name,
+                    config = resolved.config,
+                    resolvedSettings = resolved.settings,
+                    registry = registry,
+                    capabilities = capabilities,
+                    skills = skills,
+                    memory = memory,
+                    profile = profile,
+                    gate = gate,
+                ) { queuedSteers ->
+                    if (queuedSteers.isEmpty()) baseMessages
+                    else baseMessages + queuedSteers.mapIndexed { index, line ->
+                        StoredMessage(
+                            id = "steer_${UUID.randomUUID().toString().take(10)}_$index",
+                            role = Roles.USER,
+                            text = line,
+                            steer = true,
+                        )
+                    }
+                }
+            } catch (failure: Exception) {
+                SubagentRecords.update(childId, SubagentStatus.FAILED, failure.message ?: "启动子任务失败")
+                SubagentRecords.terminated(childId)
+                throw failure
+            }
+        } finally {
+            continuingChildren.remove(childId)
+            _continuingIds.value = continuingChildren.toSet()
+        }
+    }
+
+    private fun startChildCoroutine(
+        parentChatId: String,
+        parentTitle: String,
+        childId: String,
+        taskName: String,
+        config: ChildRunConfig,
+        resolvedSettings: AppSettings,
+        registry: ToolRegistry,
+        capabilities: CapabilityHub,
+        skills: SkillStore,
+        memory: MemoryStore,
+        profile: UserProfileStore,
+        gate: ApprovalGate,
+        buildHistoryFromSteers: (List<String>) -> List<StoredMessage>,
+    ) {
+        val handle = StandaloneChildHandle(parentChatId = parentChatId, childId = childId)
+        check(standaloneChildren.putIfAbsent(childId, handle) == null) { "这个子任务仍在运行中。" }
+        val targetScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val deadlineMs = config.timeoutSeconds.coerceIn(0, 600) * 1000L
+        val job = targetScope.launch(Dispatchers.Default) {
+            try {
+                AgentRun.SUBAGENT_EXECUTION_SLOTS.withPermit {
+                    if (handle.cancelRequested) {
+                        SubagentRecords.update(childId, SubagentStatus.CANCELLED, "子任务已取消")
+                        return@withPermit
+                    }
+                    val runBlock: suspend () -> String = {
+                        runChildAgentExecution(
+                            childId = childId,
+                            taskName = taskName,
+                            parentTitle = parentTitle.ifBlank { "对话" },
+                            config = config,
+                            resolvedSettings = resolvedSettings,
+                            llm = llm,
+                            registry = registry,
+                            capabilities = capabilities,
+                            skills = skills,
+                            memory = memory,
+                            profile = profile,
+                            gate = gate,
+                            onBindEngine = { engine ->
+                                synchronized(standaloneLock) { handle.childEngine = engine }
+                            },
+                            onUnbindEngine = {
+                                synchronized(standaloneLock) { handle.childEngine = null }
+                            },
+                            buildHistory = {
+                                val drained = synchronized(standaloneLock) {
+                                    handle.pendingSteers.toList().also { handle.pendingSteers.clear() }
+                                }
+                                buildHistoryFromSteers(drained)
+                            },
+                        )
+                    }
+                    val result = if (deadlineMs == 0L) runBlock() else withTimeout(deadlineMs) { runBlock() }
+                    val kept = if (result.length <= 64_000) result
+                    else result.take(64_000) + "\n[子任务结果超过64,000字符，后续内容未保留]"
+                    SubagentRecords.update(childId, SubagentStatus.COMPLETED, kept)
+                }
+            } catch (_: TimeoutCancellationException) {
+                SubagentRecords.update(childId, SubagentStatus.FAILED, "子任务超时")
+            } catch (_: CancellationException) {
+                SubagentRecords.update(childId, SubagentStatus.CANCELLED, "子任务已取消")
+            } catch (failure: Exception) {
+                SubagentRecords.update(
+                    childId,
+                    SubagentStatus.FAILED,
+                    (failure.message ?: failure.javaClass.simpleName).take(2_000),
+                )
+            } finally {
+                standaloneChildren.remove(childId, handle)
+                SubagentRecords.terminated(childId)
+                withContext(NonCancellable) { SubagentRecords.flush(parentChatId) }
+            }
+        }
+        synchronized(standaloneLock) {
+            handle.job = job
+            if (handle.cancelRequested) job.cancel()
+        }
+    }
 
     /**
      * Per-conversation state that outlives its run.
@@ -437,6 +725,8 @@ class AgentEngine(
         fun retract(id: String): Boolean = runtime.retract(id)
         fun promote(id: String): Boolean = runtime.promote(id)
         fun requestCompress(): Boolean = runtime.requestCompress()
+        internal fun steerSubagent(id: String, text: String): Boolean = runtime.steerSubagent(id, text)
+        internal fun isSubagentActive(id: String): Boolean = runtime.isSubagentActive(id)
         internal fun cancelSubagent(id: String): Boolean = runtime.cancelSubagent(id)
         internal fun hasSubagentPool(): Boolean = runtime.hasSubagentPool()
         internal fun previewSubagent(options: SubagentLaunchOptions): ChildRunConfig = runtime.previewSubagent(options)

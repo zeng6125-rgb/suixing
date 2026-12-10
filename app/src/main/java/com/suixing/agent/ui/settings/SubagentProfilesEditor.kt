@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.R
+import com.suixing.agent.agent.CHILD_EXCLUDED_TOOL_NAMES
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.ApprovalMode
@@ -88,16 +89,25 @@ import java.util.UUID
 
 /** Includes connected MCP and enabled plugin tools without doing catalog IO during composition. */
 @Composable
-internal fun rememberSubagentToolNames(): List<String>? {
+internal fun rememberSubagentToolSpecs(): List<ToolSpec>? {
     val revision by Core.tools.catalogRevision.collectAsStateWithLifecycle()
-    val names by produceState<List<String>?>(initialValue = null, key1 = revision) {
+    val specs by produceState<List<ToolSpec>?>(initialValue = null, key1 = revision) {
         value = withContext(Dispatchers.IO) {
             val builtin = Core.tools.all().map { it.spec }
             val plugins = PluginRuntime.toolSpecs(PluginRuntime.enabledPlugins(), builtin.mapTo(HashSet()) { it.name })
-            (builtin + plugins).map { it.name }.distinct().sorted()
+            (builtin + plugins)
+                .filterNot { it.name in CHILD_EXCLUDED_TOOL_NAMES }
+                .distinctBy { it.name }
+                .sortedBy { it.name }
         }
     }
-    return names
+    return specs
+}
+
+@Composable
+internal fun rememberSubagentToolNames(): List<String>? {
+    val specs = rememberSubagentToolSpecs() ?: return null
+    return remember(specs) { specs.map { it.name } }
 }
 
 @Composable
@@ -249,7 +259,7 @@ internal fun subagentProfileSummary(profile: SubagentProfile, settings: AppSetti
 internal fun subagentProfileValidation(profile: SubagentProfile, settings: AppSettings, toolNames: List<String>): String? = when {
     profile.assistantId.isNotBlank() && settings.assistants.none { it.id == profile.assistantId } -> "指定助手已不可用，请重新选择。"
     profile.model != null && profile.model.resolve(settings.providers) == null -> "请从已启用的供应商中选择有效模型。"
-    profile.maxToolRounds != null && profile.maxToolRounds < 0 -> "轮数不能小于0。"
+    profile.maxToolRounds != null && profile.maxToolRounds <= 0 && profile.maxToolRounds != 0 -> "最多工具轮数需大于 0。"
     profile.timeoutSeconds != 0 && profile.timeoutSeconds !in 10..600 -> "时长请输入0（不限时）或10到600秒。"
     profile.allowedActions.any { (name, _) -> profile.allowedTools != null && name !in profile.allowedTools } -> "动作限制必须属于已选择的工具。"
     else -> null
@@ -259,7 +269,12 @@ private val SubagentModelOptions = listOf("继承", "指定模型")
 private val SubagentApprovalModes = listOf(null, ApprovalMode.ASK, ApprovalMode.AUTO, ApprovalMode.DENY)
 private val SubagentApprovalOptions = listOf("继承", "询问", "自动", "禁止")
 private val SubagentToolScopeOptions = listOf("继承父工具", "自选工具")
-private val SubagentRoundOptions = listOf("继承", "不限制", "指定")
+private val ReadOnlyResearchTools = listOf(
+    "read_file", "list_dir", "find_files", "grep_files",
+    "web_search", "web_fetch", "skill_list", "skill_read",
+    "memory_read", "profile_read", "device_info",
+)
+private val FileWorkTools = ReadOnlyResearchTools + listOf("write_file", "edit_file", "deliver_file")
 private val SubagentToolPlacementSpec = spring<IntOffset>(
     dampingRatio = 0.88f,
     stiffness = 560f,
@@ -289,27 +304,38 @@ internal fun SubagentConfigEditor(
     var toolsExpanded by remember(profile.id) { mutableStateOf(false) }
     var actionsExpanded by remember(profile.id) { mutableStateOf(profile.allowedActions.isNotEmpty()) }
     var query by remember(profile.id) { mutableStateOf("") }
+    var roundMode by remember(profile.id) {
+        mutableIntStateOf(when (profile.maxToolRounds) { null -> 0; 0 -> 1; else -> 2 })
+    }
     var timeoutText by remember(profile.id) { mutableStateOf(profile.timeoutSeconds.toString()) }
-    var roundText by remember(profile.id, profile.maxToolRounds == null, profile.maxToolRounds == 0) {
-        mutableStateOf(profile.maxToolRounds?.toString().orEmpty())
+    var roundText by remember(profile.id) {
+        mutableStateOf(profile.maxToolRounds?.takeIf { it > 0 }?.toString().orEmpty())
     }
     LaunchedEffect(profile.timeoutSeconds) {
-        if ((timeoutText.toIntOrNull() ?: 0) != profile.timeoutSeconds) timeoutText = profile.timeoutSeconds.toString()
+        val current = timeoutText.toIntOrNull() ?: 0
+        if (timeoutText.isNotEmpty() && current != profile.timeoutSeconds) {
+            timeoutText = profile.timeoutSeconds.toString()
+        }
     }
     LaunchedEffect(profile.maxToolRounds) {
-        if (profile.maxToolRounds != null && (roundText.toIntOrNull() ?: -1) != profile.maxToolRounds) {
-            roundText = profile.maxToolRounds.toString()
+        when (profile.maxToolRounds) {
+            null -> roundMode = 0
+            0 -> if (roundMode != 2) roundMode = 1
+            else -> if (profile.maxToolRounds > 0) {
+                roundMode = 2
+                if (roundText.toIntOrNull() != profile.maxToolRounds) {
+                    roundText = profile.maxToolRounds.toString()
+                }
+            }
         }
     }
-    val toolActions by produceState<Map<String, List<String>>>(initialValue = emptyMap(), key1 = toolNames) {
-        value = withContext(Dispatchers.IO) {
-            val builtin = Core.tools.all().map { it.spec }
-            val plugins = PluginRuntime.toolSpecs(PluginRuntime.enabledPlugins(), builtin.mapTo(HashSet()) { it.name })
-            val selected = toolNames.toSet()
-            (builtin + plugins).filter { it.name in selected }.mapNotNull { spec ->
-                spec.actionValues().takeIf { it.isNotEmpty() }?.let { spec.name to it }
-            }.toMap()
-        }
+    val availableSpecs = rememberSubagentToolSpecs()
+    val toolActions = remember(availableSpecs, toolNames) {
+        val selected = toolNames.toSet()
+        availableSpecs.orEmpty()
+            .filter { it.name in selected }
+            .mapNotNull { spec -> spec.actionValues().takeIf { it.isNotEmpty() }?.let { spec.name to it } }
+            .toMap()
     }
     Column(verticalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
         ProfileChoiceRow("助手", profile.assistantId, settings.assistants.firstOrNull { it.id == profile.assistantId }?.label ?: "跟随父助手",
@@ -376,8 +402,19 @@ internal fun SubagentConfigEditor(
                     val allowedSet = remember(profile.allowedTools) { profile.allowedTools.toHashSet() }
                     val toolNameSet = remember(toolNames) { toolNames.toHashSet() }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)) {
-                        SuixingTextButton(onClick = { onChange(profile.copy(allowedTools = (profile.allowedTools + options).distinct())) }) { Text("全选当前列表") }
-                        SuixingTextButton(onClick = { onChange(profile.copy(allowedTools = emptyList(), allowedActions = emptyMap())) }) { Text("清空选择") }
+                        val pickPreset: (List<String>) -> Unit = { candidates ->
+                            val picked = candidates.filter { it in toolNameSet }.distinct()
+                            onChange(profile.copy(allowedTools = picked, allowedActions = profile.allowedActions.filterKeys { it in picked }))
+                        }
+                        SuixingTextButton(onClick = { pickPreset(ReadOnlyResearchTools) }) { Text("只读调研") }
+                        SuixingTextButton(onClick = { pickPreset(FileWorkTools) }) { Text("文件协作") }
+                        SuixingTextButton(onClick = {
+                            val merged = (profile.allowedTools + options).distinct()
+                            onChange(profile.copy(allowedTools = merged))
+                        }) { Text("全选当前") }
+                        SuixingTextButton(onClick = {
+                            onChange(profile.copy(allowedTools = emptyList(), allowedActions = emptyMap()))
+                        }) { Text("清空") }
                     }
                     LazyColumn(
                         modifier = Modifier
@@ -470,15 +507,28 @@ internal fun SubagentConfigEditor(
             }
         }
         Text("轮数预算", style = SettingsStyle.metadata)
-        val roundMode = when (profile.maxToolRounds) { null -> 0; 0 -> 1; else -> 2 }
-        SegmentedPill(options = SubagentRoundOptions, selectedIndex = roundMode, onSelect = { index ->
-            onChange(profile.copy(maxToolRounds = when (index) { 0 -> null; 1 -> 0; else -> profile.maxToolRounds?.takeIf { it > 0 } ?: 20 }))
+        SegmentedPill(options = listOf("继承", "不限制", "指定"), selectedIndex = roundMode, onSelect = { index ->
+            roundMode = index
+            when (index) {
+                0 -> onChange(profile.copy(maxToolRounds = null))
+                1 -> onChange(profile.copy(maxToolRounds = 0))
+                else -> {
+                    val chosen = profile.maxToolRounds?.takeIf { it > 0 } ?: roundText.toIntOrNull()?.takeIf { it > 0 } ?: 20
+                    roundText = chosen.toString()
+                    onChange(profile.copy(maxToolRounds = chosen))
+                }
+            }
         })
         if (roundMode == 2) CompactOutlinedTextField(roundText, { next ->
-            if (next.all(Char::isDigit)) { roundText = next; onChange(profile.copy(maxToolRounds = next.toIntOrNull() ?: -1)) }
+            val filtered = next.filter(Char::isDigit).take(4)
+            roundText = filtered
+            val parsed = filtered.toIntOrNull()?.takeIf { it > 0 } ?: -1
+            onChange(profile.copy(maxToolRounds = parsed))
         }, label = { Text("最多工具轮数") }, placeholder = { Text("例如：20") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
         CompactOutlinedTextField(timeoutText, { next ->
-            if (next.all(Char::isDigit)) { timeoutText = next; onChange(profile.copy(timeoutSeconds = next.toIntOrNull() ?: 0)) }
+            val filtered = next.filter(Char::isDigit).take(4)
+            timeoutText = filtered
+            onChange(profile.copy(timeoutSeconds = filtered.toIntOrNull() ?: 0))
         }, label = { Text("最长运行时间（秒，0不限时）") }, placeholder = { Text("0 表示不限时，如 120") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
         CompactOutlinedTextField(profile.extraInstructions, { onChange(profile.copy(extraInstructions = it)) },

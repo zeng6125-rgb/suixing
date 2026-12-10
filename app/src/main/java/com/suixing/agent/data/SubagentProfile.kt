@@ -92,10 +92,8 @@ fun AppSettings.resolveSubagentConfig(
         childSettings = childSettings.copy(subagentModel = selectedModel).forSubagentModel()
     }
     // Assistant overrides can change the connection; parent request headers belong to the old one.
-    val sameConnection = baseUrl.trimEnd('/') == childSettings.baseUrl.trimEnd('/') &&
-        apiKey == childSettings.apiKey && protocol == childSettings.protocol
     val mode = listOfNotNull(approvalMode, profile?.approvalMode, options.approvalMode)
-        .maxBy { when (it) { ApprovalMode.AUTO -> 0; ApprovalMode.ASK -> 1; ApprovalMode.DENY -> 2 } }
+        .maxBy { approvalSeverity(it) }
     val profileTools = profile?.allowedTools?.toSet()
     val requestedTools = options.allowedTools?.toSet()
     val assistantDenied = chosenAssistant?.disabledTools.orEmpty().toSet()
@@ -109,13 +107,13 @@ fun AppSettings.resolveSubagentConfig(
     val rounds = listOfNotNull(maxToolRounds.takeIf { it > 0 }, requestedRounds?.takeIf { it > 0 }).minOrNull() ?: 0
     val timeout = (options.timeoutSeconds ?: profile?.timeoutSeconds ?: 0).coerceIn(0, 600)
     val instructions = profile?.extraInstructions.orEmpty()
-    childSettings = childSettings.copy(
-        approvalMode = mode,
-        maxToolRounds = rounds,
-        requestHeaders = if (sameConnection) requestHeaders else emptyMap(),
-        maxTokens = childSettings.maxTokensFor(childSettings.model),
-        systemPrompt = childSettings.systemPrompt + instructions.takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty(),
-        activeAssistantId = chosenAssistant?.id ?: activeAssistantId,
+    childSettings = applyChildRuntimeOverrides(
+        parent = this,
+        base = childSettings,
+        mode = mode,
+        rounds = rounds,
+        instructions = instructions,
+        assistantId = chosenAssistant?.id ?: activeAssistantId,
     )
     val config = ChildRunConfig(
         profileId = selectedId.ifBlank { profile?.id.orEmpty() },
@@ -132,6 +130,87 @@ fun AppSettings.resolveSubagentConfig(
         extraInstructions = instructions,
     )
     return ResolvedChildConfig(config, childSettings)
+}
+
+/**
+ * Re-hydrate live credentials from current [AppSettings] for retrying or continuing a saved
+ * [ChildRunConfig], keeping persisted child records secret-free while enforcing current policy caps.
+ */
+fun AppSettings.resolveSubagentConfigFromChildConfig(config: ChildRunConfig): ResolvedChildConfig {
+    val chosenAssistant = config.assistantId.takeIf { it.isNotBlank() }?.let { assistant(it) }
+    val explicitSelection = config.providerId.takeIf { it.isNotBlank() }?.let { pid ->
+        config.model.takeIf { it.isNotBlank() }?.let { modelId -> SubagentModelSelection(pid, modelId) }
+    }
+    var childSettings = when {
+        chosenAssistant != null -> forAssistant(chosenAssistant)
+        else -> this
+    }
+    if (explicitSelection != null) {
+        val resolvedProvider = explicitSelection.resolve(providers)
+            ?: throw IllegalStateException("子任务原模型（${config.model}）当前未启用，请先在模型设置中启用。")
+        childSettings = childSettings.copy(subagentModel = explicitSelection).forSubagentModel()
+    } else if (config.model.isNotBlank() && childSettings.model != config.model) {
+        val fallbackProvider = providers.firstOrNull {
+            it.baseUrl.isNotBlank() && config.model in it.enabled
+        }
+        if (fallbackProvider != null) {
+            childSettings = childSettings.copy(
+                subagentModel = SubagentModelSelection(fallbackProvider.id, config.model),
+            ).forSubagentModel()
+        }
+    }
+    val mode = listOf(approvalMode, config.approvalMode).maxBy { approvalSeverity(it) }
+    val rounds = listOfNotNull(
+        maxToolRounds.takeIf { it > 0 },
+        config.maxToolRounds.takeIf { it > 0 },
+    ).minOrNull() ?: 0
+    val timeout = config.timeoutSeconds.coerceIn(0, 600)
+    childSettings = applyChildRuntimeOverrides(
+        parent = this,
+        base = childSettings,
+        mode = mode,
+        rounds = rounds,
+        instructions = config.extraInstructions,
+        assistantId = chosenAssistant?.id ?: activeAssistantId,
+    )
+    return ResolvedChildConfig(
+        config = config.copy(
+            assistantId = chosenAssistant?.id ?: activeAssistantId,
+            assistantName = chosenAssistant?.label ?: config.assistantName,
+            providerId = childSettings.activeProvider()?.id.orEmpty().ifBlank { config.providerId },
+            model = childSettings.model.ifBlank { config.model },
+            approvalMode = mode,
+            maxToolRounds = rounds,
+            timeoutSeconds = timeout,
+        ),
+        settings = childSettings,
+    )
+}
+
+private fun approvalSeverity(mode: ApprovalMode): Int = when (mode) {
+    ApprovalMode.AUTO -> 0
+    ApprovalMode.ASK -> 1
+    ApprovalMode.DENY -> 2
+}
+
+private fun applyChildRuntimeOverrides(
+    parent: AppSettings,
+    base: AppSettings,
+    mode: ApprovalMode,
+    rounds: Int,
+    instructions: String,
+    assistantId: String,
+): AppSettings {
+    val sameConnection = parent.baseUrl.trimEnd('/') == base.baseUrl.trimEnd('/') &&
+        parent.apiKey == base.apiKey && parent.protocol == base.protocol
+    return base.copy(
+        approvalMode = mode,
+        maxToolRounds = rounds,
+        requestHeaders = if (sameConnection) parent.requestHeaders else emptyMap(),
+        maxTokens = base.maxTokensFor(base.model),
+        systemPrompt = base.systemPrompt + instructions.takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty(),
+        activeAssistantId = assistantId,
+    )
 }
 
 private fun intersectActions(

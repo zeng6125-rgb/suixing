@@ -6,8 +6,8 @@ import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 
 /** Group committed rounds once per message revision, independently of live token updates. */
-internal fun subagentHistory(messages: List<StoredMessage>): List<ChatRow> =
-    groupRows(messages, emptyMap(), running = true)
+internal fun subagentHistory(messages: List<StoredMessage>, running: Boolean = true): List<ChatRow> =
+    groupRows(messages, emptyMap(), running = running)
 
 /** The live round extends the same reply that its stored rounds already occupy. */
 internal fun subagentTranscript(record: ChildRunRecord, history: List<ChatRow>): List<ChatRow> {

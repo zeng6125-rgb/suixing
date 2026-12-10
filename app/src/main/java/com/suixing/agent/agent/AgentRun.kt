@@ -61,6 +61,10 @@ internal class AgentRun(
     internal val compactionRetry = CompactionRetryGate()
     internal val ledger = RunLedger(settings.maxToolRounds)
     internal var toolStep = 0
+    internal fun steerSubagent(id: String, text: String): Boolean =
+        subagents?.let { runCatching { it.steer(id, text); true }.getOrDefault(false) } ?: false
+    internal fun isSubagentActive(id: String): Boolean =
+        subagents?.snapshots()?.any { it.id == id && (it.status == SubagentStatus.QUEUED || it.status == SubagentStatus.RUNNING) } == true
     internal fun cancelSubagent(id: String): Boolean = subagents?.cancel(id) ?: false
     internal fun hasSubagentPool(): Boolean = subagents != null && !cancelled.get()
     internal fun previewSubagent(options: SubagentLaunchOptions): ChildRunConfig =

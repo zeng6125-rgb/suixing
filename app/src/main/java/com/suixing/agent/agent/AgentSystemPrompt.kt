@@ -80,14 +80,38 @@ internal fun buildSystemPrompt(
             append("mark blocked and explain what is needed. Call goal_update by itself, after other tools return.")
         }
     }
-    if (settings.subagentsEnabled && settings.approvalMode != ApprovalMode.DENY && !registry.isHidden("spawn_agent")) append(
-        "\n\nFor substantial independent tasks, you may use spawn_agent to work in parallel. " +
-            "Keep simple work local. Pass only relevant context: children do not inherit this conversation. " +
-            "Use wait_agents to collect results, verify them, and cancel unneeded children. " +
-            "Completed child results may also arrive automatically as wait_agents responses between rounds. " +
-            "Read them as evidence, verify and integrate them into your final reply. " +
-            "Normal completion waits for accepted children and resumes you with unread results; stopping the parent cancels them. " +
-            "Use wait_agents before finishing while required results are outstanding.")
+    if (settings.subagentsEnabled && settings.approvalMode != ApprovalMode.DENY && !registry.isHidden("spawn_agent")) {
+        append(
+            "\n\nFor substantial independent tasks, you may use spawn_agent to work in parallel. " +
+                "Keep simple work local. Pass only relevant context: children do not inherit this conversation. " +
+                "Use steer_agent to guide or correct an active child without restarting it, " +
+                "wait_agents to collect results, verify them, and cancel_agent for unneeded children. " +
+                "Completed child results may also arrive automatically as wait_agents responses between rounds. " +
+                "Read them as evidence, verify and integrate them into your final reply. " +
+                "Normal completion waits for accepted children and resumes you with unread results; stopping the parent cancels them. " +
+                "Use wait_agents before finishing while required results are outstanding.",
+        )
+        if (settings.subagentProfiles.isNotEmpty()) {
+            append("\nAvailable subagent templates (pass `profile_id` when fitting):")
+            settings.subagentProfiles.take(12).forEach { profile ->
+                append("\n- ").append(profile.id).append(": ").append(profile.name)
+                val details = buildList {
+                    if (profile.id == settings.defaultSubagentProfileId) add("default")
+                    profile.assistantId.takeIf { it.isNotBlank() }?.let { id ->
+                        settings.assistants.firstOrNull { it.id == id }?.label?.let { add("assistant=$it") }
+                    }
+                    profile.model?.model?.takeIf { it.isNotBlank() }?.let { add("model=$it") }
+                    profile.allowedTools?.let { list ->
+                        add(if (list.isEmpty()) "text-only" else "${list.size} tools")
+                    }
+                    profile.extraInstructions.trim().takeIf { it.isNotEmpty() }?.let { note ->
+                        add("note=${note.replace('\n', ' ').take(60)}")
+                    }
+                }
+                if (details.isNotEmpty()) append(" (").append(details.joinToString(", ")).append(")")
+            }
+        }
+    }
     // 接线点 A（HOST-DEV §5）：让模型知道插件工具也能调，命名与内置一致。
     // 这句是**固定文案**：插件列表是实时变的，而 systemPrompt() 不是 suspend（读盘要 suspend），
     // 所以不在这里读插件；没有启用插件时多说一句也无害（模型看不到那个名字就不会去调）。

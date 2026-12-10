@@ -133,7 +133,11 @@ internal suspend fun AgentRun.executeOneTool(
     if (cancelled.get()) return null
     val argsPreview = call.arguments.take(if (call.name == "terminal_write") 64 * 1024 else 600)
     val args = try {
-        parseToolArguments(call.arguments)
+        if (call.arguments.length > 1_024) {
+            withContext(Dispatchers.Default) { parseToolArguments(call.arguments) }
+        } else {
+            parseToolArguments(call.arguments)
+        }
     } catch (failure: IllegalArgumentException) {
         return ToolOutcome(call, ToolResult.failure("工具参数不是合法 JSON 对象，请重新生成调用"), 0, argsPreview, null)
     }

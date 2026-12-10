@@ -51,6 +51,9 @@ internal val SUBAGENT_SPECS = listOf(
         Schema.objectOf(listOf("ids" to Schema.arrayOf("Subagent IDs; omit to wait for all", Schema.string("ID")),
             "timeout_seconds" to Schema.integer("Maximum time to wait", default = 30, minimum = 1, maximum = 120)))),
     ToolSpec("list_agents", "List this run's subagents and their current status/results.", Schema.objectOf(emptyList())),
+    ToolSpec("steer_agent", "Send follow-up or corrective instructions to a queued or running subagent.",
+        Schema.objectOf(listOf("id" to Schema.string("Subagent ID"),
+            "message" to Schema.string("Additional instruction or constraint for the subagent")), listOf("id", "message"))),
     ToolSpec("cancel_agent", "Cancel one queued or running subagent. Completed results remain available.",
         Schema.objectOf(listOf("id" to Schema.string("Subagent ID")), listOf("id"))),
 )
@@ -63,7 +66,11 @@ internal data class SubagentTask(
     val resolvedSettings: AppSettings = AppSettings(),
 )
 @Serializable
-internal enum class SubagentStatus { QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED }
+internal enum class SubagentStatus {
+    QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED;
+
+    fun isActive(): Boolean = this == QUEUED || this == RUNNING
+}
 internal data class SubagentSnapshot(val id: String, val name: String, val status: SubagentStatus, val result: String = "",
     val config: ChildRunConfig? = null)
 
@@ -85,6 +92,8 @@ internal class SubagentPool(
         @Volatile var snapshot = SubagentSnapshot(task.id, task.name, SubagentStatus.QUEUED, config = task.config)
         var cancelRequested = false
         var job: Job? = null
+        var steerHandler: ((String) -> Boolean)? = null
+        val pendingSteers = ArrayList<String>()
         val completion = CompletableDeferred<Unit>()
     }
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
@@ -139,6 +148,7 @@ internal class SubagentPool(
             }
         }
         job.invokeOnCompletion {
+            synchronized(lock) { entry.steerHandler = null }
             try {
                 if (job.isCancelled && entry.snapshot.status in setOf(SubagentStatus.QUEUED, SubagentStatus.RUNNING)) {
                     update(entry, SubagentStatus.CANCELLED, "子任务已取消")
@@ -177,6 +187,43 @@ internal class SubagentPool(
         }
         withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) { selected.map { it.completion }.awaitAll() }
         return selected.map { it.snapshot }
+    }
+
+    /** Bind live steering and return any instructions queued while the task was waiting for a slot. */
+    fun attachSteer(id: String, handler: (String) -> Boolean): List<String> = synchronized(lock) {
+        val entry = entries[id] ?: return emptyList()
+        entry.steerHandler = handler
+        if (entry.pendingSteers.isEmpty()) emptyList()
+        else entry.pendingSteers.toList().also { entry.pendingSteers.clear() }
+    }
+
+    fun detachSteer(id: String) = synchronized(lock) {
+        entries[id]?.steerHandler = null
+    }
+
+    fun steer(id: String, message: String): SubagentSnapshot {
+        val clean = message.trim()
+        require(clean.isNotBlank()) { "补充指令不能为空" }
+        require(clean.length <= 8_000) { "补充指令过长" }
+        val (snapshot, handler) = synchronized(lock) {
+            val entry = entries[id] ?: error("本轮没有子任务 $id")
+            check(entry.snapshot.status in setOf(SubagentStatus.QUEUED, SubagentStatus.RUNNING)) {
+                "子任务已结束，无法继续补充指令"
+            }
+            val currentHandler = entry.steerHandler
+            if (currentHandler == null) entry.pendingSteers += clean
+            entry.snapshot to currentHandler
+        }
+        if (handler != null && !handler(clean)) {
+            synchronized(lock) {
+                val entry = entries[id] ?: error("本轮没有子任务 $id")
+                check(entry.snapshot.status in setOf(SubagentStatus.QUEUED, SubagentStatus.RUNNING)) {
+                    "子任务已结束，无法继续补充指令"
+                }
+                entry.pendingSteers += clean
+            }
+        }
+        return snapshot
     }
 
     fun cancel(id: String): Boolean {
@@ -229,8 +276,13 @@ internal class SubagentPool(
                     waitFor(ids, args.int("timeout_seconds", 30).coerceIn(1, 120) * 1000L)
                 }
                 "list_agents" -> snapshots()
+                "steer_agent" -> {
+                    val id = args.str("id")?.takeIf { it.isNotBlank() } ?: error("缺少子任务ID")
+                    val message = args.str("message") ?: error("缺少补充指令")
+                    listOf(steer(id, message))
+                }
                 "cancel_agent" -> {
-                    val id = args.str("id") ?: error("缺少子任务ID")
+                    val id = args.str("id")?.takeIf { it.isNotBlank() } ?: error("缺少子任务ID")
                     check(cancel(id)) { "本轮没有子任务 $id" }
                     snapshots().filter { it.id == id }
                 }
