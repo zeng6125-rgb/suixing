@@ -106,6 +106,24 @@ internal val SCRUBBER_GAP = 3.dp
 internal fun scrubberNudgeNeeded(previous: Int, current: Int, pressRow: Int, shown: Boolean): Boolean =
     previous != current && pressRow < 0 && !shown
 
+/**
+ * Initial pixel offset for the sliding tick ruler when the reading window shifts.
+ * Scrolling down to newer turns (`current > previous`) moves ticks upward, so the ruler enters
+ * from `+step * pitchPx` and glides up to `0`; scrolling up to older turns (`current < previous`)
+ * enters from `-step * pitchPx` and glides down to `0`. Clamped to 2 rows so big jumps stay crisp.
+ */
+internal fun scrubberWindowNudgeShift(
+    previous: Int,
+    current: Int,
+    pitchPx: Float,
+    pressRow: Int,
+    shown: Boolean,
+): Float? {
+    if (!scrubberNudgeNeeded(previous, current, pressRow, shown)) return null
+    val step = (current - previous).coerceIn(-2, 2)
+    return step * pitchPx
+}
+
 /** Enter a reading window from the adjacent tick without changing layout or hit geometry. */
 internal suspend fun animateScrubberNudge(
     nudge: Animatable<Float, AnimationVector1D>,
@@ -134,8 +152,10 @@ internal suspend fun animateScrubberNudge(
 }
 
 /**
- * Keep the gliding active capsule attached to the previous turn's slot when the displayed
- * window slides or jumps, so transitions glide continuously into the new active row.
+ * Keep the active capsule stationary in the rail's screen coordinate frame when the tick ruler
+ * slides across turns in the middle zone (avoiding a backwards jump that fights the ruler's
+ * [nudge] motion). Only when the same turn is recentered (e.g. after loading earlier history)
+ * do we snap the capsule onto that turn's new slot.
  */
 internal fun scrubberIndicatorSnapRow(
     previousTurn: Int,
@@ -144,11 +164,12 @@ internal fun scrubberIndicatorSnapRow(
     currentRows: List<Int>,
     currentAnimatedRow: Float,
 ): Float? {
-    if (currentRows.isEmpty()) return null
-    if (previousRows == currentRows) return null
-    val prevInCurrent = currentRows.indexOf(previousTurn)
-    if (prevInCurrent >= 0) return prevInCurrent.toFloat()
-    return if (currentTurn > previousTurn) 0f else currentRows.lastIndex.toFloat()
+    if (currentRows.isEmpty() || previousRows == currentRows) return null
+    if (currentTurn == previousTurn) {
+        val sameTurnIndex = currentRows.indexOf(currentTurn)
+        if (sameTurnIndex >= 0) return sameTurnIndex.toFloat()
+    }
+    return null
 }
 
 /** How far the finger travels before a press turns into a drag. Aether's own threshold. */
@@ -467,11 +488,8 @@ internal fun TurnScrubber(
     val rows = remember(window) { scrubberSlots(window) }
     if (rows.isEmpty()) return
     val rowCount = rows.size
-    // >12 轮时窗口在中间滑动，条子本身始终居中 ⇒ 集合换了但视觉没动。
-    // 阅读窗口换一轮时，让 rail 从相邻条的位置单次滑入当前居中位置，
-    // 形成高亮切换到另一条的过渡。首帧不触发；手指在 rail 上时不触发，
-    // 免得和拖动手势打架。
-    val nudgePx = with(LocalDensity.current) { 10.dp.toPx() }
+    // >12 轮时窗口在中间滑动，高亮胶囊稳在居中槽位，刻度尺按实际滚动方向平滑滑过对应格数
+    // （向下看新内容时刻度从下方 +pitchPx 向上滑入 0，向上看历史时从上方 -pitchPx 向下滑入 0）。
     val nudge = remember(conversationId) { Animatable(0f) }
     // Cancellation resets Animatable's velocity; retain the sampled velocity for a continuous
     // handoff when another window change arrives before the previous entry has settled.
@@ -531,6 +549,15 @@ internal fun TurnScrubber(
             indicatorRow.animateTo(targetRow, spec)
         }
     }
+    val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val labelMaxWidth = remember(screenWidthDp) { scrubberLabelMax(screenWidthDp.dp) }
+    val rowPx = remember(density) { with(density) { SCRUBBER_ROW.toPx() } }
+    val gapPx = remember(density) { with(density) { SCRUBBER_GAP.toPx() } }
+    val pitchPx = rowPx + gapPx
+    val halfRowPx = rowPx / 2f
+    val railPx = remember(density) { with(density) { SCRUBBER_RAIL.toPx() } }
+    val labelGapPx = remember(density) { with(density) { SCRUBBER_LABEL_GAP.toPx() } }
     LaunchedEffect(conversationId, readingWindowStart, settling, railInteracting) {
         val previous = lastReadingStart[0]
         lastReadingStart[0] = readingWindowStart
@@ -539,9 +566,7 @@ internal fun TurnScrubber(
             nudgeVelocity[0] = 0f
             return@LaunchedEffect
         }
-        val shift = if (scrubberNudgeNeeded(previous, readingWindowStart, pressRow, shown)) {
-            if (readingWindowStart > previous) -nudgePx else nudgePx
-        } else null
+        val shift = scrubberWindowNudgeShift(previous, readingWindowStart, pitchPx, pressRow, shown)
         animateScrubberNudge(nudge, shift, nudgeVelocity)
     }
     val animationScope = rememberCoroutineScope()
@@ -556,16 +581,6 @@ internal fun TurnScrubber(
             pressed = rows.getOrNull(pressRow),
         )
     }
-
-    val density = LocalDensity.current
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val labelMaxWidth = remember(screenWidthDp) { scrubberLabelMax(screenWidthDp.dp) }
-    val rowPx = remember(density) { with(density) { SCRUBBER_ROW.toPx() } }
-    val gapPx = remember(density) { with(density) { SCRUBBER_GAP.toPx() } }
-    val pitchPx = rowPx + gapPx
-    val halfRowPx = rowPx / 2f
-    val railPx = remember(density) { with(density) { SCRUBBER_RAIL.toPx() } }
-    val labelGapPx = remember(density) { with(density) { SCRUBBER_LABEL_GAP.toPx() } }
     val missingTickColor = remember(scheme.outlineVariant) { scheme.outlineVariant.copy(alpha = 0.35f) }
     val activeTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.28f) }
     val nearTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.44f) }
@@ -617,7 +632,9 @@ internal fun TurnScrubber(
                     val width = (20f * scale * this.density).coerceIn(0f, size.width)
                     val height = (3f * scale * this.density).coerceAtLeast(0f)
                     val currentSlot = if (settling) activeRowIndex.toFloat() else indicatorRow.value
-                    val centerY = currentSlot * pitchPx + halfRowPx
+                    // Keep the active capsule in the stationary rail frame while the tick ruler
+                    // translates by nudge.value underneath it (vernier-ruler motion).
+                    val centerY = currentSlot * pitchPx + halfRowPx - nudge.value
                     drawRoundRect(
                         color = scheme.primary,
                         topLeft = Offset((size.width - width) / 2f, centerY - height / 2f),

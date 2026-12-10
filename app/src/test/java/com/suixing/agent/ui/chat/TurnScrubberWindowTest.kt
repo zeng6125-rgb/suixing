@@ -101,6 +101,14 @@ class TurnScrubberWindowTest {
         // A press/drag/long-press on the rail must never fire a competing nudge.
         assertFalse(scrubberNudgeNeeded(14, 15, 3, false))
         assertFalse(scrubberNudgeNeeded(14, 15, -1, true))
+        // Direction: scrolling down to newer turns shifts ticks upward (+pitch -> 0);
+        // scrolling up to older turns shifts ticks downward (-pitch -> 0), clamped to 2 rows.
+        assertEquals(11f, scrubberWindowNudgeShift(14, 15, 11f, -1, false))
+        assertEquals(-11f, scrubberWindowNudgeShift(15, 14, 11f, -1, false))
+        assertEquals(22f, scrubberWindowNudgeShift(10, 18, 11f, -1, false))
+        assertEquals(-22f, scrubberWindowNudgeShift(18, 10, 11f, -1, false))
+        assertEquals(null, scrubberWindowNudgeShift(14, 14, 11f, -1, false))
+        assertEquals(null, scrubberWindowNudgeShift(14, 15, 11f, 3, false))
     }
 
     @Test fun `normal physical row mapping includes earlier prefix once`() {

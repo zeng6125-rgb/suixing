@@ -227,9 +227,12 @@ internal class TranscriptPosition(private val list: LazyListState) {
     }
 
     fun placeEarlierPage(target: EarlierPageTarget, incomingIndex: (Any) -> Int?) {
-        val captureReady = !captureAfterPlacement && canRead()
-        val point = if (captureReady) capture() else null
-        val contentY = if (captureReady) captureRowContentY(target.key) else null
+        // ChatEarlierPaging already waited for viewportIdle(). Capture the pre-insert text line
+        // and bubble Y unconditionally while the viewport is attached so a recent scroll-to-top
+        // gesture cannot leave point/contentY null and disable sub-pixel anchor repair.
+        val attached = viewportCoordinates?.isAttached == true
+        val point = if (attached) capture() else null
+        val contentY = if (attached) captureRowContentY(target.key) else null
         rebaseAfterNavigation()
         earlierPage = EarlierPagePlacement(target, incomingIndex, point, contentY)
         list.requestScrollToItem(target.index, target.scrollOffset)

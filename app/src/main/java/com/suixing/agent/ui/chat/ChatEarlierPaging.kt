@@ -144,6 +144,9 @@ internal fun rememberChatEarlierPaging(
                 if (req.rowsToPrepare.isNotEmpty()) latestPrepareRows.value(req.rowsToPrepare)
                 withFrameNanos { }
                 contentReadiness.awaitReady()
+                // Hold the earlier-page placement guard through one additional post-readiness frame
+                // so any 2nd-frame height settle above the anchor is repaired before releasing.
+                withFrameNanos { }
             }
         } finally {
             transcriptPosition.finishEarlierPage(req.target)
@@ -288,6 +291,8 @@ internal fun rememberChatEarlierPaging(
                             // Commit scrollPosition, pendingSettle, and the expanded window in one
                             // snapshot so LazyList recomposes directly against the target index/offset.
                             Snapshot.withMutableSnapshot {
+                                shownTurnsByConversation = shownTurnsByConversation + (chatId to reveal.shownTurns)
+                                heldEarlierHead = null
                                 if (atomicTarget != null) {
                                     transcriptPosition.placeEarlierPage(atomicTarget, ::incomingIndex)
                                     pendingSettle = EarlierPageSettleRequest(
@@ -302,8 +307,6 @@ internal fun rememberChatEarlierPaging(
                                     loadingEarlier = false
                                     setPagingEarlier(false)
                                 }
-                                shownTurnsByConversation = shownTurnsByConversation + (chatId to reveal.shownTurns)
-                                heldEarlierHead = null
                             }
                         } else {
                             preRevealTimeLabels[0] = timeLabeled
