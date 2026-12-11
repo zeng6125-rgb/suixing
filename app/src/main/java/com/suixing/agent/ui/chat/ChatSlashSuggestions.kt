@@ -10,10 +10,8 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -64,6 +62,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.suixing.agent.ui.components.ActionMenuItem
@@ -160,14 +159,25 @@ import kotlin.math.roundToInt
 import java.util.Locale
 import androidx.compose.runtime.mutableFloatStateOf
 
-/** 输入框上方的斜杠命令候选浮层，以及它自己的三条动画规格。 */
-
+/**
+ * 输入框上方的斜杠命令候选浮层，以及它自己的三条动画规格。
+ *
+ * 进出场统一使用纯 GPU graphicsLayer 变换（fade + scale anchored at bottom），
+ * 避免 expandVertically / shrinkVertically 逐帧改布局高度导致 Popup 窗口每帧触发
+ * `WindowManager.updateViewLayout` 跨进程重排掉帧。
+ */
 internal val SLASH_POPUP_ENTER = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-    expandVertically(tween(180, easing = FastOutSlowInEasing), expandFrom = Alignment.Bottom,
-        initialHeight = { it * 9 / 10 })
+    scaleIn(
+        tween(180, easing = FastOutSlowInEasing),
+        initialScale = 0.94f,
+        transformOrigin = TransformOrigin(0.5f, 1f),
+    )
 internal val SLASH_POPUP_EXIT = fadeOut(tween(90, easing = FastOutLinearInEasing)) +
-    shrinkVertically(tween(120, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Bottom,
-        targetHeight = { it * 9 / 10 })
+    scaleOut(
+        tween(120, easing = FastOutSlowInEasing),
+        targetScale = 0.94f,
+        transformOrigin = TransformOrigin(0.5f, 1f),
+    )
 internal val SLASH_POPUP_RESIZE = tween<IntSize>(180, easing = FastOutSlowInEasing)
 
 private val SlashGlassEnter = fadeIn(tween(150, easing = FastOutSlowInEasing)) +
@@ -183,8 +193,44 @@ private val SlashGlassExit = fadeOut(tween(100, easing = FastOutLinearInEasing))
         transformOrigin = TransformOrigin(0.5f, 1f),
     )
 
-
+private val SlashPopupHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val SlashPopupProperties = PopupProperties(focusable = false)
 private val DefaultSlashLabel: (String) -> String = { "/$it" }
+
+/**
+ * Manages the popup window lifetime and cold-open frame deferral:
+ * - On cold open, mounts the popup window first and waits one frame before flipping
+ *   [MutableTransitionState.targetState] to `true`, so `WindowManager.addView` / first
+ *   measurement (and root `LayerBackdrop` capture in Glass mode) does not collide with
+ *   the first frames of the enter animation.
+ * - On rapid reopen during an active exit, reverses immediately without waiting.
+ */
+@Composable
+internal fun rememberSlashPopupTransition(visible: Boolean): Pair<MutableTransitionState<Boolean>, Boolean> {
+    val visibility = remember { MutableTransitionState(false) }
+    var keepMounted by remember { mutableStateOf(visible) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            val cold = !keepMounted && !visibility.currentState && !visibility.targetState
+            keepMounted = true
+            if (cold) withFrameNanos { }
+            visibility.targetState = true
+        } else {
+            visibility.targetState = false
+            if (visibility.isIdle && !visibility.currentState) {
+                keepMounted = false
+            }
+        }
+    }
+    val animationActive = !(visibility.isIdle && !visibility.currentState && !visibility.targetState)
+    LaunchedEffect(visible, animationActive) {
+        if (!visible && !animationActive && keepMounted) {
+            keepMounted = false
+        }
+    }
+    val active = visible || keepMounted || animationActive
+    return visibility to active
+}
 
 /**
  * The candidate card opens slightly upward from its bottom edge in its own window. Filtering
@@ -202,18 +248,17 @@ internal fun SlashSuggestionPopup(
 ) {
     // Keep the transition state across rapid query changes. AnimatedVisibility retargets from its
     // current values when the user clears and retypes, then removes the popup after exit completes.
-    val visibility = remember { MutableTransitionState(false) }
-    visibility.targetState = visible
+    val (visibility, active) = rememberSlashPopupTransition(visible)
     var lastItems by remember { mutableStateOf(items) }
     SideEffect {
         if (items.isNotEmpty()) lastItems = items
     }
     val useGlass = LocalMiuixGlass.current
-    val active = !(visibility.isIdle && !visibility.currentState && !visibility.targetState)
     val listWidthModifier = remember(width) { Modifier.width(width) }
     val body: @Composable () -> Unit = {
         AnimatedVisibility(
             visibleState = visibility,
+            modifier = SlashPopupHighFrameRateModifier,
             enter = if (useGlass) SlashGlassEnter else SLASH_POPUP_ENTER,
             exit = if (useGlass) SlashGlassExit else SLASH_POPUP_EXIT,
         ) {
@@ -237,7 +282,7 @@ internal fun SlashSuggestionPopup(
     if (!active) return
     Popup(
         popupPositionProvider = popupPositionProvider,
-        properties = PopupProperties(focusable = false),
+        properties = SlashPopupProperties,
         content = body,
     )
 }

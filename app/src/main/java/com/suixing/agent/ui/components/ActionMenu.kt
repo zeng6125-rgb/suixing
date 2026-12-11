@@ -89,7 +89,7 @@ internal fun ActionMenu(
         MiuixActionMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
-            modifier = widthModifier.then(modifier),
+            modifier = widthModifier.then(ActionMenuHighFrameRateModifier).then(modifier),
             minWidth = minWidth,
             maxHeight = maxHeight,
             anchorWidth = resolvedAnchorWidth,

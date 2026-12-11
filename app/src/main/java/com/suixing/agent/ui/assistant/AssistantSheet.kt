@@ -45,6 +45,7 @@ import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.Assistant
 import java.util.UUID
 
+private val AssistantSheetHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val AssistantSheetListModifier = Modifier
     .padding(horizontal = 16.dp)
     .padding(bottom = 22.dp)
@@ -63,6 +64,9 @@ private val AssistantHeaderScrollGapModifier = Modifier.height(4.dp)
 private val AssistantCreateGapModifier = Modifier.width(6.dp)
 private val AssistantAvatarGapModifier = Modifier.width(2.dp)
 private val AssistantCardNameGapModifier = Modifier.height(9.dp)
+private val AssistantCardFullWidthModifier = Modifier.fillMaxWidth()
+private val AssistantInlineGapModifier = Modifier.width(5.dp)
+private val AssistantDescGapModifier = Modifier.height(5.dp)
 
 /**
  * The persona picker as a half-screen sheet.
@@ -106,6 +110,7 @@ fun AssistantSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = AssistantSheetHighFrameRateModifier,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
@@ -249,11 +254,25 @@ private fun AssistantCardGrid(
     onOpenEditor: (String) -> Unit,
     onPicked: () -> Unit,
 ) {
+    val typography = MaterialTheme.typography
+    val density = LocalDensity.current
+    val nameHeight = remember(density, typography.titleSmall.lineHeight) {
+        with(density) { typography.titleSmall.lineHeight.toDp() }.coerceAtLeast(14.dp)
+    }
+    val modelHeight = remember(density, typography.labelSmall.lineHeight) {
+        with(density) { typography.labelSmall.lineHeight.toDp() }
+    }
+    val descriptionHeight = remember(density, typography.bodySmall.lineHeight) {
+        with(density) { typography.bodySmall.lineHeight.toDp() } * 2
+    }
+    val defaultShortModel = settings.shortModel
     rows.forEach { pair ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = AssistantGridSpacing) {
+        Row(AssistantCardFullWidthModifier, horizontalArrangement = AssistantGridSpacing) {
             pair.forEach { assistant ->
                 androidx.compose.runtime.key(assistant.id) {
-                    val resolvedModel = remember(settings, assistant) { modelLabel(settings, assistant) }
+                    val resolvedModel = remember(defaultShortModel, assistant.pinsModel, assistant.model) {
+                        modelLabel(defaultShortModel, assistant)
+                    }
                     val onCardClick = remember(assistant, onUse, onPicked) {
                         {
                             onUse(assistant)
@@ -267,6 +286,9 @@ private fun AssistantCardGrid(
                         active = assistant.id == activeId,
                         isDefault = assistant.id == settings.activeAssistantId,
                         modelLabel = resolvedModel,
+                        nameHeight = nameHeight,
+                        modelHeight = modelHeight,
+                        descriptionHeight = descriptionHeight,
                         modifier = Modifier.weight(1f),
                         onClick = onCardClick,
                         onEdit = onCardEdit,
@@ -287,6 +309,9 @@ private fun AssistantCard(
     active: Boolean,
     isDefault: Boolean,
     modelLabel: String,
+    nameHeight: Dp,
+    modelHeight: Dp,
+    descriptionHeight: Dp,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onEdit: () -> Unit,
@@ -294,10 +319,6 @@ private fun AssistantCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val density = LocalDensity.current
-    val nameHeight = with(density) { typography.titleSmall.lineHeight.toDp() }.coerceAtLeast(14.dp)
-    val modelHeight = with(density) { typography.labelSmall.lineHeight.toDp() }
-    val descriptionHeight = with(density) { typography.bodySmall.lineHeight.toDp() } * 2
     val containerColor = remember(active, scheme.primaryContainer, scheme.surfaceContainer) {
         if (active) scheme.primaryContainer.copy(alpha = 0.45f) else scheme.surfaceContainer
     }
@@ -370,7 +391,7 @@ private fun AssistantCard(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (active) {
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(AssistantInlineGapModifier)
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_check),
                         contentDescription = "当前",
@@ -392,7 +413,7 @@ private fun AssistantCard(
                 // The app-wide default is a weaker fact than "this chat speaks as it", so it
                 // is a word in secondary ink on the quiet line, not a second badge.
                 if (isDefault) {
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(AssistantInlineGapModifier)
                     Text(
                         text = "默认",
                         style = typography.labelSmall,
@@ -400,7 +421,7 @@ private fun AssistantCard(
                     )
                 }
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(AssistantDescGapModifier)
             Text(
                 text = assistant.description,
                 modifier = Modifier.height(descriptionHeight),
@@ -433,9 +454,9 @@ private fun AssistantCard(
 }
 
 /** The model a card advertises: its own pin, or whatever the app is on now. */
-private fun modelLabel(settings: AppSettings, assistant: Assistant): String =
+private fun modelLabel(defaultShortModel: String, assistant: Assistant): String =
     if (assistant.pinsModel) {
         assistant.model.substringAfter('/')
     } else {
-        settings.shortModel.ifBlank { "跟随当前模型" }
+        defaultShortModel.ifBlank { "跟随当前模型" }
     }

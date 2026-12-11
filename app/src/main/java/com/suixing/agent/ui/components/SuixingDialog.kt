@@ -70,14 +70,17 @@ internal fun SuixingDialog(
         }
     }
 
+    val dismissRequest = remember(scope) { { scope.closeThen { latestDismiss() } } }
+
     LaunchedEffect(Unit) {
-        // 等一帧：窗口创建 + 首帧组合很重，别把这段时间算进动画里。
+        // 等两帧：第 1 帧完成 Dialog 窗口创建，第 2 帧完成首帧子组合与渲染上传，不把冷启动算进动画。
+        withFrameNanos { }
         withFrameNanos { }
         motion.show()
     }
 
     BasicAlertDialog(
-        onDismissRequest = { scope.closeThen { latestDismiss() } },
+        onDismissRequest = dismissRequest,
         properties = properties,
     ) {
         Surface(

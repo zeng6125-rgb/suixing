@@ -46,10 +46,12 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
@@ -110,6 +112,11 @@ internal fun reasoningWire(
 ): String = conversationLevel
     ?: provider?.takeIf { it.ownSampling }?.reasoningEffort
     ?: settings.reasoningEffort
+
+@Stable
+private class FoldedProvidersState(
+    val map: SnapshotStateMap<String, Boolean> = mutableStateMapOf(),
+)
 
 private val ReasoningBadgeShape = RoundedCornerShape(4.dp)
 private val EmptyModelsButtonShape = RoundedCornerShape(12.dp)
@@ -282,7 +289,7 @@ internal fun GenerationSheet(
     val picking = page?.value == true
     val popupWidth = popupCap(300.dp, windowWidth)
     // Folded state lives outside MenuCard so collapsing an endpoint survives closing the sheet.
-    val folded = remember { mutableStateMapOf<String, Boolean>() }
+    val folded = remember { FoldedProvidersState() }
     // provider 提到组合外 remember（几何只依赖 density）。
     val modelCardProvider = remember(density) {
         val gap = with(density) { 8.dp.roundToPx() }
@@ -363,7 +370,7 @@ private fun GenerationSheetContent(
     picking: Boolean,
     visible: Boolean,
     onPickingChange: (Boolean) -> Unit,
-    folded: MutableMap<String, Boolean>,
+    folded: FoldedProvidersState,
     onChooseReasoning: (String) -> Unit,
     onPickModel: (ProviderConfig, String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -395,7 +402,7 @@ private fun GenerationSheetContent(
         val interactive = visible && showModels == picking
         if (showModels) {
             GenerationModelPage(
-                providers = settings.providers,
+                settings = settings,
                 selectedProviderId = choice.providerId,
                 selectedModel = choice.model,
                 folded = folded,
@@ -481,15 +488,17 @@ private fun GenerationSummaryPage(
 
 @Composable
 private fun GenerationModelPage(
-    providers: List<ProviderConfig>,
+    settings: AppSettings,
     selectedProviderId: String?,
     selectedModel: String,
-    folded: MutableMap<String, Boolean>,
+    folded: FoldedProvidersState,
     interactive: Boolean,
     onBack: () -> Unit,
     onPickModel: (ProviderConfig, String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val providers = settings.providers
+    val foldedMap = folded.map
     val useGlass = LocalMiuixGlass.current
     val scheme = MaterialTheme.colorScheme
     val initiallyOpenProviderId = remember { selectedProviderId }
@@ -545,7 +554,7 @@ private fun GenerationModelPage(
             ) {
                 for (i in offers.indices) {
                     val (owner, modelIds) = offers[i]
-                    val open = !(folded[owner.id] ?: (owner.id != initiallyOpenProviderId))
+                    val open = !(foldedMap[owner.id] ?: (owner.id != initiallyOpenProviderId))
                     item(key = "provider:${owner.id}", contentType = "provider") {
                         val headerAnimModifier = remember(this) {
                             Modifier.animateItem(
@@ -554,11 +563,11 @@ private fun GenerationModelPage(
                                 fadeOutSpec = null,
                             )
                         }
-                        val onToggle = remember(folded, owner.id, initiallyOpenProviderId, haptic) {
+                        val onToggle = remember(foldedMap, owner.id, initiallyOpenProviderId, haptic) {
                             {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val wasFolded = folded[owner.id] ?: (owner.id != initiallyOpenProviderId)
-                                folded[owner.id] = !wasFolded
+                                val wasFolded = foldedMap[owner.id] ?: (owner.id != initiallyOpenProviderId)
+                                foldedMap[owner.id] = !wasFolded
                             }
                         }
                         GenerationProviderHeader(

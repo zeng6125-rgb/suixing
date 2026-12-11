@@ -65,6 +65,7 @@ import kotlin.math.roundToInt
  */
 private val MenuPopupHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val MenuScrimFillModifier = Modifier.fillMaxSize()
+private val MenuScrimPopupProperties = PopupProperties(focusable = false)
 private val MenuNoOpClick = {}
 private val MenuItemRowBaseModifier = Modifier.fillMaxWidth().heightIn(min = ActionMenuStyle.RowHeight)
 private val MenuItemRowEndPadding = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
@@ -154,11 +155,14 @@ internal fun MenuCard(
         return
     }
     val motion = rememberMountedPopupMotion(visible, compactMotion) ?: return
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val onDismissCallback = remember { { latestOnDismiss() } }
     // **原点用 FloatArray，不用 State**（issue #56 R29）：它是在
     // `ShadowPopupPositionProvider.calculatePosition`（布局/定位阶段）里算出来的，
     // 写进 `mutableStateOf` 就是跨阶段回写 —— 键盘升降、内容变高都会触发一轮重组。
     // 与 `TopBar.kt` 修掉的那处同类问题同解：存进普通数组，绘制期读。
     val originXY = remember { FloatArray(2).also { it[0] = 0.5f; it[1] = 1f } }
+    val originReader = remember(originXY) { { TransformOrigin(originXY[0], originXY[1]) } }
     val shadowMarginDp = shadowMargin
     val shadowMarginPx = with(LocalDensity.current) { shadowMarginDp.roundToPx() }
     val shadowProvider = remember(popupPositionProvider, alignment, offset, shadowMarginPx) {
@@ -167,27 +171,29 @@ internal fun MenuCard(
             originXY[1] = o.pivotFractionY
         }
     }
+    val cardPopupProperties = remember(focusable) {
+        PopupProperties(focusable = focusable, clippingEnabled = false)
+    }
     // **自带遮罩**：focus-less 的 Popup 窗口看不到外部点击与 BACK，没有这层就"点哪都关不掉"。
+    // focusable=true 时系统 Popup 自身已能接收外部点击并回调 onDismissRequest，不再多建第二个窗口。
     // 放在卡片 Popup 之前组合 —— 窗口按组合顺序叠，先组合的在下面。
-    if (visible && scrim) {
-        Popup(properties = PopupProperties(focusable = false)) {
+    if (visible && scrim && !focusable) {
+        Popup(properties = MenuScrimPopupProperties) {
             Box(
-                MenuScrimFillModifier
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
+                MenuScrimFillModifier.pointerInput(Unit) {
+                    detectTapGestures { latestOnDismiss() }
+                },
             )
         }
     }
+    val columnPaddingModifier = remember(contentPadding) { Modifier.padding(contentPadding) }
     val cardBody: @Composable () -> Unit = {
         // The motion layer owns the shadow margin, not just the card: group opacity composites
         // into a buffer sized to this node, and a card-sized buffer sliced the shadow off for
         // the first frames of every fade.
         Box(
             MenuPopupHighFrameRateModifier
-                .popupMotion(motion) { TransformOrigin(originXY[0], originXY[1]) }
+                .popupMotion(motion, originReader)
                 // **点阴影余量也要能关闭**（用户：「点到阴影区域好像关不了浮层」）。
                 //
                 // 卡片窗口是「卡片 + 一圈 PopupShadowMargin（24dp）」，那一圈给阴影留空间、
@@ -200,7 +206,7 @@ internal fun MenuCard(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss,
+                    onClick = onDismissCallback,
                 )
                 .padding(shadowMarginDp),
         ) {
@@ -235,15 +241,15 @@ internal fun MenuCard(
             propagateMinConstraints = true,
         ) {
             MenuRippleHost {
-                Column(Modifier.padding(contentPadding), content = content)
+                Column(columnPaddingModifier, content = content)
             }
         }
         }
     }
     Popup(
         popupPositionProvider = shadowProvider,
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = focusable, clippingEnabled = false),
+        onDismissRequest = onDismissCallback,
+        properties = cardPopupProperties,
         content = cardBody,
     )
 }
@@ -257,9 +263,13 @@ internal fun rememberMountedPopupMotion(visible: Boolean, compactMotion: Boolean
     LaunchedEffect(visible, motion) {
         if (visible) {
             keepMounted = true
-            // A new popup needs its first measurement. Reversing an exit keeps its motion
-            // and window, so it must not wait for another first measurement.
-            if (motion.opacity.value == 0f) androidx.compose.runtime.withFrameNanos { }
+            // A cold popup needs Frame 1 for WindowManager.addView and Frame 2 for its first
+            // ViewRootImpl subcomposition/measure/upload. Waiting two vsyncs keeps those cold
+            // spikes out of the 90-100ms enter curve; reversing an active exit skips the wait.
+            if (motion.opacity.value == 0f) {
+                androidx.compose.runtime.withFrameNanos { }
+                androidx.compose.runtime.withFrameNanos { }
+            }
             motion.show()
         } else if (keepMounted) {
             motion.hide()

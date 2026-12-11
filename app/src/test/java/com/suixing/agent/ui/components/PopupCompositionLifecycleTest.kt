@@ -1,5 +1,8 @@
 package com.suixing.agent.ui.components
 
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composition
@@ -9,13 +12,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
@@ -65,6 +74,64 @@ class PopupCompositionLifecycleTest {
 
         visible = false
         settleClosed()
+    }
+
+    @Test fun `cold open defers motion past window setup frames while exit reversal does not`() = withHarness {
+        start()
+        visible = true
+        frames(3)
+        val cold = requireNotNull(motion)
+        assertEquals("cold open must stay at opacity 0 across window attach and first measure", 0f, cold.opacity.value, 1e-6f)
+        settleOpen()
+        assertEquals(1f, cold.opacity.value, 1e-6f)
+
+        visible = false
+        frames(3)
+        assertTrue("exit must be in progress", cold.opacity.value in 0.01f..0.99f)
+        visible = true
+        frames(1)
+        val reversalStart = cold.opacity.value
+        frames(2)
+        assertTrue(
+            "reversal must advance without waiting for cold-open setup frames ($reversalStart -> ${cold.opacity.value})",
+            cold.opacity.value > reversalStart,
+        )
+        settleOpen()
+    }
+
+    @Test fun `menu ripple registry stays empty on open and replays buffered press on first interaction`() = runBlocking {
+        withTimeout(5000) {
+            val registry = MenuRippleRegistry()
+            registry.horizontalOverflowPx = 12
+            val shape = RoundedCornerShape(8.dp)
+            val first = MenuRippleItem(registry, shape)
+            val second = MenuRippleItem(registry, shape)
+            registry.register(first)
+            registry.register(second)
+
+            assertTrue("opening a menu must not eagerly mount ripple layers", registry.activeItems.isEmpty())
+            assertFalse(first.active)
+            assertFalse(second.active)
+
+            // Fast tap emitted before MenuRippleLayer's indication collector attaches.
+            val press = PressInteraction.Press(Offset(10f, 20f))
+            val release = PressInteraction.Release(press)
+            assertTrue(first.interactionSource.tryEmit(press))
+            assertTrue(first.interactionSource.tryEmit(release))
+
+            assertEquals("only the pressed item activates", listOf(first), registry.activeItems.toList())
+            assertTrue(first.active)
+            assertFalse(second.active)
+
+            val received: List<Interaction> = first.interactionSource.interactions.take(2).toList()
+            val remappedPress = received[0] as PressInteraction.Press
+            val remappedRelease = received[1] as PressInteraction.Release
+            assertEquals(Offset(22f, 20f), remappedPress.pressPosition)
+            assertSame("release must reference the remapped press", remappedPress, remappedRelease.press)
+
+            registry.unregister(first)
+            assertTrue(registry.activeItems.isEmpty())
+        }
     }
 
     @Test fun `shared motion presets configure spring damping stiffness and color duration`() {

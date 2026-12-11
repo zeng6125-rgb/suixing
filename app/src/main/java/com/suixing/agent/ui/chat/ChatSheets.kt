@@ -25,9 +25,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
@@ -45,6 +47,7 @@ import kotlin.math.max
 import com.suixing.agent.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+private val SheetHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val SheetColumnModifier = Modifier
     .fillMaxWidth()
     .padding(horizontal = 20.dp)
@@ -99,6 +102,7 @@ internal fun TodoSheet(todos: List<TodoItem>, onDismiss: () -> Unit) {
     } else {
         ModalBottomSheet(
             onDismissRequest = onDismiss,
+            modifier = SheetHighFrameRateModifier,
             containerColor = scheme.surface,
         ) {
             sheetContent()
@@ -154,6 +158,7 @@ internal fun PathActionSheet(
     } else {
         ModalBottomSheet(
             onDismissRequest = onDismiss,
+            modifier = SheetHighFrameRateModifier,
             containerColor = scheme.surface,
         ) {
             sheetContent()

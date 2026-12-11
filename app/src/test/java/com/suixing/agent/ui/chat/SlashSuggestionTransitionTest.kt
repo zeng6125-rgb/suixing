@@ -1,7 +1,9 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.rememberTransition
+import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.Applier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composition
@@ -117,6 +119,69 @@ class SlashSuggestionTransitionTest {
                 assertEquals(mapOf(five to true), harness.mounted)
             } finally { harness.close() }
         }
+    }
+
+    @Test fun `slash popup transition defers cold open by one frame and reverses immediately on reopen`() = runBlocking {
+        withTimeout(5000) {
+            var visible by mutableStateOf(false)
+            var state: MutableTransitionState<Boolean>? = null
+            var active = false
+            val clock = BroadcastFrameClock()
+            val recomposer = Recomposer(coroutineContext)
+            val composition = Composition(UnitApplier(), recomposer)
+            val runner = launch(clock, CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+            var nanos = 0L
+            suspend fun step(count: Int = 1) {
+                repeat(count) {
+                    Snapshot.sendApplyNotifications()
+                    repeat(8) { yield() }
+                    nanos += 16_000_000L
+                    clock.sendFrame(nanos)
+                    Snapshot.sendApplyNotifications()
+                    repeat(8) { yield() }
+                }
+            }
+            try {
+                composition.setContent {
+                    val (transitionState, isActive) = rememberSlashPopupTransition(visible)
+                    SideEffect {
+                        state = transitionState
+                        active = isActive
+                    }
+                }
+                step(2)
+                assertFalse("closed popup must not mount", active)
+                assertFalse(requireNotNull(state).targetState)
+
+                // Cold open: Frame 1 mounts popup immediately, while targetState stays false until Frame 2.
+                visible = true
+                step(1)
+                assertTrue("popup must mount immediately on open", active)
+                assertFalse("cold open must wait one frame before flipping targetState", requireNotNull(state).targetState)
+
+                step(1)
+                assertTrue("targetState flips to true after setup frame", requireNotNull(state).targetState)
+                assertTrue(active)
+
+                // Hiding while mounted flips targetState immediately and unmounts once idle.
+                visible = false
+                step(2)
+                assertFalse(requireNotNull(state).targetState)
+                assertFalse("idle closed popup must unmount", active)
+            } finally {
+                composition.dispose()
+                recomposer.close()
+                runner.cancelAndJoin()
+            }
+        }
+    }
+
+    private class UnitApplier : AbstractApplier<Unit>(Unit) {
+        override fun insertTopDown(index: Int, instance: Unit) = Unit
+        override fun insertBottomUp(index: Int, instance: Unit) = Unit
+        override fun remove(index: Int, count: Int) = Unit
+        override fun move(from: Int, to: Int, count: Int) = Unit
+        override fun onClear() = Unit
     }
 
     private class Harness(private val scope: CoroutineScope, initial: List<Pair<String, String>>) {

@@ -10,8 +10,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RippleConfiguration
@@ -46,11 +44,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 private val LocalMenuRippleHost = compositionLocalOf<MenuRippleRegistry?> { null }
 
@@ -89,38 +87,48 @@ internal fun MenuRippleHost(
         propagateMinConstraints = true,
     ) {
         CompositionLocalProvider(LocalMenuRippleHost provides registry, content = content)
-        Box(
-            Modifier.matchParentSize().layout { measurable, constraints ->
-                val extraWidth = overflowPx * 2
-                val expanded = constraints.copy(
-                    minWidth = constraints.minWidth + extraWidth,
-                    maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + extraWidth
-                        else Constraints.Infinity,
-                )
-                val layer = measurable.measure(expanded)
-                layout((layer.width - extraWidth).coerceAtLeast(0), layer.height) {
-                    layer.placeRelative(-overflowPx, 0)
-                }
-            },
-        ) {
-            registry.items.forEach { item ->
-                key(item) {
-                    MenuRippleLayer(item, indication)
+        if (registry.activeItems.isNotEmpty()) {
+            Box(
+                Modifier.matchParentSize().layout { measurable, constraints ->
+                    val extraWidth = overflowPx * 2
+                    val expanded = constraints.copy(
+                        minWidth = constraints.minWidth + extraWidth,
+                        maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + extraWidth
+                            else Constraints.Infinity,
+                    )
+                    val layer = measurable.measure(expanded)
+                    layout((layer.width - extraWidth).coerceAtLeast(0), layer.height) {
+                        layer.placeRelative(-overflowPx, 0)
+                    }
+                },
+            ) {
+                registry.activeItems.forEach { item ->
+                    key(item) {
+                        MenuRippleLayer(item, indication)
+                    }
                 }
             }
         }
     }
 }
 
-/** A row's sparse height or shape change recomposes only its own feedback layer. */
+/**
+ * Feedback layer reads geometry in layout/draw phases only, so row placement or scrolling
+ * never triggers recomposition.
+ */
 @Composable
 private fun MenuRippleLayer(item: MenuRippleItem, indication: Indication) {
-    val density = LocalDensity.current
-    val height = with(density) { item.heightPx.toDp() }
     Box(
         Modifier.fillMaxWidth()
-            .offset { IntOffset(0, item.topPx.roundToInt()) }
-            .height(height)
+            .layout { measurable, constraints ->
+                val heightPx = item.heightPx.coerceAtLeast(0)
+                val placeable = measurable.measure(
+                    constraints.copy(minHeight = heightPx, maxHeight = heightPx),
+                )
+                layout(placeable.width, heightPx) {
+                    placeable.place(0, item.topPx.roundToInt())
+                }
+            }
             .clip(item.shape)
             .drawWithContent {
                 val top = (item.visibleTopPx - item.topPx).coerceIn(0f, size.height)
@@ -142,9 +150,9 @@ internal fun rememberMenuRippleItem(shape: Shape = MaterialTheme.shapes.small): 
     val item = remember(registry) { MenuRippleItem(registry, shape) }
     SideEffect { item.shape = shape }
     DisposableEffect(registry, item) {
-        registry.items.add(item)
+        registry.register(item)
         onDispose {
-            registry.items.remove(item)
+            registry.unregister(item)
             item.clear()
         }
     }
@@ -199,6 +207,8 @@ internal class MenuRippleItem internal constructor(private val registry: MenuRip
     internal var shape by mutableStateOf(shape)
     private var coordinates: LayoutCoordinates? = null
     private var leftPx = 0f
+    internal var active: Boolean = false
+        private set
     internal var topPx by mutableFloatStateOf(0f)
         private set
     internal var heightPx by mutableIntStateOf(0)
@@ -207,20 +217,28 @@ internal class MenuRippleItem internal constructor(private val registry: MenuRip
         private set
     internal var visibleBottomPx by mutableFloatStateOf(0f)
         private set
-    private val source = HorizontalMenuInteractionSource { leftPx + registry.horizontalOverflowPx }
+    private val source = HorizontalMenuInteractionSource(
+        onInteraction = { registry.activate(this) },
+        left = { leftPx + registry.horizontalOverflowPx },
+    )
     val interactionSource: MutableInteractionSource get() = source
     internal val positionModifier: Modifier = Modifier.onGloballyPositioned(::place)
 
     internal fun place(coordinates: LayoutCoordinates) {
         this.coordinates = coordinates
-        registry.update(this)
+        if (active) registry.update(this)
+    }
+
+    internal fun markActive(host: LayoutCoordinates?) {
+        active = true
+        update(host)
     }
 
     internal fun update(host: LayoutCoordinates?) {
         val control = coordinates
         if (host?.isAttached != true || control?.isAttached != true) {
-            visibleTopPx = 0f
-            visibleBottomPx = 0f
+            if (visibleTopPx != 0f) visibleTopPx = 0f
+            if (visibleBottomPx != 0f) visibleBottomPx = 0f
             return
         }
         val bounds = host.localBoundingBoxOf(control, clipBounds = false)
@@ -233,6 +251,7 @@ internal class MenuRippleItem internal constructor(private val registry: MenuRip
     }
 
     internal fun clear() {
+        active = false
         coordinates = null
         visibleTopPx = 0f
         visibleBottomPx = 0f
@@ -241,37 +260,111 @@ internal class MenuRippleItem internal constructor(private val registry: MenuRip
 }
 
 internal class MenuRippleRegistry {
-    val items = mutableStateListOf<MenuRippleItem>()
+    private val registered = ArrayList<MenuRippleItem>()
+    val activeItems = mutableStateListOf<MenuRippleItem>()
     val positionModifier: Modifier = Modifier.onGloballyPositioned(::placeHost)
     var horizontalOverflowPx = 0
     private var coordinates: LayoutCoordinates? = null
 
+    fun register(item: MenuRippleItem) {
+        registered.add(item)
+    }
+
+    fun unregister(item: MenuRippleItem) {
+        registered.remove(item)
+        activeItems.remove(item)
+    }
+
+    fun activate(item: MenuRippleItem) {
+        if (item.active) return
+        item.markActive(coordinates)
+        if (item !in activeItems) {
+            activeItems.add(item)
+        }
+    }
+
     fun placeHost(coordinates: LayoutCoordinates) {
         this.coordinates = coordinates
-        // Child placement may have arrived before the host's first placement.
-        items.forEach { it.update(coordinates) }
+        for (i in 0 until activeItems.size) {
+            activeItems[i].update(coordinates)
+        }
     }
 
     fun update(item: MenuRippleItem) { item.update(coordinates) }
 
     fun clear() {
         coordinates = null
-        items.forEach { it.clear() }
-        items.clear()
+        for (i in 0 until registered.size) {
+            registered[i].clear()
+        }
+        registered.clear()
+        activeItems.clear()
     }
 }
 
 /** Release and Cancel must refer to the remapped Press object seen by the native ripple. */
-private class HorizontalMenuInteractionSource(private val left: () -> Float) : MutableInteractionSource {
+internal class HorizontalMenuInteractionSource(
+    private val onInteraction: () -> Unit = {},
+    private val left: () -> Float,
+) : MutableInteractionSource {
     private val delegate = MutableInteractionSource()
     private val presses = IdentityHashMap<PressInteraction.Press, PressInteraction.Press>()
-    override val interactions: Flow<Interaction> get() = delegate.interactions
+    private val pending = ArrayDeque<Interaction>(4)
+    private var collectorAttached = false
 
-    override suspend fun emit(interaction: Interaction) {
-        delegate.emit(remap(interaction))
+    override val interactions: Flow<Interaction> = flow {
+        val buffered = synchronized(pending) {
+            collectorAttached = true
+            if (pending.isEmpty()) null else ArrayList(pending).also { pending.clear() }
+        }
+        if (buffered != null) {
+            for (i in 0 until buffered.size) {
+                emit(buffered[i])
+            }
+        }
+        try {
+            delegate.interactions.collect { emit(it) }
+        } finally {
+            synchronized(pending) {
+                collectorAttached = false
+            }
+        }
     }
 
-    override fun tryEmit(interaction: Interaction): Boolean = delegate.tryEmit(remap(interaction))
+    override suspend fun emit(interaction: Interaction) {
+        onInteraction()
+        val remapped = remap(interaction)
+        val shouldBuffer = synchronized(pending) {
+            if (!collectorAttached) {
+                enqueuePendingLocked(remapped)
+                true
+            } else {
+                false
+            }
+        }
+        if (!shouldBuffer) {
+            delegate.emit(remapped)
+        }
+    }
+
+    override fun tryEmit(interaction: Interaction): Boolean {
+        onInteraction()
+        val remapped = remap(interaction)
+        val buffered = synchronized(pending) {
+            if (!collectorAttached) {
+                enqueuePendingLocked(remapped)
+                true
+            } else {
+                false
+            }
+        }
+        return if (buffered) true else delegate.tryEmit(remapped)
+    }
+
+    private fun enqueuePendingLocked(interaction: Interaction) {
+        while (pending.size >= 4) pending.removeFirst()
+        pending.addLast(interaction)
+    }
 
     private fun remap(interaction: Interaction): Interaction = when (interaction) {
         is PressInteraction.Press -> {
@@ -287,5 +380,10 @@ private class HorizontalMenuInteractionSource(private val left: () -> Float) : M
         else -> interaction
     }
 
-    fun clear() { presses.clear() }
+    fun clear() {
+        presses.clear()
+        synchronized(pending) {
+            pending.clear()
+        }
+    }
 }
