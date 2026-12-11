@@ -329,6 +329,11 @@ class UsageStore(private val context: Context) {
     private fun readCache(): UsageSnapshot {
         val current = snapshot
         if (current !== emptySnapshot) return current
+        when (val native = NativeUsageCache.readSnapshot(cacheFile, UsageSnapshot.SCHEMA_VERSION)) {
+            is NativeUsageCache.SnapshotResult.Loaded -> return native.snapshot
+            NativeUsageCache.SnapshotResult.Empty -> return emptySnapshot
+            NativeUsageCache.SnapshotResult.Fallback -> Unit
+        }
         if (!cacheFile.isFile) return emptySnapshot
         return runCatching { json.decodeCoreObject(UsageSnapshot.serializer(), cacheFile.readText()) }
             // 版本不匹配 ⇒ 当作没有缓存（下一次 refresh 按全量重建）。见 SCHEMA_VERSION。
@@ -337,6 +342,11 @@ class UsageStore(private val context: Context) {
     }
 
     private fun writeCache(next: UsageSnapshot) {
+        val nativeBytes = NativeUsageCache.encodeSnapshot(next)
+        if (nativeBytes != null) {
+            com.suixing.agent.core.AtomicFiles.writeBytes(cacheFile, nativeBytes)
+            return
+        }
         val text = json.encodeToString(UsageSnapshot.serializer(), next)
         // Same atomic write as every other store: a kill mid-write must not leave a cache that no
         // longer parses. (It would only cost a full rescan of the transcripts, but there is no

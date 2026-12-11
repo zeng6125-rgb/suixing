@@ -958,6 +958,7 @@ mod tool_preview;
 mod transcript_plan;
 mod ui_dump;
 mod usage_aggregation;
+mod usage_cache_wire;
 mod usage_projection;
 mod web_html;
 

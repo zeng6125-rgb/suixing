@@ -16,6 +16,16 @@ internal class DeletedUsageStore(private val directory: File) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     fun read(issues: MutableList<String>): MutableMap<String, ChatUsage> {
+        when (val native = NativeUsageCache.scanDeletedDir(directory)) {
+            is NativeUsageCache.DeletedScanOutcome.Loaded -> {
+                repeat(native.corruptCount) {
+                    issues += "部分已删除会话的用量记录无法读取，已保留原文件。"
+                }
+                return native.entries
+            }
+            NativeUsageCache.DeletedScanOutcome.Missing -> return linkedMapOf()
+            NativeUsageCache.DeletedScanOutcome.Fallback -> Unit
+        }
         val files = directory.listFiles { file -> file.extension == "json" }
             ?: if (!directory.exists()) emptyArray() else throw IOException("无法读取已删除会话的用量记录。")
         val entries = linkedMapOf<String, ChatUsage>()
@@ -38,6 +48,11 @@ internal class DeletedUsageStore(private val directory: File) {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法保存删除前的用量记录。")
         val saved = usage.copy(deletedAt = usage.deletedAt.takeIf { it > 0L }
             ?: System.currentTimeMillis().coerceAtLeast(1L))
+        val native = NativeUsageCache.encodeDeletedUsage(id, saved, zoneId)
+        if (native != null) {
+            AtomicFiles.writeBytes(File(directory, native.fileName), native.jsonBytes)
+            return saved
+        }
         val name = formatHexLower(NativeCore.sha256Digest(id.toByteArray(Charsets.UTF_8)))
         AtomicFiles.writeBytes(File(directory, "$name.json"),
             json.encodeCoreBytes(DeletedUsageEntry.serializer(), DeletedUsageEntry(id, saved, zoneId)))
