@@ -937,6 +937,7 @@ mod loop_policy;
 pub mod markdown_native;
 mod mcp_ops;
 mod memory_prompt;
+mod memory_subagent_wire;
 mod perf_stats;
 mod plugin_ops;
 mod profile_ops;

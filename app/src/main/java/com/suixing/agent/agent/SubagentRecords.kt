@@ -7,6 +7,7 @@ import androidx.compose.runtime.Immutable
 import com.suixing.agent.core.Core
 import com.suixing.agent.core.NativeCore
 import com.suixing.agent.data.ChildRunConfig
+import com.suixing.agent.data.NativeMemorySubagent
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.data.TranscriptRedaction
@@ -553,34 +554,74 @@ internal object SubagentRecords {
         if (!admitted) return@withContext
         try {
             val rootDir = filesDirOverride ?: defaultFilesDirOrNull() ?: return@withContext
-            parentDirectory(chatId, rootDir).listFiles().orEmpty().filter { it.extension == "json" }.forEach { file ->
+            val dir = parentDirectory(chatId, rootDir)
+            val nativeBatch = parentFileLock(chatId).withLock {
+                if (chatId in deletedChats) return@withLock null
+                val scanned = NativeMemorySubagent.scanSubagentSummaries(dir, chatId) ?: return@withLock null
+                val fullRecords = if (scanned.needsFullReadFiles.isEmpty()) {
+                    emptyList()
+                } else {
+                    scanned.needsFullReadFiles.mapNotNull { fileName ->
+                        val file = File(dir, fileName)
+                        readRecord(file)?.let { file.nameWithoutExtension to it }
+                    }
+                }
+                scanned.summaries to fullRecords
+            }
+            if (chatId in deletedChats) return@withContext
+            if (nativeBatch != null) {
+                val (summaries, fullRecords) = nativeBatch
+                if (summaries.isNotEmpty()) {
+                    synchronized(summaryLock) {
+                        if (chatId !in deletedChats) {
+                            var changed = false
+                            for (item in summaries) {
+                                if (entries.containsKey(item.id)) continue
+                                if (applySummaryLocked(item)) changed = true
+                            }
+                            if (changed) {
+                                summaryFlows[chatId]?.value = summariesForChatLocked(chatId)
+                            }
+                        }
+                    }
+                }
+                for ((expectedId, loaded) in fullRecords) {
+                    restoreLoadedRecord(chatId, expectedId, loaded, rootDir)
+                }
+                return@withContext
+            }
+            dir.listFiles().orEmpty().filter { it.extension == "json" }.forEach { file ->
                 val loaded = parentFileLock(chatId).withLock {
                     if (chatId in deletedChats) null else readRecord(file)
                 } ?: return@forEach
-                if (loaded.parentChatId != chatId || loaded.id != file.nameWithoutExtension) return@forEach
-                val interrupted = loaded.status in setOf(SubagentStatus.QUEUED, SubagentStatus.RUNNING)
-                val value = if (interrupted) loaded.copy(status = SubagentStatus.CANCELLED,
-                    statusLine = "应用已重启，子任务未继续运行。", currentTool = "", currentToolArgs = "",
-                    finishedAt = System.currentTimeMillis()) else loaded
-                val restored = synchronized(summaryLock) {
-                    if (chatId in deletedChats || entries.containsKey(value.id)) return@forEach
-                    summary(value)
-                    // Completed histories contribute only metadata until the user opens one.
-                    if (interrupted) {
-                        Entry(value, flows.computeIfAbsent(value.id) { MutableStateFlow(null) }, filesDirOverride = rootDir).also {
-                            it.dirty = true
-                            entries[value.id] = it
-                        }
-                    } else null
-                }
-                if (restored != null) {
-                    publish(restored)
-                    saveSoon(restored)
-                }
+                restoreLoadedRecord(chatId, file.nameWithoutExtension, loaded, rootDir)
             }
         } catch (failure: Exception) {
             loadedChats.remove(chatId)
             throw failure
+        }
+    }
+
+    private fun restoreLoadedRecord(chatId: String, expectedId: String, loaded: ChildRunRecord, rootDir: File) {
+        if (loaded.parentChatId != chatId || loaded.id != expectedId) return
+        val interrupted = loaded.status in setOf(SubagentStatus.QUEUED, SubagentStatus.RUNNING)
+        val value = if (interrupted) loaded.copy(status = SubagentStatus.CANCELLED,
+            statusLine = "应用已重启，子任务未继续运行。", currentTool = "", currentToolArgs = "",
+            finishedAt = System.currentTimeMillis()) else loaded
+        val restored = synchronized(summaryLock) {
+            if (chatId in deletedChats || entries.containsKey(value.id)) return
+            summary(value)
+            // Completed histories contribute only metadata until the user opens one.
+            if (interrupted) {
+                Entry(value, flows.computeIfAbsent(value.id) { MutableStateFlow(null) }, filesDirOverride = rootDir).also {
+                    it.dirty = true
+                    entries[value.id] = it
+                }
+            } else null
+        }
+        if (restored != null) {
+            publish(restored)
+            saveSoon(restored)
         }
     }
 
@@ -660,20 +701,21 @@ internal object SubagentRecords {
         )
         synchronized(summaryLock) {
             if (value.parentChatId in deletedChats) return
-            // Tool status updates and repeated terminal events can arrive with identical
-            // user-visible metadata. Avoid allocating/sorting/emitting when the summary did not
-            // actually change; the selected record has its own throttled stream for live text.
-            if (summaryValues[value.id]?.sameVisibleContentAs(summary) == true) {
-                // Keep bookkeeping current without invalidating a UI that cannot observe this
-                // timestamp-only change.
-                summaryValues[value.id] = summary
-                summariesByChat.getOrPut(value.parentChatId) { LinkedHashMap() }[value.id] = summary
-                return
+            if (applySummaryLocked(summary)) {
+                summaryFlows[value.parentChatId]?.value = summariesForChatLocked(value.parentChatId)
             }
-            summaryValues[value.id] = summary
-            summariesByChat.getOrPut(value.parentChatId) { LinkedHashMap() }[value.id] = summary
-            summaryFlows[value.parentChatId]?.value = summariesForChatLocked(value.parentChatId)
         }
+    }
+
+    /** Must be called while holding [summaryLock] after checking `deletedChats`. */
+    private fun applySummaryLocked(summary: ChildRunSummary): Boolean {
+        // Tool status updates and repeated terminal events can arrive with identical
+        // user-visible metadata. Avoid allocating/sorting/emitting when the summary did not
+        // actually change; the selected record has its own throttled stream for live text.
+        val changed = summaryValues[summary.id]?.sameVisibleContentAs(summary) != true
+        summaryValues[summary.id] = summary
+        summariesByChat.getOrPut(summary.parentChatId) { LinkedHashMap() }[summary.id] = summary
+        return changed
     }
 
     /** `updatedAt` is bookkeeping; it must not turn an identical UI summary into a new emission. */
@@ -869,9 +911,18 @@ internal object SubagentRecords {
                     val stamp = "disk:${file.length()}:${file.lastModified()}"
                     if (stamps[key] == stamp) sources[key] = ChildUsageSource(key, stamp, null)
                     else {
-                        val record = parentFileLock(parentId).withLock { readRecord(file) }
-                        if (record?.id == id && record.parentChatId == parentId) {
-                            sources[key] = ChildUsageSource(key, stamp, record.messages)
+                        val projected = parentFileLock(parentId).withLock {
+                            when (val native = NativeMemorySubagent.projectSubagentUsage(file, id, parentId)) {
+                                is NativeMemorySubagent.SubagentUsageResult.Projected -> native.messages
+                                NativeMemorySubagent.SubagentUsageResult.Corrupt -> null
+                                NativeMemorySubagent.SubagentUsageResult.Fallback -> {
+                                    val record = readRecord(file)
+                                    if (record?.id == id && record.parentChatId == parentId) record.messages else null
+                                }
+                            }
+                        }
+                        if (projected != null) {
+                            sources[key] = ChildUsageSource(key, stamp, projected)
                         } else {
                             sources[key] = ChildUsageSource(key, stamps[key].orEmpty(), null)
                             issues += "部分子对话无法读取，统计可能不完整。"

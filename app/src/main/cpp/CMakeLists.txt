@@ -97,7 +97,7 @@ add_dependencies(suixing_search_rust suixing_search_rust_build)
 
 add_library(suixing_search SHARED
     search_jni.cpp file_find_jni.cpp usage_jni.cpp sse_jni.cpp markdown_jni.cpp
-    text_read_jni.cpp core_jni.cpp memory_prompt_jni.cpp request_budget_jni.cpp
+    text_read_jni.cpp core_jni.cpp memory_prompt_jni.cpp memory_subagent_jni.cpp request_budget_jni.cpp
     loop_policy_jni.cpp json_document_jni.cpp edit_ops_jni.cpp usage_aggregation_jni.cpp usage_cache_jni.cpp
     wire_text_jni.cpp skill_catalog_jni.cpp drawer_order_jni.cpp runtime_jni.cpp
     ui_dump_jni.cpp speech_clean_jni.cpp web_html_jni.cpp llm_ops_jni.cpp llm_request_jni.cpp

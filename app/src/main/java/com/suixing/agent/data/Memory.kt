@@ -119,6 +119,26 @@ class MemoryStore(private val context: Context) {
     }
 
     private fun read(): Map<String, MemoryEntry> {
+        when (val native = NativeMemorySubagent.readMemoryFile(file, parsed?.digest)) {
+            NativeMemorySubagent.MemoryReadResult.Unchanged -> {
+                parsed?.let { return it.entries }
+            }
+            NativeMemorySubagent.MemoryReadResult.Empty -> {
+                parsed = null
+                return emptyMap()
+            }
+            NativeMemorySubagent.MemoryReadResult.Corrupt -> {
+                quarantine()
+                parsed = null
+                return emptyMap()
+            }
+            is NativeMemorySubagent.MemoryReadResult.Loaded -> {
+                val snapshot = MemorySnapshot.wrapping(native.entries)
+                parsed = ParsedMemory(native.digest, snapshot)
+                return snapshot
+            }
+            NativeMemorySubagent.MemoryReadResult.Fallback -> Unit
+        }
         if (!file.exists()) { parsed = null; return emptyMap() }
         // Check actual bytes, not mtime/size: same-length replacements must invalidate the cache.
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: run { parsed = null; return emptyMap() }
@@ -154,23 +174,34 @@ class MemoryStore(private val context: Context) {
     }
 
     private fun write(map: Map<String, MemoryEntry>, snapshot: MemorySnapshot): Boolean {
-        var hasUnpaired = false
-        val json = buildJsonObject {
-            map.forEach { (key, entry) ->
-                if (!hasUnpaired && (hasUnpairedSurrogate(key) || hasUnpairedSurrogate(entry.value))) {
-                    hasUnpaired = true
+        val encoded = NativeMemorySubagent.encodeAndHashMemory(map)
+        val bytes: ByteArray
+        val digest: ByteArray
+        val hasUnpaired: Boolean
+        if (encoded != null) {
+            bytes = encoded.bytes
+            digest = encoded.digest
+            hasUnpaired = encoded.hasUnpairedSurrogate
+        } else {
+            var unpaired = false
+            val json = buildJsonObject {
+                map.forEach { (key, entry) ->
+                    if (!unpaired && (hasUnpairedSurrogate(key) || hasUnpairedSurrogate(entry.value))) {
+                        unpaired = true
+                    }
+                    put(
+                        key,
+                        buildJsonObject {
+                            put("value", JsonPrimitive(entry.value))
+                            put("updatedAt", JsonPrimitive(entry.updatedAt))
+                        },
+                    )
                 }
-                put(
-                    key,
-                    buildJsonObject {
-                        put("value", JsonPrimitive(entry.value))
-                        put("updatedAt", JsonPrimitive(entry.updatedAt))
-                    },
-                )
             }
+            bytes = Json.encodeCoreBytes(JsonObject.serializer(), json)
+            digest = NativeCore.sha256Digest(bytes)
+            hasUnpaired = unpaired
         }
-        val bytes = Json.encodeCoreBytes(JsonObject.serializer(), json)
-        val digest = NativeCore.sha256Digest(bytes)
         return runCatching {
             // 公共原子写（issue #69 P1-B）：写 .tmp → fsync → 原子替换。
             // 旧实现在 rename 失败时回退成「原地覆盖」，那会在写失败时毁掉旧笔记；
