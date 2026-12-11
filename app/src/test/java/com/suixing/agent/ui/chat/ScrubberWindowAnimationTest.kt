@@ -13,29 +13,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScrubberWindowAnimationTest {
-    @Test fun `a newer reading window enters from the previous tick then centers`() = runBlocking {
-        assertIncomingShift(20, 21, -10f)
+    @Test fun `a newer reading window enters from below then glides up to center`() = runBlocking {
+        assertIncomingShift(20, 21, 11f)
     }
 
-    @Test fun `an older reading window enters in the opposite direction then centers`() = runBlocking {
-        assertIncomingShift(20, 19, 10f)
+    @Test fun `an older reading window enters from above then glides down to center`() = runBlocking {
+        assertIncomingShift(20, 19, -11f)
     }
 
-    @Test fun `another forward window continues from the running position`() = runBlocking {
-        assertContinuousShift(-10f)
+    @Test fun `another forward window accumulates monotonically without sawtoothing`() = runBlocking {
+        assertContinuousShift(11f)
     }
 
-    @Test fun `a reversed window continues from the running position`() = runBlocking {
-        assertContinuousShift(10f)
+    @Test fun `a reversed window cancels in-flight offset and settles cleanly`() = runBlocking {
+        assertContinuousShift(-11f)
     }
 
     private suspend fun assertContinuousShift(nextShift: Float) = kotlinx.coroutines.coroutineScope {
         val clock = BroadcastFrameClock()
         val nudge = Animatable(0f)
         val velocity = floatArrayOf(0f)
+        val maxExtent = 16.5f
         var frame = 0L
         val first = launch(clock, start = CoroutineStart.UNDISPATCHED) {
-            animateScrubberNudge(nudge, -10f, velocity)
+            animateScrubberNudge(nudge, 11f, maxExtent, velocity)
         }
         repeat(5) {
             frame += 16_000_000L
@@ -45,15 +46,16 @@ class ScrubberWindowAnimationTest {
         assertTrue("the next window arrives during the previous entry", first.isActive)
         val position = nudge.value
         val speed = velocity[0]
-        assertTrue("the first entry has left its starting position", position > -10f)
+        assertTrue("the first entry has left its starting position", position < 11f)
         assertTrue("the first entry is still moving", speed != 0f)
         first.cancelAndJoin()
+        val expectedCombined = combineScrubberNudge(position, nextShift, maxExtent)
         val next = launch(clock, start = CoroutineStart.UNDISPATCHED) {
-            animateScrubberNudge(nudge, nextShift, velocity)
+            animateScrubberNudge(nudge, nextShift, maxExtent, velocity)
         }
         try {
-            assertEquals("changing windows must not reset the running position",
-                position, nudge.value, 0.001f)
+            assertEquals("changing windows must combine monotonically with in-flight offset",
+                expectedCombined, nudge.value, 0.001f)
             assertEquals("changing windows must retain the sampled speed", speed, velocity[0], 0.001f)
             repeat(120) {
                 if (next.isActive) {
@@ -75,12 +77,12 @@ class ScrubberWindowAnimationTest {
             val previous = scrubberWindow(40, previousTurn, 40).first
             val current = scrubberWindow(40, nextTurn, 40).first
             assertTrue(scrubberNudgeNeeded(previous, current, -1, false))
-            val shift = if (current > previous) -10f else 10f
+            val shift = scrubberWindowNudgeShift(previous, current, 11f, -1, false)
             val clock = BroadcastFrameClock()
             val nudge = Animatable(0f)
             val velocity = floatArrayOf(0f)
             val animation = launch(clock, start = CoroutineStart.UNDISPATCHED) {
-                animateScrubberNudge(nudge, shift, velocity)
+                animateScrubberNudge(nudge, shift, 16.5f, velocity)
             }
             try {
                 assertEquals("the new window must begin at the previous tick's position",

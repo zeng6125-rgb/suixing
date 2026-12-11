@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -124,22 +125,43 @@ internal fun scrubberWindowNudgeShift(
     return step * pitchPx
 }
 
-/** Enter a reading window from the adjacent tick without changing layout or hit geometry. */
+/**
+ * Combine an incoming window shift with any in-flight nudge offset so continuous multi-turn
+ * scrolling glides monotonically in one direction instead of sawtoothing backward on each turn.
+ */
+internal fun combineScrubberNudge(current: Float, shift: Float, maxExtent: Float): Float =
+    (current + shift).coerceIn(-maxExtent, maxExtent)
+
+/**
+ * Compute the coupled (newNudge, indicatorDeltaRows) update when the middle reading window shifts.
+ * Shifting `nudge` by `actualDeltaPx` while shifting `indicatorRow` by `-actualDeltaPx / pitchPx`
+ * preserves exact C0 screen-Y continuity (`indicatorRow * pitchPx + nudge == const`) at `t = 0`:
+ * the faster indicator spring then visibly dips/lifts in the scroll direction to meet the incoming
+ * turn while the slower ruler spring carries both smoothly back to center.
+ */
+internal fun scrubberCoupledShift(
+    currentNudgePx: Float,
+    currentIndicatorRow: Float,
+    shiftPx: Float,
+    pitchPx: Float,
+    maxExtentPx: Float,
+    maxRowIndex: Int,
+): Pair<Float, Float> {
+    val newNudge = combineScrubberNudge(currentNudgePx, shiftPx, maxExtentPx)
+    val actualDeltaRows = if (pitchPx > 0f) (newNudge - currentNudgePx) / pitchPx else 0f
+    val newIndicator = (currentIndicatorRow - actualDeltaRows).coerceIn(0f, maxRowIndex.coerceAtLeast(0).toFloat())
+    return newNudge to newIndicator
+}
+
+/** Enter a reading window smoothly without changing layout or hit geometry. */
 internal suspend fun animateScrubberNudge(
     nudge: Animatable<Float, AnimationVector1D>,
     shift: Float?,
+    maxExtent: Float,
     nudgeVelocity: FloatArray,
 ) {
     if (shift != null) {
-        if (nudge.value == 0f) {
-            nudge.snapTo(shift)
-        } else {
-            nudge.animateTo(
-                shift,
-                ScrubberNudgeEnterSpec,
-                initialVelocity = nudgeVelocity[0],
-            ) { nudgeVelocity[0] = velocity }
-        }
+        nudge.snapTo(combineScrubberNudge(nudge.value, shift, maxExtent))
     }
     if (nudge.value != 0f) {
         nudge.animateTo(
@@ -315,6 +337,10 @@ internal fun resolveScrubberReleaseTarget(
 private fun TurnScrubberTick(
     conversationId: String,
     turn: Int,
+    slotIndex: Int,
+    pitchPx: Float,
+    railHeightPx: Float,
+    nudge: Animatable<Float, AnimationVector1D>,
     targetWidth: Float,
     targetColor: Color,
     rowScales: ScrubberScales,
@@ -343,9 +369,21 @@ private fun TurnScrubberTick(
             val scale = rowScales.value(turn)
             val width = (widthState.value * scale * this.density).coerceIn(0f, size.width)
             val height = (SCRUBBER_TICK_HEIGHT * scale * this.density).coerceAtLeast(0f)
+            // Softly fade ticks that slide past the clipped top/bottom window edges (0 GPU layers).
+            val halfRow = size.height / 2f
+            val visualCenterY = slotIndex * pitchPx + halfRow + if (settling) 0f else nudge.value
+            val edgeMargin = halfRow.coerceAtLeast(1f)
+            val edgeAlpha = when {
+                visualCenterY < edgeMargin -> (visualCenterY / edgeMargin).coerceIn(0f, 1f)
+                visualCenterY > railHeightPx - edgeMargin ->
+                    ((railHeightPx - visualCenterY) / edgeMargin).coerceIn(0f, 1f)
+                else -> 1f
+            }
+            if (edgeAlpha <= 0.01f) return@drawBehind
+            val baseColor = colorState.value
             // Keep the centred slot and the proportions of the previous scaled corners.
             drawRoundRect(
-                color = colorState.value,
+                color = if (edgeAlpha >= 0.99f) baseColor else baseColor.copy(alpha = baseColor.alpha * edgeAlpha),
                 topLeft = Offset((size.width - width) / 2f, (size.height - height) / 2f),
                 size = Size(width, height),
                 cornerRadius = CornerRadius(width / 20f, height / 3f),
@@ -531,24 +569,6 @@ internal fun TurnScrubber(
     val indicatorRow = remember(conversationId) { Animatable(activeRowIndex.toFloat()) }
     val lastIndicatorTurn = remember(conversationId) { intArrayOf(activeTurn) }
     val lastIndicatorRows = remember(conversationId) { arrayOf(rows) }
-    LaunchedEffect(conversationId, activeTurn, rows, settling, railInteracting) {
-        val prevTurn = lastIndicatorTurn[0]
-        val prevRows = lastIndicatorRows[0]
-        lastIndicatorTurn[0] = activeTurn
-        lastIndicatorRows[0] = rows
-        val targetRow = activeRowIndex.toFloat()
-        if (settling || currentCoroutineContext()[MotionDurationScale]?.scaleFactor == 0f) {
-            indicatorRow.snapTo(targetRow)
-            return@LaunchedEffect
-        }
-        scrubberIndicatorSnapRow(prevTurn, prevRows, activeTurn, rows, indicatorRow.value)?.let { snap ->
-            indicatorRow.snapTo(snap)
-        }
-        if (indicatorRow.value != targetRow) {
-            val spec = if (railInteracting) ScrubberIndicatorDragSpec else ScrubberIndicatorIdleSpec
-            indicatorRow.animateTo(targetRow, spec)
-        }
-    }
     val density = LocalDensity.current
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val labelMaxWidth = remember(screenWidthDp) { scrubberLabelMax(screenWidthDp.dp) }
@@ -558,16 +578,69 @@ internal fun TurnScrubber(
     val halfRowPx = rowPx / 2f
     val railPx = remember(density) { with(density) { SCRUBBER_RAIL.toPx() } }
     val labelGapPx = remember(density) { with(density) { SCRUBBER_LABEL_GAP.toPx() } }
-    LaunchedEffect(conversationId, readingWindowStart, settling, railInteracting) {
-        val previous = lastReadingStart[0]
+    val railHeightPx = rowPx * rowCount + gapPx * (rowCount - 1)
+    LaunchedEffect(conversationId, activeTurn, rows, readingWindowStart, settling, railInteracting) {
+        val prevTurn = lastIndicatorTurn[0]
+        val prevRows = lastIndicatorRows[0]
+        val prevStart = lastReadingStart[0]
+        lastIndicatorTurn[0] = activeTurn
+        lastIndicatorRows[0] = rows
         lastReadingStart[0] = readingWindowStart
+        val targetRow = activeRowIndex.toFloat()
         if (settling || currentCoroutineContext()[MotionDurationScale]?.scaleFactor == 0f) {
+            indicatorRow.snapTo(targetRow)
             nudge.snapTo(0f)
             nudgeVelocity[0] = 0f
             return@LaunchedEffect
         }
-        val shift = scrubberWindowNudgeShift(previous, readingWindowStart, pitchPx, pressRow, shown)
-        animateScrubberNudge(nudge, shift, nudgeVelocity)
+        val sameTurnRecentered = activeTurn == prevTurn && prevRows != rows
+        val shift = if (sameTurnRecentered) {
+            null
+        } else {
+            scrubberWindowNudgeShift(prevStart, readingWindowStart, pitchPx, pressRow, shown)
+        }
+        if (sameTurnRecentered) {
+            scrubberIndicatorSnapRow(prevTurn, prevRows, activeTurn, rows, indicatorRow.value)?.let { snap ->
+                indicatorRow.snapTo(snap)
+            }
+            nudge.snapTo(0f)
+            nudgeVelocity[0] = 0f
+        } else if (shift != null) {
+            val (newNudge, newIndicator) = scrubberCoupledShift(
+                currentNudgePx = nudge.value,
+                currentIndicatorRow = indicatorRow.value,
+                shiftPx = shift,
+                pitchPx = pitchPx,
+                maxExtentPx = pitchPx * 1.5f,
+                maxRowIndex = rowCount - 1,
+            )
+            nudge.snapTo(newNudge)
+            indicatorRow.snapTo(newIndicator)
+        }
+        kotlinx.coroutines.coroutineScope {
+            if (nudge.value != 0f) {
+                launch {
+                    nudge.animateTo(
+                        0f,
+                        ScrubberNudgeSettleSpec,
+                        initialVelocity = nudgeVelocity[0],
+                    ) { nudgeVelocity[0] = velocity }
+                    nudgeVelocity[0] = 0f
+                }
+            } else {
+                nudgeVelocity[0] = 0f
+            }
+            if (indicatorRow.value != targetRow) {
+                launch {
+                    val spec = when {
+                        railInteracting -> ScrubberIndicatorDragSpec
+                        shift != null -> ScrubberIndicatorWindowLeadSpec
+                        else -> ScrubberIndicatorIdleSpec
+                    }
+                    indicatorRow.animateTo(targetRow, spec)
+                }
+            }
+        }
     }
     val animationScope = rememberCoroutineScope()
     val rowScales = remember(conversationId, animationScope) { ScrubberScales(animationScope) }
@@ -585,8 +658,8 @@ internal fun TurnScrubber(
     val activeTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.28f) }
     val nearTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.44f) }
     val midTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.30f) }
+    val nearFarTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.25f) }
     val farTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.20f) }
-    val railHeightPx = rowPx * rowCount + gapPx * (rowCount - 1)
     val labelOffsetPx = selected * pitchPx + halfRowPx - railHeightPx / 2f
     val incomingPayload = if (shown) {
         ScrubberLabelPayload(
@@ -619,27 +692,31 @@ internal fun TurnScrubber(
                 },
             )
         }
-        Column(
+        val railHeightDp = SCRUBBER_ROW * rowCount + SCRUBBER_GAP * (rowCount - 1)
+        Box(
             modifier = Modifier
-                // 窗口切换的入位动画只在绘制期读，布局和命中盒都不参与。
-                .graphicsLayer { translationY = nudge.value }
                 // The touch area is the rail and nothing else: exactly the width of the longest
                 // line drawn, and the height of the rows plus their gaps.
                 .width(SCRUBBER_RAIL)
+                .height(railHeightDp)
                 .drawWithContent {
                     drawContent()
                     val scale = rowScales.value(activeTurn)
-                    val width = (20f * scale * this.density).coerceIn(0f, size.width)
-                    val height = (3f * scale * this.density).coerceAtLeast(0f)
                     val currentSlot = if (settling) activeRowIndex.toFloat() else indicatorRow.value
-                    // Keep the active capsule in the stationary rail frame while the tick ruler
-                    // translates by nudge.value underneath it (vernier-ruler motion).
-                    val centerY = currentSlot * pitchPx + halfRowPx - nudge.value
+                    val rulerOffset = if (settling) 0f else nudge.value
+                    // Subtle elastic breathing while gliding between turns, settling back to 20x3dp.
+                    val motionProgress = if (settling) 0f else (
+                        abs(activeRowIndex - currentSlot) + abs(rulerOffset) / pitchPx.coerceAtLeast(1f)
+                        ).coerceIn(0f, 1f)
+                    val width = ((20f - motionProgress * 1.2f) * scale * this.density).coerceIn(0f, size.width)
+                    val height = ((3f + motionProgress * 0.4f) * scale * this.density).coerceAtLeast(0f)
+                    val centerY = (currentSlot * pitchPx + halfRowPx + rulerOffset)
+                        .coerceIn(halfRowPx, (size.height - halfRowPx).coerceAtLeast(halfRowPx))
                     drawRoundRect(
                         color = scheme.primary,
                         topLeft = Offset((size.width - width) / 2f, centerY - height / 2f),
                         size = Size(width, height),
-                        cornerRadius = CornerRadius(width / 20f, height / 2f),
+                        cornerRadius = CornerRadius(height / 2f, height / 2f),
                     )
                 }
                 .align(Alignment.CenterEnd)
@@ -814,36 +891,50 @@ internal fun TurnScrubber(
                         }
                     }
                 },
-            verticalArrangement = Arrangement.spacedBy(SCRUBBER_GAP),
-            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            for (index in rows.indices) {
-                val turn = rows[index]
-                val exists = turn > 0
-                val active = exists && turn == activeTurn
-                val distance = abs(turn.toLong() - activeTurn)
-                val targetWidth = when {
-                    active -> 14f
-                    exists && distance == 1L -> 15f
-                    exists && distance <= 3L -> 11f
-                    else -> 8f
+            Column(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clipToBounds()
+                    // 窗口切换的刻度尺入位动画只在绘制期读，并裁切在固定轨道高度内，避免整条外轮廓跳动。
+                    .graphicsLayer { translationY = nudge.value },
+                verticalArrangement = Arrangement.spacedBy(SCRUBBER_GAP),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                for (index in rows.indices) {
+                    val turn = rows[index]
+                    val exists = turn > 0
+                    val active = exists && turn == activeTurn
+                    val distance = abs(turn.toLong() - activeTurn)
+                    val targetWidth = when {
+                        active -> 14f
+                        exists && distance == 1L -> 15f
+                        exists && distance == 2L -> 12f
+                        exists && distance == 3L -> 9.5f
+                        else -> 8f
+                    }
+                    val targetColor = when {
+                        !exists -> missingTickColor
+                        active -> activeTickColor
+                        distance == 1L -> nearTickColor
+                        distance == 2L -> midTickColor
+                        distance == 3L -> nearFarTickColor
+                        else -> farTickColor
+                    }
+                    TurnScrubberTick(
+                        conversationId = conversationId,
+                        turn = turn,
+                        slotIndex = index,
+                        pitchPx = pitchPx,
+                        railHeightPx = railHeightPx,
+                        nudge = nudge,
+                        targetWidth = targetWidth,
+                        targetColor = targetColor,
+                        rowScales = rowScales,
+                        settling = settling,
+                        modifier = ScrubberTickBoxSizeModifier,
+                    )
                 }
-                val targetColor = when {
-                    !exists -> missingTickColor
-                    active -> activeTickColor
-                    distance == 1L -> nearTickColor
-                    distance <= 3L -> midTickColor
-                    else -> farTickColor
-                }
-                TurnScrubberTick(
-                    conversationId = conversationId,
-                    turn = turn,
-                    targetWidth = targetWidth,
-                    targetColor = targetColor,
-                    rowScales = rowScales,
-                    settling = settling,
-                    modifier = ScrubberTickBoxSizeModifier,
-                )
             }
         }
         val labelTextModifier = remember(labelMaxWidth, scheme.inverseSurface) {
@@ -878,14 +969,14 @@ internal fun TurnScrubber(
 }
 
 private val ScrubberTickBoxSizeModifier = Modifier.width(SCRUBBER_RAIL).height(SCRUBBER_ROW)
-private val ScrubberNudgeEnterSpec = spring<Float>(dampingRatio = 1f, stiffness = 1_500f)
-private val ScrubberNudgeSettleSpec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+private val ScrubberNudgeSettleSpec = spring<Float>(dampingRatio = 1f, stiffness = 360f)
 private val ScrubberTickWidthSpec = spring<Float>(dampingRatio = 0.86f, stiffness = 800f)
 private val ScrubberTickHeightSpec = spring<Float>(dampingRatio = 0.9f, stiffness = 900f)
 private val ScrubberTickColorSpec = tween<Color>(120, easing = SCRUBBER_EASING)
 private val ScrubberRowScaleSpec = spring<Float>(dampingRatio = 0.82f, stiffness = 850f)
 private val ScrubberIndicatorDragSpec = spring<Float>(dampingRatio = 0.85f, stiffness = 900f)
-private val ScrubberIndicatorIdleSpec = spring<Float>(dampingRatio = 0.78f, stiffness = 460f)
+private val ScrubberIndicatorWindowLeadSpec = spring<Float>(dampingRatio = 0.94f, stiffness = 920f)
+private val ScrubberIndicatorIdleSpec = spring<Float>(dampingRatio = 0.82f, stiffness = 500f)
 private val ScrubberLabelDySpec = spring<Float>(dampingRatio = 0.9f, stiffness = 900f)
 private val ScrubberLabelEnter = fadeIn(tween(SCRUBBER_LABEL_IN_MS)) + scaleIn(
     initialScale = 0.94f,

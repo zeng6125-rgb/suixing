@@ -109,6 +109,18 @@ class TurnScrubberWindowTest {
         assertEquals(-22f, scrubberWindowNudgeShift(18, 10, 11f, -1, false))
         assertEquals(null, scrubberWindowNudgeShift(14, 14, 11f, -1, false))
         assertEquals(null, scrubberWindowNudgeShift(14, 15, 11f, 3, false))
+        // Continuous multi-turn scroll accumulates monotonically without sawtoothing backward.
+        assertEquals(16f, combineScrubberNudge(5f, 11f, 16.5f), 0.001f)
+        assertEquals(16.5f, combineScrubberNudge(10f, 11f, 16.5f), 0.001f)
+        assertEquals(-16.5f, combineScrubberNudge(-10f, -11f, 16.5f), 0.001f)
+        // Coupled shift preserves exact C0 screen-Y continuity (indicator * pitch + nudge == const).
+        val (nudge1, ind1) = scrubberCoupledShift(0f, 5f, 11f, 11f, 16.5f, 11)
+        assertEquals(11f, nudge1, 0.001f)
+        assertEquals(4f, ind1, 0.001f)
+        assertEquals(5f * 11f, ind1 * 11f + nudge1, 0.001f)
+        val (nudge2, ind2) = scrubberCoupledShift(10f, 4.7f, 11f, 11f, 16.5f, 11)
+        assertEquals(16.5f, nudge2, 0.001f)
+        assertEquals(4.7f * 11f + 10f, ind2 * 11f + nudge2, 0.001f)
     }
 
     @Test fun `normal physical row mapping includes earlier prefix once`() {
