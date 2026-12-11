@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -96,14 +98,19 @@ internal fun BoxScope.ChatComposerPanel(
             if (contextUsed > 0) Triple(system, tools, history) else Triple(0, 0, 0)
         }
     }
-    Box(
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
+    val composerViewportModifier = remember(navBarPx, imeReserve, imePxState) {
+        Modifier
+            .preferredFrameRate(FrameRateCategory.High)
             .layout { measurable, constraints ->
                 measureComposerImeViewport(measurable, constraints, navBarPx, imeReserve.value) {
                     imePxState.value
                 }
-            },
+            }
+    }
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .then(composerViewportModifier),
     ) {
         val onShowSubagent = remember(subagentUi) { { id: String -> subagentUi.show(id) } }
         val onManageSubagents = remember(subagentUi) { { subagentUi.show(null) } }
@@ -224,9 +231,9 @@ internal fun BoxScope.ChatComposerPanel(
             onCompressNow = rememberStableCallback0 { actions.compressNow() },
             onFocused = rememberStableCallback0 {
                 setSelectionActive?.invoke(false)
-                // 底锚：只有本来就在底的转录才跟着键盘走；停在会话中段的不动（首可见项
-                // 被 LazyColumn 钉住，键盘挤压视口不会挪阅读位）。回到底＝贴底。
-                if (scroll.stickToBottom && itemCount > 0) {
+                // Only nudge to bottom when following and actually off-bottom; avoiding a no-op
+                // scrollToItem prevents a spurious isScrollInProgress=true pulse during IME open.
+                if (scroll.stickToBottom && itemCount > 0 && scroll.listState.canScrollForward) {
                     scope.launch { scroll.toBottom() }
                 }
             },
@@ -287,6 +294,10 @@ internal fun BoxScope.JumpToLatestButton(
             .align(Alignment.BottomEnd)
             .zIndex(1f)
             .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                if (placeable.width == 0 || placeable.height == 0) {
+                    return@layout layout(0, 0) {}
+                }
                 // onHeightChanged is inside Composer's padding: its reported height
                 // excludes both the 6dp top and COMPOSER_BOTTOM_PAD below the pill.
                 val composerOuterHeight = composerHeight().roundToPx() +
@@ -298,10 +309,6 @@ internal fun BoxScope.JumpToLatestButton(
                     shadowInsetPx = JumpButtonShadowInset.roundToPx(),
                     gapAboveComposerPx = 8.dp.roundToPx(),
                 )
-                val placeable = measurable.measure(constraints)
-                if (placeable.width == 0 || placeable.height == 0) {
-                    return@layout layout(0, 0) {}
-                }
                 val height = (placeable.height + bottomSpace).coerceAtMost(constraints.maxHeight)
                 layout(placeable.width, height) {
                     placeable.placeRelative(0, 0)

@@ -53,4 +53,108 @@ class ImeInsetFilterTest {
         assertEquals(0, navBarExcludingImePx(-10, 0))
         assertEquals(72, navBarExcludingImePx(72, -5))
     }
+
+    @Test fun `coordinator keeps layout pinned at zero through open spring overshoot until onEnd`() {
+        val coordinator = ImeTransitionCoordinator()
+        // Idle closed.
+        var frame = coordinator.update(rawPx = 0, sourcePx = 0, targetPx = 0, frozen = false)
+        assertEquals(0, imeFrameHeldPx(frame))
+        assertEquals(0, imeFrameReservePx(frame))
+        assertEquals(0, imeFrameLayoutPx(frame))
+        assertEquals(false, imeFrameAnimating(frame))
+
+        // Open animation frames including hitting target early and spring overshoot (900 -> 915 -> 904 -> 900).
+        for (raw in listOf(0, 120, 450, 880, 900, 915, 904, 900)) {
+            frame = coordinator.update(rawPx = raw, sourcePx = 0, targetPx = 900, frozen = false)
+            assertEquals("held clamped at target for raw=$raw", raw.coerceAtMost(900), imeFrameHeldPx(frame))
+            assertEquals("reserve stays 900 during open for raw=$raw", 900, imeFrameReservePx(frame))
+            assertEquals("layout must not snap early on overshoot raw=$raw", 0, imeFrameLayoutPx(frame))
+            assertEquals(true, imeFrameAnimating(frame))
+        }
+
+        // onEnd equates source == target == 900 and commits layout once.
+        frame = coordinator.update(rawPx = 900, sourcePx = 900, targetPx = 900, frozen = false)
+        assertEquals(900, imeFrameHeldPx(frame))
+        assertEquals(900, imeFrameReservePx(frame))
+        assertEquals(900, imeFrameLayoutPx(frame))
+        assertEquals(false, imeFrameAnimating(frame))
+    }
+
+    @Test fun `coordinator keeps close smooth through rebound and mid-flight reversals`() {
+        val coordinator = ImeTransitionCoordinator()
+        coordinator.update(rawPx = 900, sourcePx = 900, targetPx = 900, frozen = false)
+
+        // Close starts: frame 0 still has raw=900, source=900, target=0.
+        var frame = coordinator.update(rawPx = 900, sourcePx = 900, targetPx = 0, frozen = false)
+        assertEquals(900, imeFrameHeldPx(frame))
+        assertEquals(900, imeFrameReservePx(frame))
+        assertEquals(0, imeFrameLayoutPx(frame))
+        assertEquals(true, imeFrameAnimating(frame))
+
+        // Mid-close descent + rebound near zero.
+        for ((raw, expectedHeld) in listOf(600 to 600, 200 to 200, 0 to 0, 6 to 0, 0 to 0)) {
+            frame = coordinator.update(rawPx = raw, sourcePx = 900, targetPx = 0, frozen = false)
+            assertEquals(expectedHeld, imeFrameHeldPx(frame))
+            assertEquals(900, imeFrameReservePx(frame))
+            assertEquals(0, imeFrameLayoutPx(frame))
+            assertEquals(true, imeFrameAnimating(frame))
+        }
+
+        // onEnd settles cleanly at 0.
+        frame = coordinator.update(rawPx = 0, sourcePx = 0, targetPx = 0, frozen = false)
+        assertEquals(0, imeFrameHeldPx(frame))
+        assertEquals(0, imeFrameReservePx(frame))
+        assertEquals(0, imeFrameLayoutPx(frame))
+        assertEquals(false, imeFrameAnimating(frame))
+
+        // Open -> mid-flight reversal to close where cancelled animation's onEnd equated source == target == 0.
+        coordinator.update(rawPx = 450, sourcePx = 0, targetPx = 900, frozen = false)
+        for (raw in listOf(430, 300, 120)) {
+            frame = coordinator.update(rawPx = raw, sourcePx = 0, targetPx = 0, frozen = false)
+            assertEquals(raw, imeFrameHeldPx(frame))
+            assertEquals(900, imeFrameReservePx(frame))
+            assertEquals(0, imeFrameLayoutPx(frame))
+            assertEquals(true, imeFrameAnimating(frame))
+        }
+
+        // Reverse again mid-close back to open where source == target == 900 while raw climbs 180 -> 900.
+        for (raw in listOf(180, 500, 820)) {
+            frame = coordinator.update(rawPx = raw, sourcePx = 900, targetPx = 900, frozen = false)
+            assertEquals(raw, imeFrameHeldPx(frame))
+            assertEquals(900, imeFrameReservePx(frame))
+            assertEquals(0, imeFrameLayoutPx(frame))
+            assertEquals(true, imeFrameAnimating(frame))
+        }
+        frame = coordinator.update(rawPx = 900, sourcePx = 900, targetPx = 900, frozen = false)
+        assertEquals(900, imeFrameHeldPx(frame))
+        assertEquals(900, imeFrameLayoutPx(frame))
+        assertEquals(false, imeFrameAnimating(frame))
+    }
+
+    @Test fun `coordinator handles non animated toolbar resize and selection freeze cleanly`() {
+        val coordinator = ImeTransitionCoordinator()
+        coordinator.update(rawPx = 900, sourcePx = 900, targetPx = 900, frozen = false)
+
+        // Toolbar toggles taller and shorter without animation while settled open.
+        var frame = coordinator.update(rawPx = 1040, sourcePx = 900, targetPx = 900, frozen = false)
+        assertEquals(1040, imeFrameHeldPx(frame))
+        assertEquals(1040, imeFrameLayoutPx(frame))
+        assertEquals(false, imeFrameAnimating(frame))
+
+        frame = coordinator.update(rawPx = 780, sourcePx = 900, targetPx = 900, frozen = false)
+        assertEquals(780, imeFrameHeldPx(frame))
+        assertEquals(780, imeFrameLayoutPx(frame))
+        assertEquals(false, imeFrameAnimating(frame))
+
+        // Selection freeze retains 780 despite transient inset spike.
+        frame = coordinator.update(rawPx = 1120, sourcePx = 900, targetPx = 900, frozen = true)
+        assertEquals(780, imeFrameHeldPx(frame))
+        assertEquals(780, imeFrameReservePx(frame))
+        assertEquals(780, imeFrameLayoutPx(frame))
+        assertEquals(false, imeFrameAnimating(frame))
+
+        // Duplicate evaluation in same frame is idempotent.
+        val repeated = coordinator.update(rawPx = 1120, sourcePx = 900, targetPx = 900, frozen = true)
+        assertEquals(frame, repeated)
+    }
 }

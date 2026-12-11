@@ -198,9 +198,14 @@ fun ChatScreen(
         )
     }
     // Observe stickToBottom inside snapshotFlow so scroll flips never recompose ChatScreen.
+    // Wait until composerH has its first measured height before freezing heldFootprint for readers.
     val latestStackFootprint = rememberUpdatedState(stackFootprint)
     LaunchedEffect(scroll) {
-        snapshotFlow { scroll.stickToBottom to latestStackFootprint.value }.collect { (stick, footprint) ->
+        snapshotFlow {
+            if (composerHState.value <= 0.dp) null else scroll.stickToBottom to latestStackFootprint.value
+        }.collect { sample ->
+            if (sample == null) return@collect
+            val (stick, footprint) = sample
             if (stick || heldFootprint == null) heldFootprint = footprint
         }
     }

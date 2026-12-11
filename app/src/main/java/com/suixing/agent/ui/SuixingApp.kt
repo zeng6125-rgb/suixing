@@ -24,9 +24,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationSource
 import androidx.compose.foundation.layout.imeAnimationTarget
-import com.suixing.agent.ui.components.ImeInsetFilter
+import com.suixing.agent.ui.components.ImeTransitionCoordinator
 import com.suixing.agent.ui.components.LocalComposerImeReservePx
 import com.suixing.agent.ui.components.LocalImeLayoutPx
+import com.suixing.agent.ui.components.imeFrameHeldPx
+import com.suixing.agent.ui.components.imeFrameLayoutPx
+import com.suixing.agent.ui.components.imeFrameReservePx
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import com.suixing.agent.ui.drawer.SuixingDrawer
@@ -396,38 +399,29 @@ fun SuixingApp() {
     val imeInsets = WindowInsets.ime
     val imeSource = WindowInsets.imeAnimationSource
     val imeTarget = WindowInsets.imeAnimationTarget
-    val imeFilter = remember { ImeInsetFilter() }
-    val heldImeState = remember(rootDensity, imeInsets, imeSource, imeTarget) {
+    val imeCoordinator = remember { ImeTransitionCoordinator() }
+    val imeFrameState = remember(rootDensity, imeInsets, imeSource, imeTarget) {
         derivedStateOf {
-            // Read the system inset in the consumer's layout pass. Relaying it through a
-            // collector and another state could leave the layout one frame behind IME.
+            // Read the system inset in the consumer's layout/draw pass so layout never trails
+            // the IME by a frame, while sharing one atomic frame snapshot across all consumers.
             val target = imeTarget.getBottom(rootDensity)
             val source = imeSource.getBottom(rootDensity)
-            imeFilter.update(
+            imeCoordinator.update(
                 rawPx = imeInsets.getBottom(rootDensity),
+                sourcePx = source,
                 targetPx = target,
                 frozen = selectionActive && target != 0,
-                animating = source != target,
             )
         }
     }
-    val composerImeReserve = remember(rootDensity, imeInsets, imeSource, imeTarget, heldImeState) {
-        derivedStateOf {
-            val raw = imeInsets.getBottom(rootDensity)
-            val source = imeSource.getBottom(rootDensity)
-            val target = imeTarget.getBottom(rootDensity)
-            if (selectionActive && target != 0) heldImeState.value
-            else if (raw == target) target else maxOf(source, target)
-        }
+    val heldImeState = remember(imeFrameState) {
+        derivedStateOf { imeFrameHeldPx(imeFrameState.value) }
     }
-    val imeLayoutState = remember(rootDensity, imeInsets, imeSource, imeTarget, heldImeState) {
-        derivedStateOf {
-            val raw = imeInsets.getBottom(rootDensity)
-            val source = imeSource.getBottom(rootDensity)
-            val target = imeTarget.getBottom(rootDensity)
-            if (selectionActive && target != 0) return@derivedStateOf heldImeState.value
-            if (source == target || raw == target) heldImeState.value else 0
-        }
+    val composerImeReserve = remember(imeFrameState) {
+        derivedStateOf { imeFrameReservePx(imeFrameState.value) }
+    }
+    val imeLayoutState = remember(imeFrameState) {
+        derivedStateOf { imeFrameLayoutPx(imeFrameState.value) }
     }
     val chatFrozen = remember(drawerState, drawerBusyState, heldImeState, capturingFrozenToken) {
         derivedStateOf(structuralEqualityPolicy()) {

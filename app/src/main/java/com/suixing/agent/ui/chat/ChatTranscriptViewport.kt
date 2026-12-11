@@ -13,14 +13,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusManager
@@ -29,13 +33,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.ui.components.LocalImeLayoutPx
 import com.suixing.agent.ui.components.bottomInsetPadding
 import com.suixing.agent.ui.drawer.LocalDrawerGestureState
+import kotlin.math.roundToInt
 
 private val ViewportFullSizeModifier = Modifier.fillMaxSize()
 private val TranscriptVerticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top)
@@ -117,6 +125,7 @@ internal fun ChatTranscriptViewport(
             } + 60.dp
             val emptyHeroModifier = remember(navBarPx, imeLayoutPxState, imePxState, switchEntrance, emptyTopPad, heroBottom) {
                 Modifier
+                    .preferredFrameRate(FrameRateCategory.High)
                     // 键盘抬起/收回时，仅在稳定终态改变高度约束；动画帧全程在绘制阶段位移，不逐帧重测。
                     .keyboardAwareImePad(navBarPx, imeLayoutPxState)
                     .fillMaxSize()
@@ -132,9 +141,9 @@ internal fun ChatTranscriptViewport(
                     }
                     .graphicsLayer {
                         val progress = switchEntrance.value
-                        val maxShift = transcriptImeExtraPadPx(navBarPx, imePxState.value, imeLayoutPxState.value)
                         alpha = ConversationEntrance.alpha(progress)
-                        translationY = ConversationEntrance.offsetYDp(progress).dp.toPx() - (maxShift / 2f)
+                        translationY = ConversationEntrance.offsetYDp(progress).dp.toPx() +
+                            emptyHeroImeTranslationPx(navBarPx, imePxState.value, imeLayoutPxState.value)
                     }
                     .padding(top = emptyTopPad, bottom = heroBottom)
             }
@@ -181,11 +190,13 @@ internal fun ChatTranscriptViewport(
             }
             val transcriptOverscroll = rememberOverscrollEffect()
             val drawerGestureState = LocalDrawerGestureState.current
+            val imeMotion = remember(listState) { TranscriptImeMotionState() }
             val transcriptListModifier = remember(
                 transcriptPosition,
                 navBarPx,
                 imeLayoutPxState,
                 imePxState,
+                imeMotion,
                 switchEntrance,
                 listState,
                 scroll,
@@ -199,9 +210,18 @@ internal fun ChatTranscriptViewport(
                 drawerGestureState,
             ) {
                 Modifier
+                    .preferredFrameRate(FrameRateCategory.High)
                     .transcriptPosition(transcriptPosition)
-                    // Constrain viewport height only at settled IME endpoints; frame-by-frame IME translation happens in graphicsLayer.
-                    .keyboardAwareImePad(navBarPx, imeLayoutPxState)
+                    // Constrain viewport height only at settled IME endpoints, committing any active
+                    // push-up scroll atomically before measuring and recording close expand shiftBackPx.
+                    .transcriptImePadAndHandoff(
+                        navBarPx = navBarPx,
+                        imeLayoutPxState = imeLayoutPxState,
+                        listState = listState,
+                        scroll = scroll,
+                        transcriptPosition = transcriptPosition,
+                        motion = imeMotion,
+                    )
                     .fillMaxSize()
                     .drawWithContent {
                         val clipBottom = transcriptImeClipBottomPx(size.height, navBarPx, imePxState.value, imeLayoutPxState.value)
@@ -221,16 +241,23 @@ internal fun ChatTranscriptViewport(
                         val imeShiftY = if (maxShift > 0) {
                             val layout = listState.layoutInfo
                             val last = layout.visibleItemsInfo.lastOrNull()
-                            val contentBottom = if (last == null) 0 else layout.beforeContentPadding + last.offset + last.size + layout.afterContentPadding
-                            transcriptImeTranslationPx(
+                            val contentBottom = if (last == null) {
+                                0
+                            } else {
+                                layout.beforeContentPadding + last.offset + last.size + layout.afterContentPadding
+                            }
+                            imeMotion.computeTranslationY(
                                 viewportHeightPx = layout.viewportSize.height,
                                 contentBottomPx = contentBottom,
                                 maxShiftPx = maxShift,
                                 stickToBottom = scroll.stickToBottom,
                                 canScrollForward = listState.canScrollForward,
                                 hasVisibleItems = last != null,
+                                isLastItemVisible = last != null && last.index == layout.totalItemsCount - 1,
+                                latestRequestGeneration = scroll.latestRequestGeneration,
                             )
                         } else {
+                            imeMotion.onAnimationIdle()
                             0f
                         }
                         // 阅读位置恢复完才淡入；位移与键盘跟手均只在绘制层，列表项布局在动画帧不动。
@@ -306,11 +333,34 @@ internal fun Modifier.keyboardAwareImePad(
     ime: androidx.compose.runtime.State<Int>,
 ): Modifier = bottomInsetPadding { (ime.value - navBarPx).coerceAtLeast(0) }
 
+internal fun emptyHeroImeTranslationPx(
+    navBarPx: Int,
+    liveImePx: Int,
+    layoutImePx: Int,
+): Float {
+    val maxShift = transcriptImeExtraPadPx(navBarPx, liveImePx, layoutImePx)
+    return if (maxShift <= 0) 0f else -(maxShift / 2f)
+}
+
 internal fun transcriptImeExtraPadPx(
     navBarPx: Int,
     liveImePx: Int,
     layoutImePx: Int,
 ): Int = ((liveImePx - navBarPx).coerceAtLeast(0) - (layoutImePx - navBarPx).coerceAtLeast(0)).coerceAtLeast(0)
+
+internal fun isTranscriptVisuallyAtBottom(
+    viewportHeightPx: Int,
+    contentBottomPx: Int,
+    canScrollForward: Boolean,
+    hasVisibleItems: Boolean,
+    isLastItemVisible: Boolean = !canScrollForward,
+    tolerancePx: Int = 8,
+): Boolean {
+    if (!hasVisibleItems) return false
+    if (!canScrollForward) return true
+    if (!isLastItemVisible) return false
+    return contentBottomPx - viewportHeightPx <= tolerancePx
+}
 
 internal fun transcriptImeTranslationPx(
     viewportHeightPx: Int,
@@ -319,8 +369,16 @@ internal fun transcriptImeTranslationPx(
     stickToBottom: Boolean,
     canScrollForward: Boolean,
     hasVisibleItems: Boolean,
+    isLastItemVisible: Boolean = !canScrollForward,
 ): Float {
-    if (maxShiftPx <= 0 || !stickToBottom || !hasVisibleItems) return 0f
+    val eligible = stickToBottom || isTranscriptVisuallyAtBottom(
+        viewportHeightPx = viewportHeightPx,
+        contentBottomPx = contentBottomPx,
+        canScrollForward = canScrollForward,
+        hasVisibleItems = hasVisibleItems,
+        isLastItemVisible = isLastItemVisible,
+    )
+    if (maxShiftPx <= 0 || !eligible || !hasVisibleItems) return 0f
     val effectiveBottom = if (canScrollForward) viewportHeightPx else contentBottomPx.coerceIn(0, viewportHeightPx)
     val shiftUp = (effectiveBottom - (viewportHeightPx - maxShiftPx)).coerceIn(0, maxShiftPx)
     return if (shiftUp <= 0) 0f else -shiftUp.toFloat()
@@ -335,4 +393,307 @@ internal fun transcriptImeClipBottomPx(
     if (liveImePx <= layoutImePx || liveImePx <= navBarPx) return null
     val layoutPadPx = (layoutImePx - navBarPx).coerceAtLeast(0)
     return (sizeHeightPx + layoutPadPx - liveImePx).coerceIn(0f, sizeHeightPx)
+}
+
+internal enum class TranscriptImeShiftMode {
+    Idle,
+    StayPinned,
+    PushFromBottom,
+    CompensateExpand,
+}
+
+internal sealed interface TranscriptImeShrinkCommit {
+    data object None : TranscriptImeShrinkCommit
+    data object ScrollToBottom : TranscriptImeShrinkCommit
+    data class ScrollForwardBy(val deltaPx: Int) : TranscriptImeShrinkCommit
+}
+
+/**
+ * Coordinates IME GPU translation with settled `LazyColumn` viewport shrink/expand so both
+ * IME open and IME close stay visually C0-continuous (0px jump) across short, medium, long,
+ * bottom, near-bottom, mid-history, streaming, and `autoFollow = false` transcripts.
+ */
+@Stable
+internal class TranscriptImeMotionState {
+    var lastLayoutPadPx: Int = 0
+        private set
+    var mode: TranscriptImeShiftMode = TranscriptImeShiftMode.Idle
+        private set
+    var expandShiftCapPx: Int = 0
+        private set
+    var lastAppliedShiftUpPx: Int = 0
+        private set
+    private var latchedLatestGeneration: Long = 0L
+
+    fun onAnimationIdle() {
+        mode = TranscriptImeShiftMode.Idle
+        expandShiftCapPx = 0
+        lastAppliedShiftUpPx = 0
+    }
+
+    fun computeTranslationY(
+        viewportHeightPx: Int,
+        contentBottomPx: Int,
+        maxShiftPx: Int,
+        stickToBottom: Boolean,
+        canScrollForward: Boolean,
+        hasVisibleItems: Boolean,
+        isLastItemVisible: Boolean = !canScrollForward,
+        latestRequestGeneration: Long = 0L,
+    ): Float {
+        if (maxShiftPx <= 0) {
+            onAnimationIdle()
+            return 0f
+        }
+        if (mode == TranscriptImeShiftMode.Idle) {
+            latchedLatestGeneration = latestRequestGeneration
+            val eligible = stickToBottom || isTranscriptVisuallyAtBottom(
+                viewportHeightPx = viewportHeightPx,
+                contentBottomPx = contentBottomPx,
+                canScrollForward = canScrollForward,
+                hasVisibleItems = hasVisibleItems,
+                isLastItemVisible = isLastItemVisible,
+            )
+            mode = if (eligible) TranscriptImeShiftMode.PushFromBottom else TranscriptImeShiftMode.StayPinned
+        } else if (stickToBottom && latestRequestGeneration != latchedLatestGeneration) {
+            latchedLatestGeneration = latestRequestGeneration
+            if (!canScrollForward) {
+                mode = TranscriptImeShiftMode.PushFromBottom
+            }
+        }
+
+        val shiftUp = when (mode) {
+            TranscriptImeShiftMode.Idle,
+            TranscriptImeShiftMode.StayPinned,
+            -> 0f
+
+            TranscriptImeShiftMode.PushFromBottom -> {
+                if (!hasVisibleItems) {
+                    0f
+                } else {
+                    val effectiveBottom = if (canScrollForward) {
+                        viewportHeightPx
+                    } else {
+                        contentBottomPx.coerceIn(0, viewportHeightPx)
+                    }
+                    (effectiveBottom - (viewportHeightPx - maxShiftPx)).coerceIn(0, maxShiftPx).toFloat()
+                }
+            }
+
+            TranscriptImeShiftMode.CompensateExpand -> {
+                if (!hasVisibleItems) {
+                    0f
+                } else {
+                    val effectiveBottom = if (canScrollForward) {
+                        viewportHeightPx
+                    } else {
+                        contentBottomPx.coerceIn(0, viewportHeightPx)
+                    }
+                    val overlap = (effectiveBottom - (viewportHeightPx - maxShiftPx)).coerceIn(0, maxShiftPx)
+                    // When following at the very bottom (e.g. send + dismissKeyboard or streaming during close),
+                    // allow full overlap so newly appended rows stay right above the descending composer.
+                    val cap = if (stickToBottom && !canScrollForward) maxShiftPx else expandShiftCapPx
+                    minOf(cap, overlap).coerceAtLeast(0).toFloat()
+                }
+            }
+        }
+
+        lastAppliedShiftUpPx = shiftUp.roundToInt()
+        return if (shiftUp <= 0f) 0f else -shiftUp
+    }
+
+    fun planShrinkCommit(
+        nextPadPx: Int,
+        viewportHeightPx: Int,
+        contentBottomPx: Int,
+        stickToBottom: Boolean,
+        canScrollForward: Boolean,
+        hasVisibleItems: Boolean,
+        isLastItemVisible: Boolean = !canScrollForward,
+    ): TranscriptImeShrinkCommit {
+        val deltaPadPx = (nextPadPx - lastLayoutPadPx).coerceAtLeast(0)
+        val commit = if (deltaPadPx <= 0 || !hasVisibleItems) {
+            TranscriptImeShrinkCommit.None
+        } else {
+            val effectiveBottom = if (canScrollForward) {
+                viewportHeightPx
+            } else {
+                contentBottomPx.coerceIn(0, viewportHeightPx)
+            }
+            val needsScrollForShrink = effectiveBottom > (viewportHeightPx - deltaPadPx)
+            when (mode) {
+                TranscriptImeShiftMode.PushFromBottom -> {
+                    if (needsScrollForShrink) TranscriptImeShrinkCommit.ScrollToBottom
+                    else TranscriptImeShrinkCommit.None
+                }
+
+                TranscriptImeShiftMode.CompensateExpand -> {
+                    if (lastAppliedShiftUpPx > 0) {
+                        if (stickToBottom && !canScrollForward && needsScrollForShrink) {
+                            TranscriptImeShrinkCommit.ScrollToBottom
+                        } else {
+                            TranscriptImeShrinkCommit.ScrollForwardBy(lastAppliedShiftUpPx)
+                        }
+                    } else {
+                        TranscriptImeShrinkCommit.None
+                    }
+                }
+
+                TranscriptImeShiftMode.StayPinned -> TranscriptImeShrinkCommit.None
+
+                TranscriptImeShiftMode.Idle -> {
+                    // Non-animated IME height increase (e.g. keyboard toolbar toggle while settled open).
+                    val eligible = stickToBottom || isTranscriptVisuallyAtBottom(
+                        viewportHeightPx = viewportHeightPx,
+                        contentBottomPx = contentBottomPx,
+                        canScrollForward = canScrollForward,
+                        hasVisibleItems = hasVisibleItems,
+                        isLastItemVisible = isLastItemVisible,
+                    )
+                    if (eligible && needsScrollForShrink) TranscriptImeShrinkCommit.ScrollToBottom
+                    else TranscriptImeShrinkCommit.None
+                }
+            }
+        }
+        lastLayoutPadPx = nextPadPx
+        mode = TranscriptImeShiftMode.Idle
+        expandShiftCapPx = 0
+        lastAppliedShiftUpPx = 0
+        return commit
+    }
+
+    fun onLayoutExpanded(
+        nextPadPx: Int,
+        shiftBackPx: Int,
+        latestRequestGeneration: Long = 0L,
+    ) {
+        lastLayoutPadPx = nextPadPx
+        latchedLatestGeneration = latestRequestGeneration
+        mode = TranscriptImeShiftMode.CompensateExpand
+        expandShiftCapPx = shiftBackPx.coerceAtLeast(0)
+        lastAppliedShiftUpPx = expandShiftCapPx
+    }
+}
+
+internal fun computeExpandShiftBackPx(
+    preLayout: LazyListLayoutInfo,
+    postLayout: LazyListLayoutInfo,
+): Int {
+    val preVisible = preLayout.visibleItemsInfo
+    val postVisible = postLayout.visibleItemsInfo
+    if (preVisible.isEmpty() || postVisible.isEmpty()) return 0
+    for (i in preVisible.indices) {
+        val preItem = preVisible[i]
+        val preKey = preItem.key
+        for (j in postVisible.indices) {
+            val postItem = postVisible[j]
+            if (postItem.key == preKey) {
+                val preY = preLayout.beforeContentPadding + preItem.offset
+                val postY = postLayout.beforeContentPadding + postItem.offset
+                return (postY - preY).coerceAtLeast(0)
+            }
+        }
+    }
+    return 0
+}
+
+internal fun findForwardScrollTarget(
+    layout: LazyListLayoutInfo,
+    deltaPx: Int,
+): Pair<Int, Int>? {
+    if (deltaPx <= 0) return null
+    val visible = layout.visibleItemsInfo
+    if (visible.isEmpty()) return null
+    val spacing = layout.mainAxisItemSpacing.coerceAtLeast(0)
+    for (i in visible.indices) {
+        val item = visible[i]
+        val itemEnd = item.offset + item.size + if (i < visible.lastIndex) spacing else 0
+        if (deltaPx < itemEnd || i == visible.lastIndex) {
+            return item.index to (deltaPx - item.offset).coerceAtLeast(0)
+        }
+    }
+    return null
+}
+
+private fun Modifier.transcriptImePadAndHandoff(
+    navBarPx: Int,
+    imeLayoutPxState: State<Int>,
+    listState: LazyListState,
+    scroll: ChatScroll,
+    transcriptPosition: TranscriptPosition,
+    motion: TranscriptImeMotionState,
+): Modifier = this.layout { measurable, constraints ->
+    val nextPadPx = (imeLayoutPxState.value - navBarPx).coerceAtLeast(0)
+    val prevPadPx = motion.lastLayoutPadPx
+    when {
+        nextPadPx > prevPadPx -> {
+            val preLayout = listState.layoutInfo
+            val last = preLayout.visibleItemsInfo.lastOrNull()
+            val totalItems = preLayout.totalItemsCount
+            val contentBottom = if (last == null) {
+                0
+            } else {
+                preLayout.beforeContentPadding + last.offset + last.size + preLayout.afterContentPadding
+            }
+            val commit = motion.planShrinkCommit(
+                nextPadPx = nextPadPx,
+                viewportHeightPx = preLayout.viewportSize.height,
+                contentBottomPx = contentBottom,
+                stickToBottom = scroll.stickToBottom,
+                canScrollForward = listState.canScrollForward,
+                hasVisibleItems = last != null,
+                isLastItemVisible = last != null && last.index == totalItems - 1,
+            )
+            when (commit) {
+                TranscriptImeShrinkCommit.None -> Unit
+                TranscriptImeShrinkCommit.ScrollToBottom -> {
+                    if (totalItems > 0) {
+                        listState.requestScrollToItem(totalItems - 1, TRANSCRIPT_END_OFFSET)
+                        if (!scroll.stickToBottom) transcriptPosition.rebaseAfterNavigation()
+                    }
+                }
+                is TranscriptImeShrinkCommit.ScrollForwardBy -> {
+                    val target = findForwardScrollTarget(preLayout, commit.deltaPx)
+                    if (target != null) {
+                        listState.requestScrollToItem(target.first, target.second)
+                        if (!scroll.stickToBottom) transcriptPosition.rebaseAfterNavigation()
+                    }
+                }
+            }
+            val placeable = measurable.measure(constraints.offset(vertical = -nextPadPx))
+            val height = constraints.constrainHeight(
+                (placeable.height.toLong() + nextPadPx).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            )
+            layout(placeable.width, height) { placeable.place(0, 0) }
+        }
+
+        nextPadPx < prevPadPx -> {
+            val preLayout = listState.layoutInfo
+
+            val placeable = measurable.measure(constraints.offset(vertical = -nextPadPx))
+            val height = constraints.constrainHeight(
+                (placeable.height.toLong() + nextPadPx).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            )
+
+            val postLayout = listState.layoutInfo
+            val shiftBackPx = computeExpandShiftBackPx(preLayout, postLayout)
+            motion.onLayoutExpanded(
+                nextPadPx = nextPadPx,
+                shiftBackPx = shiftBackPx,
+                latestRequestGeneration = scroll.latestRequestGeneration,
+            )
+            if (shiftBackPx > 0 && !scroll.stickToBottom) {
+                transcriptPosition.rebaseAfterNavigation()
+            }
+            layout(placeable.width, height) { placeable.place(0, 0) }
+        }
+
+        else -> {
+            val placeable = measurable.measure(constraints.offset(vertical = -nextPadPx))
+            val height = constraints.constrainHeight(
+                (placeable.height.toLong() + nextPadPx).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            )
+            layout(placeable.width, height) { placeable.place(0, 0) }
+        }
+    }
 }
