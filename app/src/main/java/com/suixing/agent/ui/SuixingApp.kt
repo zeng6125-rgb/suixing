@@ -53,7 +53,6 @@ import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
@@ -64,7 +63,6 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -131,6 +129,7 @@ import com.suixing.agent.ui.drawer.DRAWER_CLOSE_SPEC
 import com.suixing.agent.ui.drawer.DRAWER_OPEN_SPEC
 import com.suixing.agent.ui.drawer.Drawer
 import com.suixing.agent.ui.drawer.DrawerBackHandler
+import com.suixing.agent.ui.drawer.DrawerHomeCardRim
 import com.suixing.agent.ui.drawer.HOME_CORNER_STEPS
 import com.suixing.agent.ui.drawer.drawHomeCardShadow
 import com.suixing.agent.ui.drawer.drawerHomeCornerStep
@@ -813,7 +812,7 @@ fun SuixingApp() {
                             darkTheme = darkShell,
                         ),
                 ) {
-                    val homeCardModifier = remember(drawerProgress, panelWidthPx, darkShell) {
+                    val homeCardModifier = remember(drawerProgress, panelWidthPx) {
                         Modifier
                             .fillMaxSize()
                             .graphicsLayer {
@@ -825,25 +824,6 @@ fun SuixingApp() {
                                 transformOrigin = TransformOrigin.Center
                                 shape = drawerHomeCornerShape(progress)
                                 clip = progress > 0f
-                            }
-                            .let { base ->
-                                if (!darkShell) base else base.drawWithCache {
-                                    val rimStroke = Stroke(width = 1.dp.toPx())
-                                    val maxCornerPx = SCREEN_CORNER_DP.dp.toPx()
-                                    onDrawWithContent {
-                                        drawContent()
-                                        val progress = drawerProgress.value
-                                        if (progress > 0f) {
-                                            val step = drawerHomeCornerStep(progress)
-                                            val cornerPx = maxCornerPx * (step.toFloat() / HOME_CORNER_STEPS)
-                                            drawRoundRect(
-                                                color = Color.White.copy(alpha = 0.04f * progress),
-                                                cornerRadius = CornerRadius(cornerPx, cornerPx),
-                                                style = rimStroke,
-                                            )
-                                        }
-                                    }
-                                }
                             }
                     }
                     val chatLayerModifier = remember(chatDrawing) { FullSizeModifier.then(chatDrawing) }
@@ -870,6 +850,12 @@ fun SuixingApp() {
                             }
                         }
                         FrozenConversation(frozenConversation)
+                        if (darkShell) {
+                            DrawerHomeCardRim(
+                                state = drawerState,
+                                cornerMaxDp = SCREEN_CORNER_DP,
+                            )
+                        }
                     }
                 }
             }

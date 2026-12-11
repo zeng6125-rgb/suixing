@@ -78,6 +78,7 @@ internal enum class DrawerHomeLifecycle {
     Exposed;
 
     val shieldsHome: Boolean get() = this != Closed
+    val isMoving: Boolean get() = this == Opening || this == Closing || this == Dragging
 }
 
 internal fun drawerMotionLifecycle(target: DrawerValue): DrawerHomeLifecycle =
@@ -137,6 +138,10 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
     val isHomeExposed: Boolean by derivedStateOf(structuralEqualityPolicy()) {
         visualProgress.value > 0f
     }
+    // Discrete rounded-corner step (0..HOME_CORNER_STEPS); stays constant across progress >= 0.10.
+    val homeCornerStep: Int by derivedStateOf(structuralEqualityPolicy()) {
+        drawerHomeCornerStep(visualProgress.value)
+    }
 
     /**
      * **只在动画结束时翻转**（不是每帧读 [progress]）。
@@ -148,15 +153,22 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
 
     /** Discrete, so mounting the shield does not read [progress] during composition. */
     private var homeLifecycle by mutableStateOf(drawerSettledLifecycle(initialValue))
-    private val moving = derivedStateOf(structuralEqualityPolicy()) {
-        homeLifecycle == DrawerHomeLifecycle.Opening || homeLifecycle == DrawerHomeLifecycle.Closing ||
-            homeLifecycle == DrawerHomeLifecycle.Dragging
-    }
+    private val moving = derivedStateOf(structuralEqualityPolicy()) { homeLifecycle.isMoving }
     val isMoving: Boolean get() = moving.value
     private val homeShield = derivedStateOf(structuralEqualityPolicy()) { homeLifecycle.shieldsHome }
     // Opening, dragging, exposed and closing all keep the same shield and drawer visibility.
     val homeShieldActive: Boolean get() = homeShield.value
+    // Defer WindowManager systemGestureExclusion IPC until motion settles to avoid Frame-1 stalls.
+    var edgeGestureExcluded by mutableStateOf(initialValue != DrawerValue.Open)
+        private set
     private var retainClosingFrame by mutableStateOf(false)
+
+    private fun updateHomeLifecycle(next: DrawerHomeLifecycle) {
+        homeLifecycle = next
+        if (!next.isMoving) {
+            edgeGestureExcluded = !next.shieldsHome
+        }
+    }
 
     /** A conversation switch must draw its target once before the close can freeze that page. */
     fun freezesChat(switchingConversation: Boolean): Boolean =
@@ -213,7 +225,7 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
         resetDragFrames()
         dragProgress = currentProgress
         directManipulation = true
-        homeLifecycle = DrawerHomeLifecycle.Dragging
+        updateHomeLifecycle(DrawerHomeLifecycle.Dragging)
         gestureGeneration++
         val session = DrawerGestureSession(gestureGeneration)
         activeGesture = session
@@ -234,7 +246,7 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
         gestureSession = null
         resetDragFrames()
         cancelMotion()
-        homeLifecycle = drawerIdleLifecycle(visualProgress.value)
+        updateHomeLifecycle(drawerIdleLifecycle(visualProgress.value))
         return true
     }
 
@@ -251,7 +263,7 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
         gestureGeneration++
         resetDragFrames()
         cancelMotion()
-        homeLifecycle = drawerIdleLifecycle(visualProgress.value)
+        updateHomeLifecycle(drawerIdleLifecycle(visualProgress.value))
         return true
     }
 
@@ -273,7 +285,7 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
         val job = currentCoroutineContext()[Job]
         motionJob = job
         motion = DrawerMotion(target, spec)
-        homeLifecycle = drawerMotionLifecycle(target)
+        updateHomeLifecycle(drawerMotionLifecycle(target))
         var reached = false
         try {
             if (directManipulation) {
@@ -285,14 +297,14 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
             animateToAnchor(target, spec, startingVelocity)
             if (motionJob === job) {
                 settled = target
-                homeLifecycle = drawerSettledLifecycle(target)
+                updateHomeLifecycle(drawerSettledLifecycle(target))
                 reached = true
             }
         } finally {
             if (motionJob === job) {
                 motionJob = null
                 motion = null
-                if (!reached) homeLifecycle = drawerIdleLifecycle(visualProgress.value)
+                if (!reached) updateHomeLifecycle(drawerIdleLifecycle(visualProgress.value))
             }
         }
     }
@@ -302,7 +314,7 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
         progress.snapTo(if (target == DrawerValue.Open) 1f else 0f)
         directManipulation = false
         settled = target
-        homeLifecycle = drawerSettledLifecycle(target)
+        updateHomeLifecycle(drawerSettledLifecycle(target))
     }
 
     /** Pointer movement is visible immediately, without waiting for the animation mutator. */
@@ -332,21 +344,28 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
             if (!moved) return
         }
 
-        fun present(delta: Float, time: Long) {
-            val next = accumulator.dragBy(generation, delta)
-            if (!next.isNaN()) presentDragSample(session, next, time, scope)
-        }
-
         // Once the first frame is visible, keep turns and pauses inside a delivered batch.
         var remaining = deltaPx
         for (i in 0 until history.size) {
             val sample = history[i]
             val delta = sample.position.x - previousX
-            present(delta, sample.uptimeMillis)
+            presentDragDelta(session, accumulator, generation, delta, sample.uptimeMillis, scope)
             previousX = sample.position.x
             remaining -= delta
         }
-        present(remaining, change.uptimeMillis)
+        presentDragDelta(session, accumulator, generation, remaining, change.uptimeMillis, scope)
+    }
+
+    private fun presentDragDelta(
+        session: DrawerGestureSession,
+        accumulator: DrawerDragAccumulator,
+        generation: Long,
+        delta: Float,
+        time: Long,
+        scope: CoroutineScope,
+    ) {
+        val next = accumulator.dragBy(generation, delta)
+        if (!next.isNaN()) presentDragSample(session, next, time, scope)
     }
 
     /** Keep the first response immediate. Once drawing, sample between real pointer positions. */
@@ -386,7 +405,7 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
         val job = currentCoroutineContext()[Job]
         motionJob = job
         motion = DrawerMotion(target, spec)
-        homeLifecycle = drawerMotionLifecycle(target)
+        updateHomeLifecycle(drawerMotionLifecycle(target))
         var reached = false
         try {
             if (!isGestureCurrent(session)) return
@@ -400,14 +419,14 @@ internal class SuixingDrawerState(initialValue: DrawerValue) {
             animateToAnchor(target, spec, initialVelocity)
             if (isGestureCurrent(session) && motionJob === job) {
                 settled = target
-                homeLifecycle = drawerSettledLifecycle(target)
+                updateHomeLifecycle(drawerSettledLifecycle(target))
                 reached = true
             }
         } finally {
             if (motionJob === job) {
                 motionJob = null
                 motion = null
-                if (!reached) homeLifecycle = drawerIdleLifecycle(visualProgress.value)
+                if (!reached) updateHomeLifecycle(drawerIdleLifecycle(visualProgress.value))
             }
         }
     }
@@ -527,8 +546,22 @@ private fun DrawerPanelFrameRateHost(
     modifier: Modifier,
     content: @Composable () -> Unit,
 ) {
-    val frameRateCategory = if (state.isMoving) FrameRateCategory.High else FrameRateCategory.Default
-    Box(modifier.preferredFrameRate(frameRateCategory)) { content() }
+    val highModifier = remember(modifier) { modifier.preferredFrameRate(FrameRateCategory.High) }
+    val defaultModifier = remember(modifier) { modifier.preferredFrameRate(FrameRateCategory.Default) }
+    Box(if (state.isMoving) highModifier else defaultModifier) { content() }
+}
+
+/**
+ * Votes [FrameRateCategory.High] across the full viewport during drawer motion so Android 15 VRR /
+ * LTPO panels lock to 120Hz from the first pixel of travel even while the 300dp panel is barely
+ * exposed and the frozen chat layer skips child draw calls. Kept as a zero-child sibling so
+ * `content()` remains a direct child of the drawer host without extra layout nesting.
+ */
+@Composable
+private fun BoxScope.DrawerMotionFrameRateVote(state: SuixingDrawerState) {
+    val highModifier = remember { Modifier.matchParentSize().preferredFrameRate(FrameRateCategory.High) }
+    val defaultModifier = remember { Modifier.matchParentSize().preferredFrameRate(FrameRateCategory.Default) }
+    Box(if (state.isMoving) highModifier else defaultModifier)
 }
 
 private fun findPointerChange(changes: List<PointerInputChange>, id: PointerId): PointerInputChange? {
@@ -554,7 +587,7 @@ private fun anyChangePressed(changes: List<PointerInputChange>): Boolean {
     return false
 }
 
-/** Keep the window exclusion update out of the drawer's gesture and content scope. */
+/** Keep the window exclusion update out of the drawer's gesture, motion and content scope. */
 @Composable
 private fun BoxScope.DrawerEdgeGestureExclusion(state: SuixingDrawerState, widthPx: Float) {
     val plainModifier = remember { Modifier.matchParentSize() }
@@ -563,7 +596,7 @@ private fun BoxScope.DrawerEdgeGestureExclusion(state: SuixingDrawerState, width
             Rect(0f, 0f, widthPx, coordinates.size.height.toFloat())
         }
     }
-    Box(if (state.homeShieldActive) plainModifier else exclusionModifier)
+    Box(if (state.edgeGestureExcluded) exclusionModifier else plainModifier)
 }
 
 /**
@@ -813,6 +846,7 @@ internal fun SuixingDrawer(
             content()
         }
         if (gesturesEnabled) DrawerEdgeGestureExclusion(state, edgeExclusionPx)
+        DrawerMotionFrameRateVote(state)
         // Keep the shield ready while closed, outside the viewport. During motion its clipped
         // hit region starts at the panel edge, leaving drawer rows and their gestures exposed.
         val shieldLayerModifier = remember(state, panelPx, conversationSwitch) {

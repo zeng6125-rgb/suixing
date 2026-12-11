@@ -39,6 +39,7 @@ internal data class DrawerOrder(
 }
 
 /** 抽屉里分出来的两段（都已剔除归档会话）。 */
+@Immutable
 internal data class DrawerSections(
     val pinned: List<Conversation>,
     val normal: List<Conversation>,

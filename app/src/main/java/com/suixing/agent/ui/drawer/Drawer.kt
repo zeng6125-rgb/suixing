@@ -21,18 +21,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -90,6 +86,7 @@ import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.ui.components.menuRippleClickable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
@@ -167,8 +164,11 @@ internal fun Drawer(
     val unreadCompleted by Core.conversationReads.unread.collectAsStateWithLifecycle(lifecycleOwner = dataLifecycle)
     // Observe only the active assistant rather than the full settings stream to avoid full-drawer recompositions.
     val drawerAssistant by remember {
-        Core.settings.flow.map { settings -> settings.activeAssistant() }
-    }.collectAsStateWithLifecycle(initialValue = null, lifecycleOwner = dataLifecycle)
+        Core.settings.flow.map { settings -> settings.activeAssistant() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember { Core.settings.peekOrDefault().activeAssistant() },
+        lifecycleOwner = dataLifecycle,
+    )
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -272,7 +272,7 @@ internal fun Drawer(
             lastSeen.clear()
             return@LaunchedEffect
         }
-        val known = HashSet<String>(conversations.size)
+        val known = HashSet<String>(conversations.size * 2)
         var bumped: HashSet<String>? = null
         for (chat in conversations) {
             known.add(chat.id)
@@ -341,8 +341,9 @@ internal fun Drawer(
             Modifier
                 .fillMaxHeight()
                 .statusBarsPadding()
-                .windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
-                // Never apply imePadding() here: under adjustNothing, IME height would collapse the full-height drawer list.
+                .navigationBarsPadding()
+                // Never subscribe to WindowInsets.ime here: under adjustNothing, IME animation
+                // frames would otherwise relayout the entire drawer mid-open when hiding the keyboard.
                 .padding(vertical = 18.dp),
         ) {
             Row(

@@ -5,8 +5,10 @@ import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.HistoricalChange
 import androidx.compose.ui.input.pointer.PointerId
@@ -21,6 +23,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -200,31 +203,90 @@ class DrawerGestureInteractionTest {
         assertEquals(172f * 0.95f, open.cornerRadiusPx, 0.01f)
         assertEquals(90f * 0.95f, open.spreadPx, 0.01f)
 
-        val out = FloatArray(16)
+        val out = FloatArray(MAX_SHADOW_DRAW_RECTS * 4)
         val offScreen = DrawerHomeCardBounds(1200f, 0f, 2200f, 2400f, 10f, 20f)
         assertEquals(0, drawerHomeShadowDrawRects(offScreen, 1080f, 2400f, out))
 
-        val half = drawerHomeCardBounds(1080f, 2400f, 900f, 172f, 90f, progress = 0.5f)
-        val halfCount = drawerHomeShadowDrawRects(half, 1080f, 2400f, out)
-        assertEquals(3, halfCount)
-        var area = 0f
-        val innerLeft = half.left + half.cornerRadiusPx + 1f
-        val innerRight = minOf(half.right - half.cornerRadiusPx - 1f, 1080f)
-        val innerTop = half.top + half.cornerRadiusPx + 1f
-        val innerBottom = half.bottom - half.cornerRadiusPx - 1f
-        for (i in 0 until halfCount) {
-            val l = out[i * 4]
-            val t = out[i * 4 + 1]
-            val r = out[i * 4 + 2]
-            val b = out[i * 4 + 3]
-            assertTrue(r > l && b > t)
-            area += (r - l) * (b - t)
-            val overlapsCore = l < innerRight && r > innerLeft && t < innerBottom && b > innerTop
-            assertFalse(overlapsCore)
+        // Verify disjointness, opaque-interior culling, and exact exterior coverage across travel.
+        for (progress in listOf(0.01f, 0.10f, 0.50f, 1.0f)) {
+            val bounds = drawerHomeCardBounds(1080f, 2400f, 900f, 172f, 228f, progress = progress)
+            val count = drawerHomeShadowDrawRects(bounds, 1080f, 2400f, out)
+            assertTrue("Expected 1..$MAX_SHADOW_DRAW_RECTS rects at p=$progress, got $count", count in 1..MAX_SHADOW_DRAW_RECTS)
+
+            val drawLeft = (bounds.left - bounds.spreadPx).coerceAtLeast(0f)
+            val drawTop = (bounds.top - bounds.spreadPx).coerceAtLeast(0f)
+            val drawRight = (bounds.right + bounds.spreadPx).coerceAtMost(1080f)
+            val drawBottom = (bounds.bottom + bounds.spreadPx).coerceAtMost(2400f)
+            val safeLeft = (bounds.left + 1f).coerceIn(drawLeft, drawRight)
+            val safeRight = (bounds.right - 1f).coerceIn(safeLeft, drawRight)
+            val safeTop = (bounds.top + 1f).coerceIn(drawTop, drawBottom)
+            val safeBottom = (bounds.bottom - 1f).coerceIn(safeTop, drawBottom)
+            val innerLeft = (bounds.left + bounds.cornerRadiusPx + 1f).coerceIn(drawLeft, drawRight)
+            val innerRight = (bounds.right - bounds.cornerRadiusPx - 1f).coerceIn(innerLeft, drawRight)
+            val innerTop = (bounds.top + bounds.cornerRadiusPx + 1f).coerceIn(drawTop, drawBottom)
+            val innerBottom = (bounds.bottom - bounds.cornerRadiusPx - 1f).coerceIn(innerTop, drawBottom)
+
+            var area = 0f
+            for (i in 0 until count) {
+                val l = out[i * 4]
+                val t = out[i * 4 + 1]
+                val r = out[i * 4 + 2]
+                val b = out[i * 4 + 3]
+                assertTrue(r > l && b > t)
+                assertTrue(l >= 0f && t >= 0f && r <= 1080f && b <= 2400f)
+                area += (r - l) * (b - t)
+                // Must never overlap opaque middle horizontal band or opaque vertical inner band.
+                val overlapsMiddle = l < safeRight && r > safeLeft && t < innerBottom && b > innerTop
+                val overlapsVertical = l < innerRight && r > innerLeft && t < safeBottom && b > safeTop
+                assertFalse("Rect $i overlaps opaque middle band at p=$progress", overlapsMiddle)
+                assertFalse("Rect $i overlaps opaque vertical band at p=$progress", overlapsVertical)
+                for (j in i + 1 until count) {
+                    val l2 = out[j * 4]
+                    val t2 = out[j * 4 + 1]
+                    val r2 = out[j * 4 + 2]
+                    val b2 = out[j * 4 + 3]
+                    val overlapsOther = l < r2 && r > l2 && t < b2 && b > t2
+                    assertFalse("Rects $i and $j overlap at p=$progress", overlapsOther)
+                }
+            }
+            // Dense grid check: every point in the shadow bounding box outside the opaque interior
+            // must be covered by exactly one strip.
+            for (gx in 0..40) {
+                val x = drawLeft + (drawRight - drawLeft) * (gx + 0.5f) / 41f
+                for (gy in 0..40) {
+                    val y = drawTop + (drawBottom - drawTop) * (gy + 0.5f) / 41f
+                    val inOpaqueMiddle = x in safeLeft..safeRight && y in innerTop..innerBottom
+                    val inOpaqueVertical = x in innerLeft..innerRight && y in safeTop..safeBottom
+                    var hits = 0
+                    for (i in 0 until count) {
+                        if (x >= out[i * 4] && x <= out[i * 4 + 2] && y >= out[i * 4 + 1] && y <= out[i * 4 + 3]) {
+                            hits++
+                        }
+                    }
+                    if (inOpaqueMiddle || inOpaqueVertical) {
+                        assertEquals("Opaque interior point ($x,$y) shaded at p=$progress", 0, hits)
+                    } else {
+                        assertEquals("Exterior shadow point ($x,$y) must be covered once at p=$progress", 1, hits)
+                    }
+                }
+            }
+            val bboxArea = (drawRight - drawLeft) * (drawBottom - drawTop)
+            if (progress >= 0.5f) {
+                assertTrue("Expected >=30% shadow culling at p=$progress, area=$area bbox=$bboxArea", area < bboxArea * 0.70f)
+            }
         }
-        val viewportArea = 1080f * 2400f
-        assertTrue(area < viewportArea * 0.35f)
-        assertEquals(1, drawerHomeShadowDrawRects(open, 1080f, 2400f, out))
+
+        // Open card at p=1 must carve out the opaque right edge strip (3 rects instead of 1 full rect).
+        val openCount = drawerHomeShadowDrawRects(open, 1080f, 2400f, out)
+        assertEquals(3, openCount)
+
+        // ModifierNodeElement equality preserves compiled AGSL shader across shell recompositions.
+        val progressState = mutableFloatStateOf(0f)
+        val first = Modifier.drawHomeCardShadow(progressState, 900f, 57.33f, darkTheme = true)
+        val second = Modifier.drawHomeCardShadow(progressState, 900f, 57.33f, darkTheme = true)
+        val light = Modifier.drawHomeCardShadow(progressState, 900f, 57.33f, darkTheme = false)
+        assertEquals(first, second)
+        assertNotEquals(first, light)
     }
 
     @Test

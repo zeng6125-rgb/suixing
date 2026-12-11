@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +64,7 @@ import com.suixing.agent.ui.components.suixingIconPainter
 import com.suixing.agent.ui.theme.LocalUseMiuix
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -353,6 +355,14 @@ internal fun ConversationRow(
             }
         }
         if (menuOpen) BackHandler(onBack = onMenuDismiss)
+        if (!menuOpen && menuAnchor != null) {
+            // Unmount the popup anchor after its exit animation finishes so MIUIX Glass's
+            // onGloballyPositioned observer does not fire at 120Hz during subsequent drawer slides.
+            LaunchedEffect(Unit) {
+                delay(DRAWER_MENU_EXIT_CLEANUP_MS)
+                menuAnchor = null
+            }
+        }
         val trigger = menuAnchor ?: return@Box
         val density = LocalDensity.current
         val anchor = trigger.bounds
@@ -456,6 +466,7 @@ internal fun ConversationRow(
 }
 
 private val DrawerMenuWidth = 200.dp
+private const val DRAWER_MENU_EXIT_CLEANUP_MS = 500L
 
 internal class DrawerMenuPositionProvider(
     private val edgePx: Int,
