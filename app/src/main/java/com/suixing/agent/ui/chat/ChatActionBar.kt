@@ -13,44 +13,45 @@ import com.suixing.agent.ui.components.INLINE_ICON_GLYPH
 import com.suixing.agent.ui.components.InlineIconAction
 import com.suixing.agent.ui.components.suixingIcon
 
+private val ActionBarArrangement = Arrangement.spacedBy(4.dp)
+
 @Composable
 internal fun ActionBar(
     branch: Branch?,
     onBranch: (String, String) -> Unit,
 ) {
+    if (branch == null || branch.runs.size <= 1) return
     val scheme = MaterialTheme.colorScheme
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = ActionBarArrangement,
     ) {
-        if (branch != null && branch.runs.size > 1) {
-            val atStart = branch.index <= 0
-            val atEnd = branch.index >= branch.runs.lastIndex
-            val onPrev = remember(branch, onBranch) {
-                { if (!atStart) onBranch(branch.turnId, branch.runs[branch.index - 1]) }
-            }
-            val onNext = remember(branch, onBranch) {
-                { if (!atEnd) onBranch(branch.turnId, branch.runs[branch.index + 1]) }
-            }
-            InlineIconAction(
-                icon = suixingIcon(R.drawable.ic_chevron_left),
-                label = "上一个回答",
-                onClick = onPrev,
-                enabled = !atStart,
-                // Tighten left chevron box width to glyph width so spacing on both sides of the index readout matches.
-                boxWidth = INLINE_ICON_GLYPH,
-            )
-            Text(
-                text = "${branch.index + 1}/${branch.runs.size}",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-            )
-            InlineIconAction(
-                icon = suixingIcon(R.drawable.ic_chevron_right),
-                label = "下一个回答",
-                onClick = onNext,
-                enabled = !atEnd,
-            )
+        val atStart = branch.index <= 0
+        val atEnd = branch.index >= branch.runs.lastIndex
+        val onPrev = remember(branch, onBranch) {
+            { if (!atStart) onBranch(branch.turnId, branch.runs[branch.index - 1]) }
         }
+        val onNext = remember(branch, onBranch) {
+            { if (!atEnd) onBranch(branch.turnId, branch.runs[branch.index + 1]) }
+        }
+        InlineIconAction(
+            icon = suixingIcon(R.drawable.ic_chevron_left),
+            label = "上一个回答",
+            onClick = onPrev,
+            enabled = !atStart,
+            // Tighten left chevron box width to glyph width so spacing on both sides of the index readout matches.
+            boxWidth = INLINE_ICON_GLYPH,
+        )
+        Text(
+            text = "${branch.index + 1}/${branch.runs.size}",
+            style = MaterialTheme.typography.labelSmall,
+            color = scheme.onSurfaceVariant,
+        )
+        InlineIconAction(
+            icon = suixingIcon(R.drawable.ic_chevron_right),
+            label = "下一个回答",
+            onClick = onNext,
+            enabled = !atEnd,
+        )
     }
 }

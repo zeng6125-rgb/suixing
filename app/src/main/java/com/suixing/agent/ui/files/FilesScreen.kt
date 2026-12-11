@@ -109,6 +109,7 @@ internal class FileListingEntry(
     private val metadata: FileListingMetadata,
 ) {
     val name = file.name
+    val path: String = file.absolutePath
     @Volatile
     private var cachedSortName: String? = null
     val sortName: String
@@ -492,7 +493,7 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
 
                 if (visibleListing != null) items(
                     visibleListing.entries,
-                    key = { it.file.absolutePath },
+                    key = { it.path },
                     contentType = { if (it.isDirectory) "file-dir" else "file-row" },
                 ) { entry ->
                     val onEntryClick = remember(entry, openBrowser) {
@@ -503,12 +504,12 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                                 previewJob = null
                                 loading = false
                                 current = entry.file
-                            } else if (openBrowser != null && browserDocument(entry.file.path) != null) {
+                            } else if (openBrowser != null && browserDocument(entry.path) != null) {
                                 previewRequest++
                                 previewJob?.cancel()
                                 previewJob = null
                                 loading = false
-                                openBrowser(BrowserTarget.Document(entry.file.absolutePath))
+                                openBrowser(BrowserTarget.Document(entry.path))
                             } else {
                                 val mine = ++previewRequest
                                 // 连点 A/B/A：只有最后一次显示，且 loading 只会被**当前**请求清掉

@@ -14,7 +14,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -520,6 +519,11 @@ internal fun CoroutineScope.persist(block: (AppSettings) -> AppSettings) {
  * 没有重命名：那会引入一个新字段与新概念，用户明确说不要。
  */
 
+private val ConversationDotGapModifier = Modifier.width(2.dp)
+private val ConversationPinIconModifier = Modifier.size(13.dp)
+private val ConversationPinGapModifier = Modifier.width(5.dp)
+private val ConversationActionIconModifier = Modifier.size(18.dp)
+
 /** 一行会话：点行打开，右侧动作（详情、导出、删除；已归档的多一枚「取消归档」）。 */
 @Composable
 internal fun ConversationRow(
@@ -537,6 +541,7 @@ internal fun ConversationRow(
     modifier: Modifier = Modifier,
 ) {
     val useMiuix = LocalUseMiuix.current
+    val actionColors = actionIconButtonColors()
     val rowContent: @Composable () -> Unit = {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -552,7 +557,7 @@ internal fun ConversationRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (completedUnread) {
                         CompletionDot()
-                        Spacer(Modifier.width(2.dp))
+                        Spacer(ConversationDotGapModifier)
                     }
                     if (pinned) {
                         Icon(
@@ -562,9 +567,9 @@ internal fun ConversationRow(
                             ),
                             contentDescription = "已置顶",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp),
+                            modifier = ConversationPinIconModifier,
                         )
-                        Spacer(Modifier.width(5.dp))
+                        Spacer(ConversationPinGapModifier)
                     }
                     Text(
                         text = title,
@@ -584,49 +589,45 @@ internal fun ConversationRow(
             }
             SuixingIconButton(
                 onClick = onInfo,
-                colors = actionIconButtonColors(),
-                interactionSource = remember { MutableInteractionSource() },
+                colors = actionColors,
             ) {
                 Icon(
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_info),
                     contentDescription = "详情",
-                    modifier = Modifier.size(18.dp),
+                    modifier = ConversationActionIconModifier,
                 )
             }
             // 取消归档排在导出之前：它是这一行唯一的「把会话放回抽屉」的动作，最常用。
             onUnarchive?.let { unarchive ->
                 SuixingIconButton(
                     onClick = unarchive,
-                    colors = actionIconButtonColors(),
-                    interactionSource = remember { MutableInteractionSource() },
+                    colors = actionColors,
                 ) {
                     Icon(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open),
                         contentDescription = "取消归档",
-                        modifier = Modifier.size(18.dp),
+                        modifier = ConversationActionIconModifier,
                     )
                 }
             }
             SuixingIconButton(
                 onClick = onExport,
-                colors = actionIconButtonColors(),
-                interactionSource = remember { MutableInteractionSource() },
+                colors = actionColors,
             ) {
                 Icon(
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_download),
                     contentDescription = "导出",
-                    modifier = Modifier.size(18.dp),
+                    modifier = ConversationActionIconModifier,
                 )
             }
             SuixingIconButton(
                 onClick = onDelete,
-                colors = actionIconButtonColors(),
-                interactionSource = remember { MutableInteractionSource() },
+                colors = actionColors,
             ) {
                 Icon(
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash),
                     contentDescription = "删除",
-                    modifier = Modifier.size(18.dp),
+                    modifier = ConversationActionIconModifier,
                 )
             }
         }

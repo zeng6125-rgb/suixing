@@ -144,7 +144,7 @@ internal fun ConversationManagerScreen(
                     items(
                         active,
                         key = { it.id },
-                        contentType = { "conversation-row" },
+                        contentType = { "conversation-active" },
                     ) { conversation ->
                         val bytes = conversation.committedLogBytes
                         // 副标题是一次相对时间格式化（DateUtils）+ 一次字节数格式化。按真正影响输出
@@ -168,6 +168,13 @@ internal fun ConversationManagerScreen(
                             }
                         }
                         val onDelete = remember(conversation) { { pendingDelete = conversation } }
+                        val rowModifier = remember(this) {
+                            Modifier.animateItem(
+                                fadeInSpec = ConversationFadeInSpec,
+                                placementSpec = ConversationPlacementSpec,
+                                fadeOutSpec = ConversationFadeOutSpec,
+                            )
+                        }
                         ConversationRow(
                             title = conversation.title,
                             pinned = conversation.pinned,
@@ -177,11 +184,7 @@ internal fun ConversationManagerScreen(
                             onInfo = onInfo,
                             onExport = onExport,
                             onDelete = onDelete,
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = ConversationFadeInSpec,
-                                placementSpec = ConversationPlacementSpec,
-                                fadeOutSpec = ConversationFadeOutSpec,
-                            ),
+                            modifier = rowModifier,
                         )
                     }
                 }
@@ -195,7 +198,7 @@ internal fun ConversationManagerScreen(
                     items(
                         archived,
                         key = { it.id },
-                        contentType = { "conversation-row" },
+                        contentType = { "conversation-archived" },
                     ) { conversation ->
                         // 同活动会话行：这里的相对时间也只在 updatedAt / 条数变了时才重算。
                         val subtitle = remember(
@@ -223,6 +226,13 @@ internal fun ConversationManagerScreen(
                                 }
                             }
                         }
+                        val rowModifier = remember(this) {
+                            Modifier.animateItem(
+                                fadeInSpec = ConversationFadeInSpec,
+                                placementSpec = ConversationPlacementSpec,
+                                fadeOutSpec = ConversationFadeOutSpec,
+                            )
+                        }
                         ConversationRow(
                             title = conversation.title,
                             completedUnread = conversation.id in unreadCompleted && conversation.id !in runningIds,
@@ -234,11 +244,7 @@ internal fun ConversationManagerScreen(
                             onExport = onExport,
                             onDelete = onDelete,
                             onUnarchive = onUnarchive,
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = ConversationFadeInSpec,
-                                placementSpec = ConversationPlacementSpec,
-                                fadeOutSpec = ConversationFadeOutSpec,
-                            ),
+                            modifier = rowModifier,
                         )
                     }
                 }

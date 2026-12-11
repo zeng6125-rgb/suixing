@@ -35,6 +35,9 @@ import com.suixing.agent.ui.components.suixingIcon
 import com.suixing.agent.ui.theme.LocalMiuixGlass
 import java.util.Locale
 
+private val TurnMetricsRowArrangement = Arrangement.spacedBy(4.dp)
+private val TurnMetricsGlassAnchorMode = GlassPopupAnchorMode.TriggerLeft()
+
 @Composable
 internal fun TurnMetrics(
     elapsedMs: Long,
@@ -48,8 +51,11 @@ internal fun TurnMetrics(
     val total = promptTokens + completionTokens
     if (elapsedMs <= 0 && total <= 0) return
     var open by remember { mutableStateOf<MetricCard?>(null) }
+    var popupMounted by remember { mutableStateOf(false) }
     val onDismiss = remember { { open = null } }
-    BackHandler(enabled = open != null, onBack = onDismiss)
+    if (open != null) {
+        BackHandler(enabled = true, onBack = onDismiss)
+    }
     var shown by remember { mutableStateOf(MetricCard.TIME) }
     val elapsed = remember(elapsedMs) {
         formatFixed1(elapsedMs / 1000.0, Locale.getDefault(), "秒")
@@ -75,13 +81,25 @@ internal fun TurnMetrics(
     val usageModifier = remember(coords) {
         if (coords == null) Modifier else Modifier.onPlaced { coords[2] = it }
     }
-    val onTimeClick = remember { { shown = MetricCard.TIME; open = MetricCard.TIME } }
-    val onUsageClick = remember { { shown = MetricCard.USAGE; open = MetricCard.USAGE } }
+    val onTimeClick = remember {
+        {
+            popupMounted = true
+            shown = MetricCard.TIME
+            open = MetricCard.TIME
+        }
+    }
+    val onUsageClick = remember {
+        {
+            popupMounted = true
+            shown = MetricCard.USAGE
+            open = MetricCard.USAGE
+        }
+    }
     Box {
         Row(
             modifier = rowModifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = TurnMetricsRowArrangement,
         ) {
             if (elapsedMs > 0) {
                 MetricButton(
@@ -102,7 +120,9 @@ internal fun TurnMetrics(
                 )
             }
         }
-        Box(Modifier.align(Alignment.TopStart)) {
+        // Mount MenuCard + PopupPositionProvider only once a metric chip is actually tapped
+        // so scrolled historical AssistantRows pay zero popup/BackHandler/Configuration cost.
+        if (popupMounted) Box(Modifier.align(Alignment.TopStart)) {
             val density = LocalDensity.current
             val topBarCardProvider = remember(density) {
                 val gap = with(density) { 8.dp.roundToPx() }
@@ -143,7 +163,7 @@ internal fun TurnMetrics(
                 glassMinWidth = 244.dp,
                 glassMaxWidth = popupCap(300.dp, windowWidth),
                 glassPreferAbove = true,
-                glassAnchorMode = GlassPopupAnchorMode.TriggerLeft(),
+                glassAnchorMode = TurnMetricsGlassAnchorMode,
                 glassAnchorProvider = activeAnchorProvider,
                 glassRemeasureKey = shown,
             ) {

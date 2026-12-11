@@ -4,6 +4,7 @@ import com.suixing.agent.ui.components.settingsPagePadding
 import com.suixing.agent.ui.components.SettingsStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -190,19 +191,22 @@ fun ToolsScreen(onBack: () -> Unit) {
             }
         }
     }
-    val tabStripHeader: @Composable () -> Unit = {
-        SegmentedPill(
-            options = TABS,
-            selectedIndex = tab,
-            onSelect = onSelectTab,
-            role = androidx.compose.ui.semantics.Role.Tab,
-        )
+    val isContentScrolledProvider = remember(tabStates) { { tabStates[tab].canScrollBackward } }
+    val tabStripHeader: @Composable () -> Unit = remember(tab, onSelectTab) {
+        {
+            SegmentedPill(
+                options = TABS,
+                selectedIndex = tab,
+                onSelect = onSelectTab,
+                role = androidx.compose.ui.semantics.Role.Tab,
+            )
+        }
     }
 
     PageBackdropScaffold(
         title = "工具",
         onBack = onBack,
-        isContentScrolledProvider = { tabStates[tab].canScrollBackward },
+        isContentScrolledProvider = isContentScrolledProvider,
         actions = {
             // 工具页与插件页没有可刷新的东西：工具那栏跟着 MCP 状态与能力状态自己变，
             // 插件页现在只有一个说明（还没有可装卸的东西）。
@@ -435,6 +439,7 @@ fun ToolsScreen(onBack: () -> Unit) {
 }
 
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ToolsTab(
     listModifier: Modifier = Modifier.fillMaxSize(),
@@ -479,7 +484,8 @@ private fun ToolsTab(
         modifier = listModifier,
         // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = ToolsListSpacing,
+        cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
         if (header != null) {
             item(key = "tools-tabs", contentType = "tools-tabs") { header() }
@@ -554,6 +560,9 @@ private fun ToolsTab(
 private val ToolsMenuIconModifier = Modifier.size(20.dp)
 private val ToolsSnackbarPaddingModifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
 private val ToolsSearchFieldModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+private val ToolsListSpacing = Arrangement.spacedBy(10.dp)
+private val ToolsGroupRowModifier = Modifier.fillMaxWidth()
+private val ToolsPillGapModifier = Modifier.width(10.dp)
 
 /**
  * The privilege a tool needs, with whether it is granted right now; null when it needs none.
@@ -582,8 +591,10 @@ private fun requirementGrantedOf(tier: String, capabilities: CapabilityState): B
 
 @Composable
 private fun GroupHeader(name: String, count: Int) {
+    val sectionIndent = SettingsStyle.sectionIndent
+    val countModifier = remember(sectionIndent) { Modifier.padding(end = sectionIndent) }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = ToolsGroupRowModifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         com.suixing.agent.ui.components.SettingSectionTitle(name, Modifier.weight(1f))
@@ -591,7 +602,7 @@ private fun GroupHeader(name: String, count: Int) {
             text = "$count 个",
             style = SettingsStyle.metadata,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(end = SettingsStyle.sectionIndent),
+            modifier = countModifier,
         )
     }
 }
@@ -613,7 +624,7 @@ private fun ToolRow(
                 modifier = Modifier.weight(1f),
             )
             if (requirementLabel != null) {
-                Spacer(Modifier.width(10.dp))
+                Spacer(ToolsPillGapModifier)
                 StatusPill(
                     text = requirementLabel,
                     tone = if (requirementGranted) Tone.OK else Tone.WARN,

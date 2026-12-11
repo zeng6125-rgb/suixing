@@ -5,12 +5,17 @@ import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+
+/** Shared transcript-level copy handlers so individual rows do not each create a CoroutineScope. */
+internal val LocalCopyToClipboard = staticCompositionLocalOf<((String) -> Unit)?> { null }
+internal val LocalCopyAction = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
 /**
  * 「复制」按钮的统一入口：写剪贴板 + 一条 Toast。
@@ -23,6 +28,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 internal fun rememberCopyToClipboard(): (String) -> Unit {
+    LocalCopyToClipboard.current?.let { return it }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -36,6 +42,7 @@ internal fun rememberCopyToClipboard(): (String) -> Unit {
 
 @Composable
 internal fun rememberCopyAction(): (String) -> Unit {
+    LocalCopyAction.current?.let { return it }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     return remember(clipboard, scope) {

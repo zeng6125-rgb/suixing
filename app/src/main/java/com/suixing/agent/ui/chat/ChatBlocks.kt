@@ -7,7 +7,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -15,9 +14,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +56,8 @@ import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -63,21 +65,27 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -101,10 +109,14 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import androidx.compose.ui.res.painterResource
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 
 private val ExpandChevronBoxModifier = Modifier.size(24.dp)
 private val ExpandChevronIconBaseModifier = Modifier.size(16.dp)
+private val ExpandChevronRotatedModifier = ExpandChevronIconBaseModifier.graphicsLayer { rotationZ = 180f }
 private val ReasoningBlankSpacerModifier = Modifier.height(4.dp)
 private val ReasoningChainEndModifier = Modifier.height(0.dp)
 private val ProcessMetaGapModifier = Modifier.width(7.dp)
@@ -133,13 +145,24 @@ private val ReasoningCacheWindow = LazyLayoutCacheWindow(aheadFraction = 0.5f, b
 /** Shared 24dp expand/collapse chevron rotated in [graphicsLayer] (0° ↔ 180°). */
 @Composable
 internal fun ExpandChevron(expanded: Boolean) {
-    val rotation = animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = ExpandChevronTweenSpec,
-        label = "expandChevron",
-    )
-    val chevronModifier = remember(rotation) {
-        ExpandChevronIconBaseModifier.graphicsLayer { rotationZ = rotation.value }
+    val initialExpanded = remember { expanded }
+    var animated by remember { mutableStateOf(false) }
+    if (!animated && expanded != initialExpanded) {
+        animated = true
+    }
+    val chevronModifier = if (!animated) {
+        if (expanded) ExpandChevronRotatedModifier else ExpandChevronIconBaseModifier
+    } else {
+        val rotation = remember { Animatable(if (initialExpanded) 180f else 0f) }
+        LaunchedEffect(expanded) {
+            rotation.animateTo(
+                targetValue = if (expanded) 180f else 0f,
+                animationSpec = ExpandChevronTweenSpec,
+            )
+        }
+        remember(rotation) {
+            ExpandChevronIconBaseModifier.graphicsLayer { rotationZ = rotation.value }
+        }
     }
     Box(ExpandChevronBoxModifier, contentAlignment = Alignment.Center) {
         Icon(
@@ -199,11 +222,102 @@ internal val LocalTypewriter = compositionLocalOf { true }
  * 没有复用 `suixingClickable`：它的两个重载都把 `indication = ripple()` 写死了，没有留出
  * 「不要涟漪」的入口。
  */
+@Stable
+internal class BlockPressInteractionSource : MutableInteractionSource {
+    private var _interactions: MutableSharedFlow<Interaction>? = null
+    override val interactions: Flow<Interaction>
+        get() = _interactions ?: MutableSharedFlow<Interaction>(
+            extraBufferCapacity = 16,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        ).also { _interactions = it }
+
+    private var pressedCount = 0
+    internal var onPressedChanged: (() -> Unit)? = null
+    internal val isPressed: Boolean
+        get() = pressedCount > 0
+
+    override suspend fun emit(interaction: Interaction) {
+        updatePressed(interaction)
+        _interactions?.emit(interaction)
+    }
+
+    override fun tryEmit(interaction: Interaction): Boolean {
+        updatePressed(interaction)
+        return _interactions?.tryEmit(interaction) ?: true
+    }
+
+    private fun updatePressed(interaction: Interaction) {
+        val wasPressed = pressedCount > 0
+        when (interaction) {
+            is PressInteraction.Press -> pressedCount++
+            is PressInteraction.Release, is PressInteraction.Cancel ->
+                if (pressedCount > 0) pressedCount--
+        }
+        if (wasPressed != (pressedCount > 0)) {
+            onPressedChanged?.invoke()
+        }
+    }
+}
+
+private data class BlockPressOverlayElement(
+    val source: BlockPressInteractionSource,
+    val color: Color,
+) : ModifierNodeElement<BlockPressOverlayNode>() {
+    override fun create(): BlockPressOverlayNode = BlockPressOverlayNode(source, color)
+    override fun update(node: BlockPressOverlayNode) {
+        node.update(source, color)
+    }
+    override fun InspectorInfo.inspectableProperties() {
+        name = "blockPressOverlay"
+        properties["color"] = color
+    }
+}
+
+private class BlockPressOverlayNode(
+    private var source: BlockPressInteractionSource,
+    private var color: Color,
+) : Modifier.Node(), DrawModifierNode {
+    private val invalidate = { invalidateDraw() }
+
+    override fun onAttach() {
+        source.onPressedChanged = invalidate
+    }
+
+    override fun onDetach() {
+        if (source.onPressedChanged === invalidate) {
+            source.onPressedChanged = null
+        }
+    }
+
+    fun update(newSource: BlockPressInteractionSource, newColor: Color) {
+        if (source !== newSource) {
+            if (source.onPressedChanged === invalidate) {
+                source.onPressedChanged = null
+            }
+            source = newSource
+            if (isAttached) {
+                source.onPressedChanged = invalidate
+            }
+            invalidateDraw()
+        }
+        if (color != newColor) {
+            color = newColor
+            if (source.isPressed) invalidateDraw()
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        if (source.isPressed) {
+            drawRect(color)
+        }
+        drawContent()
+    }
+}
+
 @Composable
 internal fun Modifier.blockPress(shape: Shape, expanded: Boolean? = null, label: String? = null, onClick: () -> Unit): Modifier {
     val position = LocalTranscriptPosition.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressedState = interaction.collectIsPressedAsState()
+    val interaction = remember { BlockPressInteractionSource() }
     val onSurface = MaterialTheme.colorScheme.onSurface
     val pressOverlay = remember(onSurface) { onSurface.copy(alpha = 0.08f) }
     val clickLabel = remember(label, expanded) {
@@ -215,15 +329,13 @@ internal fun Modifier.blockPress(shape: Shape, expanded: Boolean? = null, label:
             onClick()
         }
     }
-    val pressModifier = remember(shape, expanded, clickLabel, interaction, pressedState, pressOverlay, handleClick) {
+    val pressModifier = remember(shape, expanded, clickLabel, interaction, pressOverlay, handleClick) {
         Modifier
             .semantics(mergeDescendants = true) {
                 if (expanded != null) stateDescription = if (expanded) "已展开" else "已折叠"
             }
             .clip(shape)
-            .drawBehind {
-                if (pressedState.value) drawRect(pressOverlay)
-            }
+            .then(BlockPressOverlayElement(interaction, pressOverlay))
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -264,6 +376,12 @@ internal class ReasoningExpansion(
     // cap on the active run would lose the first positions when 17+ blocks remount.
     // Entries contain state only, never a job, composable, or Activity.
     private val viewports = LinkedHashMap<String, ReasoningViewport>(16, 0.75f, true)
+    // Fine-grained per-key snapshot slots so toggling or settling one row never invalidates
+    // unrelated visible rows sharing the conversation's backing expansion table.
+    private val slotStates = HashMap<String, MutableState<Boolean?>>()
+    // Per-run revision counter so summary hasOpenFold checks observe only that run's mutations
+    // without eagerly allocating a MutableState slot for every collapsed child tool call.
+    private val runRevisions = HashMap<String, MutableIntState>()
     private var protectedPrefix: String? = null
     private var historicalViewports = 0
     /** The screen supplies only interaction/visibility, never the engine's running state. */
@@ -279,6 +397,8 @@ internal class ReasoningExpansion(
         trimHistoricalViewports()
     }
 
+    fun isProtectedRun(runId: String): Boolean = protectedPrefix == "$runId:"
+
     fun viewport(blockId: String): ReasoningViewport {
         viewports[blockId]?.let { return it }
         val state = ReasoningViewport()
@@ -287,6 +407,8 @@ internal class ReasoningExpansion(
         trimHistoricalViewports()
         return state
     }
+
+    fun retainedViewport(blockId: String): ReasoningViewport? = viewports[blockId]
 
     fun retainedProse(blockId: String): TextRevealState? = viewports[blockId]?.prose
 
@@ -303,11 +425,31 @@ internal class ReasoningExpansion(
         }
     }
 
+    private fun slotState(fullKey: String): MutableState<Boolean?> =
+        slotStates.getOrPut(fullKey) {
+            mutableStateOf(Snapshot.withoutReadObservation { entries[fullKey] })
+        }
+
+    private fun runRevision(scopeKey: String): MutableIntState =
+        runRevisions.getOrPut(scopeKey) { mutableIntStateOf(0) }
+
+    /** Read without snapshot subscription or slot allocation. */
+    fun peek(blockId: String): Boolean? = Snapshot.withoutReadObservation { entries["$conversationId:$blockId"] }
+
     /** Null while this block has no opinion of its own. */
-    fun stored(blockId: String): Boolean? = entries["$conversationId:$blockId"]
+    fun stored(blockId: String): Boolean? = slotState("$conversationId:$blockId").value
 
     fun set(blockId: String, expanded: Boolean) {
-        entries["$conversationId:$blockId"] = expanded
+        val fullKey = "$conversationId:$blockId"
+        val previous = Snapshot.withoutReadObservation { entries[fullKey] }
+        entries[fullKey] = expanded
+        slotStates[fullKey]?.let { slot ->
+            if (slot.value != expanded) slot.value = expanded
+        }
+        if (previous != expanded) {
+            val scopeKey = blockId.substringBefore(':')
+            runRevisions[scopeKey]?.let { it.intValue++ }
+        }
     }
 
     fun completionDeferred(runId: String): Boolean =
@@ -317,15 +459,30 @@ internal class ReasoningExpansion(
     fun settleSummary(runId: String, expanded: Boolean, deferred: Boolean) {
         if (deferred) return
         if (protectedPrefix == "$runId:") settledPresentationRun = runId
-        if (stored(summarySlot(runId)) == null) set(summarySlot(runId), expanded)
+        if (peek(summarySlot(runId)) == null) set(summarySlot(runId), expanded)
     }
 
     fun hasOpenFold(parts: List<Part>, runId: String,
-                    slots: List<String?> = processFoldSlots(parts, runId)): Boolean = parts.indices.any { index ->
-        val slot = slots[index] ?: return@any false
-        if (stored(slot) == true) return@any true
-        val tool = parts[index] as? Part.Tools ?: return@any false
-        stored(slot) != false && tool.calls.indices.any { stored("$slot:call:$it") == true }
+                    slots: List<String?> = processFoldSlots(parts, runId)): Boolean {
+        runRevision(runId).intValue
+        var lastScope = runId
+        for (index in parts.indices) {
+            val slot = slots[index] ?: continue
+            val scope = slot.substringBefore(':')
+            if (scope != lastScope) {
+                runRevision(scope).intValue
+                lastScope = scope
+            }
+            val slotState = peek(slot)
+            if (slotState == true) return true
+            val tool = parts[index] as? Part.Tools ?: continue
+            if (slotState != false) {
+                for (callIndex in tool.calls.indices) {
+                    if (peek("$slot:call:$callIndex") == true) return true
+                }
+            }
+        }
+        return false
     }
 
     fun summaryExpanded(parts: List<Part>, runId: String, streaming: Boolean,
@@ -874,12 +1031,16 @@ internal fun ToolBundle(
                     // 展开后的内容与单个工具同一套（ToolRow 内部不再加缩进）。
                     key(blockId, index) {
                         val key = remember(blockId, index) { "$blockId:call:$index" }
+                        val outputKey = remember(key) { "$key:output" }
                         val onRowToggle = remember(expansion, key) {
-                            { expansion.set(key, !(expansion.stored(key) ?: false)) }
+                            { expansion.set(key, !(expansion.peek(key) ?: false)) }
+                        }
+                        val listStateProvider = remember(expansion, outputKey) {
+                            { expansion.viewport(outputKey).listState }
                         }
                         ToolRow(
                             line = tool,
-                            listState = remember(expansion, key) { expansion.viewport("$key:output").listState },
+                            listStateProvider = listStateProvider,
                             // 只有这一轮还在跑才转圈；历史 done=false 是中断遗留。
                             running = runningTool != null,
                             expanded = expansion.stored(key) ?: false,
@@ -1095,6 +1256,7 @@ internal fun ToolRow(
     /** 这一轮是否还在跑：历史里被中断落盘的 `done=false` 行不是在跑，不能永久转圈。 */
     running: Boolean = false,
     listState: LazyListState? = null,
+    listStateProvider: (() -> LazyListState)? = null,
 ) {
     // Lowercasing the tool name + four keyword lists is pure work; a scroll or a live
     // state change must not redo it for the same row.
@@ -1207,8 +1369,9 @@ internal fun ToolRow(
         RevealHeight(visible = expanded, durationMs = PROCESS_EXPAND_MS) {
             // 与「单个工具」同一套边距：这里**不加** 44dp 缩进 —— 那是多工具独有的、用户
             // 明确指出的多余边距（「要像单个工具一样没有边距」）。
+            val resolvedListState = listState ?: remember(listStateProvider) { listStateProvider?.invoke() }
             Column(FillMaxWidthModifier) {
-                ToolDetail(line = line, listState = listState)
+                ToolDetail(line = line, listState = resolvedListState)
             }
         }
     }
@@ -1255,22 +1418,27 @@ internal fun TurnSummary(
     // 值没人用，代价却是整片重组，因此整条链删除。
     runningElapsed: androidx.compose.runtime.State<Long>? = null,
     runElapsedMs: Long = 0L,
+    deferredCompletion: Boolean? = null,
     onEdit: (StoredMessage) -> Unit = {},
 ) {
     // Metadata only: establish protection before the child viewport lookups compose.
     // Keep it through completion; the next live run releases it into bounded history.
     if (streaming) reasoningExpansion.protectRun(runId)
     val slots = foldSlots ?: remember(IdentityKey(parts), runId) { processFoldSlots(parts, runId) }
-    val deferredCompletion by remember(reasoningExpansion, runId) {
-        derivedStateOf { reasoningExpansion.completionDeferred(runId) }
+    val resolvedDeferredCompletion = deferredCompletion ?: if (reasoningExpansion.isProtectedRun(runId)) {
+        remember(reasoningExpansion, runId) {
+            derivedStateOf { reasoningExpansion.completionDeferred(runId) }
+        }.value
+    } else {
+        false
     }
-    val expanded = reasoningExpansion.summaryExpanded(parts, runId, streaming, slots, deferredCompletion)
+    val expanded = reasoningExpansion.summaryExpanded(parts, runId, streaming, slots, resolvedDeferredCompletion)
     SideEffect {
-        if (!streaming) {
+        if (!streaming && (expanded || reasoningExpansion.isProtectedRun(runId))) {
             // Latch the hand-over once. Closing an inner block later must not close
             // the whole process card around the reader as a side effect. A finger down or
             // an active scroll postpones only this default layout hand-over, not completion.
-            reasoningExpansion.settleSummary(runId, expanded, deferredCompletion)
+            reasoningExpansion.settleSummary(runId, expanded, resolvedDeferredCompletion)
         }
     }
     // **只数数量，不建 List**（issue #56 R21）：下面只用到段数与调用数，
@@ -1291,10 +1459,6 @@ internal fun TurnSummary(
     val thoughtCount = partCounts.first
     val callCount = partCounts.second
     val settled = usage?.takeIf { it.known }
-    // The prompt size of the newest round is what is actually sitting in the window now.
-    // While a run streams, the engine's copy of the endpoint's last report is fresher than
-    // anything already stored, so it wins.
-    val context = live?.lastPromptTokens?.takeIf { it > 0 } ?: usage?.prompt ?: 0
     // A newly composed/recreated summary must not restart the run's clock.
     val settledElapsedMs = runElapsedMs.takeIf { it > 0L } ?: live?.elapsedMs ?: settled?.elapsedMs ?: 0L
     // 尾段起点只取决于 parts —— 记住它，展开判定与下面的内容用**同一个**值
@@ -1303,7 +1467,7 @@ internal fun TurnSummary(
     val latestSummaryExpanded = rememberUpdatedState(expanded)
     val onSummaryToggle = remember(reasoningExpansion, runId) {
         {
-            val current = reasoningExpansion.stored(summarySlot(runId)) ?: latestSummaryExpanded.value
+            val current = reasoningExpansion.peek(summarySlot(runId)) ?: latestSummaryExpanded.value
             reasoningExpansion.set(summarySlot(runId), !current)
         }
     }
@@ -1345,8 +1509,8 @@ internal fun TurnSummary(
                         is Part.Thinking -> ReasoningBlock(
                             text = part.text,
                             streaming = streaming && index == parts.lastIndex,
-                            runStreaming = streaming || deferredCompletion,
-                            preserveLiveExpansion = deferredCompletion && index == parts.lastIndex,
+                            runStreaming = streaming || resolvedDeferredCompletion,
+                            preserveLiveExpansion = resolvedDeferredCompletion && index == parts.lastIndex,
                             // One message can hold several thinks (think → tool → think);
                             // the slot is the run plus the think's place inside it.
                             blockId = slots[index]!!,
@@ -1382,10 +1546,15 @@ internal fun TurnSummary(
                         // it here must never replay its typewriter from an empty string.
                         is Part.Text -> {
                             val textKey = remember(runId, index) { "$runId:text:$index" }
-                            val textViewport = remember(reasoningExpansion, textKey) {
-                                reasoningExpansion.viewport(textKey)
+                            val needsViewport = streaming || resolvedDeferredCompletion || part.bornAtMs > 0L
+                            val textViewport = remember(reasoningExpansion, textKey, needsViewport) {
+                                if (needsViewport) {
+                                    reasoningExpansion.viewport(textKey)
+                                } else {
+                                    reasoningExpansion.retainedViewport(textKey)
+                                }
                             }
-                            AssistantProse(part, streaming, deferSettlement = deferredCompletion,
+                            AssistantProse(part, streaming, deferSettlement = resolvedDeferredCompletion,
                                 readingKey = textKey,
                                 viewport = textViewport)
                         }

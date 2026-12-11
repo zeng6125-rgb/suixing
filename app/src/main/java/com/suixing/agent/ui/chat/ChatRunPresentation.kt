@@ -22,7 +22,7 @@ internal class ChatRunPresentation(
     val runStartedAt: SnapshotStateMap<String, Long>,
     val runKey: String,
     val runElapsedClock: State<Long>,
-    val reasoningExpanded: SnapshotStateMap<String, Boolean>,
+    val reasoningExpanded: MutableMap<String, Boolean>,
     val reasoningExpansion: ReasoningExpansion,
 )
 
@@ -67,7 +67,7 @@ internal fun rememberChatRunPresentation(state: ChatUiState): ChatRunPresentatio
     // remember inside the block was born fresh on that hand-over, which is why a think
     // never folded when it settled — and because the live row's key was shared by every
     // conversation, so two chats were reading the same switch.
-    val reasoningExpanded = remember { mutableStateMapOf<String, Boolean>() }
+    val reasoningExpanded = remember { HashMap<String, Boolean>() }
     val reasoningExpansion = remember(state.conversationId) {
         ReasoningExpansion(state.conversationId, reasoningExpanded)
     }
@@ -75,7 +75,7 @@ internal fun rememberChatRunPresentation(state: ChatUiState): ChatRunPresentatio
         if (state.liveRunId.isNotBlank()) "time:${state.liveRunId}" else null
     }
     SideEffect {
-        if (liveTimeKey != null && reasoningExpansion.stored(liveTimeKey) == null) {
+        if (liveTimeKey != null && reasoningExpansion.peek(liveTimeKey) == null) {
             // Do not insert a newly-created timestamp above an already-read live reply.
             reasoningExpansion.set(liveTimeKey, false)
         }

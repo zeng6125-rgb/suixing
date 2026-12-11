@@ -439,20 +439,24 @@ internal fun UsageModelBar(
     val scheme = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0]
     val fraction = if (total > 0) (model.tokens.total.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f
+    val compactLabel = remember(model.tokens.total) { compact(model.tokens.total) }
+    val exactLabel = remember(model.tokens.total) { "${usageExact(model.tokens.total)} tokens" }
+    val shareLabel = remember(total, fraction, locale) {
+        if (total > 0) formatFixed1(fraction * 100.0, locale, "%") else "—"
+    }
     SuixingCard(modifier = modifier, onClick = onClick, contentPadding = UsageModelCardPadding) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(model.model, modifier = Modifier.weight(1f), style = SettingsStyle.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(UsageModelGapModifier)
-            Text(compact(model.tokens.total), style = SettingsStyle.metadata)
+            Text(compactLabel, style = SettingsStyle.metadata)
         }
         Box(UsageModelTrackBaseModifier.background(scheme.surfaceContainerHighest, HeatBarShape)) {
             if (fraction > 0f) Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(scheme.primary, HeatBarShape))
         }
         Row(UsageModelMetaModifier) {
-            Text("${usageExact(model.tokens.total)} tokens", modifier = Modifier.weight(1f), style = SettingsStyle.badge,
+            Text(exactLabel, modifier = Modifier.weight(1f), style = SettingsStyle.badge,
                 color = scheme.onSurfaceVariant)
-            Text(if (total > 0) formatFixed1(fraction * 100.0, locale, "%") else "—",
-                style = SettingsStyle.badge, color = scheme.onSurfaceVariant)
+            Text(shareLabel, style = SettingsStyle.badge, color = scheme.onSurfaceVariant)
         }
     }
 }

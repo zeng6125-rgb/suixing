@@ -19,11 +19,15 @@ private val timeFormatWithDate = ThreadLocal.withInitial {
     SimpleDateFormat("M月d日 HH:mm", Locale.getDefault())
 }
 
+private val reusableFormatDate = ThreadLocal.withInitial { Date(0L) }
+
 internal fun formatTime(timestamp: Long): String {
     val now = System.currentTimeMillis()
     val withDate = now - timestamp >= 24 * 60 * 60 * 1000L
     val fmt = (if (withDate) timeFormatWithDate else timeFormatShort).get()!!
-    return fmt.format(Date(timestamp))
+    val date = reusableFormatDate.get()!!
+    date.time = timestamp
+    return fmt.format(date)
 }
 
 internal fun formatDuration(millis: Long): String =

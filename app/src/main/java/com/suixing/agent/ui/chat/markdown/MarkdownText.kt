@@ -1,6 +1,5 @@
 package com.suixing.agent.ui.chat.markdown
 
-import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,7 +33,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -48,8 +46,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.AnnotatedString
@@ -78,7 +74,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.mutableFloatStateOf
@@ -2291,8 +2286,7 @@ private fun CodeBlock(
     modifier: Modifier,
     readingKey: String? = LocalReadingTextKey.current,
 ) {
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
+    val copyCode = com.suixing.agent.ui.chat.rememberCopyAction()
     var copied by remember(block.code) { mutableStateOf(false) }
     val bodySmall = MaterialTheme.typography.bodySmall
     val codeStyle = remember(bodySmall) {
@@ -2327,15 +2321,12 @@ private fun CodeBlock(
                 // Copying a code block is the one thing anyone does with one, and the
                 // tick is the only confirmation there is room for.
                 val latestCode = androidx.compose.runtime.rememberUpdatedState(block.code)
-                val copyModifier = remember(clipboard, scope) {
+                val copyModifier = remember(copyCode) {
                     Modifier
                         .size(20.dp)
                         .clip(CircleShape)
                         .clickable {
-                            val code = latestCode.value
-                            scope.launch {
-                                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Suixing", code)))
-                            }
+                            copyCode(latestCode.value)
                             copied = true
                         }
                 }
@@ -2369,9 +2360,10 @@ private fun CodeBlock(
                 }
             }
             val horizontalScrollModifier = remember(scroll) { Modifier.horizontalScroll(scroll) }
-            val codeScrollModifier = Modifier
-                .drawerScrollPriority(canScrollHorizontal)
-                .then(horizontalScrollModifier)
+            val priorityModifier = Modifier.drawerScrollPriority(canScrollHorizontal)
+            val codeScrollModifier = remember(priorityModifier, horizontalScrollModifier) {
+                priorityModifier.then(horizontalScrollModifier)
+            }
             CaretText(
                 annotated = remember(block.code, cursor) { codeBlockAnnotatedText(block.code, cursor) },
                 caretColor = palette.linkColor,

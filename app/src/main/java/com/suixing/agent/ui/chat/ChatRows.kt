@@ -5,7 +5,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -473,42 +472,52 @@ internal fun MessageRow(
         // 从回答拖到思考块/工具块就断在边界上。**只对已落地的行**加 —— 流式行的守卫见
         // AssistantRow 里 Part.Text 分支的注释（实时气泡每帧重测会闪），那一处不动。
         // 按需挂载（#27/#42③）：平时不包（重卡组合减负），长按武装后才可选中。
-        Roles.ASSISTANT -> SelectableWhenArmed(
-            enabled = !reasoningExpansion.completionDeferred(row.message.runId.orEmpty()),
-        ) {
-            AssistantRow(
-                // The setting hides thinking entirely; everything else keeps its place in
-                // the sequence either way.
-                //
-                // **记住过滤结果**：`List<Part>` 是 unstable 参数，每次重组都 `filterNot` 出新 list
-                // ⇒ 下游（每个 Markdown 块、思考列表、工具卡）永远跳不过。`row.parts` 本身跨重组
-                // 是稳定的（`groupRows` 按 revision 记忆），所以这个 remember 会命中。
-                parts = remember(IdentityKey(row.parts), showReasoning) {
-                    if (showReasoning) row.parts else row.parts.filterNot { it is Part.Thinking }
-                },
-                streaming = false,
-                card = assistantCard,
-                flatPad = flatPad,
-                name = assistantName,
-                face = assistantFace,
-                avatarPath = assistantAvatarPath,
-                branch = row.branch,
-                usage = row.usage,
-                contextWindow = contextWindow,
-                runElapsedMs = runElapsedMs,
-                engineLabel = engineLabel,
-                message = row.message,
-                expandTools = expandTools,
-                expandReasoning = expandReasoning,
-                reasoningMaxHeight = reasoningMaxHeight,
-                followReasoning = followReasoning,
-                bubbleMaxWidth = bubbleMaxWidth,
-                reasoningExpansion = reasoningExpansion,
-                fileActivities = row.fileActivities,
-                onBranch = onBranch,
-                onRegenerate = onRegenerate,
-                onEdit = onEdit,
-            )
+        Roles.ASSISTANT -> {
+            val rowRunId = row.message.runId.orEmpty()
+            val rowDeferredCompletion = if (reasoningExpansion.isProtectedRun(rowRunId)) {
+                remember(reasoningExpansion, rowRunId) {
+                    derivedStateOf { reasoningExpansion.completionDeferred(rowRunId) }
+                }.value
+            } else {
+                false
+            }
+            SelectableWhenArmed(
+                enabled = !rowDeferredCompletion,
+            ) {
+                AssistantRow(
+                    // The setting hides thinking entirely; everything else keeps its place in
+                    // the sequence either way.
+                    //
+                    // **记住过滤结果**：`List<Part>` 是 unstable 参数，每次重组都 `filterNot` 出新 list
+                    // ⇒ 下游（每个 Markdown 块、思考列表、工具卡）永远跳不过。`row.parts` 本身跨重组
+                    // 是稳定的（`groupRows` 按 revision 记忆），所以这个 remember 会命中。
+                    parts = remember(IdentityKey(row.parts), showReasoning) {
+                        if (showReasoning) row.parts else row.parts.filterNot { it is Part.Thinking }
+                    },
+                    streaming = false,
+                    card = assistantCard,
+                    flatPad = flatPad,
+                    name = assistantName,
+                    face = assistantFace,
+                    avatarPath = assistantAvatarPath,
+                    branch = row.branch,
+                    usage = row.usage,
+                    contextWindow = contextWindow,
+                    runElapsedMs = runElapsedMs,
+                    engineLabel = engineLabel,
+                    message = row.message,
+                    expandTools = expandTools,
+                    expandReasoning = expandReasoning,
+                    reasoningMaxHeight = reasoningMaxHeight,
+                    followReasoning = followReasoning,
+                    bubbleMaxWidth = bubbleMaxWidth,
+                    reasoningExpansion = reasoningExpansion,
+                    fileActivities = row.fileActivities,
+                    onBranch = onBranch,
+                    onRegenerate = onRegenerate,
+                    onEdit = onEdit,
+                )
+            }
         }
 
         // 失败回执：run 最终失败时 VM 落盘的一条 system 消息。它不是模型的回答，所以不带头像、
@@ -660,6 +669,7 @@ internal fun MessageActions(message: StoredMessage, onEdit: (StoredMessage) -> U
 internal enum class MetricCard { TIME, USAGE }
 
 private val MetricIconModifier = Modifier.size(15.dp)
+private val MetricButtonArrangement = Arrangement.spacedBy(4.dp)
 private val ReplyFooterActionsModifier = Modifier.padding(top = 2.dp, start = 2.dp)
 private val EditedGapSpacerModifier = Modifier.height(4.dp)
 private val AvatarNameGapModifier = Modifier.width(12.dp)
@@ -676,18 +686,17 @@ internal fun MetricButton(
     modifier: Modifier = Modifier,
 ) {
     val shape = MaterialTheme.shapes.small
-    val interactionSource = remember { MutableInteractionSource() }
     val rippleIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         LocalIndication.current
     } else {
         remember { ripple() }
     }
-    val buttonModifier = remember(modifier, shape, interactionSource, rippleIndication, onClick) {
+    val buttonModifier = remember(modifier, shape, rippleIndication, onClick) {
         modifier
             .height(40.dp)
             .clip(shape)
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = null,
                 indication = rippleIndication,
                 onClick = onClick,
             )
@@ -696,7 +705,7 @@ internal fun MetricButton(
     Row(
         modifier = buttonModifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = MetricButtonArrangement,
     ) {
         Icon(
             imageVector = icon,
@@ -832,8 +841,12 @@ internal fun AssistantRow(
     }
     val processRun = runId.ifBlank { message?.id ?: "unkeyed" }
     if (streaming) reasoningExpansion.protectRun(processRun)
-    val deferredCompletion by remember(reasoningExpansion, processRun) {
-        derivedStateOf { reasoningExpansion.completionDeferred(processRun) }
+    val deferredCompletion = if (reasoningExpansion.isProtectedRun(processRun)) {
+        remember(reasoningExpansion, processRun) {
+            derivedStateOf { reasoningExpansion.completionDeferred(processRun) }
+        }.value
+    } else {
+        false
     }
     val foldSlots = remember(IdentityKey(parts), processRun) { processFoldSlots(parts, processRun) }
     // 内容先单独成块：卡片模式把它包进 Surface，扁平模式直接放下。
@@ -891,6 +904,7 @@ internal fun AssistantRow(
                     expandTools = expandTools,
                     messageId = message?.id.orEmpty(),
                     reasoningExpansion = reasoningExpansion,
+                    deferredCompletion = deferredCompletion,
                     onEdit = onEdit,
                 )
                 Spacer(PartGapSpacerModifier)
@@ -930,8 +944,13 @@ internal fun AssistantRow(
 
                         is Part.Text -> {
                             val textKey = remember(processRun, index) { "$processRun:text:$index" }
-                            val textViewport = remember(reasoningExpansion, textKey) {
-                                reasoningExpansion.viewport(textKey)
+                            val needsViewport = streaming || deferredCompletion || part.bornAtMs > 0L
+                            val textViewport = remember(reasoningExpansion, textKey, needsViewport) {
+                                if (needsViewport) {
+                                    reasoningExpansion.viewport(textKey)
+                                } else {
+                                    reasoningExpansion.retainedViewport(textKey)
+                                }
                             }
                             AssistantProse(part, streaming, deferSettlement = deferredCompletion,
                                 readingKey = textKey,
@@ -982,8 +1001,10 @@ internal fun AssistantRow(
                                     Spacer(InlineActionGapModifier)
                                     RegenerateAction(onRegenerate = onRegenerate)
                                 }
-                                Spacer(InlineActionGapModifier)
-                                if (!LocalChatReadOnly.current) ActionBar(branch = branch, onBranch = onBranch)
+                                if (!LocalChatReadOnly.current && branch != null && branch.runs.size > 1) {
+                                    Spacer(InlineActionGapModifier)
+                                    ActionBar(branch = branch, onBranch = onBranch)
+                                }
                             }
                             Spacer(Modifier.weight(1f))
                             TurnMetrics(
@@ -1012,42 +1033,41 @@ internal fun AssistantRow(
     //   卡片：圆角 + surfaceContainerLow 底色 + 1dp 描边（细线代替阴影，长对话保持平）
     //   扁平：什么都不画，正文直接落在页面上
     // 宽度上限（bubbleMaxWidth）两边都保留，所以「气泡宽度」这个设置在新样式下仍然有效。
-    Column(cardWidthModifier.readingRowContent()) {
-        if (card) {
-            val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
-            val cardShape = if (useMiuix) {
-                val miuixCorner = com.suixing.agent.ui.theme.miuixScaledCorner(
-                    16.dp,
-                    com.suixing.agent.ui.theme.LocalMiuixCornerScale.current,
-                )
-                miuixAssistantCardShape(miuixCorner)
-            } else {
-                BubbleShape
-            }
-            Surface(
-                // 外观 → 气泡宽度 first, then fillMaxWidth: the cap has to be the outer
-                // constraint, or the inner fill would win and the card could never narrow.
-                modifier = cardWidthModifier,
-                shape = cardShape,
-                color = if (useMiuix) {
-                    MaterialTheme.colorScheme.surfaceContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                },
-                // A hairline instead of a shadow: elevation 0 keeps a long transcript flat, and
-                // the outline is what separates a near-white card from a white canvas in light
-                // mode, where the two surfaces are 8% apart.
-                // 每帧新建 BorderStroke ⇒ remember 住（颜色变才重建；颜色在组合期先读）。
-                border = if (useMiuix) {
-                    null
-                } else {
-                    val outline = MaterialTheme.colorScheme.outlineVariant
-                    remember(outline) { BorderStroke(1.dp, outline) }
-                },
-            ) { cardBody() }
+    val outerCardModifier = cardWidthModifier.readingRowContent()
+    if (card) {
+        val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
+        val cardShape = if (useMiuix) {
+            val miuixCorner = com.suixing.agent.ui.theme.miuixScaledCorner(
+                16.dp,
+                com.suixing.agent.ui.theme.LocalMiuixCornerScale.current,
+            )
+            miuixAssistantCardShape(miuixCorner)
         } else {
-            Box(cardWidthModifier) { cardBody() }
+            BubbleShape
         }
+        Surface(
+            // 外观 → 气泡宽度 first, then fillMaxWidth: the cap has to be the outer
+            // constraint, or the inner fill would win and the card could never narrow.
+            modifier = outerCardModifier,
+            shape = cardShape,
+            color = if (useMiuix) {
+                MaterialTheme.colorScheme.surfaceContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
+            // A hairline instead of a shadow: elevation 0 keeps a long transcript flat, and
+            // the outline is what separates a near-white card from a white canvas in light
+            // mode, where the two surfaces are 8% apart.
+            // 每帧新建 BorderStroke ⇒ remember 住（颜色变才重建；颜色在组合期先读）。
+            border = if (useMiuix) {
+                null
+            } else {
+                val outline = MaterialTheme.colorScheme.outlineVariant
+                remember(outline) { BorderStroke(1.dp, outline) }
+            },
+        ) { cardBody() }
+    } else {
+        Box(outerCardModifier) { cardBody() }
     }
 }
 
@@ -1089,7 +1109,9 @@ internal fun AssistantProse(
     // with the typewriter while a gesture holds completion, then release its source/cache.
     val retainParser = !imageSource && !settled
     val parser = if (imageSource) null else if (retainParser) viewport?.growingMarkdown() else viewport?.retainedMarkdown()
-    androidx.compose.runtime.SideEffect { if (!retainParser) viewport?.releaseMarkdown() }
+    if (viewport != null && !retainParser) {
+        androidx.compose.runtime.SideEffect { viewport.releaseMarkdown() }
+    }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalReadingTextKey provides readingKey,
         com.suixing.agent.ui.chat.markdown.LocalRetainedLiveMarkdown provides parser,

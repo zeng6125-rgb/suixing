@@ -28,4 +28,11 @@ class FileListingMetadataTest {
         val gone = File(temp.root, "gone")
         assertEquals(FileListingMetadata(false, 0L, 0L), gone.readListingMetadata())
     }
+
+    @Test fun `listing entry caches absolute path once for stable lazy list keys`() {
+        val file = temp.newFile("cached.txt")
+        val entry = FileListingEntry(file, file.readListingMetadata())
+        assertEquals(file.absolutePath, entry.path)
+        assertEquals(entry.path, entry.path)
+    }
 }

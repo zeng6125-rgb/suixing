@@ -152,6 +152,8 @@ internal fun ChatTranscriptViewport(
             val syncSettledMarkdown = remember(viewport) {
                 { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { viewport.pagingEarlier } }
             }
+            val sharedCopyToClipboard = rememberCopyToClipboard()
+            val sharedCopyAction = rememberCopyAction()
             CompositionLocalProvider(
                 LocalTypewriter provides settings.typewriter,
                 // 不在底部时展开要"向下展开"（块顶边钉住），需要摸到主列表状态。
@@ -160,6 +162,8 @@ internal fun ChatTranscriptViewport(
                 // 按下期间拦住「把选中内容滚进视口」的请求（issue #14 的修法，见上面的说明）。
                 LocalBringIntoViewSpec provides revealGuardSpec,
                 LocalSelectionFocusTracker provides selectionTracker,
+                LocalCopyToClipboard provides sharedCopyToClipboard,
+                LocalCopyAction provides sharedCopyAction,
                 com.suixing.agent.ui.chat.markdown.LocalSyncSettledMarkdown provides syncSettledMarkdown,
             ) {
             val statusBarTop = with(LocalDensity.current) {
