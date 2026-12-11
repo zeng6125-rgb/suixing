@@ -367,6 +367,7 @@ fun ChatScreen(
                     selectionFocus, setSelectionActive, composerH, navBarPx, imePxState,
                     heldFootprintProvider, stackFootprint, bubbleMaxWidth, live,
                     loadingEarlier, loadEarlier, editMessage, onOpenSettings,
+                    earlierPaging.onItemsComposed,
                 )
             }
             val renderBackground: @Composable () -> Unit = {

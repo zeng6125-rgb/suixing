@@ -226,17 +226,42 @@ internal class TranscriptPosition(private val list: LazyListState) {
         invalidate?.invoke()
     }
 
-    fun placeEarlierPage(target: EarlierPageTarget, incomingIndex: (Any) -> Int?) {
+    fun placeEarlierPage(
+        target: EarlierPageTarget,
+        expectedItemCount: Int? = null,
+        incomingIndex: (Any) -> Int?,
+    ) {
         // ChatEarlierPaging already waited for viewportIdle(). Capture the pre-insert text line
         // and bubble Y unconditionally while the viewport is attached so a recent scroll-to-top
         // gesture cannot leave point/contentY null and disable sub-pixel anchor repair.
         val attached = viewportCoordinates?.isAttached == true
         val point = if (attached) capture() else null
         val contentY = if (attached) captureRowContentY(target.key) else null
+        val currentLayout = list.layoutInfo
+        val preInsertTotal = currentLayout.totalItemsCount
+        val preInsertAnchorIndex = currentLayout.visibleItemsInfo.firstOrNull { it.key == target.key }?.index
+        val deferUntilListGrows = expectedItemCount != null &&
+            expectedItemCount != preInsertTotal &&
+            (preInsertAnchorIndex == null || preInsertAnchorIndex != target.index)
         rebaseAfterNavigation()
-        earlierPage = EarlierPagePlacement(target, incomingIndex, point, contentY)
-        list.requestScrollToItem(target.index, target.scrollOffset)
+        earlierPage = EarlierPagePlacement(
+            target = target,
+            incomingIndex = incomingIndex,
+            point = point,
+            targetContentY = contentY,
+            preInsertTotalItems = preInsertTotal,
+            preInsertAnchorIndex = preInsertAnchorIndex,
+            waitingForNewList = deferUntilListGrows,
+        )
+        if (!deferUntilListGrows) {
+            list.requestScrollToItem(target.index, target.scrollOffset)
+        }
         invalidate?.invoke()
+    }
+
+    internal fun isWaitingForEarlierList(target: EarlierPageTarget): Boolean {
+        val page = earlierPage ?: return false
+        return page.target === target && page.waitingForNewList
     }
 
     /** Measured height above a row's bubble content (e.g. a leading time label + spacer). */
@@ -369,6 +394,18 @@ internal class TranscriptPosition(private val list: LazyListState) {
         if (reading() && !nestedScrolling) {
             val target = page.target
             val items = list.layoutInfo.visibleItemsInfo
+            if (page.waitingForNewList) {
+                val currentTotal = list.layoutInfo.totalItemsCount
+                val stillOldList = currentTotal == page.preInsertTotalItems &&
+                    (page.preInsertAnchorIndex == null ||
+                        items.any { it.key == target.key && it.index == page.preInsertAnchorIndex })
+                if (stillOldList) {
+                    if (!page.releaseAfterPlacement) return true
+                    earlierPage = null
+                    return false
+                }
+                page.waitingForNewList = false
+            }
             val item = items.firstOrNull { it.key == target.key }
             val measuredOffset = item?.let { -it.offset }
             val lineDelta = page.point?.let { readingLineDelta(it, items) }
@@ -445,6 +482,9 @@ internal class TranscriptPosition(private val list: LazyListState) {
         val incomingIndex: (Any) -> Int?,
         val point: ReadingPoint?,
         val targetContentY: Float?,
+        val preInsertTotalItems: Int,
+        val preInsertAnchorIndex: Int?,
+        var waitingForNewList: Boolean,
     ) {
         var releaseAfterPlacement = false
         var lastRepair: EarlierPageRepair? = null

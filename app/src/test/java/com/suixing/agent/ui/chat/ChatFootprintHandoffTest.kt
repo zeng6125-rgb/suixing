@@ -89,7 +89,7 @@ class ChatFootprintHandoffTest {
         val presentation = mockk<ChatRunPresentation>(relaxed = true)
         val position = mockk<TranscriptPosition>(relaxed = true)
         val guard = mockk<BringIntoViewSpec>(relaxed = true)
-        val earlier = ChatEarlierPaging(mutableStateOf(false)) {}
+        val earlier = ChatEarlierPaging(mutableStateOf(false), onLoad = {})
         val prepare: suspend (List<ChatRow>) -> Unit = {}
         var setHeight: ((Dp) -> Unit)? = null
         lateinit var held: () -> Dp?

@@ -3,7 +3,6 @@ package com.suixing.agent.ui.chat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,7 +20,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal class ChatEarlierPaging(val loading: State<Boolean>, val onLoad: () -> Unit)
+internal class ChatEarlierPaging(
+    val loading: State<Boolean>,
+    val onLoad: () -> Unit,
+    val onItemsComposed: (ChatTranscriptProjection) -> Unit = {},
+)
 
 private class EarlierPageSettleRequest(
     val token: Int,
@@ -59,7 +62,7 @@ internal fun rememberChatEarlierPaging(
     val loadingState = remember(state.conversationId) { mutableStateOf(false) }
     var loadingEarlier by loadingState
     val earlierRequestToken = remember(state.conversationId) { intArrayOf(0) }
-    var earlierReveal by remember(state.conversationId) { mutableStateOf<EarlierPageReveal?>(null) }
+    val earlierReveal = remember(state.conversationId) { arrayOfNulls<EarlierPageReveal>(1) }
     var pendingSettle by remember(state.conversationId) { mutableStateOf<EarlierPageSettleRequest?>(null) }
     val preRevealTimeLabels = remember(state.conversationId) { arrayOf<Set<String>>(emptySet()) }
     val latestRowKeyIndices = rememberUpdatedState(rowKeyIndices)
@@ -101,20 +104,29 @@ internal fun rememberChatEarlierPaging(
     fun viewportIdle(): Boolean = !pressed && !pressGuardOn && !listState.isScrollInProgress &&
         !overscrollActiveNow() && !transcriptPosition.nestedScrolling && !scroll.restoring
 
-    SideEffect {
-        val reveal = earlierReveal
-        if (reveal != null && reveal.isReady(shownTurns, state.messages.firstOrNull())) {
-            earlierReveal = null
+    // Invoke from ChatTranscriptViewport's SideEffect using the projection actually composed into
+    // LazyColumn. Passing expectedItemCount lets TranscriptPosition defer requestScrollToItem until
+    // LazyColumn's measure pass sees the expanded item list, so frame 1 never jumps in the old list.
+    val onItemsComposed = rememberStableCallback1<ChatTranscriptProjection> { composed ->
+        val reveal = earlierReveal[0]
+        if (reveal != null && reveal.isReady(composed.shownTurns, state.messages.firstOrNull())) {
+            earlierReveal[0] = null
             val previousTimeLabeled = preRevealTimeLabels[0]
             preRevealTimeLabels[0] = emptySet()
+            val composedRowKeyIndices = composed.rowKeyIndices
+            val composedVisible = composed.visible
+            val composedRowOffset = composed.rowOffset
             val target = if (!scroll.stickToBottom) {
                 earlierPageTarget(
                     visibleItems = listState.layoutInfo.visibleItemsInfo,
-                    incomingIndex = ::incomingIndex,
+                    incomingIndex = { key ->
+                        composedRowKeyIndices[key]?.let { composedRowOffset + it }
+                            ?: incomingIndex(key)
+                    },
                     removedTopInset = { key, itemOffset ->
-                        val rowIdx = rowKeyIndices[key]
+                        val rowIdx = composedRowKeyIndices[key]
                         val hadTimeLabel = key is String && key in previousTimeLabeled
-                        val hasTimeLabel = rowIdx != null && visible.getOrNull(rowIdx)?.showTimeLabel == true
+                        val hasTimeLabel = rowIdx != null && composedVisible.getOrNull(rowIdx)?.showTimeLabel == true
                         if (hadTimeLabel && !hasTimeLabel) {
                             transcriptPosition.rowTopInsetPx(key, itemOffset)
                         } else {
@@ -124,11 +136,15 @@ internal fun rememberChatEarlierPaging(
                 )
             } else null
             if (target != null) {
-                transcriptPosition.placeEarlierPage(target, ::incomingIndex)
+                transcriptPosition.placeEarlierPage(
+                    target = target,
+                    expectedItemCount = composed.itemCount,
+                    incomingIndex = ::incomingIndex,
+                )
                 pendingSettle = EarlierPageSettleRequest(
                     token = earlierRequestToken[0],
                     target = target,
-                    rowsToPrepare = earlierPageWarmOrder(visible, target.index - rowOffset),
+                    rowsToPrepare = earlierPageWarmOrder(composedVisible, target.index - composedRowOffset),
                 )
             } else {
                 loadingEarlier = false
@@ -143,6 +159,9 @@ internal fun rememberChatEarlierPaging(
             withTimeoutOrNull(1_200L) {
                 if (req.rowsToPrepare.isNotEmpty()) latestPrepareRows.value(req.rowsToPrepare)
                 withFrameNanos { }
+                while (transcriptPosition.isWaitingForEarlierList(req.target)) {
+                    withFrameNanos { }
+                }
                 contentReadiness.awaitReady()
                 // Hold the earlier-page placement guard through one additional post-readiness frame
                 // so any 2nd-frame height settle above the anchor is repaired before releasing.
@@ -260,61 +279,15 @@ internal fun rememberChatEarlierPaging(
                                 timeLabeled.add(key)
                             }
                         }
-                        val finalHasEarlier = maxOf(finalState.turnCount, finalPage.turns) > finalPage.drawn
-                        val finalRowOffset = if (finalHasEarlier) 1 else 0
-                        val atomicTarget = if (finalMatches && !scroll.stickToBottom) {
-                            earlierPageTarget(
-                                visibleItems = currentVisibleItems,
-                                incomingIndex = { key ->
-                                    incomingProjection.keyIndices[key]?.let { finalRowOffset + it }
-                                },
-                                removedTopInset = { key, itemOffset ->
-                                    val rowIdx = incomingProjection.keyIndices[key]
-                                    val hadTimeLabel = key is String && key in timeLabeled
-                                    val hasTimeLabel = rowIdx != null &&
-                                        incomingProjection.rows.getOrNull(rowIdx)?.showTimeLabel == true
-                                    if (hadTimeLabel && !hasTimeLabel) {
-                                        transcriptPosition.rowTopInsetPx(key, itemOffset)
-                                    } else {
-                                        0
-                                    }
-                                },
-                            )
-                        } else null
-                        val canCommitAtomically = finalMatches && (
-                            scroll.stickToBottom ||
-                                atomicTarget != null ||
-                                (!latestLive.value && !finalState.runningHere)
-                            )
+                        // Publish the expanded window first; ChatTranscriptViewport's SideEffect
+                        // runs placeEarlierPage immediately after LazyColumn binds the new items
+                        // and before LazyColumn measures, eliminating the 1-frame old-list flash.
+                        preRevealTimeLabels[0] = timeLabeled
+                        earlierReveal[0] = reveal
                         committed = true
-                        if (canCommitAtomically) {
-                            // Commit scrollPosition, pendingSettle, and the expanded window in one
-                            // snapshot so LazyList recomposes directly against the target index/offset.
-                            Snapshot.withMutableSnapshot {
-                                shownTurnsByConversation = shownTurnsByConversation + (chatId to reveal.shownTurns)
-                                heldEarlierHead = null
-                                if (atomicTarget != null) {
-                                    transcriptPosition.placeEarlierPage(atomicTarget, ::incomingIndex)
-                                    pendingSettle = EarlierPageSettleRequest(
-                                        token = token,
-                                        target = atomicTarget,
-                                        rowsToPrepare = earlierPageWarmOrder(
-                                            incomingProjection.rows,
-                                            atomicTarget.index - finalRowOffset,
-                                        ),
-                                    )
-                                } else {
-                                    loadingEarlier = false
-                                    setPagingEarlier(false)
-                                }
-                            }
-                        } else {
-                            preRevealTimeLabels[0] = timeLabeled
-                            Snapshot.withMutableSnapshot {
-                                earlierReveal = reveal
-                                shownTurnsByConversation = shownTurnsByConversation + (chatId to reveal.shownTurns)
-                                heldEarlierHead = null
-                            }
+                        Snapshot.withMutableSnapshot {
+                            shownTurnsByConversation = shownTurnsByConversation + (chatId to reveal.shownTurns)
+                            heldEarlierHead = null
                         }
                     } finally {
                         if (!committed && earlierRequestToken[0] == token) {
@@ -334,5 +307,7 @@ internal fun rememberChatEarlierPaging(
         else if (!actions.loadEarlier(onComplete = ::finish)) finish(false)
     }
 
-    remember(loadingState, loadEarlier) { ChatEarlierPaging(loadingState, loadEarlier) }
+    remember(loadingState, loadEarlier, onItemsComposed) {
+        ChatEarlierPaging(loadingState, loadEarlier, onItemsComposed)
+    }
 }

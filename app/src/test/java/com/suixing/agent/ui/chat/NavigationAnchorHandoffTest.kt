@@ -233,6 +233,48 @@ class NavigationAnchorHandoffTest {
         verify(exactly = 1) { list.requestScrollToItem(8, -144) }
     }
 
+    @Test fun `paging defers scroll until lazy list reflects the expanded item count`() {
+        owner.remove("text")
+        var remeasures = 0
+        owner.attach { remeasures++ }
+        var totalItems = 26
+        rowIndex = 1
+        rowOffset = 156
+        every { layout.totalItemsCount } answers { totalItems }
+        every { list.firstVisibleItemIndex } returns 0
+        every { list.firstVisibleItemScrollOffset } returns 0
+
+        val target = EarlierPageTarget(25, -231, "row")
+        owner.placeEarlierPage(target, expectedItemCount = 50) { 25 }
+        // Must not scroll to index 25 while LazyColumn still has only 26 old items.
+        verify(exactly = 0) { list.requestScrollToItem(any(), any()) }
+        assertEquals(true, owner.isWaitingForEarlierList(target))
+
+        // Old-list measure pass keeps the pre-insert viewport completely stationary.
+        owner.contentPlaced()
+        verify(exactly = 0) { list.requestScrollToItem(any(), any()) }
+        assertEquals(true, owner.isWaitingForEarlierList(target))
+
+        // The moment LazyColumn measures the expanded 50-item list, repair fires synchronously
+        // in the same measure/layout pass before draw.
+        totalItems = 50
+        every { layout.visibleItemsInfo } returns emptyList()
+        remeasures = 0
+        owner.contentPlaced()
+        assertEquals(false, owner.isWaitingForEarlierList(target))
+        verify(exactly = 1) { list.requestScrollToItem(25, -231) }
+        assertEquals(1, remeasures)
+
+        // Second in-frame pass lands directly on the target anchor with zero extra scrolls.
+        val landed = mockk<LazyListItemInfo>()
+        every { landed.key } returns "row"
+        every { landed.index } returns 25
+        every { landed.offset } returns 231
+        every { layout.visibleItemsInfo } returns listOf(landed)
+        owner.contentPlaced()
+        verify(exactly = 1) { list.requestScrollToItem(25, -231) }
+    }
+
     @Test fun `navigation and delayed interaction notification cannot capture before placement`() {
         owner.rebaseAfterNavigation()
         owner.interactionChanged() // The delayed snapshotFlow callback also arrives before placement.

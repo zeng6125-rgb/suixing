@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -69,6 +70,7 @@ internal fun ChatTranscriptViewport(
     loadEarlier: () -> Unit,
     onEdit: (StoredMessage) -> Unit,
     onOpenSettings: () -> Unit,
+    onEarlierItemsComposed: (ChatTranscriptProjection) -> Unit = {},
 ) {
     val visible = transcript.visible
     val rowKeys = transcript.rowKeys
@@ -279,6 +281,7 @@ internal fun ChatTranscriptViewport(
                 )
 
             }
+            SideEffect { onEarlierItemsComposed(transcript) }
             }
             }
         }
