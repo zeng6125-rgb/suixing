@@ -27,14 +27,14 @@ class NavigationLandingTest {
         val hugeController = NavigationLandingController(targetIndex = 20, targetOffset = 0)
         assertEquals(NavigationFrameResult.Continue, hugeController.scrollFrame(huge, FRAME_60_HZ, 1_000))
         assertTrue(huge.lastRequested > 0f)
-        // Far travel uses the 72 viewport/s cap: 16_666_667 ns is slightly over 1/60 s.
-        assertEquals(1_200f, huge.lastRequested, 0.001f)
+        // Far travel uses the 600 viewport/s cap: 16_666_667 ns is slightly over 1/60 s.
+        assertEquals(10_000f, huge.lastRequested, 0.01f)
 
         val slow = FakeNavigationScope(targetIndex = 20, targetVisible = true, exactDistance = 1_000_000)
         val slowController = NavigationLandingController(targetIndex = 20, targetOffset = 0)
         assertEquals(NavigationFrameResult.Continue, slowController.scrollFrame(slow, 100_000_000L, 1_000))
-        // Frame deltas are capped at 32ms, so 72,000px/s permits at most 2,304px here.
-        assertEquals(2_304f, slow.lastRequested, 0.001f)
+        // Frame deltas are capped at 32ms, so 600,000px/s permits at most 19,200px here.
+        assertEquals(19_200f, slow.lastRequested, 0.01f)
         assertTrue(slow.lastRequested > huge.lastRequested)
     }
 

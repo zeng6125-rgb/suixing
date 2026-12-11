@@ -253,22 +253,13 @@ internal class NavigationLandingController(
                 MIN_VIEWPORTS_PER_SECOND +
                     (MAX_VIEWPORTS_PER_SECOND - MIN_VIEWPORTS_PER_SECOND) * smoothstep
             }
-            distanceInViewports <= FAR_SPEED_PROFILE_START_VIEWPORTS -> {
-                val progress = ((distanceInViewports - MAX_SPEED_PROFILE_VIEWPORTS) /
-                    (FAR_SPEED_PROFILE_START_VIEWPORTS - MAX_SPEED_PROFILE_VIEWPORTS)).coerceIn(0f, 1f)
-                val smoothstep = progress * progress * (3f - 2f * progress)
-                MAX_VIEWPORTS_PER_SECOND +
-                    (FAR_SPEED_PROFILE_START_VPS - MAX_VIEWPORTS_PER_SECOND) * smoothstep
-            }
             else -> {
-                // Keep the 12–18 viewport/s close profile untouched. Far jumps gain speed
-                // continuously as distance grows; the same landing controller retains velocity
-                // across this profile and the existing critically damped final approach.
-                val progress = ((distanceInViewports - FAR_SPEED_PROFILE_START_VIEWPORTS) /
-                    (FAR_SPEED_PROFILE_END_VIEWPORTS - FAR_SPEED_PROFILE_START_VIEWPORTS)).coerceIn(0f, 1f)
-                val smoothstep = progress * progress * (3f - 2f * progress)
-                FAR_SPEED_PROFILE_START_VPS +
-                    (MAX_FAR_VIEWPORTS_PER_SECOND - FAR_SPEED_PROFILE_START_VPS) * smoothstep
+                // Keep the 12 vp/s final-2-viewport braking envelope intact while scaling cruise
+                // speed proportionally with remaining distance beyond 10 viewports so total travel
+                // time grows logarithmically (staying crisp ~1.0–1.8s even for 100–300 viewports).
+                val extra = distanceInViewports - MAX_SPEED_PROFILE_VIEWPORTS
+                (MAX_VIEWPORTS_PER_SECOND + extra * FAR_DISTANCE_SPEED_SLOPE)
+                    .coerceAtMost(MAX_FAR_VIEWPORTS_PER_SECOND)
             }
         }
         return viewport * viewportsPerSecond
@@ -278,14 +269,12 @@ internal class NavigationLandingController(
         const val MAX_FRAME_DELTA_NANOS = 32_000_000L
         const val NANOS_PER_SECOND = 1_000_000_000f
         const val MIN_VIEWPORTS_PER_SECOND = 12f
-        const val MAX_VIEWPORTS_PER_SECOND = 18f
+        const val MAX_VIEWPORTS_PER_SECOND = 36f
         const val MIN_SPEED_PROFILE_VIEWPORTS = 2f
         const val MAX_SPEED_PROFILE_VIEWPORTS = 10f
-        const val FAR_SPEED_PROFILE_START_VIEWPORTS = 50f
-        const val FAR_SPEED_PROFILE_END_VIEWPORTS = 200f
-        const val FAR_SPEED_PROFILE_START_VPS = 36f
+        const val FAR_DISTANCE_SPEED_SLOPE = 7.5f
         const val SPRING_ANGULAR_FREQUENCY = 14f
-        const val MAX_FAR_VIEWPORTS_PER_SECOND = 72f
+        const val MAX_FAR_VIEWPORTS_PER_SECOND = 600f
         const val SCROLL_TOLERANCE_PX = 0.5f
     }
 }

@@ -42,7 +42,7 @@ class NavigationTravelDurationTest {
         }
     }
 
-    @Test fun `far travel speeds up progressively without an extreme speedup`() {
+    @Test fun `far travel speeds up progressively and stays bounded for long chats`() {
         for (refreshRate in REFRESH_RATES) {
             val speedupRatios = mutableListOf<Float>()
             for (distance in listOf(50f, 100f, 200f, 300f)) {
@@ -52,13 +52,12 @@ class NavigationTravelDurationTest {
                 speedupRatios += ratio
                 assertTrue(
                     "${distance}vp at ${refreshRate}Hz took ${measured.elapsedSeconds}s; " +
-                        "previous profile=$baseline",
-                    ratio <= MAX_PROFILE_RATIO.getValue(distance),
+                        "exceeded bounded max=${MAX_BOUNDED_SECONDS.getValue(distance)}s",
+                    measured.elapsedSeconds <= MAX_BOUNDED_SECONDS.getValue(distance),
                 )
                 assertTrue(
-                    "${distance}vp at ${refreshRate}Hz sped up too far: " +
-                        "${measured.elapsedSeconds}s; previous profile=$baseline",
-                    ratio >= MIN_PROFILE_RATIO,
+                    "${distance}vp at ${refreshRate}Hz finished too abruptly: ${measured.elapsedSeconds}s",
+                    measured.elapsedSeconds >= MIN_FAR_SECONDS,
                 )
             }
             assertTrue(
@@ -214,12 +213,12 @@ class NavigationTravelDurationTest {
         const val NANOS_PER_SECOND = 1_000_000_000f
         val REFRESH_RATES = listOf(60, 120)
         val DISTANCES_IN_VIEWPORTS = listOf(0.6f, 2f, 5f, 10f, 20f, 50f, 100f, 200f, 300f)
-        const val MIN_PROFILE_RATIO = 0.38f
-        val MAX_PROFILE_RATIO = mapOf(
-            50f to 0.84f,
-            100f to 0.70f,
-            200f to 0.52f,
-            300f to 0.45f,
+        const val MIN_FAR_SECONDS = 0.85f
+        val MAX_BOUNDED_SECONDS = mapOf(
+            50f to 1.55f,
+            100f to 1.75f,
+            200f to 1.95f,
+            300f to 2.10f,
         )
         val PREVIOUS_PROFILE_SECONDS = mapOf(
             60 to mapOf(
