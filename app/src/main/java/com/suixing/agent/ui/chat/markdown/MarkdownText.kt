@@ -1247,8 +1247,12 @@ internal fun rememberGrowingMarkdown(
             return ready
         }
         SettledBlocks.get(text)?.let { return it }
-        if (retained == null && text.length < SettledBlocks.MIN_CHARS) {
-            return remember(text) { parseMarkdown(text) }
+        if (text.length < SettledBlocks.MIN_CHARS &&
+            (retained == null || live?.cachedPrefixBlocksFor(text).isNullOrEmpty())
+        ) {
+            return remember(text) {
+                parseMarkdown(text).also { parsed -> retained?.recordCompleted(text, parsed) }
+            }
         }
     }
     // Parser-confirmed completed blocks are shared. An ordinary paragraph line,
@@ -1259,8 +1263,13 @@ internal fun rememberGrowingMarkdown(
     val source = androidx.compose.runtime.rememberUpdatedState(GrowingMarkdownSource(text, appendFrom, sourceId))
     val syncSettled = LocalSyncSettledMarkdown.current
     val initialSync = remember(parser, settled, if (settled) text else null, sourceId) {
-        if (settled && retained == null && syncSettled()) {
-            parseMarkdown(text).also { SettledBlocks.put(text, it) }
+        if (settled && ((retained == null && syncSettled()) ||
+                (retained != null && parser.cachedPrefixBlocksFor(text).isNullOrEmpty()))
+        ) {
+            parseMarkdown(text).also { parsed ->
+                SettledBlocks.put(text, parsed)
+                retained?.recordCompleted(text, parsed)
+            }
         } else {
             null
         }
@@ -1286,7 +1295,10 @@ internal fun rememberGrowingMarkdown(
             val current = source.value
             if (current == requested || requested.id != 0 && current.id == requested.id &&
                 current.version >= requested.version && current.text.length >= requested.text.length
-            ) blocks.value = parsed
+            ) {
+                blocks.value = parsed
+                if (settled) parser.settledVersion.intValue++
+            }
         }
     }
     return blocks.value
@@ -1329,6 +1341,7 @@ internal class LiveBlocks {
     private var prefixBlocks = CompletedMarkdownPrefix()
     private var result: List<MdBlock> = emptyList()
     @Volatile private var completed = CompletedMarkdownParse("", result)
+    internal val settledVersion = androidx.compose.runtime.mutableIntStateOf(0)
     private var appendableTail: AppendableMarkdownTail? = null
     private var appendPrefix: List<MdBlock> = emptyList()
     private val inlineStates = HashMap<String, InlineMarkdownState>()
@@ -1342,12 +1355,35 @@ internal class LiveBlocks {
         if (source.startsWith(it.source)) it.blocks else null
     }
 
-    fun inlineStateFor(key: String, source: InlineMarkdownSource): InlineMarkdownState {
+    fun recordCompleted(source: String, blocks: List<MdBlock>) {
+        completed = CompletedMarkdownParse(source, blocks)
+    }
+
+    fun inlineStateFor(
+        key: String,
+        source: InlineMarkdownSource,
+        allowSyncFallback: Boolean = false,
+    ): InlineMarkdownState {
         val previous = inlineStates[key]
         if (previous != null && source.samePresentation(previous.source) &&
             source.text.startsWith(previous.source.text)
         ) return previous
-        return InlineMarkdownState(source).also { inlineStates[key] = it }
+        if (previous != null && !source.cursor && previous.source.cursor &&
+            source.samePresentation(previous.source.copy(cursor = false)) &&
+            source.text.startsWith(previous.source.text)
+        ) {
+            val prior = previous.annotated.value
+            if (prior != null) {
+                return InlineMarkdownState(source, allowSyncFallback).also { next ->
+                    if (next.annotated.value == null) {
+                        next.source = previous.source.copy(cursor = false)
+                        next.annotated.value = stripTrailingCaret(prior)
+                    }
+                    inlineStates[key] = next
+                }
+            }
+        }
+        return InlineMarkdownState(source, allowSyncFallback).also { inlineStates[key] = it }
     }
 
     fun releaseInline() { inlineStates.clear() }
@@ -1945,8 +1981,13 @@ internal fun rememberInlineMarkdown(
     val retained = LocalRetainedLiveMarkdown.current
     val syncSettled = LocalSyncSettledMarkdown.current
     val rendered = remember(readingKey) {
-        if (retained != null && readingKey != null) retained.inlineStateFor(readingKey, requestedSource)
-        else InlineMarkdownState(
+        if (retained != null && readingKey != null) {
+            retained.inlineStateFor(
+                key = readingKey,
+                source = requestedSource,
+                allowSyncFallback = settled && !requestedSource.cursor,
+            )
+        } else InlineMarkdownState(
             requestedSource,
             allowSyncFallback = settled && !requestedSource.cursor && syncSettled(),
         )
@@ -2098,6 +2139,13 @@ internal fun codeBlockAnnotatedText(code: String, appendCaret: Boolean): Annotat
         append(CARET_PLACEHOLDER)
     }.toAnnotatedString()
 }
+
+private fun stripTrailingCaret(annotated: AnnotatedString): AnnotatedString =
+    if (annotated.text.endsWith(CARET_PLACEHOLDER)) {
+        annotated.subSequence(0, annotated.length - CARET_PLACEHOLDER.length)
+    } else {
+        annotated
+    }
 
 /** 诊断用换行（避免字符串模板里的转义被工具截断）。 */
 private val CHR_NL = System.lineSeparator()

@@ -289,27 +289,35 @@ internal class TranscriptPosition(private val list: LazyListState) {
         visibleRows.clear()
         for (item in layout.visibleItemsInfo) visibleRows.add(item.key)
         var nearest: TextRegion? = null
+        var nearestResult: TextLayoutResult? = null
         var nearestDistance = Float.POSITIVE_INFINITY
         for (candidate in regions.values) {
             if (candidate.rowKey !in visibleRows || !candidate.coordinates.isAttached) continue
             val bounds = viewport.localBoundingBoxOf(candidate.coordinates, clipBounds = true)
             if (bounds.height <= 0f || bounds.top >= bottom || bounds.bottom <= top) continue
+            val candidateResult = candidate.layout() ?: continue
+            if (candidateResult.lineCount == 0 || candidateResult.layoutInput.text.text.isEmpty()) continue
             val distance = if (probe >= bounds.top && probe <= bounds.bottom) 0f else abs(bounds.top - probe)
             if (distance < nearestDistance) {
                 nearest = candidate
+                nearestResult = candidateResult
                 nearestDistance = distance
                 if (distance == 0f) break
             }
         }
         val region = nearest ?: return null
-        val result = region.layout() ?: return null
-        if (result.lineCount == 0) return null
+        val result = nearestResult ?: return null
         val textProbe = region.coordinates.localPositionOf(viewport, Offset(0f, probe))
         val line = result.getLineForVerticalPosition(textProbe.y.coerceAtLeast(0f))
         val offset = result.getLineStart(line)
         val text = result.layoutInput.text.text
-        return ReadingPoint(region.key, offset, text.substring(offset, (offset + 32).coerceAtMost(text.length)),
-            viewport.localPositionOf(region.coordinates, Offset(0f, result.getLineTop(line))).y)
+        return ReadingPoint(
+            key = region.key,
+            rowKey = region.rowKey,
+            offset = offset,
+            sample = text.substring(offset, (offset + 32).coerceAtMost(text.length)),
+            y = viewport.localPositionOf(region.coordinates, Offset(0f, result.getLineTop(line))).y,
+        )
     }
 
     fun rowContentPlaced(rowKey: Any, coordinates: LayoutCoordinates) {
@@ -360,12 +368,37 @@ internal class TranscriptPosition(private val list: LazyListState) {
             return
         }
         val point = anchor ?: capture()?.also { anchor = it } ?: return
-        val region = regions[point.key] ?: return
+        val visibleItems = list.layoutInfo.visibleItemsInfo
+        var activePoint = point
+        var region = regions[point.key]
+        if (region == null) {
+            if (!containsRowKey(visibleItems, point.rowKey)) return
+            val relocated = relocateReadingPoint(viewport, point) ?: return
+            activePoint = relocated.first
+            region = relocated.second
+            anchor = activePoint
+        }
         val coordinates = region.coordinates
-        if (!coordinates.isAttached || !containsRowKey(list.layoutInfo.visibleItemsInfo, region.rowKey)) return
+        if (!coordinates.isAttached || !containsRowKey(visibleItems, region.rowKey)) return
         val textLayout = region.layout() ?: return
         if (textLayout.lineCount == 0) return
-        val offset = point.offsetIn(textLayout.layoutInput.text.text)
+        val text = textLayout.layoutInput.text.text
+        // Transient empty text while inline spans finish preparing must not discard the reader's anchor.
+        if (text.isEmpty() && activePoint.sample.isNotEmpty()) return
+        var resolvedLayout = textLayout
+        var resolvedCoordinates = coordinates
+        var offset = activePoint.offsetIn(text)
+        if (offset == null) {
+            val relocated = relocateReadingPoint(viewport, activePoint)
+            if (relocated != null) {
+                activePoint = relocated.first
+                region = relocated.second
+                anchor = activePoint
+                resolvedCoordinates = region.coordinates
+                resolvedLayout = region.layout() ?: return
+                offset = activePoint.offsetIn(resolvedLayout.layoutInput.text.text)
+            }
+        }
         if (offset == null) {
             // Parsing may replace/repartition this block under the same ordinal.
             // Its old character offset no longer identifies the reader's text.
@@ -374,7 +407,7 @@ internal class TranscriptPosition(private val list: LazyListState) {
             clearLastRepair()
             return
         }
-        val delta = point.delta(viewport, coordinates, textLayout, offset)
+        val delta = activePoint.delta(viewport, resolvedCoordinates, resolvedLayout, offset)
         if (delta == 0) { clearLastRepair(); return }
         // The first lazy item may change after prepend. Use this pass's current
         // index/offset, rather than retaining an obsolete index with the text point.
@@ -460,8 +493,40 @@ internal class TranscriptPosition(private val list: LazyListState) {
         // The replacement region uses the same run/part/block key.
     }
 
+    private fun relocateReadingPoint(
+        viewport: LayoutCoordinates,
+        point: ReadingPoint,
+    ): Pair<ReadingPoint, TextRegion>? {
+        val sample = point.sample
+        if (sample.isEmpty()) return null
+        var bestRegion: TextRegion? = null
+        var bestOffset = -1
+        var bestDistance = Float.POSITIVE_INFINITY
+        var matchCount = 0
+        for (candidate in regions.values) {
+            if (candidate.rowKey != point.rowKey || candidate.key == point.key || !candidate.coordinates.isAttached) continue
+            val layout = candidate.layout()?.takeIf { it.lineCount > 0 } ?: continue
+            val text = layout.layoutInput.text.text
+            if (text.isEmpty()) continue
+            val found = text.indexOf(sample)
+            if (found < 0) continue
+            matchCount++
+            val lineTop = layout.getLineTop(layout.getLineForOffset(found))
+            val y = viewport.localPositionOf(candidate.coordinates, Offset(0f, lineTop)).y
+            val distance = abs(y - point.y)
+            if (distance < bestDistance) {
+                bestDistance = distance
+                bestRegion = candidate
+                bestOffset = found
+            }
+        }
+        // Short samples (< 6 chars) are only trusted when they uniquely identify one block in the row.
+        if (bestRegion == null || (sample.length < 6 && matchCount > 1)) return null
+        return ReadingPoint(bestRegion.key, bestRegion.rowKey, bestOffset, sample, point.y) to bestRegion
+    }
+
     private class TextRegion(val key: Any, var rowKey: String, var coordinates: LayoutCoordinates, var layout: () -> TextLayoutResult?)
-    private class ReadingPoint(val key: Any, val offset: Int, val sample: String, val y: Float) {
+    private class ReadingPoint(val key: Any, val rowKey: String, val offset: Int, val sample: String, val y: Float) {
         fun offsetIn(text: String): Int? {
             val resolved = readingCharacterOffset(text, offset, sample)
             return resolved.takeIf { sample.isEmpty() || text.regionMatches(it, sample, 0, sample.length) }

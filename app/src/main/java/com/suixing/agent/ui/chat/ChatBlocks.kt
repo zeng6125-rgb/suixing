@@ -497,14 +497,23 @@ internal class ReasoningExpansion(
 internal class ReasoningViewport {
     private val tableChildren = HashMap<Int, ReasoningViewport>()
     fun table(index: Int): ReasoningViewport = tableChildren.getOrPut(index) { ReasoningViewport() }
+    private var segmentChildren: HashMap<Int, ReasoningViewport>? = null
+    fun segment(index: Int): ReasoningViewport =
+        (segmentChildren ?: HashMap<Int, ReasoningViewport>(4).also { segmentChildren = it })
+            .getOrPut(index) { ReasoningViewport() }
+    fun retainedSegment(index: Int): ReasoningViewport? = segmentChildren?.get(index)
     val prose = TextRevealState()
     private var liveMarkdown: com.suixing.agent.ui.chat.markdown.LiveBlocks? = null
     fun growingMarkdown(): com.suixing.agent.ui.chat.markdown.LiveBlocks =
         liveMarkdown ?: com.suixing.agent.ui.chat.markdown.LiveBlocks().also { liveMarkdown = it }
     fun retainedMarkdown(): com.suixing.agent.ui.chat.markdown.LiveBlocks? = liveMarkdown
-    fun releaseMarkdown() {
+    fun releaseMarkdown(expected: com.suixing.agent.ui.chat.markdown.LiveBlocks? = null) {
+        if (expected != null && liveMarkdown !== expected) return
         liveMarkdown?.releaseInline()
         liveMarkdown = null
+        if (expected == null) {
+            segmentChildren?.values?.forEach { it.releaseMarkdown() }
+        }
     }
     val listState by lazy { LazyListState() }
     val scrollState by lazy { ScrollState(0) }
@@ -533,6 +542,24 @@ internal fun processFoldSlots(parts: List<Part>, runId: String): List<String?> {
             is Part.Tools -> "$runId:tools:$calls".also { calls += part.calls.size }
             is Part.Compress -> "$runId:compression:${part.checkpoint.id}"
             else -> null
+        }
+    }
+}
+
+/**
+ * One pass assigns stable per-run ordinals to prose parts across live/stored handover.
+ * Non-blank prose uses consecutive ordinals so live-only parts (such as Compress or blank
+ * fragments omitted by groupRows) never shift a prose block's reading/viewport key.
+ */
+internal fun processTextSlots(parts: List<Part>, runId: String): List<String?> {
+    var textOrdinal = 0
+    var blankOrdinal = 0
+    return parts.map { part ->
+        if (part is Part.Text) {
+            if (part.text.isNotBlank()) "$runId:text:${textOrdinal++}"
+            else "$runId:text:blank:${blankOrdinal++}"
+        } else {
+            null
         }
     }
 }
@@ -1409,6 +1436,7 @@ internal fun TurnSummary(
     reasoningExpansion: ReasoningExpansion,
     runId: String = messageId,
     foldSlots: List<String?>? = null,
+    textSlots: List<String?>? = null,
     streaming: Boolean = false,
     runningTool: String? = null,
     // **删掉 `preserveExpanded`（本轮审计）**：它从这一层一路转传到折叠块，但全仓没有任何
@@ -1425,6 +1453,7 @@ internal fun TurnSummary(
     // Keep it through completion; the next live run releases it into bounded history.
     if (streaming) reasoningExpansion.protectRun(runId)
     val slots = foldSlots ?: remember(IdentityKey(parts), runId) { processFoldSlots(parts, runId) }
+    val resolvedTextSlots = textSlots ?: remember(IdentityKey(parts), runId) { processTextSlots(parts, runId) }
     val resolvedDeferredCompletion = deferredCompletion ?: if (reasoningExpansion.isProtectedRun(runId)) {
         remember(reasoningExpansion, runId) {
             derivedStateOf { reasoningExpansion.completionDeferred(runId) }
@@ -1545,7 +1574,7 @@ internal fun TurnSummary(
                         // This prose already appeared in the flat tail. Reparenting
                         // it here must never replay its typewriter from an empty string.
                         is Part.Text -> {
-                            val textKey = remember(runId, index) { "$runId:text:$index" }
+                            val textKey = resolvedTextSlots[index]!!
                             val needsViewport = streaming || resolvedDeferredCompletion || part.bornAtMs > 0L
                             val textViewport = remember(reasoningExpansion, textKey, needsViewport) {
                                 if (needsViewport) {

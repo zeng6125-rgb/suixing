@@ -8,8 +8,8 @@ import androidx.compose.runtime.remember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 internal data class LiveContent(val chatId: String, val runId: String, val parts: List<LivePart>)
@@ -102,16 +102,29 @@ internal fun projectLiveContent(
     chatId: String,
     runId: String,
     showReasoning: Boolean,
-): Flow<Pair<LiveContent, List<Part>>> = source
-    .conflate()
-    .flowOn(Dispatchers.Default)
-    .map { live ->
-        // Make the text snapshot on demand. A paused collector only buffers a source revision.
-        val parts = if (live.chatId == chatId && live.runId == runId) {
-            withContext(Dispatchers.Default) { projection.project(live.parts, showReasoning) }
-        } else emptyList()
-        live to parts
-    }
+): Flow<Pair<LiveContent, List<Part>>> = flow {
+    var matchedRun = false
+    var hasRenderedParts = false
+    source
+        .conflate()
+        .flowOn(Dispatchers.Default)
+        .collect { live ->
+            if (live.chatId == chatId && live.runId == runId) {
+                matchedRun = true
+                // Make the text snapshot on demand. A paused collector only buffers a source revision.
+                val parts = withContext(Dispatchers.Default) { projection.project(live.parts, showReasoning) }
+                if (parts.isNotEmpty()) hasRenderedParts = true
+                emit(live to parts)
+            } else if (!matchedRun || !hasRenderedParts) {
+                // Initial mount against a foreign/empty source still signals readiness
+                // so conversation switches never deadlock awaiting an unowned run.
+                emit(live to emptyList())
+            }
+            // Once this (chatId, runId) has rendered live parts, ignore mismatched post-endSession
+            // emissions (liveRunId == "") while LiveTranscriptRow awaits disposal on the next
+            // screenState frame so the live bubble never collapses to an empty shell for 1 frame.
+        }
+}
 
 /** The token stream subscribes inside the live item; the stored transcript remains skippable. */
 @Composable

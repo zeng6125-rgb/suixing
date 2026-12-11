@@ -19,6 +19,8 @@ internal class ChatStateStore(scope: CoroutineScope) {
     val run = state.projectState { it.run }
     val input = state.projectState { it.input }
     val live = mutable.map { it.liveContent() }.distinctUntilChanged()
-    val active = mutable.projectState { it.liveParts.isNotEmpty() || it.reasoningRevision > 0 }
+    // Project active from the same stamped state as screen so liveActive and screenState
+    // transition atomically on endSession instead of skewing across stateIn's dispatch hop.
+    val active = state.projectState { it.liveParts.isNotEmpty() || it.reasoningRevision > 0 }
     fun currentLive() = mutable.value.liveContent()
 }

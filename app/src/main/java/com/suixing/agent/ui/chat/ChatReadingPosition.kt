@@ -60,7 +60,8 @@ internal fun rememberChatReadingPosition(
                 (if (pressed) 4 else 0) or
                 (if (pressGuardOn) 8 else 0) or
                 (if (listState.isScrollInProgress) 16 else 0) or
-                (if (overscrollActiveNow()) 32 else 0)
+                (if (overscrollActiveNow()) 32 else 0) or
+                (if (viewport.presented && viewport.entrance.value >= 1f) 64 else 0)
         }.collect { transcriptPosition.interactionChanged() }
     }
 

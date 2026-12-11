@@ -45,7 +45,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.suixing.agent.ui.components.MiuixSurfaceContainer
@@ -849,6 +851,7 @@ internal fun AssistantRow(
         false
     }
     val foldSlots = remember(IdentityKey(parts), processRun) { processFoldSlots(parts, processRun) }
+    val textSlots = remember(IdentityKey(parts), processRun) { processTextSlots(parts, processRun) }
     // 内容先单独成块：卡片模式把它包进 Surface，扁平模式直接放下。
     //
     // **左右内边距两种模式不同**（用户：「扁平化的时候，左右间距可以小点」）：
@@ -896,6 +899,7 @@ internal fun AssistantRow(
                     runningTool = runningTool,
                     runId = processRun,
                     foldSlots = foldSlots,
+                    textSlots = textSlots,
                     contextWindow = contextWindow,
                     note = liveStats?.note.orEmpty(),
                     reasoningMaxHeight = reasoningMaxHeight,
@@ -943,7 +947,7 @@ internal fun AssistantRow(
                         }
 
                         is Part.Text -> {
-                            val textKey = remember(processRun, index) { "$processRun:text:$index" }
+                            val textKey = textSlots[index]!!
                             val needsViewport = streaming || deferredCompletion || part.bornAtMs > 0L
                             val textViewport = remember(reasoningExpansion, textKey, needsViewport) {
                                 if (needsViewport) {
@@ -1106,11 +1110,12 @@ internal fun AssistantProse(
         sourceVersion = part.sourceVersion, sourceId = part.sourceId,
     ) else emptyList()
     // The live and stored rows have different composition owners. Carry the parser along
-    // with the typewriter while a gesture holds completion, then release its source/cache.
+    // with the typewriter while a gesture holds completion, then release its source/cache
+    // only after the settled document has published and drawn at least one frame.
     val retainParser = !imageSource && !settled
     val parser = if (imageSource) null else if (retainParser) viewport?.growingMarkdown() else viewport?.retainedMarkdown()
-    if (viewport != null && !retainParser) {
-        androidx.compose.runtime.SideEffect { viewport.releaseMarkdown() }
+    if (viewport != null && !imageSource && !retainParser && parser != null) {
+        ReleaseRetainedMarkdownAfterSettle(viewport, parser, shown)
     }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalReadingTextKey provides readingKey,
@@ -1119,7 +1124,13 @@ internal fun AssistantProse(
         val selectionReady = settled && selectable
         SelectableWhenArmed(enabled = selectionReady) {
             if (imageSource) {
-                ProseWithImages(segments, streaming = !selectionReady, part = part)
+                ProseWithImages(
+                    segments = segments,
+                    streaming = !selectionReady,
+                    part = part,
+                    viewport = viewport,
+                    retainParser = !settled,
+                )
             } else {
                 MarkdownText(
                     text = shown,
@@ -1129,6 +1140,26 @@ internal fun AssistantProse(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun ReleaseRetainedMarkdownAfterSettle(
+    viewport: ReasoningViewport,
+    parser: com.suixing.agent.ui.chat.markdown.LiveBlocks,
+    text: String,
+) {
+    LaunchedEffect(viewport, parser, text) {
+        if (parser.cachedBlocksFor(text) == null &&
+            com.suixing.agent.ui.chat.markdown.SettledBlocks.get(text) == null
+        ) {
+            snapshotFlow { parser.settledVersion.intValue }.first {
+                parser.cachedBlocksFor(text) != null ||
+                    com.suixing.agent.ui.chat.markdown.SettledBlocks.get(text) != null
+            }
+        }
+        withFrameNanos { }
+        viewport.releaseMarkdown(parser)
     }
 }
 
@@ -1142,6 +1173,8 @@ private fun ProseWithImages(
     segments: List<MessageSegment>,
     streaming: Boolean,
     part: Part.Text,
+    viewport: ReasoningViewport? = null,
+    retainParser: Boolean = streaming,
 ) {
     val readingKey = LocalReadingTextKey.current
     Column(FullWidthModifier) {
@@ -1149,7 +1182,21 @@ private fun ProseWithImages(
             when (val segment = segments[index]) {
                 is MessageSegment.Text -> if (segment.text.isNotBlank()) {
                     val segmentKey = remember(readingKey, index) { readingKey?.let { imageSegmentReadingKey(it, index) } }
-                    androidx.compose.runtime.CompositionLocalProvider(LocalReadingTextKey provides segmentKey) {
+                    val segmentViewport = if (viewport == null) null else remember(viewport, index, retainParser) {
+                        if (retainParser) viewport.segment(index) else viewport.retainedSegment(index)
+                    }
+                    val segmentParser = if (retainParser) {
+                        segmentViewport?.growingMarkdown()
+                    } else {
+                        segmentViewport?.retainedMarkdown()
+                    }
+                    if (segmentViewport != null && !retainParser && !streaming && segmentParser != null) {
+                        ReleaseRetainedMarkdownAfterSettle(segmentViewport, segmentParser, segment.text)
+                    }
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        LocalReadingTextKey provides segmentKey,
+                        com.suixing.agent.ui.chat.markdown.LocalRetainedLiveMarkdown provides segmentParser,
+                    ) {
                         MarkdownText(
                             text = segment.text,
                             settled = !streaming,
