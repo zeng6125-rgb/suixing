@@ -127,6 +127,18 @@ class ChatRepository(
             // 机器上若还有未迁移的文件，说明升级路径被跳过了；打一条 ERROR 让排查有线索，
             // 数据本身仍在磁盘上（可以用外部工具读出）。
             warnAboutLegacyFiles()
+            when (val nativeScan = NativeChatMeta.scanDir(storeDir)) {
+                NativeChatMeta.ScanOutcome.DirectoryMissing -> {
+                    store.retainCommitted(emptySet())
+                    _conversations.value = emptyList()
+                    return@withLock
+                }
+                is NativeChatMeta.ScanOutcome.Scanned -> {
+                    applyScannedStore(nativeScan)
+                    return@withLock
+                }
+                null -> Unit
+            }
             val storeFiles = storeDir.listFiles()
             if (storeFiles == null) {
                 store.retainCommitted(emptySet())
@@ -176,6 +188,52 @@ class ChatRepository(
             if (logFiles != null) {
                 pruneStaleGens(logFiles, liveLogs)
             }
+        }
+    }
+
+    internal fun applyScannedStore(scan: NativeChatMeta.ScanOutcome.Scanned) {
+        val entries = scan.entries
+        val retainedIds = HashSet<String>(entries.size)
+        val liveLogs = HashMap<String, String>(entries.size)
+        val conversations = ArrayList<Conversation>(entries.size)
+        for (entry in entries) {
+            val file = File(storeDir, entry.fileName)
+            val id = entry.fileName.removeSuffix(META_SUFFIX)
+            val meta = when (entry.status) {
+                NativeChatMeta.EntryStatus.OK -> {
+                    val parsed = entry.meta ?: continue
+                    store.cacheScannedMeta(id, parsed, entry.key)
+                    parsed
+                }
+                NativeChatMeta.EntryStatus.INVALID -> {
+                    store.evictCommitted(id)
+                    Log.e(TAG, "meta for $id does not parse; quarantining it")
+                    quarantine(file)
+                    continue
+                }
+                NativeChatMeta.EntryStatus.FALLBACK -> {
+                    runCatching { store.readMetaFromFile(id, file, bypassNative = true) }
+                        .onFailure { cause ->
+                            Log.e(TAG, "meta for $id does not parse; quarantining it", cause)
+                            quarantine(file)
+                        }
+                        .getOrNull()
+                        ?: continue
+                }
+            }
+            if (!retainedIds.add(meta.id)) continue
+            conversations.add(meta.toConversation())
+            liveLogs[meta.id] = "${meta.id}.${meta.gen}$LOG_SUFFIX"
+        }
+        store.retainCommitted(retainedIds)
+        conversations.sortByDescending { it.updatedAt }
+        _conversations.value = conversations
+        if (scan.logNames.isNotEmpty()) {
+            val logFiles = ArrayList<File>(scan.logNames.size)
+            for (logName in scan.logNames) {
+                logFiles.add(File(storeDir, logName))
+            }
+            pruneStaleGens(logFiles, liveLogs)
         }
     }
 

@@ -12,7 +12,6 @@ import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.attribute.FileTime
 
 /**
  * 会话存储：每个会话一个 meta + 一份只追加的消息日志（#30/#31）。
@@ -261,7 +260,16 @@ internal class ChatStore(private val root: File) {
      * （`save()` → `writeTail()` → `write()`）。保留文件系统的
      * 完整修改时间和文件身份，以识别同长度的快速替换。只留最近 16 条。
      */
-    private data class MetaKey(val path: String, val length: Long, val modified: FileTime, val identity: Any?)
+    internal data class MetaKey(
+        val path: String,
+        val length: Long,
+        val modifiedSec: Long,
+        val modifiedNsec: Int,
+        val dev: Long = 0L,
+        val ino: Long = 0L,
+        val hasNativeIdentity: Boolean = false,
+        val javaIdentity: Any? = null,
+    )
     private data class CommittedMeta(val meta: ConversationMeta, val key: MetaKey)
 
     private val metaCache = object : LinkedHashMap<MetaKey, ConversationMeta>(8, 0.75f, true) {
@@ -273,18 +281,34 @@ internal class ChatStore(private val root: File) {
     private val committedMetas = java.util.concurrent.ConcurrentHashMap<String, CommittedMeta>()
 
     private fun metaKey(file: File): MetaKey? {
+        when (val native = NativeChatMeta.stat(file)) {
+            is NativeChatMeta.StatOutcome.Found -> return native.key
+            NativeChatMeta.StatOutcome.NotFound -> return null
+            NativeChatMeta.StatOutcome.Fallback -> Unit
+        }
         val attributes = try {
             Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
         } catch (_: IOException) {
             return null
         }
         if (!attributes.isRegularFile) return null
-        return MetaKey(file.absolutePath, attributes.size(), attributes.lastModifiedTime(), attributes.fileKey())
+        val instant = attributes.lastModifiedTime().toInstant()
+        return MetaKey(
+            path = file.absolutePath,
+            length = attributes.size(),
+            modifiedSec = instant.epochSecond,
+            modifiedNsec = instant.nano,
+            javaIdentity = attributes.fileKey(),
+        )
     }
 
     fun readMeta(id: String): ConversationMeta? = readMetaFromFile(id, metaFile(id))
 
-    internal fun readMetaFromFile(id: String, file: File): ConversationMeta? {
+    internal fun readMetaFromFile(
+        id: String,
+        file: File,
+        bypassNative: Boolean = false,
+    ): ConversationMeta? {
         val key = metaKey(file) ?: run {
             committedMetas.remove(id)
             return null
@@ -295,11 +319,21 @@ internal class ChatStore(private val root: File) {
             }
             return it
         }
-        val text = Files.readAllBytes(file.toPath()).decodeToString()
-        val parsed = chatJson.decodeFromString(ConversationMeta.serializer(), text)
+        val bytes = Files.readAllBytes(file.toPath())
+        val parsed = (if (!bypassNative) NativeChatMeta.decode(bytes) else null)
+            ?: chatJson.decodeFromString(ConversationMeta.serializer(), bytes.decodeToString())
         synchronized(metaCache) { metaCache[key] = parsed }
         committedMetas[id] = CommittedMeta(parsed, key)
         return parsed
+    }
+
+    internal fun cacheScannedMeta(id: String, meta: ConversationMeta, key: MetaKey) {
+        synchronized(metaCache) { metaCache[key] = meta }
+        committedMetas[id] = CommittedMeta(meta, key)
+    }
+
+    internal fun evictCommitted(id: String) {
+        committedMetas.remove(id)
     }
 
     /**
@@ -317,7 +351,7 @@ internal class ChatStore(private val root: File) {
         }
         writeAtomically(
             file,
-            chatJson.encodeCoreBytes(ConversationMeta.serializer(), meta),
+            NativeChatMeta.encode(meta) ?: chatJson.encodeCoreBytes(ConversationMeta.serializer(), meta),
         )
         val key = metaKey(file)
         if (key == null) committedMetas.remove(meta.id)
