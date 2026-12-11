@@ -430,14 +430,25 @@ class LlmClient(http: OkHttpClient? = null) {
     ): AssistantTurn = withContext(Dispatchers.IO) {
         val protocol = settings.protocol
         val url = endpoint(settings.baseUrl, protocol)
-        val strings = WireStringParts()
-        val payload = JsonStreamingBody(
-            buildRequestBody(settings, messages, tools, protocol, strings),
-            strings,
-            JSON_MEDIA,
-            currentCoroutineContext(),
-            ownDocument = true,
-        )
+        val payload = NativeLlmRequest.prepare(
+            settings = settings,
+            messages = messages,
+            tools = tools,
+            protocol = protocol,
+            mediaType = JSON_MEDIA,
+            context = currentCoroutineContext(),
+            orderedMessages = ::orderedToolResults,
+            serializeTool = { spec -> encodeToolRawJson(protocol, spec) },
+        ) ?: run {
+            val strings = WireStringParts()
+            JsonStreamingBody(
+                buildRequestBody(settings, messages, tools, protocol, strings),
+                strings,
+                JSON_MEDIA,
+                currentCoroutineContext(),
+                ownDocument = true,
+            )
+        }
         val builder = Request.Builder()
             .url(url)
             .header("Content-Type", "application/json")
@@ -495,12 +506,22 @@ class LlmClient(http: OkHttpClient? = null) {
                                     put("code", JsonPrimitive(response.code))
                                     put("at", JsonPrimitive(System.currentTimeMillis()))
                                     put("model", JsonPrimitive(settings.model))
-                                    put("requestChars", JsonPrimitive(payload.characterLength))
+                                    val requestChars = when (payload) {
+                                        is NativeLlmRequestBody -> payload.characterLength
+                                        is JsonStreamingBody -> payload.characterLength
+                                        else -> 0L
+                                    }
+                                    put("requestChars", JsonPrimitive(requestChars))
                                     put("responseChars", JsonPrimitive(errBody.length))
                                     // 摘要：只留状态行，不含请求/响应正文。
                                     if (fullDump) {
                                         put("response", JsonPrimitive(errBody.take(8_000)))
-                                        put("request", JsonPrimitive(payload.preview(2_000_000)))
+                                        val requestPreview = when (payload) {
+                                            is NativeLlmRequestBody -> payload.preview(2_000_000)
+                                            is JsonStreamingBody -> payload.preview(2_000_000)
+                                            else -> ""
+                                        }
+                                        put("request", JsonPrimitive(requestPreview))
                                     }
                                 }
                                 java.io.File(app.filesDir, "last-http-error.json").writeText(dump.toString())
@@ -1111,7 +1132,7 @@ class LlmClient(http: OkHttpClient? = null) {
     }
 
     /** Keep tool results together on the request without changing transcript/source spans. */
-    private fun orderedToolResults(messages: List<ChatMessage>): List<ChatMessage> {
+    internal fun orderedToolResults(messages: List<ChatMessage>): List<ChatMessage> {
         var ordered: ArrayList<ChatMessage>? = null
         var outstanding: MutableSet<String>? = null
         var delayed: ArrayList<ChatMessage>? = null
@@ -1504,6 +1525,13 @@ class LlmClient(http: OkHttpClient? = null) {
         }
     }
 
+    /** Pre-serialized raw JSON string for a tool spec, cached per `(ToolWireFormat, ToolSpec)`. */
+    internal fun encodeToolRawJson(protocol: String, spec: ToolSpec): String = when (protocol) {
+        PROTOCOL_ANTHROPIC -> cachedToolJson(ToolWireFormat.ANTHROPIC, spec) { encodeAnthropicTool(it).toString() }
+        PROTOCOL_RESPONSES -> cachedToolJson(ToolWireFormat.RESPONSES, spec) { encodeResponseTool(it).toString() }
+        else -> cachedToolJson(ToolWireFormat.OPENAI, spec) { encodeTool(it).toString() }
+    }
+
     /** `{"type":"object","properties":{…}}`：缺什么补什么，已有的关键字原样保留。 */
     private fun JsonObject.normalizedSchema(): JsonObject {
         val props = this["properties"] as? JsonObject
@@ -1622,6 +1650,13 @@ class LlmClient(http: OkHttpClient? = null) {
                 ): Boolean = size > MAX_ENCODED_TOOLS
             }
 
+        private val encodedToolJsonCache =
+            object : LinkedHashMap<ToolCacheKey, String>(64, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<ToolCacheKey, String>?,
+                ): Boolean = size > MAX_ENCODED_TOOLS
+            }
+
         private fun cachedTool(
             format: ToolWireFormat,
             spec: ToolSpec,
@@ -1635,6 +1670,23 @@ class LlmClient(http: OkHttpClient? = null) {
             synchronized(encodedToolCache) {
                 encodedToolCache[key]?.let { return it }
                 encodedToolCache[key] = encoded
+            }
+            return encoded
+        }
+
+        private fun cachedToolJson(
+            format: ToolWireFormat,
+            spec: ToolSpec,
+            build: (ToolSpec) -> String,
+        ): String {
+            val key = ToolCacheKey(format, spec)
+            synchronized(encodedToolJsonCache) {
+                encodedToolJsonCache[key]?.let { return it }
+            }
+            val encoded = build(spec)
+            synchronized(encodedToolJsonCache) {
+                encodedToolJsonCache[key]?.let { return it }
+                encodedToolJsonCache[key] = encoded
             }
             return encoded
         }

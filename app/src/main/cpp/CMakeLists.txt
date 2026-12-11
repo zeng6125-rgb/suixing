@@ -100,7 +100,7 @@ add_library(suixing_search SHARED
     text_read_jni.cpp core_jni.cpp memory_prompt_jni.cpp request_budget_jni.cpp
     loop_policy_jni.cpp json_document_jni.cpp edit_ops_jni.cpp usage_aggregation_jni.cpp
     wire_text_jni.cpp skill_catalog_jni.cpp drawer_order_jni.cpp runtime_jni.cpp
-    ui_dump_jni.cpp speech_clean_jni.cpp web_html_jni.cpp llm_ops_jni.cpp
+    ui_dump_jni.cpp speech_clean_jni.cpp web_html_jni.cpp llm_ops_jni.cpp llm_request_jni.cpp
     file_observe_jni.cpp run_ledger_jni.cpp tool_preview_jni.cpp plugin_ops_jni.cpp
     profile_ops_jni.cpp shell_inspect_jni.cpp compaction_plan_jni.cpp
     perf_stats_jni.cpp domain_rules_jni.cpp glob_match_jni.cpp tool_batch_jni.cpp

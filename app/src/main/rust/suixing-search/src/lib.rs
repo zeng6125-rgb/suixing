@@ -932,6 +932,7 @@ mod json_document;
 mod json_encode;
 mod live_metrics;
 mod llm_ops;
+mod llm_request_wire;
 mod loop_policy;
 pub mod markdown_native;
 mod mcp_ops;
