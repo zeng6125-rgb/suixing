@@ -58,9 +58,26 @@ internal class ConversationViewports(
     init {
         scope.launch(Dispatchers.IO) {
             val saved = try {
-                preferences.data.first().asMap().mapNotNull { (key, value) ->
-                    if (!key.name.startsWith(PREFIX) || value !is String) null
-                    else runCatching { json.decodeCoreValue<ViewportBookmark>(value) }.getOrNull()
+                val rawEntries = preferences.data.first().asMap().mapNotNull { (key, value) ->
+                    if (!key.name.startsWith(PREFIX) || value !is String) null else value
+                }
+                if (rawEntries.isEmpty()) {
+                    emptyList()
+                } else {
+                    val nativeDecoded = NativeAppStores.decodeViewportBatch(rawEntries)
+                    if (nativeDecoded != null) {
+                        ArrayList<ViewportBookmark>(rawEntries.size).apply {
+                            for (i in rawEntries.indices) {
+                                val bookmark = nativeDecoded[i]
+                                    ?: runCatching { json.decodeCoreValue<ViewportBookmark>(rawEntries[i]) }.getOrNull()
+                                if (bookmark != null) add(bookmark)
+                            }
+                        }
+                    } else {
+                        rawEntries.mapNotNull { value ->
+                            runCatching { json.decodeCoreValue<ViewportBookmark>(value) }.getOrNull()
+                        }
+                    }
                 }
             } catch (failure: IOException) {
                 android.util.Log.w("suixing-viewport", "cannot load reading positions", failure)
@@ -77,7 +94,8 @@ internal class ConversationViewports(
                     preferences.edit { values ->
                         when (write) {
                             is Write.Save -> values[stringPreferencesKey(PREFIX + write.bookmark.conversationId)] =
-                                json.encodeToString(ViewportBookmark.serializer(), write.bookmark)
+                                NativeAppStores.encodeViewport(write.bookmark)
+                                    ?: json.encodeToString(ViewportBookmark.serializer(), write.bookmark)
                             is Write.Delete -> values.remove(stringPreferencesKey(PREFIX + write.id))
                         }
                     }

@@ -119,7 +119,12 @@ class GoalStore(private val file: File) {
     private fun save(goal: Goal): Goal {
         val stored = goal.copy(updatedAt = System.currentTimeMillis())
         file.parentFile?.mkdirs()
-        AtomicFiles.writeText(file, json.encodeToString(stored))
+        val encoded = NativeAppStores.encodeGoal(stored)
+        if (encoded != null) {
+            AtomicFiles.writeBytes(file, encoded)
+        } else {
+            AtomicFiles.writeText(file, json.encodeToString(stored))
+        }
         publish(stored)
         return stored
     }
@@ -130,6 +135,11 @@ class GoalStore(private val file: File) {
     }
 
     private fun load(): Goal {
+        when (val native = NativeAppStores.readGoal(file)) {
+            is NativeAppStores.ReadResult.Loaded -> return native.value
+            NativeAppStores.ReadResult.Missing -> return Goal()
+            NativeAppStores.ReadResult.Fallback -> Unit
+        }
         if (!file.exists()) return Goal()
         return runCatching { json.decodeCoreObject(Goal.serializer(), file.readText()) }.getOrElse {
             // A corrupt goal must not silently become a different objective: keep the bad

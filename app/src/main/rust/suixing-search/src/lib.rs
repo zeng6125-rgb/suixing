@@ -916,6 +916,7 @@ fn emit(
 }
 
 // Feature modules share the parent buffer/cancellation ABI; JNI is a thin byte bridge.
+mod app_stores_wire;
 mod chat_log;
 mod chat_meta_wire;
 mod core_ops;

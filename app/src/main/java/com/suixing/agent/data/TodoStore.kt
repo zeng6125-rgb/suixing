@@ -39,6 +39,11 @@ class TodoStore(private val file: File) {
     private val lock = Any()
 
     fun read(): List<TodoItem> = synchronized(lock) {
+        when (val native = NativeAppStores.readTodos(file)) {
+            is NativeAppStores.ReadResult.Loaded -> return@synchronized native.value
+            NativeAppStores.ReadResult.Missing -> return@synchronized emptyList()
+            NativeAppStores.ReadResult.Fallback -> Unit
+        }
         if (!file.exists()) {
             emptyList()
         } else {
@@ -63,10 +68,14 @@ class TodoStore(private val file: File) {
             item.copy(id = item.id.ifBlank { "t${index + 1}" })
         }
         file.parentFile?.mkdirs()
-        val text = json.encodeToString(stored)
         // Keep the last valid board if replacement fails. The caller must see the failure so
         // its latest-write queue can avoid marking this snapshot as persisted.
-        com.suixing.agent.core.AtomicFiles.writeText(file, text)
+        val encoded = NativeAppStores.encodeTodos(stored)
+        if (encoded != null) {
+            com.suixing.agent.core.AtomicFiles.writeBytes(file, encoded)
+        } else {
+            com.suixing.agent.core.AtomicFiles.writeText(file, json.encodeToString(stored))
+        }
         stored
     }
 

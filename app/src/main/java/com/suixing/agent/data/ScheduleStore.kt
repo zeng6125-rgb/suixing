@@ -181,16 +181,21 @@ class ScheduleStore(private val file: File) {
 
     fun read(): List<Schedule> = synchronized(lock) {
         snapshot?.let { return@synchronized it }
-        if (!file.exists()) {
-            emptyList()
-        } else {
-            runCatching { json.decodeCoreValue<List<Schedule>>(file.readText()) }.getOrElse {
-                // A corrupt board must not read back as "no reminders at all": keep the bad file
-                // next to the original name, or the next write would bury it for good.
-                file.renameTo(File(file.parentFile, "schedules.corrupt.json"))
+        val loaded = when (val native = NativeAppStores.readSchedules(file)) {
+            is NativeAppStores.ReadResult.Loaded -> native.value
+            NativeAppStores.ReadResult.Missing -> emptyList()
+            NativeAppStores.ReadResult.Fallback -> if (!file.exists()) {
                 emptyList()
+            } else {
+                runCatching { json.decodeCoreValue<List<Schedule>>(file.readText()) }.getOrElse {
+                    // A corrupt board must not read back as "no reminders at all": keep the bad file
+                    // next to the original name, or the next write would bury it for good.
+                    file.renameTo(File(file.parentFile, "schedules.corrupt.json"))
+                    emptyList()
+                }
             }
-        }.also { snapshot = it }
+        }
+        loaded.also { snapshot = it }
     }
 
     fun write(items: List<Schedule>): List<Schedule> = synchronized(lock) {
@@ -199,7 +204,12 @@ class ScheduleStore(private val file: File) {
         // a truncated board, and a truncated board reads back as "no reminders at all".
         // 公共原子写（issue #69 P1-B）：写 .tmp → fsync → 原子替换；失败就抛，
         // 不再"rename 失败就原地覆盖"（那会在写失败时毁掉旧文件）。
-        com.suixing.agent.core.AtomicFiles.writeText(file, json.encodeToString(items))
+        val encoded = NativeAppStores.encodeSchedules(items)
+        if (encoded != null) {
+            com.suixing.agent.core.AtomicFiles.writeBytes(file, encoded)
+        } else {
+            com.suixing.agent.core.AtomicFiles.writeText(file, json.encodeToString(items))
+        }
         items.toList().also { snapshot = it }
     }
 
