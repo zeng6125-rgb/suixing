@@ -793,6 +793,10 @@ class LlmClient(http: OkHttpClient? = null) {
         }
 
         fun acceptTurnEvent(event: NativeTurnEvent, onDelta: (String) -> Unit, onReasoning: (String) -> Unit) {
+            event.usage?.let { parsed ->
+                if (event.mergeUsage) mergeUsageValue(parsed) else usage = parsed
+            }
+            event.finishReason?.let { finishReason = it }
             emitThinking(event.reasoning, onReasoning)
             emitText(event.text, onDelta)
             for (call in event.calls) {
@@ -809,6 +813,9 @@ class LlmClient(http: OkHttpClient? = null) {
                         appendCall(idx, null, null, call.arguments)
                     }
                 }
+            }
+            if (event.finishByTools) {
+                finishReason = if (hasToolCalls()) "tool_calls" else "stop"
             }
             if (event.stopIfNull && finishReason == null) finishReason = "stop"
         }
@@ -1028,6 +1035,10 @@ class LlmClient(http: OkHttpClient? = null) {
         /** Anthropic splits the counts across two events, so a later block is added, not set. */
         private fun mergeUsage(block: JsonObject) {
             val parsed = parseUsage(block) ?: return
+            mergeUsageValue(parsed)
+        }
+
+        private fun mergeUsageValue(parsed: Usage) {
             val existing = usage
             if (existing == null) {
                 usage = parsed

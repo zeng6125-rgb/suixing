@@ -36,6 +36,10 @@ internal class NativeTurnEvent(
     val reasoning: String?,
     val stopIfNull: Boolean,
     val calls: List<NativeTurnCall>,
+    val finishReason: String? = null,
+    val finishByTools: Boolean = false,
+    val usage: Usage? = null,
+    val mergeUsage: Boolean = false,
 )
 
 internal data class NativeSseEvent(
@@ -151,6 +155,8 @@ internal class NativeSseStream private constructor(id: Long) : Closeable {
             return NativeJsonTree.readUtf16String(input, length)
         }
 
+        internal fun decodeTurnEventPayload(input: ByteBuffer): NativeTurnEvent = turnEvent(input)
+
         private fun turnEvent(input: ByteBuffer): NativeTurnEvent {
             val mask = NativeJsonTree.integer(input)
             val text = optString(input)
@@ -170,11 +176,26 @@ internal class NativeSseStream private constructor(id: Long) : Closeable {
                     arguments = optString(input),
                 )
             }
+            val finishReason = if ((mask and 2) != 0) optString(input) else null
+            val usage = if ((mask and 8) != 0) {
+                Usage(
+                    promptTokens = NativeJsonTree.integer(input),
+                    completionTokens = NativeJsonTree.integer(input),
+                    reasoningTokens = NativeJsonTree.integer(input),
+                    cachedTokens = NativeJsonTree.integer(input),
+                )
+            } else {
+                null
+            }
             return NativeTurnEvent(
                 text = text,
                 reasoning = reasoning,
                 stopIfNull = (mask and 1) != 0,
                 calls = calls,
+                finishReason = finishReason,
+                finishByTools = (mask and 4) != 0,
+                usage = usage,
+                mergeUsage = (mask and 16) != 0,
             )
         }
         internal fun decodeObject(bytes: ByteArray): JsonObject =

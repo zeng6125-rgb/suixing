@@ -161,4 +161,24 @@ class RunLedgerTest {
         assertEquals(expected, stripJobListElapsed(raw))
         assertEquals("no jobs here", stripJobListElapsed("no jobs here"))
     }
+
+    @Test
+    fun `cjk emoji and job_list volatile elapsed suffixes hash stably`() {
+        val ledger = RunLedger(maxRounds = 20)
+        val cjkArgs = args("""{"q":"中文检索🚀"}""")
+        val cjkResult = ToolResult.success("匹配结果：你好🙂\n第二行")
+        ledger.record(1, "grep_files", cjkArgs, cjkResult)
+        ledger.record(2, "grep_files", cjkArgs, cjkResult)
+        ledger.record(3, "grep_files", cjkArgs, cjkResult)
+        assertTrue(ledger.warning().orEmpty().contains("3 次"))
+
+        // Polling job_list with only elapsed time changing does not count as progress and never resets repeats.
+        val jobLedger = RunLedger(maxRounds = 20)
+        jobLedger.record(1, "run_shell", sameArgs, sameResult)
+        jobLedger.record(2, "run_shell", sameArgs, sameResult)
+        jobLedger.record(3, "job_list", JsonObject(emptyMap()), ToolResult.success("- j1 [running] 1.2s  build"))
+        jobLedger.record(4, "job_list", JsonObject(emptyMap()), ToolResult.success("- j1 [running] 18.9s  build"))
+        jobLedger.record(5, "run_shell", sameArgs, sameResult)
+        assertTrue(jobLedger.warning().orEmpty().contains("3 次"))
+    }
 }

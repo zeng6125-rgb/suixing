@@ -748,23 +748,115 @@ fn compact_delta(chunk: &Value, protocol: u8) -> Option<(&str, &str)> {
 struct TurnCallDelta<'a> {
     mode: u32,
     index: i32,
-    item_id: Option<&'a str>,
-    id: Option<&'a str>,
-    name: Option<&'a str>,
-    arguments: Option<&'a str>,
+    item_id: Option<Cow<'a, str>>,
+    id: Option<Cow<'a, str>>,
+    name: Option<Cow<'a, str>>,
+    arguments: Option<Cow<'a, str>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TurnUsage {
+    prompt: i32,
+    completion: i32,
+    reasoning: i32,
+    cached: i32,
+}
+
+impl TurnUsage {
+    fn non_zero(prompt: i32, completion: i32, reasoning: i32, cached: i32) -> Option<Self> {
+        if prompt == 0 && completion == 0 && reasoning == 0 && cached == 0 {
+            None
+        } else {
+            Some(Self {
+                prompt,
+                completion,
+                reasoning,
+                cached,
+            })
+        }
+    }
 }
 
 struct TurnEvent<'a> {
-    text: Option<&'a str>,
-    reasoning: Option<&'a str>,
+    text: Option<Cow<'a, str>>,
+    reasoning: Option<Cow<'a, str>>,
     stop_if_null: bool,
+    finish_reason: Option<Cow<'a, str>>,
+    finish_by_tools: bool,
+    usage: Option<TurnUsage>,
+    merge_usage: bool,
     calls: Vec<TurnCallDelta<'a>>,
+}
+
+const TURN_FLAG_STOP_IF_NULL: u32 = 1 << 0;
+const TURN_FLAG_FINISH_REASON: u32 = 1 << 1;
+const TURN_FLAG_FINISH_BY_TOOLS: u32 = 1 << 2;
+const TURN_FLAG_USAGE: u32 = 1 << 3;
+const TURN_FLAG_MERGE_USAGE: u32 = 1 << 4;
+
+fn to_finish_reason<'a>(raw: Cow<'a, str>) -> Cow<'a, str> {
+    match raw.as_ref() {
+        "max_tokens" | "max_output_tokens" => Cow::Borrowed("length"),
+        "end_turn" => Cow::Borrowed("stop"),
+        "tool_use" => Cow::Borrowed("tool_calls"),
+        _ => raw,
+    }
 }
 
 fn opt_string_field<'a>(value: Option<&'a Value>) -> Option<Option<&'a str>> {
     match value {
         None | Some(Value::Null) => Some(None),
         Some(Value::String(s)) => Some(Some(s.as_str())),
+        _ => None,
+    }
+}
+
+fn opt_usage_int_value(value: Option<&Value>) -> Option<Option<i32>> {
+    match value {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Number(num)) => num
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .map(Some),
+        _ => None,
+    }
+}
+
+fn nested_usage_int_value(
+    map: &serde_json::Map<String, Value>,
+    parent: &str,
+    child: &str,
+) -> Option<Option<i32>> {
+    match map.get(parent) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Object(inner)) => opt_usage_int_value(inner.get(child)),
+        _ => Some(None),
+    }
+}
+
+fn parse_usage_value(value: Option<&Value>) -> Option<Option<TurnUsage>> {
+    match value {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Object(map)) => {
+            let prompt = opt_usage_int_value(map.get("prompt_tokens"))?
+                .or(opt_usage_int_value(map.get("input_tokens"))?)
+                .unwrap_or(0);
+            let completion = opt_usage_int_value(map.get("completion_tokens"))?
+                .or(opt_usage_int_value(map.get("output_tokens"))?)
+                .unwrap_or(0);
+            let reasoning = nested_usage_int_value(map, "completion_tokens_details", "reasoning_tokens")?
+                .or(opt_usage_int_value(map.get("completion_thinking_tokens"))?)
+                .or(opt_usage_int_value(map.get("reasoning_tokens"))?)
+                .or(opt_usage_int_value(map.get("thinking_tokens"))?)
+                .or(nested_usage_int_value(map, "output_tokens_details", "thinking_tokens")?)
+                .unwrap_or(0);
+            let cached = nested_usage_int_value(map, "prompt_tokens_details", "cached_tokens")?
+                .or(opt_usage_int_value(map.get("prompt_cache_hit_tokens"))?)
+                .or(opt_usage_int_value(map.get("cache_read_input_tokens"))?)
+                .or(opt_usage_int_value(map.get("cached_tokens"))?)
+                .unwrap_or(0);
+            Some(TurnUsage::non_zero(prompt, completion, reasoning, cached))
+        }
         _ => None,
     }
 }
@@ -786,7 +878,7 @@ fn opt_int_or_zero(value: Option<&Value>) -> Option<i32> {
 }
 
 fn compact_turn_event(chunk: &Value, protocol: u8) -> Option<TurnEvent<'_>> {
-    if chunk.get("error").is_some() || chunk.get("usage").is_some() {
+    if chunk.get("error").is_some() {
         return None;
     }
     match protocol {
@@ -794,56 +886,97 @@ fn compact_turn_event(chunk: &Value, protocol: u8) -> Option<TurnEvent<'_>> {
             if chunk.get("reasoning_content").is_some() || chunk.get("reasoning").is_some() {
                 return None;
             }
-            let choice = chunk.get("choices")?.as_array()?.first()?.as_object()?;
-            if choice
-                .get("finish_reason")
-                .is_some_and(|value| !value.is_null())
-                || ["message", "reasoning_content", "reasoning"]
-                    .iter()
-                    .any(|key| choice.contains_key(*key))
+            let usage = parse_usage_value(chunk.get("usage"))?;
+            let choices = match chunk.get("choices") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(arr)) => Some(arr),
+                _ => return None,
+            };
+            let Some(choice) = choices.and_then(|arr| arr.first()).and_then(Value::as_object) else {
+                return usage.map(|u| TurnEvent {
+                    text: None,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: Some(u),
+                    merge_usage: false,
+                    calls: Vec::new(),
+                });
+            };
+            if ["message", "reasoning_content", "reasoning"]
+                .iter()
+                .any(|key| choice.contains_key(*key))
             {
                 return None;
             }
-            let delta = choice.get("delta")?.as_object()?;
-            let raw_calls = delta.get("tool_calls")?.as_array()?;
-            if raw_calls.is_empty() {
+            let finish_reason = opt_string_field(choice.get("finish_reason"))?.map(Cow::Borrowed);
+            let delta = match choice.get("delta") {
+                None | Some(Value::Null) => None,
+                Some(Value::Object(obj)) => Some(obj),
+                _ => return None,
+            };
+            let (text, reasoning, calls, saw_empty_calls) = if let Some(delta) = delta {
+                let text = opt_string_field(delta.get("content"))?.map(Cow::Borrowed);
+                let primary = opt_string_field(delta.get("reasoning_content"))?;
+                let secondary = opt_string_field(delta.get("reasoning"))?;
+                let reasoning = match primary {
+                    Some(p) if !p.trim_matches(kotlin_whitespace).is_empty() => Some(Cow::Borrowed(p)),
+                    _ => secondary.map(Cow::Borrowed),
+                };
+                let mut calls = Vec::new();
+                let mut saw_empty_calls = false;
+                if let Some(raw_calls_val) = delta.get("tool_calls") {
+                    match raw_calls_val {
+                        Value::Null => {}
+                        Value::Array(raw_calls) => {
+                            if raw_calls.is_empty() {
+                                saw_empty_calls = true;
+                            } else {
+                                calls.reserve(raw_calls.len());
+                                for element in raw_calls {
+                                    let Some(item) = element.as_object() else {
+                                        continue;
+                                    };
+                                    let Some(function) = item.get("function").and_then(Value::as_object) else {
+                                        continue;
+                                    };
+                                    let index = opt_int_or_zero(item.get("index"))?;
+                                    let id = opt_string_field(item.get("id"))?.map(Cow::Borrowed);
+                                    let name = opt_string_field(function.get("name"))?.map(Cow::Borrowed);
+                                    let arguments = opt_string_field(function.get("arguments"))?.map(Cow::Borrowed);
+                                    calls.push(TurnCallDelta {
+                                        mode: 0,
+                                        index,
+                                        item_id: None,
+                                        id,
+                                        name,
+                                        arguments,
+                                    });
+                                }
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                (text, reasoning, calls, saw_empty_calls)
+            } else {
+                (None, None, Vec::new(), false)
+            };
+            if saw_empty_calls && finish_reason.is_none() && usage.is_none() {
                 return None;
             }
-            let text = opt_string_field(delta.get("content"))?;
-            let primary = opt_string_field(delta.get("reasoning_content"))?;
-            let secondary = opt_string_field(delta.get("reasoning"))?;
-            let reasoning = match primary {
-                Some(p) if !p.trim_matches(kotlin_whitespace).is_empty() => Some(p),
-                _ => secondary,
-            };
-            let mut calls = Vec::with_capacity(raw_calls.len());
-            for element in raw_calls {
-                let Some(item) = element.as_object() else {
-                    continue;
-                };
-                let Some(function) = item.get("function").and_then(Value::as_object) else {
-                    continue;
-                };
-                let index = opt_int_or_zero(item.get("index"))?;
-                let id = opt_string_field(item.get("id"))?;
-                let name = opt_string_field(function.get("name"))?;
-                let arguments = opt_string_field(function.get("arguments"))?;
-                calls.push(TurnCallDelta {
-                    mode: 0,
-                    index,
-                    item_id: None,
-                    id,
-                    name,
-                    arguments,
-                });
-            }
-            if calls.is_empty() {
+            if calls.is_empty() && finish_reason.is_none() && usage.is_none() {
                 return None;
             }
             Some(TurnEvent {
                 text,
                 reasoning,
                 stop_if_null: false,
+                finish_reason,
+                finish_by_tools: false,
+                usage,
+                merge_usage: false,
                 calls,
             })
         }
@@ -854,11 +987,15 @@ fn compact_turn_event(chunk: &Value, protocol: u8) -> Option<TurnEvent<'_>> {
                     return None;
                 }
                 let index = opt_int_or_zero(chunk.get("index"))?;
-                let arguments = opt_string_field(delta.get("partial_json"))?;
+                let arguments = opt_string_field(delta.get("partial_json"))?.map(Cow::Borrowed);
                 Some(TurnEvent {
                     text: None,
                     reasoning: None,
                     stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: None,
+                    merge_usage: false,
                     calls: vec![TurnCallDelta {
                         mode: 0,
                         index,
@@ -879,14 +1016,18 @@ fn compact_turn_event(chunk: &Value, protocol: u8) -> Option<TurnEvent<'_>> {
                     Some(Value::Object(map)) if map.is_empty() => {}
                     _ => return None,
                 }
-                let text = opt_string_field(block.get("text"))?;
+                let text = opt_string_field(block.get("text"))?.map(Cow::Borrowed);
                 let index = opt_int_or_zero(chunk.get("index"))?;
-                let id = opt_string_field(block.get("id"))?;
-                let name = opt_string_field(block.get("name"))?;
+                let id = opt_string_field(block.get("id"))?.map(Cow::Borrowed);
+                let name = opt_string_field(block.get("name"))?.map(Cow::Borrowed);
                 Some(TurnEvent {
                     text,
                     reasoning: None,
                     stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: None,
+                    merge_usage: false,
                     calls: vec![TurnCallDelta {
                         mode: 0,
                         index,
@@ -897,10 +1038,52 @@ fn compact_turn_event(chunk: &Value, protocol: u8) -> Option<TurnEvent<'_>> {
                     }],
                 })
             }
+            "message_start" => {
+                let usage = match chunk.get("message") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(msg)) => parse_usage_value(msg.get("usage"))?,
+                    _ => return None,
+                };
+                Some(TurnEvent {
+                    text: None,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage,
+                    merge_usage: false,
+                    calls: Vec::new(),
+                })
+            }
+            "message_delta" => {
+                let finish_reason = match chunk.get("delta") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(delta)) => {
+                        opt_string_field(delta.get("stop_reason"))?
+                            .map(|s| to_finish_reason(Cow::Borrowed(s)))
+                    }
+                    _ => return None,
+                };
+                let usage = parse_usage_value(chunk.get("usage"))?;
+                Some(TurnEvent {
+                    text: None,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason,
+                    finish_by_tools: false,
+                    usage,
+                    merge_usage: true,
+                    calls: Vec::new(),
+                })
+            }
             "message_stop" => Some(TurnEvent {
                 text: None,
                 reasoning: None,
                 stop_if_null: true,
+                finish_reason: None,
+                finish_by_tools: false,
+                usage: None,
+                merge_usage: false,
                 calls: Vec::new(),
             }),
             _ => None,
@@ -915,17 +1098,21 @@ fn compact_turn_event(chunk: &Value, protocol: u8) -> Option<TurnEvent<'_>> {
                 let raw_call_id = opt_string_field(item.get("call_id"))?;
                 let item_id = raw_id.or(raw_call_id)?;
                 let id = raw_call_id.or(Some(item_id));
-                let name = opt_string_field(item.get("name"))?;
-                let arguments = opt_string_field(item.get("arguments"))?;
+                let name = opt_string_field(item.get("name"))?.map(Cow::Borrowed);
+                let arguments = opt_string_field(item.get("arguments"))?.map(Cow::Borrowed);
                 Some(TurnEvent {
                     text: None,
                     reasoning: None,
                     stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: None,
+                    merge_usage: false,
                     calls: vec![TurnCallDelta {
                         mode: 1,
                         index: 0,
-                        item_id: Some(item_id),
-                        id,
+                        item_id: Some(Cow::Borrowed(item_id)),
+                        id: id.map(Cow::Borrowed),
                         name,
                         arguments,
                     }],
@@ -933,19 +1120,52 @@ fn compact_turn_event(chunk: &Value, protocol: u8) -> Option<TurnEvent<'_>> {
             }
             "response.function_call_arguments.delta" => {
                 let item_id = opt_string_field(chunk.get("item_id"))??;
-                let arguments = opt_string_field(chunk.get("delta"))?;
+                let arguments = opt_string_field(chunk.get("delta"))?.map(Cow::Borrowed);
                 Some(TurnEvent {
                     text: None,
                     reasoning: None,
                     stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: None,
+                    merge_usage: false,
                     calls: vec![TurnCallDelta {
                         mode: 2,
                         index: 0,
-                        item_id: Some(item_id),
+                        item_id: Some(Cow::Borrowed(item_id)),
                         id: None,
                         name: None,
                         arguments,
                     }],
+                })
+            }
+            "response.completed" | "response.incomplete" => {
+                let (usage, incomplete) = match chunk.get("response") {
+                    None | Some(Value::Null) => (None, None),
+                    Some(Value::Object(resp)) => {
+                        let u = parse_usage_value(resp.get("usage"))?;
+                        let reason = match resp.get("incomplete_details") {
+                            None | Some(Value::Null) => None,
+                            Some(Value::Object(details)) => {
+                                opt_string_field(details.get("reason"))?
+                                    .map(|s| to_finish_reason(Cow::Borrowed(s)))
+                            }
+                            _ => return None,
+                        };
+                        (u, reason)
+                    }
+                    _ => return None,
+                };
+                let finish_by_tools = incomplete.is_none();
+                Some(TurnEvent {
+                    text: None,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason: incomplete,
+                    finish_by_tools,
+                    usage,
+                    merge_usage: false,
+                    calls: Vec::new(),
                 })
             }
             _ => None,
@@ -963,10 +1183,25 @@ fn put_opt_string(output: &mut Vec<u8>, value: Option<&str>) {
 
 fn encode_turn_event(event: TurnEvent<'_>) -> Option<Vec<u8>> {
     let mut body = response_buffer(64);
-    let flags_mask = u32::from(event.stop_if_null);
+    let mut flags_mask = 0u32;
+    if event.stop_if_null {
+        flags_mask |= TURN_FLAG_STOP_IF_NULL;
+    }
+    if event.finish_reason.is_some() {
+        flags_mask |= TURN_FLAG_FINISH_REASON;
+    }
+    if event.finish_by_tools {
+        flags_mask |= TURN_FLAG_FINISH_BY_TOOLS;
+    }
+    if event.usage.is_some() {
+        flags_mask |= TURN_FLAG_USAGE;
+    }
+    if event.merge_usage {
+        flags_mask |= TURN_FLAG_MERGE_USAGE;
+    }
     body.extend_from_slice(&flags_mask.to_le_bytes());
-    put_opt_string(&mut body, event.text);
-    put_opt_string(&mut body, event.reasoning);
+    put_opt_string(&mut body, event.text.as_deref());
+    put_opt_string(&mut body, event.reasoning.as_deref());
     if event.calls.len() > 1024 {
         return None;
     }
@@ -974,13 +1209,25 @@ fn encode_turn_event(event: TurnEvent<'_>) -> Option<Vec<u8>> {
     for call in event.calls {
         body.extend_from_slice(&call.mode.to_le_bytes());
         body.extend_from_slice(&call.index.to_le_bytes());
-        put_opt_string(&mut body, call.item_id);
-        put_opt_string(&mut body, call.id);
-        put_opt_string(&mut body, call.name);
-        put_opt_string(&mut body, call.arguments);
+        put_opt_string(&mut body, call.item_id.as_deref());
+        put_opt_string(&mut body, call.id.as_deref());
+        put_opt_string(&mut body, call.name.as_deref());
+        put_opt_string(&mut body, call.arguments.as_deref());
         if body.len() > MAX_TREE_BYTES + HEADER_BYTES {
             return None;
         }
+    }
+    if let Some(ref reason) = event.finish_reason {
+        put_opt_string(&mut body, Some(reason.as_ref()));
+    }
+    if let Some(u) = event.usage {
+        body.extend_from_slice(&u.prompt.to_le_bytes());
+        body.extend_from_slice(&u.completion.to_le_bytes());
+        body.extend_from_slice(&u.reasoning.to_le_bytes());
+        body.extend_from_slice(&u.cached.to_le_bytes());
+    }
+    if body.len() > MAX_TREE_BYTES + HEADER_BYTES {
+        return None;
     }
     Some(body)
 }
@@ -1645,6 +1892,1198 @@ fn fast_compact_delta<'a>(
     }
 }
 
+struct OptIntOrZeroSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OptIntOrZeroSeed<'_, '_> {
+    type Value = i32;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OptIntOrZeroSeed<'_, '_> {
+    type Value = i32;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("int, string, bool, or null")
+    }
+
+    #[inline]
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(0)
+    }
+    #[inline]
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(0)
+    }
+    #[inline]
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(i32::try_from(v).unwrap_or(0))
+    }
+    #[inline]
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(i32::try_from(v).unwrap_or(0))
+    }
+    #[inline]
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(0)
+    }
+    #[inline]
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(v.parse::<i32>().unwrap_or(0))
+    }
+}
+
+struct OptUsageIntSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OptUsageIntSeed<'_, '_> {
+    type Value = Option<i32>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OptUsageIntSeed<'_, '_> {
+    type Value = Option<i32>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("integer or null")
+    }
+
+    #[inline]
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+    #[inline]
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        self.0.node()?;
+        i32::try_from(v).map(Some).map_err(|_| self.0.bail())
+    }
+    #[inline]
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        self.0.node()?;
+        i32::try_from(v).map(Some).map_err(|_| self.0.bail())
+    }
+}
+
+struct UsageDetailsSeed<'a, 'c> {
+    state: &'a mut FastState<'c>,
+    target_key: &'static str,
+}
+
+impl<'de> DeserializeSeed<'de> for UsageDetailsSeed<'_, '_> {
+    type Value = Option<i32>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for UsageDetailsSeed<'_, '_> {
+    type Value = Option<i32>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("usage details object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.state.node()?;
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.state.node()?;
+        self.state.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut out = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.state))? {
+            seen.insert(self.state, key)?;
+            if key == self.target_key {
+                out = map.next_value_seed(OptUsageIntSeed(self.state))?;
+            } else {
+                map.next_value_seed(SkipValueSeed(self.state))?;
+            }
+        }
+        self.state.leave();
+        Ok(out)
+    }
+}
+
+struct OptUsageSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OptUsageSeed<'_, '_> {
+    type Value = Option<TurnUsage>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OptUsageSeed<'_, '_> {
+    type Value = Option<TurnUsage>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("usage object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut prompt_tokens = None;
+        let mut input_tokens = None;
+        let mut completion_tokens = None;
+        let mut output_tokens = None;
+        let mut ctd_reasoning = None;
+        let mut completion_thinking = None;
+        let mut reasoning_tokens = None;
+        let mut thinking_tokens = None;
+        let mut otd_thinking = None;
+        let mut ptd_cached = None;
+        let mut cache_hit = None;
+        let mut cache_read = None;
+        let mut cached_tokens = None;
+
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "prompt_tokens" => prompt_tokens = map.next_value_seed(OptUsageIntSeed(self.0))?,
+                "input_tokens" => input_tokens = map.next_value_seed(OptUsageIntSeed(self.0))?,
+                "completion_tokens" => {
+                    completion_tokens = map.next_value_seed(OptUsageIntSeed(self.0))?
+                }
+                "output_tokens" => output_tokens = map.next_value_seed(OptUsageIntSeed(self.0))?,
+                "completion_tokens_details" => {
+                    ctd_reasoning = map.next_value_seed(UsageDetailsSeed {
+                        state: self.0,
+                        target_key: "reasoning_tokens",
+                    })?
+                }
+                "completion_thinking_tokens" => {
+                    completion_thinking = map.next_value_seed(OptUsageIntSeed(self.0))?
+                }
+                "reasoning_tokens" => {
+                    reasoning_tokens = map.next_value_seed(OptUsageIntSeed(self.0))?
+                }
+                "thinking_tokens" => {
+                    thinking_tokens = map.next_value_seed(OptUsageIntSeed(self.0))?
+                }
+                "output_tokens_details" => {
+                    otd_thinking = map.next_value_seed(UsageDetailsSeed {
+                        state: self.0,
+                        target_key: "thinking_tokens",
+                    })?
+                }
+                "prompt_tokens_details" => {
+                    ptd_cached = map.next_value_seed(UsageDetailsSeed {
+                        state: self.0,
+                        target_key: "cached_tokens",
+                    })?
+                }
+                "prompt_cache_hit_tokens" => {
+                    cache_hit = map.next_value_seed(OptUsageIntSeed(self.0))?
+                }
+                "cache_read_input_tokens" => {
+                    cache_read = map.next_value_seed(OptUsageIntSeed(self.0))?
+                }
+                "cached_tokens" => cached_tokens = map.next_value_seed(OptUsageIntSeed(self.0))?,
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        let prompt = prompt_tokens.or(input_tokens).unwrap_or(0);
+        let completion = completion_tokens.or(output_tokens).unwrap_or(0);
+        let reasoning = ctd_reasoning
+            .or(completion_thinking)
+            .or(reasoning_tokens)
+            .or(thinking_tokens)
+            .or(otd_thinking)
+            .unwrap_or(0);
+        let cached = ptd_cached
+            .or(cache_hit)
+            .or(cache_read)
+            .or(cached_tokens)
+            .unwrap_or(0);
+        Ok(TurnUsage::non_zero(prompt, completion, reasoning, cached))
+    }
+}
+
+struct OaiFunctionSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiFunctionSeed<'_, '_> {
+    type Value = (Option<Cow<'de, str>>, Option<Cow<'de, str>>);
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiFunctionSeed<'_, '_> {
+    type Value = (Option<Cow<'de, str>>, Option<Cow<'de, str>>);
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("tool call function object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut name = None;
+        let mut arguments = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "name" => name = map.next_value_seed(OptStrSeed(self.0))?,
+                "arguments" => arguments = map.next_value_seed(OptStrSeed(self.0))?,
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        Ok((name, arguments))
+    }
+}
+
+struct OaiToolCallItemSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiToolCallItemSeed<'_, '_> {
+    type Value = Option<TurnCallDelta<'de>>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiToolCallItemSeed<'_, '_> {
+    type Value = Option<TurnCallDelta<'de>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("tool call item")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut index = 0i32;
+        let mut id = None;
+        let mut func: Option<(Option<Cow<'de, str>>, Option<Cow<'de, str>>)> = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "index" => index = map.next_value_seed(OptIntOrZeroSeed(self.0))?,
+                "id" => id = map.next_value_seed(OptStrSeed(self.0))?,
+                "function" => func = Some(map.next_value_seed(OaiFunctionSeed(self.0))?),
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        Ok(func.map(|(name, arguments)| TurnCallDelta {
+            mode: 0,
+            index,
+            item_id: None,
+            id,
+            name,
+            arguments,
+        }))
+    }
+}
+
+struct OaiToolCallsSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiToolCallsSeed<'_, '_> {
+    type Value = (Vec<TurnCallDelta<'de>>, bool);
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiToolCallsSeed<'_, '_> {
+    type Value = (Vec<TurnCallDelta<'de>>, bool);
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("tool_calls array or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok((Vec::new(), false))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut calls = Vec::new();
+        let mut saw_any = false;
+        while let Some(item) = seq.next_element_seed(OaiToolCallItemSeed(self.0))? {
+            saw_any = true;
+            if let Some(call) = item {
+                if calls.len() >= 1024 {
+                    return Err(self.0.bail());
+                }
+                calls.push(call);
+            }
+        }
+        self.0.leave();
+        Ok((calls, !saw_any))
+    }
+}
+
+#[derive(Default)]
+struct OaiTurnDelta<'de> {
+    content: Option<Cow<'de, str>>,
+    reasoning_content: Option<Cow<'de, str>>,
+    reasoning: Option<Cow<'de, str>>,
+    calls: Vec<TurnCallDelta<'de>>,
+    saw_empty_calls: bool,
+}
+
+struct OaiTurnDeltaSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiTurnDeltaSeed<'_, '_> {
+    type Value = Option<OaiTurnDelta<'de>>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiTurnDeltaSeed<'_, '_> {
+    type Value = Option<OaiTurnDelta<'de>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("openai delta object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut delta = OaiTurnDelta::default();
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "content" => delta.content = map.next_value_seed(OptStrSeed(self.0))?,
+                "reasoning_content" => {
+                    delta.reasoning_content = map.next_value_seed(OptStrSeed(self.0))?
+                }
+                "reasoning" => delta.reasoning = map.next_value_seed(OptStrSeed(self.0))?,
+                "tool_calls" => {
+                    let (calls, empty) = map.next_value_seed(OaiToolCallsSeed(self.0))?;
+                    delta.calls = calls;
+                    delta.saw_empty_calls = empty;
+                }
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        Ok(Some(delta))
+    }
+}
+
+struct OaiTurnChoice<'de> {
+    finish_reason: Option<Cow<'de, str>>,
+    delta: Option<OaiTurnDelta<'de>>,
+}
+
+struct OaiTurnChoice0Seed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiTurnChoice0Seed<'_, '_> {
+    type Value = Option<OaiTurnChoice<'de>>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiTurnChoice0Seed<'_, '_> {
+    type Value = Option<OaiTurnChoice<'de>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("openai choice object")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut finish_reason = None;
+        let mut delta = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "message" | "reasoning_content" | "reasoning" => return Err(self.0.bail()),
+                "finish_reason" => finish_reason = map.next_value_seed(OptStrSeed(self.0))?,
+                "delta" => delta = map.next_value_seed(OaiTurnDeltaSeed(self.0))?,
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        Ok(Some(OaiTurnChoice {
+            finish_reason,
+            delta,
+        }))
+    }
+}
+
+struct OaiTurnChoicesSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiTurnChoicesSeed<'_, '_> {
+    type Value = Option<OaiTurnChoice<'de>>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiTurnChoicesSeed<'_, '_> {
+    type Value = Option<OaiTurnChoice<'de>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("choices array or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let first = match seq.next_element_seed(OaiTurnChoice0Seed(self.0))? {
+            Some(choice) => choice,
+            None => None,
+        };
+        while seq.next_element_seed(SkipValueSeed(self.0))?.is_some() {}
+        self.0.leave();
+        Ok(first)
+    }
+}
+
+struct OaiTurnRootSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for OaiTurnRootSeed<'_, '_> {
+    type Value = TurnEvent<'de>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OaiTurnRootSeed<'_, '_> {
+    type Value = TurnEvent<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("openai turn chunk object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut usage = None;
+        let mut choice = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "error" | "reasoning_content" | "reasoning" => return Err(self.0.bail()),
+                "usage" => usage = map.next_value_seed(OptUsageSeed(self.0))?,
+                "choices" => choice = map.next_value_seed(OaiTurnChoicesSeed(self.0))?,
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        let Some(choice) = choice else {
+            return match usage {
+                Some(u) => Ok(TurnEvent {
+                    text: None,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: Some(u),
+                    merge_usage: false,
+                    calls: Vec::new(),
+                }),
+                None => Err(self.0.bail()),
+            };
+        };
+        let (text, reasoning, calls, saw_empty_calls) = if let Some(d) = choice.delta {
+            let reasoning = match d.reasoning_content {
+                Some(ref p) if !p.trim_matches(kotlin_whitespace).is_empty() => d.reasoning_content,
+                _ => d.reasoning,
+            };
+            (d.content, reasoning, d.calls, d.saw_empty_calls)
+        } else {
+            (None, None, Vec::new(), false)
+        };
+        if saw_empty_calls && choice.finish_reason.is_none() && usage.is_none() {
+            return Err(self.0.bail());
+        }
+        if calls.is_empty() && choice.finish_reason.is_none() && usage.is_none() {
+            return Err(self.0.bail());
+        }
+        Ok(TurnEvent {
+            text,
+            reasoning,
+            stop_if_null: false,
+            finish_reason: choice.finish_reason,
+            finish_by_tools: false,
+            usage,
+            merge_usage: false,
+            calls,
+        })
+    }
+}
+
+struct EmptyObjOrNullSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for EmptyObjOrNullSeed<'_, '_> {
+    type Value = bool;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for EmptyObjOrNullSeed<'_, '_> {
+    type Value = bool;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("null or empty object")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(true)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let empty = map.next_key_seed(BorrowedKeySeed(self.0))?.is_none();
+        self.0.leave();
+        if empty {
+            Ok(true)
+        } else {
+            Err(self.0.bail())
+        }
+    }
+}
+
+#[derive(Default)]
+struct AnthTurnDelta<'de> {
+    kind: Option<Cow<'de, str>>,
+    partial_json: Option<Cow<'de, str>>,
+    stop_reason: Option<Cow<'de, str>>,
+}
+
+struct AnthTurnDeltaSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for AnthTurnDeltaSeed<'_, '_> {
+    type Value = Option<AnthTurnDelta<'de>>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for AnthTurnDeltaSeed<'_, '_> {
+    type Value = Option<AnthTurnDelta<'de>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("anthropic delta object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut d = AnthTurnDelta::default();
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "type" => d.kind = map.next_value_seed(OptStrSeed(self.0))?,
+                "partial_json" => d.partial_json = map.next_value_seed(OptStrSeed(self.0))?,
+                "stop_reason" => d.stop_reason = map.next_value_seed(OptStrSeed(self.0))?,
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        Ok(Some(d))
+    }
+}
+
+#[derive(Default)]
+struct AnthContentBlock<'de> {
+    kind: Option<Cow<'de, str>>,
+    id: Option<Cow<'de, str>>,
+    name: Option<Cow<'de, str>>,
+    text: Option<Cow<'de, str>>,
+}
+
+struct AnthContentBlockSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for AnthContentBlockSeed<'_, '_> {
+    type Value = AnthContentBlock<'de>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for AnthContentBlockSeed<'_, '_> {
+    type Value = AnthContentBlock<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("anthropic content_block object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut block = AnthContentBlock::default();
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "type" => block.kind = map.next_value_seed(OptStrSeed(self.0))?,
+                "id" => block.id = map.next_value_seed(OptStrSeed(self.0))?,
+                "name" => block.name = map.next_value_seed(OptStrSeed(self.0))?,
+                "text" => block.text = map.next_value_seed(OptStrSeed(self.0))?,
+                "input" => {
+                    let _ = map.next_value_seed(EmptyObjOrNullSeed(self.0))?;
+                }
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        Ok(block)
+    }
+}
+
+struct AnthMessageUsageSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for AnthMessageUsageSeed<'_, '_> {
+    type Value = Option<TurnUsage>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for AnthMessageUsageSeed<'_, '_> {
+    type Value = Option<TurnUsage>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("anthropic message object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut usage = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            if key == "usage" {
+                usage = map.next_value_seed(OptUsageSeed(self.0))?;
+            } else {
+                map.next_value_seed(SkipValueSeed(self.0))?;
+            }
+        }
+        self.0.leave();
+        Ok(usage)
+    }
+}
+
+struct AnthropicTurnRootSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for AnthropicTurnRootSeed<'_, '_> {
+    type Value = TurnEvent<'de>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for AnthropicTurnRootSeed<'_, '_> {
+    type Value = TurnEvent<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("anthropic turn event object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut kind: Option<Cow<'de, str>> = None;
+        let mut index = 0i32;
+        let mut delta: Option<AnthTurnDelta<'de>> = None;
+        let mut content_block: Option<AnthContentBlock<'de>> = None;
+        let mut message_usage: Option<TurnUsage> = None;
+        let mut top_usage: Option<TurnUsage> = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "error" => return Err(self.0.bail()),
+                "type" => kind = Some(map.next_value_seed(CowStrSeed(self.0))?),
+                "index" => index = map.next_value_seed(OptIntOrZeroSeed(self.0))?,
+                "delta" => delta = map.next_value_seed(AnthTurnDeltaSeed(self.0))?,
+                "content_block" => {
+                    content_block = Some(map.next_value_seed(AnthContentBlockSeed(self.0))?)
+                }
+                "message" => message_usage = map.next_value_seed(AnthMessageUsageSeed(self.0))?,
+                "usage" => top_usage = map.next_value_seed(OptUsageSeed(self.0))?,
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        match kind.as_deref() {
+            Some("content_block_delta") => {
+                let d = delta.ok_or_else(|| self.0.bail())?;
+                if d.kind.as_deref() != Some("input_json_delta") {
+                    return Err(self.0.bail());
+                }
+                Ok(TurnEvent {
+                    text: None,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: None,
+                    merge_usage: false,
+                    calls: vec![TurnCallDelta {
+                        mode: 0,
+                        index,
+                        item_id: None,
+                        id: None,
+                        name: None,
+                        arguments: d.partial_json,
+                    }],
+                })
+            }
+            Some("content_block_start") => {
+                let block = content_block.ok_or_else(|| self.0.bail())?;
+                if block.kind.as_deref() != Some("tool_use") {
+                    return Err(self.0.bail());
+                }
+                Ok(TurnEvent {
+                    text: block.text,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: None,
+                    merge_usage: false,
+                    calls: vec![TurnCallDelta {
+                        mode: 0,
+                        index,
+                        item_id: None,
+                        id: block.id,
+                        name: block.name,
+                        arguments: None,
+                    }],
+                })
+            }
+            Some("message_start") => Ok(TurnEvent {
+                text: None,
+                reasoning: None,
+                stop_if_null: false,
+                finish_reason: None,
+                finish_by_tools: false,
+                usage: message_usage,
+                merge_usage: false,
+                calls: Vec::new(),
+            }),
+            Some("message_delta") => Ok(TurnEvent {
+                text: None,
+                reasoning: None,
+                stop_if_null: false,
+                finish_reason: delta.and_then(|d| d.stop_reason).map(to_finish_reason),
+                finish_by_tools: false,
+                usage: top_usage,
+                merge_usage: true,
+                calls: Vec::new(),
+            }),
+            Some("message_stop") => Ok(TurnEvent {
+                text: None,
+                reasoning: None,
+                stop_if_null: true,
+                finish_reason: None,
+                finish_by_tools: false,
+                usage: None,
+                merge_usage: false,
+                calls: Vec::new(),
+            }),
+            _ => Err(self.0.bail()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RespItem<'de> {
+    kind: Option<Cow<'de, str>>,
+    id: Option<Cow<'de, str>>,
+    call_id: Option<Cow<'de, str>>,
+    name: Option<Cow<'de, str>>,
+    arguments: Option<Cow<'de, str>>,
+}
+
+struct RespItemSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for RespItemSeed<'_, '_> {
+    type Value = RespItem<'de>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for RespItemSeed<'_, '_> {
+    type Value = RespItem<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("responses item object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut item = RespItem::default();
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "type" => item.kind = map.next_value_seed(OptStrSeed(self.0))?,
+                "id" => item.id = map.next_value_seed(OptStrSeed(self.0))?,
+                "call_id" => item.call_id = map.next_value_seed(OptStrSeed(self.0))?,
+                "name" => item.name = map.next_value_seed(OptStrSeed(self.0))?,
+                "arguments" => item.arguments = map.next_value_seed(OptStrSeed(self.0))?,
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        Ok(item)
+    }
+}
+
+struct RespIncompleteDetailsSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for RespIncompleteDetailsSeed<'_, '_> {
+    type Value = Option<Cow<'de, str>>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for RespIncompleteDetailsSeed<'_, '_> {
+    type Value = Option<Cow<'de, str>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("incomplete_details object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut reason = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            if key == "reason" {
+                reason = map.next_value_seed(OptStrSeed(self.0))?;
+            } else {
+                map.next_value_seed(SkipValueSeed(self.0))?;
+            }
+        }
+        self.0.leave();
+        Ok(reason)
+    }
+}
+
+struct RespObjectSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for RespObjectSeed<'_, '_> {
+    type Value = (Option<TurnUsage>, Option<Cow<'de, str>>);
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for RespObjectSeed<'_, '_> {
+    type Value = (Option<TurnUsage>, Option<Cow<'de, str>>);
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("responses response object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.node()?;
+        Ok((None, None))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut usage = None;
+        let mut incomplete = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "usage" => usage = map.next_value_seed(OptUsageSeed(self.0))?,
+                "incomplete_details" => {
+                    incomplete = map.next_value_seed(RespIncompleteDetailsSeed(self.0))?
+                }
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        Ok((usage, incomplete))
+    }
+}
+
+struct ResponsesTurnRootSeed<'a, 'c>(&'a mut FastState<'c>);
+
+impl<'de> DeserializeSeed<'de> for ResponsesTurnRootSeed<'_, '_> {
+    type Value = TurnEvent<'de>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ResponsesTurnRootSeed<'_, '_> {
+    type Value = TurnEvent<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("responses turn event object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.0.node()?;
+        self.0.enter()?;
+        let mut seen = KeyTracker::new();
+        let mut kind: Option<Cow<'de, str>> = None;
+        let mut item_id: Option<Cow<'de, str>> = None;
+        let mut delta: Option<Cow<'de, str>> = None;
+        let mut item: Option<RespItem<'de>> = None;
+        let mut resp: Option<(Option<TurnUsage>, Option<Cow<'de, str>>)> = None;
+        while let Some(key) = map.next_key_seed(BorrowedKeySeed(self.0))? {
+            seen.insert(self.0, key)?;
+            match key {
+                "error" => return Err(self.0.bail()),
+                "type" => kind = Some(map.next_value_seed(CowStrSeed(self.0))?),
+                "item_id" => item_id = map.next_value_seed(OptStrSeed(self.0))?,
+                "delta" => delta = map.next_value_seed(OptStrSeed(self.0))?,
+                "item" => item = Some(map.next_value_seed(RespItemSeed(self.0))?),
+                "response" => resp = Some(map.next_value_seed(RespObjectSeed(self.0))?),
+                _ => map.next_value_seed(SkipValueSeed(self.0))?,
+            }
+        }
+        self.0.leave();
+        match kind.as_deref() {
+            Some("response.output_item.added") => {
+                let it = item.ok_or_else(|| self.0.bail())?;
+                if it.kind.as_deref() != Some("function_call") {
+                    return Err(self.0.bail());
+                }
+                let resolved_item_id = it.id.clone().or_else(|| it.call_id.clone()).ok_or_else(|| self.0.bail())?;
+                let resolved_id = it.call_id.or_else(|| Some(resolved_item_id.clone()));
+                Ok(TurnEvent {
+                    text: None,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: None,
+                    merge_usage: false,
+                    calls: vec![TurnCallDelta {
+                        mode: 1,
+                        index: 0,
+                        item_id: Some(resolved_item_id),
+                        id: resolved_id,
+                        name: it.name,
+                        arguments: it.arguments,
+                    }],
+                })
+            }
+            Some("response.function_call_arguments.delta") => {
+                let item_id = item_id.ok_or_else(|| self.0.bail())?;
+                Ok(TurnEvent {
+                    text: None,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason: None,
+                    finish_by_tools: false,
+                    usage: None,
+                    merge_usage: false,
+                    calls: vec![TurnCallDelta {
+                        mode: 2,
+                        index: 0,
+                        item_id: Some(item_id),
+                        id: None,
+                        name: None,
+                        arguments: delta,
+                    }],
+                })
+            }
+            Some("response.completed" | "response.incomplete") => {
+                let (usage, incomplete) = resp.unwrap_or((None, None));
+                let finish_reason = incomplete.map(to_finish_reason);
+                let finish_by_tools = finish_reason.is_none();
+                Ok(TurnEvent {
+                    text: None,
+                    reasoning: None,
+                    stop_if_null: false,
+                    finish_reason,
+                    finish_by_tools,
+                    usage,
+                    merge_usage: false,
+                    calls: Vec::new(),
+                })
+            }
+            _ => Err(self.0.bail()),
+        }
+    }
+}
+
+fn fast_compact_turn_event<'a>(
+    payload: &'a str,
+    cancelled: &AtomicBool,
+    protocol: u8,
+) -> Result<Option<TurnEvent<'a>>, i32> {
+    check_cancel(cancelled)?;
+    if !matches!(protocol, 1..=3) {
+        return Ok(None);
+    }
+    let mut state = FastState::new(cancelled);
+    let mut de = serde_json::Deserializer::from_str(payload);
+    let extracted = match protocol {
+        1 => OaiTurnRootSeed(&mut state).deserialize(&mut de),
+        2 => AnthropicTurnRootSeed(&mut state).deserialize(&mut de),
+        3 => ResponsesTurnRootSeed(&mut state).deserialize(&mut de),
+        _ => return Ok(None),
+    };
+    if let Some(status) = state.stop {
+        return Err(status);
+    }
+    match extracted {
+        Ok(event) if de.end().is_ok() => Ok(Some(event)),
+        _ => Ok(None),
+    }
+}
+
 fn encode_delta_event(text: &str, reasoning: &str) -> Event {
     let text_units = utf16_len(text);
     let reasoning_units = utf16_len(reasoning);
@@ -1660,6 +3099,14 @@ fn encode_delta_event(text: &str, reasoning: &str) -> Event {
 fn decode_event(payload: &str, cancelled: &AtomicBool, protocol: u8) -> Result<Option<Event>, i32> {
     if let Some((text, reasoning)) = fast_compact_delta(payload, cancelled, protocol)? {
         return Ok(Some(encode_delta_event(&text, &reasoning)));
+    }
+    if let Some(turn_event) = fast_compact_turn_event(payload, cancelled, protocol)?
+        && let Some(body) = encode_turn_event(turn_event)
+    {
+        return Ok(Some(Event {
+            kind: KIND_TURN_EVENT,
+            body,
+        }));
     }
     let Some((value, tokens)) = parse_json(payload, cancelled)? else {
         return Ok(None);
@@ -1798,7 +3245,6 @@ mod delta_tests {
     fn errors_and_non_delta_fields_keep_their_tree() {
         for json in [
             r#"{"error":null,"choices":[{"delta":{"content":"a"}}]}"#,
-            r#"{"choices":[{"finish_reason":"stop","delta":{"content":"a"}}]}"#,
             r#"{"choices":[{"delta":{"content":"a","tool_calls":[]}}]}"#,
         ] {
             assert_eq!(
@@ -1807,6 +3253,25 @@ mod delta_tests {
                     .unwrap()
                     .kind,
                 KIND_TREE
+            );
+        }
+        // Finish reason & usage chunks now take the zero-DOM KIND_TURN_EVENT path.
+        for (protocol, json) in [
+            (1, r#"{"choices":[{"finish_reason":"stop","delta":{"content":"a"}}]}"#),
+            (1, r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":60},"completion_tokens_details":{"reasoning_tokens":12}}}"#),
+            (2, r#"{"type":"message_start","message":{"usage":{"input_tokens":50,"cache_read_input_tokens":20}}}"#),
+            (2, r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":30,"output_tokens_details":{"thinking_tokens":8}}}"#),
+            (3, r#"{"type":"response.completed","response":{"usage":{"input_tokens":75,"output_tokens":25}}}"#),
+            (3, r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#),
+        ] {
+            let fast = fast_compact_turn_event(json, &AtomicBool::new(false), protocol).unwrap();
+            assert!(fast.is_some(), "expected fast turn event for p={protocol} {json}");
+            assert_eq!(
+                decode_event(json, &AtomicBool::new(false), protocol)
+                    .unwrap()
+                    .unwrap()
+                    .kind,
+                KIND_TURN_EVENT
             );
         }
     }
@@ -1837,6 +3302,8 @@ mod delta_tests {
             ),
         ];
         for (protocol, json) in cases {
+            let fast = fast_compact_turn_event(json, &AtomicBool::new(false), protocol).unwrap();
+            assert!(fast.is_some(), "expected zero-DOM turn event for p={protocol} {json}");
             assert_eq!(
                 decode_event(json, &AtomicBool::new(false), protocol)
                     .unwrap()
@@ -1844,6 +3311,9 @@ mod delta_tests {
                     .kind,
                 KIND_TURN_EVENT
             );
+            let fast_ev = decode_event(json, &AtomicBool::new(false), protocol).unwrap().unwrap();
+            let ref_ev = decode_event_reference(json, &AtomicBool::new(false), protocol).unwrap().unwrap();
+            assert_eq!((fast_ev.kind, fast_ev.body), (ref_ev.kind, ref_ev.body));
         }
     }
 

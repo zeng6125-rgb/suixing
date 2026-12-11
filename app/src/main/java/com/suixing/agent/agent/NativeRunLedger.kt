@@ -17,6 +17,12 @@ internal object NativeRunLedgerJni {
     ): Int
     external fun nativePopWarning(handle: Long): LongArray?
     external fun nativeSummary(handle: Long): LongArray?
+    external fun nativeResultDigest(
+        ok: Boolean,
+        stripJobList: Boolean,
+        output: String,
+        imageBase64: String?,
+    ): ByteArray?
 }
 
 internal object NativeRunLedger {
@@ -95,5 +101,15 @@ internal object NativeRunLedger {
             recent.add(RecentEntry(raw[base].toInt(), raw[base + 1].toInt(), raw[base + 2] != 0L))
         }
         return Summary(raw[0].toInt(), raw[1].toInt(), recent)
+    }
+
+    fun resultDigest(ok: Boolean, stripJobList: Boolean, output: String, imageBase64: String?): ByteArray? {
+        if (!NativeCore.available) return null
+        return try {
+            NativeRunLedgerJni.nativeResultDigest(ok, stripJobList, output, imageBase64)
+                ?.takeIf { it.size == 32 }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
     }
 }

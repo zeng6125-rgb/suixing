@@ -902,6 +902,7 @@ internal class ChatStore(private val root: File) {
      * 也不产生几十 MB 的中间字符串。输出字节不变。
      */
     fun encode(messages: List<StoredMessage>): ByteArray {
+        NativeChatLog.encodeJsonl(messages)?.let { return it }
         val out = java.io.ByteArrayOutputStream(64 * 1024)
         val newline = 10
         for (message in messages) {
@@ -921,10 +922,16 @@ internal class ChatStore(private val root: File) {
     private fun appendEncoded(raf: RandomAccessFile, messages: List<StoredMessage>): Long {
         var total = 0L
         for (message in messages) {
-            val bytes = chatJson.encodeCoreBytes(StoredMessage.serializer(), message)
-            raf.write(bytes)
-            raf.write(10)
-            total += bytes.size + 1L
+            val nativeLine = NativeChatLog.encodeMessageLine(message)
+            if (nativeLine != null) {
+                raf.write(nativeLine)
+                total += nativeLine.size.toLong()
+            } else {
+                val bytes = chatJson.encodeCoreBytes(StoredMessage.serializer(), message)
+                raf.write(bytes)
+                raf.write(10)
+                total += bytes.size + 1L
+            }
         }
         return total
     }

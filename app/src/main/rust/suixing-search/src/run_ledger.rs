@@ -1,8 +1,12 @@
 //! Bounded run-local repetition and progress state. Only tool tokens and SHA-256 bytes enter.
+use crate::sha256::Sha256;
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::slice;
 use std::sync::{Mutex, OnceLock};
+
+const STATUS_COMPATIBILITY: i32 = 4;
 
 const NONE_SLOT: u32 = u32::MAX;
 
@@ -451,6 +455,246 @@ pub unsafe extern "C" fn sx_run_ledger_summary(
     }
 }
 
+#[inline]
+fn is_job_list_space_u16(c: u16) -> bool {
+    matches!(c, 0x20 | 0x09 | 0x0a | 0x0d | 0x0b | 0x0c)
+}
+
+#[inline]
+fn is_word_char_u16(c: u16) -> bool {
+    matches!(c, 0x41..=0x5a | 0x61..=0x7a | 0x30..=0x39 | 0x5f)
+}
+
+#[inline]
+fn starts_with_ascii_u16(hay: &[u16], at: usize, needle: &[u8]) -> bool {
+    let Some(slice) = hay.get(at..at + needle.len()) else {
+        return false;
+    };
+    slice
+        .iter()
+        .zip(needle)
+        .all(|(&unit, &byte)| unit == u16::from(byte))
+}
+
+fn find_job_list_strip_spans(units: &[u16]) -> Vec<(usize, usize)> {
+    let n = units.len();
+    let mut spans = Vec::new();
+    let mut line_start = 0usize;
+    while line_start < n {
+        if line_start + 2 < n
+            && units[line_start] == u16::from(b'-')
+            && units[line_start + 1] == u16::from(b' ')
+        {
+            let mut p = line_start + 2;
+            while p < n && !is_job_list_space_u16(units[p]) {
+                p += 1;
+            }
+            if p > line_start + 2 && p < n && units[p] == u16::from(b' ') {
+                let tag_end = if starts_with_ascii_u16(units, p + 1, b"[running]") {
+                    Some(p + 10)
+                } else if starts_with_ascii_u16(units, p + 1, b"[done]") {
+                    Some(p + 7)
+                } else if starts_with_ascii_u16(units, p + 1, b"[failed]") {
+                    Some(p + 9)
+                } else {
+                    None
+                };
+                if let Some(tag_end) = tag_end
+                    && tag_end < n
+                    && units[tag_end] == u16::from(b' ')
+                {
+                    let mut d = tag_end + 1;
+                    while d < n && matches!(units[d], 0x30..=0x39) {
+                        d += 1;
+                    }
+                    if d > tag_end + 1
+                        && d + 2 < n
+                        && units[d] == u16::from(b'.')
+                        && matches!(units[d + 1], 0x30..=0x39)
+                        && units[d + 2] == u16::from(b's')
+                    {
+                        let end = d + 3;
+                        if end == n || !is_word_char_u16(units[end]) {
+                            spans.push((tag_end, end));
+                        }
+                    }
+                }
+            }
+        }
+        let mut i = line_start;
+        while i < n && units[i] != u16::from(b'\n') && units[i] != u16::from(b'\r') {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        line_start = if units[i] == u16::from(b'\r') && i + 1 < n && units[i + 1] == u16::from(b'\n')
+        {
+            i + 2
+        } else {
+            i + 1
+        };
+    }
+    spans
+}
+
+fn hash_u16_utf8_strict(hasher: &mut Sha256, units: &[u16]) -> Result<(), i32> {
+    let mut buf = [0u8; 512];
+    let mut buf_len = 0usize;
+    let mut i = 0usize;
+    let n = units.len();
+    while i < n {
+        let unit = units[i];
+        if unit < 0x80 {
+            let start = i;
+            i += 1;
+            let max_run = (512 - buf_len).min(n - start);
+            let limit = start + max_run;
+            while i < limit && units[i] < 0x80 {
+                i += 1;
+            }
+            for &u in &units[start..i] {
+                buf[buf_len] = u as u8;
+                buf_len += 1;
+            }
+            if buf_len >= 480 {
+                hasher.update(&buf[..buf_len]);
+                buf_len = 0;
+            }
+            continue;
+        }
+        if buf_len > 508 {
+            hasher.update(&buf[..buf_len]);
+            buf_len = 0;
+        }
+        let cp = if (0xd800..=0xdbff).contains(&unit) {
+            if i + 1 < n && (0xdc00..=0xdfff).contains(&units[i + 1]) {
+                let high = u32::from(unit) - 0xd800;
+                let low = u32::from(units[i + 1]) - 0xdc00;
+                i += 2;
+                0x10000 + ((high << 10) | low)
+            } else {
+                return Err(STATUS_COMPATIBILITY);
+            }
+        } else if (0xdc00..=0xdfff).contains(&unit) {
+            return Err(STATUS_COMPATIBILITY);
+        } else {
+            i += 1;
+            u32::from(unit)
+        };
+        let ch = char::from_u32(cp).ok_or(STATUS_COMPATIBILITY)?;
+        let encoded = ch.encode_utf8(&mut buf[buf_len..buf_len + 4]);
+        buf_len += encoded.len();
+    }
+    if buf_len > 0 {
+        hasher.update(&buf[..buf_len]);
+    }
+    Ok(())
+}
+
+fn hash_string_header(hasher: &mut Sha256, utf16_len: usize) {
+    let mut hdr = [0u8; 24];
+    let mut pos = hdr.len() - 1;
+    hdr[pos] = b':';
+    let mut rem = utf16_len;
+    if rem == 0 {
+        pos -= 1;
+        hdr[pos] = b'0';
+    } else {
+        while rem > 0 {
+            pos -= 1;
+            hdr[pos] = b'0' + (rem % 10) as u8;
+            rem /= 10;
+        }
+    }
+    pos -= 1;
+    hdr[pos] = b's';
+    hasher.update(&hdr[pos..]);
+}
+
+fn compute_result_digest(
+    ok: bool,
+    strip_job_list: bool,
+    output: &[u16],
+    image: Option<&[u16]>,
+) -> Result<[u8; 32], i32> {
+    let mut hasher = Sha256::new();
+    hasher.update(if ok { b"ok:" } else { b"failed:" });
+    if strip_job_list {
+        let spans = find_job_list_strip_spans(output);
+        if spans.is_empty() {
+            hash_string_header(&mut hasher, output.len());
+            hash_u16_utf8_strict(&mut hasher, output)?;
+        } else {
+            let removed: usize = spans.iter().map(|(s, e)| e - s).sum();
+            hash_string_header(&mut hasher, output.len() - removed);
+            let mut cursor = 0usize;
+            for (start, end) in spans {
+                hash_u16_utf8_strict(&mut hasher, &output[cursor..start])?;
+                cursor = end;
+            }
+            hash_u16_utf8_strict(&mut hasher, &output[cursor..])?;
+        }
+    } else {
+        hash_string_header(&mut hasher, output.len());
+        hash_u16_utf8_strict(&mut hasher, output)?;
+    }
+    if let Some(img) = image {
+        hash_string_header(&mut hasher, img.len());
+        hash_u16_utf8_strict(&mut hasher, img)?;
+    }
+    Ok(hasher.finalize())
+}
+
+/// Compute the canonical RunLedger result SHA-256 digest directly from UTF-16 slices.
+/// Returns `STATUS_COMPATIBILITY (4)` on unpaired surrogates so Kotlin's `OutputStreamWriter`
+/// replacement behavior remains authoritative.
+///
+/// # Safety
+/// Non-empty `output` and `image` pointers must remain readable for their lengths; `out_digest`
+/// must be writable for 32 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_run_ledger_result_digest(
+    ok: u8,
+    strip_job_list: u8,
+    output: *const u16,
+    output_len: usize,
+    has_image: u8,
+    image: *const u16,
+    image_len: usize,
+    out_digest: *mut u8,
+) -> i32 {
+    if out_digest.is_null()
+        || (output_len != 0 && output.is_null())
+        || (has_image != 0 && image_len != 0 && image.is_null())
+    {
+        return STATUS_REQUEST_ERROR;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let output_slice = if output_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(output, output_len) }
+        };
+        let image_slice = if has_image == 0 {
+            None
+        } else if image_len == 0 {
+            Some(&[][..])
+        } else {
+            Some(unsafe { slice::from_raw_parts(image, image_len) })
+        };
+        let digest = compute_result_digest(ok != 0, strip_job_list != 0, output_slice, image_slice)?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(digest.as_ptr(), out_digest, 32);
+        }
+        Ok(())
+    })) {
+        Ok(Ok(())) => STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,5 +886,66 @@ mod tests {
                 expected.reminders.pop_front()
             );
         }
+    }
+
+    #[test]
+    fn result_digest_matches_canonical_utf8_sha256_and_strips_job_list_elapsed() {
+        let raw_a = "1 background job(s):\r\n- job-1 [running] 2.0s  download | last: received 2.0s of data\n- job-2 [done] 14.9s\n- job-3 [failed] 0.0seconds";
+        let raw_b = "1 background job(s):\r\n- job-1 [running] 999.7s  download | last: received 2.0s of data\n- job-2 [done] 0.1s\n- job-3 [failed] 0.0seconds";
+        let stripped = "1 background job(s):\r\n- job-1 [running]  download | last: received 2.0s of data\n- job-2 [done]\n- job-3 [failed] 0.0seconds";
+
+        let u16_a: Vec<u16> = raw_a.encode_utf16().collect();
+        let u16_b: Vec<u16> = raw_b.encode_utf16().collect();
+        let digest_a = compute_result_digest(true, true, &u16_a, None).unwrap();
+        let digest_b = compute_result_digest(true, true, &u16_b, None).unwrap();
+        assert_eq!(digest_a, digest_b);
+
+        let expected_canonical = format!("ok:s{}:{}", stripped.encode_utf16().count(), stripped);
+        assert_eq!(digest_a, crate::sha256::hash_bytes(expected_canonical.as_bytes()));
+
+        // Without job_list stripping, differing elapsed durations hash differently.
+        let digest_unstripped_a = compute_result_digest(true, false, &u16_a, None).unwrap();
+        let digest_unstripped_b = compute_result_digest(true, false, &u16_b, None).unwrap();
+        assert_ne!(digest_unstripped_a, digest_unstripped_b);
+
+        // CJK + emoji surrogate pair + imageBase64 + failed status parity across chunk boundaries.
+        let cjk_out = format!("中文结果🙂\n{}", "A".repeat(1200));
+        let img = "Base64Img🚀".repeat(80);
+        let cjk_u16: Vec<u16> = cjk_out.encode_utf16().collect();
+        let img_u16: Vec<u16> = img.encode_utf16().collect();
+        let mut out_digest = [0u8; 32];
+        let status = unsafe {
+            sx_run_ledger_result_digest(
+                0,
+                0,
+                cjk_u16.as_ptr(),
+                cjk_u16.len(),
+                1,
+                img_u16.as_ptr(),
+                img_u16.len(),
+                out_digest.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, STATUS_OK);
+        let expected_img = format!(
+            "failed:s{}:{}s{}:{}",
+            cjk_u16.len(),
+            cjk_out,
+            img_u16.len(),
+            img
+        );
+        assert_eq!(out_digest, crate::sha256::hash_bytes(expected_img.as_bytes()));
+
+        // Unpaired surrogate conservatively returns STATUS_COMPATIBILITY (4) for Kotlin fallback.
+        let lone_high = [b'a' as u16, 0xD800, b'b' as u16];
+        let lone_low = [0xDC00];
+        assert_eq!(
+            compute_result_digest(true, false, &lone_high, None),
+            Err(STATUS_COMPATIBILITY)
+        );
+        assert_eq!(
+            compute_result_digest(true, false, &[], Some(&lone_low)),
+            Err(STATUS_COMPATIBILITY)
+        );
     }
 }

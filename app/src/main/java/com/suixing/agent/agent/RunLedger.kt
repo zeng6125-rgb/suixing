@@ -33,7 +33,12 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
     @Synchronized
     fun record(step: Int, tool: String, args: JsonObject, result: ToolResult) {
         val argsDigest = if (args.isEmpty()) EMPTY_OBJECT_SHA256 else digest { writeJson(this, args, root = true) }
-        val resultDigest = digest {
+        val resultDigest = NativeRunLedger.resultDigest(
+            ok = result.ok,
+            stripJobList = tool == "job_list",
+            output = result.output,
+            imageBase64 = result.imageBase64,
+        ) ?: digest {
             write(if (result.ok) "ok:" else "failed:")
             writeString(if (tool == "job_list") stripJobListElapsed(result.output) else result.output)
             result.imageBase64?.let { writeString(it) }

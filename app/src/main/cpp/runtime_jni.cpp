@@ -14,6 +14,11 @@ std::int64_t sx_chat_log_window_start(int, std::int64_t, int, LogCheckpoint, voi
 int sx_chat_log_cut(const std::uint8_t*, std::size_t, std::size_t, bool);
 int sx_chat_log_locate(int, std::uint64_t, std::uint64_t, const std::uint8_t*, std::size_t, std::int64_t*);
 int sx_chat_log_locate_pair(int, std::uint64_t, const std::uint8_t*, std::size_t, const std::uint8_t*, std::size_t, std::int64_t*);
+using StringConsumer = int (*)(void*, const std::uint16_t*, std::size_t, bool);
+using VisitString = int (*)(void*, std::size_t, StringConsumer, void*);
+int sx_stored_msg_encode_jsonl(
+    const std::int32_t*, std::size_t, const std::int64_t*, std::size_t, std::size_t,
+    VisitString, void*, SearchBuffer*);
 int sx_markdown_runtime(std::uint32_t, const std::uint16_t*, std::size_t, std::size_t, bool, SearchBuffer*);
 }
 namespace {
@@ -155,6 +160,74 @@ Java_com_suixing_agent_data_NativeChatLogJni_nativeLocatePair(JNIEnv* env, jobje
     const auto result = env->NewLongArray(2);
     if (result) env->SetLongArrayRegion(result, 0, 2, values);
     return result;
+}
+struct StringArrayVisitor {
+    JNIEnv* env;
+    jobjectArray strings;
+    jsize count;
+};
+int visitStoredMessageString(
+    void* context, std::size_t index, StringConsumer consumer, void* consumerCtx
+) noexcept {
+    auto& state = *static_cast<StringArrayVisitor*>(context);
+    if (index >= static_cast<std::size_t>(state.count)) return 2;
+    jobject element = state.env->GetObjectArrayElement(state.strings, static_cast<jsize>(index));
+    if (state.env->ExceptionCheck()) return 2;
+    if (element == nullptr) {
+        return consumer(consumerCtx, nullptr, 0, true);
+    }
+    auto str = static_cast<jstring>(element);
+    const auto len = state.env->GetStringLength(str);
+    if (state.env->ExceptionCheck()) {
+        state.env->DeleteLocalRef(element);
+        return 2;
+    }
+    int status = 0;
+    if (len == 0) {
+        status = consumer(consumerCtx, nullptr, 0, false);
+    } else {
+        const jchar* chars = state.env->GetStringChars(str, nullptr);
+        if (!chars || state.env->ExceptionCheck()) {
+            if (chars) state.env->ReleaseStringChars(str, chars);
+            state.env->DeleteLocalRef(element);
+            return 2;
+        }
+        status = consumer(
+            consumerCtx,
+            reinterpret_cast<const std::uint16_t*>(chars),
+            static_cast<std::size_t>(len),
+            false);
+        state.env->ReleaseStringChars(str, chars);
+    }
+    state.env->DeleteLocalRef(element);
+    return status;
+}
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_suixing_agent_data_NativeChatLogJni_nativeEncodeJsonl(
+    JNIEnv* env, jobject, jobjectArray strings, jintArray ints, jlongArray longs
+) {
+    if (!strings || !ints || !longs) return nullptr;
+    const auto strCount = env->GetArrayLength(strings);
+    const auto intLen = env->GetArrayLength(ints);
+    const auto longLen = env->GetArrayLength(longs);
+    if (env->ExceptionCheck() || strCount < 0 || intLen <= 0 || longLen < 0) return nullptr;
+    SmallBuffer<jint, 256> intBuf;
+    SmallBuffer<jlong, 128> longBuf;
+    auto* intPtr = intBuf.prepare(static_cast<std::size_t>(intLen));
+    env->GetIntArrayRegion(ints, 0, intLen, intPtr);
+    if (env->ExceptionCheck()) return nullptr;
+    auto* longPtr = longBuf.prepare(static_cast<std::size_t>(longLen));
+    if (longLen > 0) env->GetLongArrayRegion(longs, 0, longLen, longPtr);
+    if (env->ExceptionCheck()) return nullptr;
+    StringArrayVisitor visitor{env, strings, strCount};
+    SearchBuffer output{};
+    const auto status = sx_stored_msg_encode_jsonl(
+        reinterpret_cast<const std::int32_t*>(intBuf.data()), intBuf.size(),
+        reinterpret_cast<const std::int64_t*>(longBuf.data()), longBuf.size(),
+        static_cast<std::size_t>(strCount),
+        visitStoredMessageString, &visitor, &output);
+    if (status != 0) return nullptr;
+    return resultBytes(env, output);
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_suixing_agent_ui_chat_markdown_NativeMarkdownJni_nativeRuntime(JNIEnv* env, jobject, jint op, jstring source, jint from, jint parameter, jboolean flag) {

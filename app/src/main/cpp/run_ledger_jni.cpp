@@ -17,6 +17,15 @@ int sx_run_ledger_record(
     std::int64_t at_ms);
 int sx_run_ledger_pop_warning(std::uint64_t id, int* out_has, std::int64_t* out_reminder);
 int sx_run_ledger_summary(std::uint64_t id, int* out_totals, std::int64_t* out_recent);
+int sx_run_ledger_result_digest(
+    std::uint8_t ok,
+    std::uint8_t strip_job_list,
+    const std::uint16_t* output,
+    std::size_t output_len,
+    std::uint8_t has_image,
+    const std::uint16_t* image,
+    std::size_t image_len,
+    std::uint8_t* out_digest);
 }
 
 namespace {
@@ -97,5 +106,58 @@ Java_com_suixing_agent_agent_NativeRunLedgerJni_nativeSummary(JNIEnv* env, jobje
     }
     auto result = env->NewLongArray(outLen);
     if (result) env->SetLongArrayRegion(result, 0, outLen, packed);
+    return env->ExceptionCheck() ? nullptr : result;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_suixing_agent_agent_NativeRunLedgerJni_nativeResultDigest(
+        JNIEnv* env, jobject, jboolean ok, jboolean stripJobList, jstring output, jstring image) {
+    if (output == nullptr) return nullptr;
+    const jsize outLen = env->GetStringLength(output);
+    if (env->ExceptionCheck()) return nullptr;
+    const jchar* outChars = nullptr;
+    if (outLen > 0) {
+        outChars = env->GetStringChars(output, nullptr);
+        if (!outChars || env->ExceptionCheck()) {
+            if (outChars) env->ReleaseStringChars(output, outChars);
+            return nullptr;
+        }
+    }
+    const bool hasImage = image != nullptr;
+    jsize imgLen = 0;
+    const jchar* imgChars = nullptr;
+    if (hasImage) {
+        imgLen = env->GetStringLength(image);
+        if (env->ExceptionCheck()) {
+            if (outChars) env->ReleaseStringChars(output, outChars);
+            return nullptr;
+        }
+        if (imgLen > 0) {
+            imgChars = env->GetStringChars(image, nullptr);
+            if (!imgChars || env->ExceptionCheck()) {
+                if (imgChars) env->ReleaseStringChars(image, imgChars);
+                if (outChars) env->ReleaseStringChars(output, outChars);
+                return nullptr;
+            }
+        }
+    }
+
+    std::uint8_t digest[kDigestSize];
+    const int status = sx_run_ledger_result_digest(
+        ok == JNI_TRUE ? 1 : 0,
+        stripJobList == JNI_TRUE ? 1 : 0,
+        reinterpret_cast<const std::uint16_t*>(outChars),
+        static_cast<std::size_t>(outLen),
+        hasImage ? 1 : 0,
+        reinterpret_cast<const std::uint16_t*>(imgChars),
+        static_cast<std::size_t>(imgLen),
+        digest);
+
+    if (imgChars) env->ReleaseStringChars(image, imgChars);
+    if (outChars) env->ReleaseStringChars(output, outChars);
+    if (status != 0) return nullptr;
+
+    jbyteArray result = env->NewByteArray(kDigestSize);
+    if (result) env->SetByteArrayRegion(result, 0, kDigestSize, reinterpret_cast<const jbyte*>(digest));
     return env->ExceptionCheck() ? nullptr : result;
 }

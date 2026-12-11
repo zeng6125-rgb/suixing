@@ -464,26 +464,38 @@ fn read_content(
         let size_pos = output.len();
         output.extend_from_slice(&0u32.to_le_bytes());
         let data_start = output.len();
-        let encoded = if text.len() <= 1_048_576 || text.encode_utf16().count() <= 1_048_576 {
-            crate::sse_stream::decode_value_into(
-                text,
-                &cancelled,
-                false,
-                &mut output,
-                8 * 1_048_576,
-            )
-            .unwrap_or(false)
+        let typed = crate::stored_message_wire::decode_stored_message_into(
+            text,
+            &cancelled,
+            &mut output,
+            16 * 1_048_576,
+        )?;
+        if typed {
+            let typed_len = (output.len() - data_start) as u32;
+            output[flag_pos..flag_pos + 4].copy_from_slice(&2u32.to_le_bytes());
+            output[size_pos..size_pos + 4].copy_from_slice(&typed_len.to_le_bytes());
         } else {
-            false
-        };
-        if encoded {
-            let tree_len = (output.len() - data_start) as u32;
-            output[size_pos..size_pos + 4].copy_from_slice(&tree_len.to_le_bytes());
-        } else {
-            output.truncate(data_start);
-            output[flag_pos..flag_pos + 4].copy_from_slice(&1u32.to_le_bytes());
-            output[size_pos..size_pos + 4].copy_from_slice(&(text.len() as u32).to_le_bytes());
-            output.extend_from_slice(text.as_bytes());
+            let encoded = if text.len() <= 1_048_576 || text.encode_utf16().count() <= 1_048_576 {
+                crate::sse_stream::decode_value_into(
+                    text,
+                    &cancelled,
+                    false,
+                    &mut output,
+                    8 * 1_048_576,
+                )
+                .unwrap_or(false)
+            } else {
+                false
+            };
+            if encoded {
+                let tree_len = (output.len() - data_start) as u32;
+                output[size_pos..size_pos + 4].copy_from_slice(&tree_len.to_le_bytes());
+            } else {
+                output.truncate(data_start);
+                output[flag_pos..flag_pos + 4].copy_from_slice(&1u32.to_le_bytes());
+                output[size_pos..size_pos + 4].copy_from_slice(&(text.len() as u32).to_le_bytes());
+                output.extend_from_slice(text.as_bytes());
+            }
         }
         count += 1;
         if count >= 16 || output.len() >= 512 * 1024 {

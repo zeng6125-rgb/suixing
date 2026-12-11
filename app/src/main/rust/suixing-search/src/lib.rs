@@ -947,6 +947,7 @@ mod shell_inspect;
 mod skill_catalog;
 mod speech_clean;
 mod sse_stream;
+mod stored_message_wire;
 mod terminal;
 #[cfg(any(target_os = "android", test))]
 mod terminal_output;
