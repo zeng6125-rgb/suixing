@@ -8,6 +8,7 @@ import com.suixing.agent.capability.CapabilityHub
 import com.suixing.agent.capability.Shell
 import com.suixing.agent.capability.ShellResult
 import com.suixing.agent.capability.ShellTier
+import com.suixing.agent.mcp.NativeMcpToolWire
 import com.suixing.agent.service.SuixingAccessibilityService
 import com.suixing.agent.virtualscreen.VirtualScreenManager
 import com.suixing.agent.service.TouchFx
@@ -401,7 +402,7 @@ class UiTools(
                 ?: return ToolResult.failure("读不了这个文件：${file.absolutePath}")
             return ToolResult.image(
                 "已重新加载截图 ${file.absolutePath}（${bytes.size / 1024} KB），图片随下一条消息一起提供。",
-                Base64.encodeToString(bytes, Base64.NO_WRAP),
+                encodeScreenshotBase64(bytes),
             )
         }
         val maxWidth = args.int("max_width", 1080).coerceIn(320, 2160)
@@ -420,7 +421,7 @@ class UiTools(
                     "已从虚拟屏 $displayId 取帧（${fromScreen.size / 1024} KB）" +
                         (kept?.let { "，原图：${it.absolutePath}（重看用 ui_screenshot path=$it）" } ?: "") +
                         "，图片随下一条消息一起提供。",
-                    Base64.encodeToString(fromScreen, Base64.NO_WRAP),
+                    encodeScreenshotBase64(fromScreen),
                 )
             }
             if (virtualDisplay() != displayId) {
@@ -443,7 +444,7 @@ class UiTools(
                     "已截图（${bytes.size / 1024} KB）" +
                         (kept?.let { "，原图：${it.absolutePath}（重看用 ui_screenshot path=$it）" } ?: "") +
                         "，图片随下一条消息一起提供。",
-                    Base64.encodeToString(bytes, Base64.NO_WRAP),
+                    encodeScreenshotBase64(bytes),
                 )
             }
         }
@@ -483,9 +484,12 @@ class UiTools(
             "已通过 ${shellName()} 截图（${bytes.size / 1024} KB）" +
                 (kept?.let { "，原图：${it.absolutePath}（重看用 ui_screenshot path=$it）" } ?: "") +
                 "，图片随下一条消息一起提供。",
-            Base64.encodeToString(bytes, Base64.NO_WRAP),
+            encodeScreenshotBase64(bytes),
         )
     }
+
+    private fun encodeScreenshotBase64(bytes: ByteArray): String =
+        NativeMcpToolWire.encodeBase64NoWrap(bytes) ?: Base64.encodeToString(bytes, Base64.NO_WRAP)
 
     /**
      * 把截图存到 `filesDir/shots/`，只留最近 [SHOTS_KEPT] 张。

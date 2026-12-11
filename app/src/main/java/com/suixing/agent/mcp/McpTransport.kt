@@ -185,9 +185,38 @@ class StdioTransport(
     private fun readLoop(started: Process) {
         try {
             BufferedReader(InputStreamReader(started.inputStream, Charsets.UTF_8)).use { reader ->
+            val actionSlot = IntArray(1)
+            val idSlot = LongArray(1)
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isBlank()) continue
+                when (val decision = NativeMcpToolWire.classifyRpcLine(line, actionSlot, idSlot)) {
+                    NativeMcpToolWire.RpcLineDecision.Ignore -> continue
+                    NativeMcpToolWire.RpcLineDecision.BrokenJson -> {
+                        failAll("MCP 服务器返回了无效 JSON：$label")
+                        break
+                    }
+                    is NativeMcpToolWire.RpcLineDecision.ServerRequest -> {
+                        synchronized(writeLock) {
+                            if (process === started) writer?.apply { write(decision.replyJson); newLine(); flush() }
+                        }
+                        continue
+                    }
+                    is NativeMcpToolWire.RpcLineDecision.Response -> {
+                        val deferred = pending.remove(decision.id) ?: continue
+                        val message = try {
+                            McpProtocol.json.parseToJsonElement(line).jsonObject
+                        } catch (_: Exception) {
+                            val reason = "MCP 服务器返回了无效 JSON：$label"
+                            deferred.completeExceptionally(McpException(reason))
+                            failAll(reason)
+                            break
+                        }
+                        deferred.complete(message)
+                        continue
+                    }
+                    null -> Unit
+                }
                 val message = try {
                     McpProtocol.json.parseToJsonElement(line).jsonObject
                 } catch (_: Exception) {
@@ -343,13 +372,27 @@ class HttpTransport(
             }
             val data = StringBuilder()
             var total = 0L
+            val requestId = message["id"]
+            val expectedLongId = (requestId as? JsonPrimitive)
+                ?.takeIf { !it.isString }
+                ?.content
+                ?.let { raw -> raw.toLongOrNull()?.takeIf { it.toString() == raw } }
             fun event(): JsonObject? {
                 if (data.isEmpty()) return null
                 val payload = data.toString()
                 data.setLength(0)
                 if (payload == "[DONE]") return null
+                if (expectedLongId != null) {
+                    when (NativeMcpToolWire.matchHttpResponse(payload, expectedLongId)) {
+                        NativeMcpToolWire.HttpSseDecision.Skip -> return null
+                        NativeMcpToolWire.HttpSseDecision.InvalidJson ->
+                            throw McpException("MCP 服务器返回的不是 JSON：${payload.take(300)}")
+                        NativeMcpToolWire.HttpSseDecision.Match -> return parseObject(payload)
+                        null -> Unit
+                    }
+                }
                 val parsed = parseObject(payload)
-                return parsed.takeIf { isResponseFor(it, message["id"]) }
+                return parsed.takeIf { isResponseFor(it, requestId) }
             }
             while (true) {
                 val newline = source.indexOf('\n'.code.toByte(), 0, MAX_MCP_MESSAGE_BYTES + 1)

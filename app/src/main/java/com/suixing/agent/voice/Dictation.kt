@@ -7,6 +7,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.SecretBox
+import com.suixing.agent.mcp.NativeMcpToolWire
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,6 +47,40 @@ class DictationRecorder(private val context: Context) {
 
         /** 说话时的 RMS 大约在 0.05–0.25 满量程，映射到 0..1 给音量条用。 */
         private const val LEVEL_SCALE = 5f
+
+        internal fun wavHeaderKotlin(dataBytes: Int): ByteArray {
+            val channels = 1
+            val bitsPerSample = 16
+            val byteRate = SAMPLE_RATE * channels * bitsPerSample / 8
+            val header = ByteArray(44)
+            fun ascii(offset: Int, text: String) {
+                text.toByteArray(Charsets.US_ASCII).copyInto(header, offset)
+            }
+            fun int(offset: Int, value: Int) {
+                header[offset] = (value and 0xFF).toByte()
+                header[offset + 1] = ((value shr 8) and 0xFF).toByte()
+                header[offset + 2] = ((value shr 16) and 0xFF).toByte()
+                header[offset + 3] = ((value shr 24) and 0xFF).toByte()
+            }
+            fun short(offset: Int, value: Int) {
+                header[offset] = (value and 0xFF).toByte()
+                header[offset + 1] = ((value shr 8) and 0xFF).toByte()
+            }
+            ascii(0, "RIFF")
+            int(4, 36 + dataBytes)
+            ascii(8, "WAVE")
+            ascii(12, "fmt ")
+            int(16, 16)
+            short(20, 1)
+            short(22, channels)
+            int(24, SAMPLE_RATE)
+            int(28, byteRate)
+            short(32, channels * bitsPerSample / 8)
+            short(34, bitsPerSample)
+            ascii(36, "data")
+            int(40, dataBytes)
+            return header
+        }
     }
 
     /** 0..1，UI 的音量条读它；由录音线程写、主线程读。 */
@@ -103,6 +138,7 @@ class DictationRecorder(private val context: Context) {
         thread = Thread({
             val chunk = ShortArray(bufferSize / 2)
             val encoded = ByteArray(bufferSize)
+            val rmsSlot = DoubleArray(1)
             var silentFor = 0L
             val startedAt = System.currentTimeMillis()
             var autoStop = false
@@ -122,16 +158,23 @@ class DictationRecorder(private val context: Context) {
                     Thread.sleep(5)
                     continue
                 }
-                var sum = 0.0
-                for (index in 0 until read) {
-                    val sample = chunk[index]
-                    sum += sample.toDouble() * sample
-                    encoded[index * 2] = sample.toByte()
-                    encoded[index * 2 + 1] = (sample.toInt() shr 8).toByte()
+                val nativeLevel = NativeMcpToolWire.processPcmChunk(chunk, read, encoded, rmsSlot)
+                val rms: Double
+                if (nativeLevel >= 0f) {
+                    rms = rmsSlot[0]
+                    level = nativeLevel
+                } else {
+                    var sum = 0.0
+                    for (index in 0 until read) {
+                        val sample = chunk[index]
+                        sum += sample.toDouble() * sample
+                        encoded[index * 2] = sample.toByte()
+                        encoded[index * 2 + 1] = (sample.toInt() shr 8).toByte()
+                    }
+                    rms = sqrt(sum / read)
+                    level = (rms / Short.MAX_VALUE * LEVEL_SCALE).toFloat().coerceIn(0f, 1f)
                 }
                 output.write(encoded, 0, read * 2)
-                val rms = sqrt(sum / read)
-                level = (rms / Short.MAX_VALUE * LEVEL_SCALE).toFloat().coerceIn(0f, 1f)
                 val now = System.currentTimeMillis()
                 elapsedMs = now - startedAt
                 silentFor = if (rms < SILENCE_RMS) silentFor + (read * 1000L / SAMPLE_RATE) else 0L
@@ -198,39 +241,8 @@ class DictationRecorder(private val context: Context) {
         try { recorder.release() } catch (_: Throwable) {}
     }
 
-    private fun wavHeader(dataBytes: Int): ByteArray {
-        val channels = 1
-        val bitsPerSample = 16
-        val byteRate = SAMPLE_RATE * channels * bitsPerSample / 8
-        val header = ByteArray(44)
-        fun ascii(offset: Int, text: String) {
-            text.toByteArray(Charsets.US_ASCII).copyInto(header, offset)
-        }
-        fun int(offset: Int, value: Int) {
-            header[offset] = (value and 0xFF).toByte()
-            header[offset + 1] = ((value shr 8) and 0xFF).toByte()
-            header[offset + 2] = ((value shr 16) and 0xFF).toByte()
-            header[offset + 3] = ((value shr 24) and 0xFF).toByte()
-        }
-        fun short(offset: Int, value: Int) {
-            header[offset] = (value and 0xFF).toByte()
-            header[offset + 1] = ((value shr 8) and 0xFF).toByte()
-        }
-        ascii(0, "RIFF")
-        int(4, 36 + dataBytes)
-        ascii(8, "WAVE")
-        ascii(12, "fmt ")
-        int(16, 16)
-        short(20, 1)
-        short(22, channels)
-        int(24, SAMPLE_RATE)
-        int(28, byteRate)
-        short(32, channels * bitsPerSample / 8)
-        short(34, bitsPerSample)
-        ascii(36, "data")
-        int(40, dataBytes)
-        return header
-    }
+    private fun wavHeader(dataBytes: Int): ByteArray =
+        NativeMcpToolWire.wavHeader(SAMPLE_RATE, 1, 16, dataBytes) ?: wavHeaderKotlin(dataBytes)
 }
 
 /**
@@ -290,11 +302,21 @@ object Dictation {
                 if (!response.isSuccessful) {
                     error("服务商返回 ${response.code}：${text.take(120)}")
                 }
-                json.parseToJsonElement(text).jsonObject["text"]?.jsonPrimitive?.content
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
+                extractTranscribedText(text)
                     ?: error("服务商没有返回文本")
             }
         }.onFailure { if (it is CancellationException) throw it }
     }
+
+    internal fun extractTranscribedText(text: String): String? =
+        when (val outcome = NativeMcpToolWire.extractDictationText(text)) {
+            is NativeMcpToolWire.TextOutcome.Ready -> outcome.text
+            NativeMcpToolWire.TextOutcome.Empty -> null
+            null -> extractTranscribedTextKotlin(text)
+        }
+
+    internal fun extractTranscribedTextKotlin(text: String): String? =
+        json.parseToJsonElement(text).jsonObject["text"]?.jsonPrimitive?.content
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 }

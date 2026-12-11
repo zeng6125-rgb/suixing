@@ -3,6 +3,7 @@ package com.suixing.agent.tools
 import android.content.Context
 import android.util.Base64
 import com.suixing.agent.capability.CapabilityHub
+import com.suixing.agent.mcp.NativeMcpToolWire
 import com.suixing.agent.service.VirtualScreenOverlay
 import com.suixing.agent.virtualscreen.VirtualScreenControl
 import com.suixing.agent.virtualscreen.VirtualScreenManager
@@ -67,21 +68,76 @@ class VirtualScreenTools(private val context: Context, private val capabilities:
         }
         val state = VirtualScreenManager.state.value
         val shot = image
-        if (shot != null) ToolResult.image("已从虚拟屏 ${shot.displayId} 取帧（${shot.jpeg.size / 1024} KB）。",
-            Base64.encodeToString(shot.jpeg, Base64.NO_WRAP))
-        else ToolResult.success(buildJsonObject {
-            put("running", state.running)
-            put("display_id", state.displayId)
-            put("width", state.width)
-            put("height", state.height)
-            put("preview_visible", VirtualScreenOverlay.isShowing)
-            put("has_frame", VirtualScreenManager.hasFrame())
-            put("root_available", capabilities.state.value.rootReady)
-            warning?.let { put("warning", it) }
-        }.toString())
+        if (shot != null) ToolResult.image(
+            "已从虚拟屏 ${shot.displayId} 取帧（${shot.jpeg.size / 1024} KB）。",
+            NativeMcpToolWire.encodeBase64NoWrap(shot.jpeg) ?: Base64.encodeToString(shot.jpeg, Base64.NO_WRAP),
+        )
+        else ToolResult.success(
+            encodeVirtualScreenStatus(
+                running = state.running,
+                displayId = state.displayId,
+                width = state.width,
+                height = state.height,
+                previewVisible = VirtualScreenOverlay.isShowing,
+                hasFrame = VirtualScreenManager.hasFrame(),
+                rootAvailable = capabilities.state.value.rootReady,
+                warning = warning,
+            ),
+        )
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
         ToolResult.failure(error.message ?: "虚拟屏操作失败。")
+    }
+
+    internal companion object {
+        internal fun encodeVirtualScreenStatus(
+            running: Boolean,
+            displayId: Int,
+            width: Int,
+            height: Int,
+            previewVisible: Boolean,
+            hasFrame: Boolean,
+            rootAvailable: Boolean,
+            warning: String?,
+        ): String = NativeMcpToolWire.encodeVirtualScreenStatus(
+            running = running,
+            displayId = displayId,
+            width = width,
+            height = height,
+            previewVisible = previewVisible,
+            hasFrame = hasFrame,
+            rootAvailable = rootAvailable,
+            warning = warning,
+        ) ?: encodeVirtualScreenStatusKotlin(
+            running = running,
+            displayId = displayId,
+            width = width,
+            height = height,
+            previewVisible = previewVisible,
+            hasFrame = hasFrame,
+            rootAvailable = rootAvailable,
+            warning = warning,
+        )
+
+        internal fun encodeVirtualScreenStatusKotlin(
+            running: Boolean,
+            displayId: Int,
+            width: Int,
+            height: Int,
+            previewVisible: Boolean,
+            hasFrame: Boolean,
+            rootAvailable: Boolean,
+            warning: String?,
+        ): String = buildJsonObject {
+            put("running", running)
+            put("display_id", displayId)
+            put("width", width)
+            put("height", height)
+            put("preview_visible", previewVisible)
+            put("has_frame", hasFrame)
+            put("root_available", rootAvailable)
+            warning?.let { put("warning", it) }
+        }.toString()
     }
 }

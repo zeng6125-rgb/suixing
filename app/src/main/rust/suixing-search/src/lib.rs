@@ -937,6 +937,7 @@ mod llm_request_wire;
 mod loop_policy;
 pub mod markdown_native;
 mod mcp_ops;
+mod mcp_tool_wire;
 mod memory_prompt;
 mod memory_subagent_wire;
 mod perf_stats;

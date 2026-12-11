@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.chat
 
 import com.suixing.agent.data.TranscriptRedaction
+import com.suixing.agent.mcp.NativeMcpToolWire
 import kotlinx.serialization.json.*
 
 private val previewJson = Json { isLenient = true }
@@ -16,6 +17,11 @@ internal fun toolArgumentPreview(name: String, arguments: String): String? {
     when (val outcome = NativeToolPreview.preview(stored)) {
         is NativePreviewOutcome.Ready -> return outcome.text
         NativePreviewOutcome.Empty -> return null
+        null -> Unit
+    }
+    when (val outcome = NativeMcpToolWire.previewPlainText(stored)) {
+        is NativeMcpToolWire.TextOutcome.Ready -> return outcome.text
+        NativeMcpToolWire.TextOutcome.Empty -> return null
         null -> Unit
     }
     fun mask(value: JsonElement): JsonElement = when (value) {
@@ -49,6 +55,15 @@ internal fun toolArgumentPreview(name: String, arguments: String): String? {
         else -> value
     }
     val structured = runCatching { mask(previewJson.parseToJsonElement(stored)).toString() }.getOrDefault(stored)
+    when (val outcome = NativeMcpToolWire.redactPreviewLine(structured)) {
+        is NativeMcpToolWire.TextOutcome.Ready -> return outcome.text
+        NativeMcpToolWire.TextOutcome.Empty -> return null
+        null -> Unit
+    }
+    return redactPreviewLineKotlin(structured)
+}
+
+internal fun redactPreviewLineKotlin(structured: String): String? {
     val withoutCredentials = if (structured.contains("://")) {
         urlCredentials.replace(structured) { it.groupValues[1] + "•••@" }
     } else structured
