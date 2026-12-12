@@ -53,6 +53,16 @@ class McpStore(private val context: Context) {
     }.getOrNull().orEmpty().ifBlank { "unknown" }
 
     suspend fun load(): List<McpServerConfig> = withContext(Dispatchers.IO) {
+        when (val native = NativeConfigStores.readMcpServers(file)) {
+            is NativeConfigStores.ReadResult.Loaded -> return@withContext try {
+                native.value.map { it.copy(env = SecretBox.decrypt(it.env), headers = SecretBox.decrypt(it.headers)) }
+            } catch (error: Exception) {
+                file.renameTo(File(file.parentFile, "mcp.corrupt.json"))
+                emptyList()
+            }
+            NativeConfigStores.ReadResult.Missing -> return@withContext emptyList()
+            NativeConfigStores.ReadResult.Fallback -> Unit
+        }
         if (!file.exists()) return@withContext emptyList()
         try {
             // env / headers 里常放 Token（issue #58 #4），落盘是密文，这里解回明文；
@@ -75,8 +85,9 @@ class McpStore(private val context: Context) {
                 headers = SecretBox.requireEncrypted(it.headers),
             )
         }
-        val bytes = json.encodeToString(ListSerializer(McpServerConfig.serializer()), stored)
-            .toByteArray(Charsets.UTF_8)
+        val bytes = NativeConfigStores.encodeMcpServers(stored, pretty = true)
+            ?: json.encodeToString(ListSerializer(McpServerConfig.serializer()), stored)
+                .toByteArray(Charsets.UTF_8)
         // 公共原子写（issue #69 P1-B）：语义与原实现一致（失败不原地覆盖），少一份重复代码。
         com.suixing.agent.core.AtomicFiles.writeBytes(file, bytes)
     }

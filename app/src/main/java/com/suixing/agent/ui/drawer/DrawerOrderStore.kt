@@ -4,6 +4,7 @@ import com.suixing.agent.core.decodeCoreValue
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import com.suixing.agent.data.Conversation
+import com.suixing.agent.data.NativeConfigStores
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -141,16 +142,26 @@ internal class DrawerOrderStore(context: Context) {
 
     /** 真正写盘（在队列的锁内调用）。 */
     private suspend fun persist(order: DrawerOrder) = withContext(Dispatchers.IO) {
-        val payload = json.encodeToString(
-            DrawerOrderDto.serializer(),
-            DrawerOrderDto(pinned = order.pinned, normal = order.normal),
-        )
+        val bytes = NativeConfigStores.encodeDrawerOrder(order.pinned, order.normal)
         // 公共原子写（issue #69 P1-B）：中途被杀不会留下半行 JSON。Failures bubble up so
         // LatestWriteQueue does not advance its written revision on a failed replacement.
-        com.suixing.agent.core.AtomicFiles.writeText(file, payload)
+        if (bytes != null) {
+            com.suixing.agent.core.AtomicFiles.writeBytes(file, bytes)
+        } else {
+            val payload = json.encodeToString(
+                DrawerOrderDto.serializer(),
+                DrawerOrderDto(pinned = order.pinned, normal = order.normal),
+            )
+            com.suixing.agent.core.AtomicFiles.writeText(file, payload)
+        }
     }
 
     private fun readOrder(source: File): DrawerOrder? {
+        when (val native = NativeConfigStores.readDrawerOrder(source)) {
+            is NativeConfigStores.ReadResult.Loaded -> return native.value
+            NativeConfigStores.ReadResult.Missing -> return null
+            NativeConfigStores.ReadResult.Fallback -> Unit
+        }
         if (!source.isFile) return null
         return try {
             // **不用 org.json**：它在 JVM 单测里是 Android 桩（方法一律 not mocked），

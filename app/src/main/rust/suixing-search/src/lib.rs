@@ -919,6 +919,7 @@ fn emit(
 mod app_stores_wire;
 mod chat_log;
 mod chat_meta_wire;
+mod config_stores_wire;
 mod core_ops;
 mod domain_rules;
 pub mod drawer_gesture;

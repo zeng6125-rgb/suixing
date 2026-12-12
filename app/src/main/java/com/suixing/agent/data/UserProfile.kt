@@ -197,13 +197,20 @@ class UserProfileStore(private val context: Context) {
      * 不能用在它身上——`profile.md` 一个字都不会因此动。
      */
     private fun readState(): ProfileState {
+        when (val native = NativeConfigStores.readProfileState(stateFile)) {
+            is NativeConfigStores.ReadResult.Loaded -> return native.value
+            NativeConfigStores.ReadResult.Missing -> return ProfileState()
+            NativeConfigStores.ReadResult.Fallback -> Unit
+        }
         if (!stateFile.exists()) return ProfileState()
         return runCatching { json.decodeCoreObject(ProfileState.serializer(), stateFile.readText()) }
             .getOrDefault(ProfileState())
     }
 
     private fun writeState(state: ProfileState) {
-        writeAtomically(stateFile, json.encodeCoreBytes(ProfileState.serializer(), state))
+        val bytes = NativeConfigStores.encodeProfileState(state)
+            ?: json.encodeCoreBytes(ProfileState.serializer(), state)
+        writeAtomically(stateFile, bytes)
     }
 
     private fun writeAtomically(target: File, value: String): Boolean =

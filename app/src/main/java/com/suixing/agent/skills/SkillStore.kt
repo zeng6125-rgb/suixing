@@ -1,6 +1,7 @@
 package com.suixing.agent.skills
 
 import com.suixing.agent.core.decodeCoreValue
+import com.suixing.agent.data.NativeConfigStores
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
@@ -481,6 +482,11 @@ class SkillStore(private val context: Context) {
     private fun readState(): SkillState = SkillState(disabled = readDisabled(), origins = readOrigins())
 
     private fun readDisabled(): Set<String> {
+        when (val native = NativeConfigStores.readStringSet(stateFile)) {
+            is NativeConfigStores.ReadResult.Loaded -> return native.value.also { lastDisabled = it }
+            NativeConfigStores.ReadResult.Missing -> return emptySet()
+            NativeConfigStores.ReadResult.Fallback -> Unit
+        }
         if (!stateFile.isFile) return emptySet()
         return try {
             json.decodeCoreValue(DISABLED_SERIALIZER, stateFile.readText()).also { lastDisabled = it }
@@ -494,7 +500,9 @@ class SkillStore(private val context: Context) {
             // Keep the corrupt original if recovery cannot be persisted; the next read
             // must take the same safe path rather than treating it as a missing file.
             try {
-                writeAtomically(stateFile, json.encodeToString(DISABLED_SERIALIZER, safe))
+                val bytes = NativeConfigStores.encodeStringSet(safe, pretty = true)
+                    ?: json.encodeToString(DISABLED_SERIALIZER, safe).toByteArray(Charsets.UTF_8)
+                writeAtomically(stateFile, bytes)
             } catch (_: Throwable) {
             }
             safe
@@ -503,6 +511,11 @@ class SkillStore(private val context: Context) {
 
     /** An unreadable origin table only costs the page its headings; nothing else reads it. */
     private fun readOrigins(): Map<String, SkillOrigin> {
+        when (val native = NativeConfigStores.readSkillOrigins(originFile)) {
+            is NativeConfigStores.ReadResult.Loaded -> return native.value
+            NativeConfigStores.ReadResult.Missing -> return emptyMap()
+            NativeConfigStores.ReadResult.Fallback -> Unit
+        }
         if (!originFile.isFile) return emptyMap()
         return try {
             json.decodeCoreValue(ORIGIN_SERIALIZER, originFile.readText())
@@ -513,11 +526,11 @@ class SkillStore(private val context: Context) {
 
 
     /** Never overwrite the valid target in place when atomic rename is unavailable. */
-    private fun writeAtomically(target: java.io.File, text: String) {
+    private fun writeAtomically(target: java.io.File, bytes: ByteArray) {
         val temp = java.io.File.createTempFile(target.name, ".tmp", target.parentFile)
         try {
             java.io.FileOutputStream(temp).use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
+                out.write(bytes)
                 out.fd.sync()
             }
             java.nio.file.Files.move(temp.toPath(), target.toPath(),
@@ -530,12 +543,16 @@ class SkillStore(private val context: Context) {
     private fun writeState(state: SkillState) {
         // **原子写**（issue #54 A-4）：直写若中途被打断，读回失败会退回 emptySet() =
         // 「全部启用」（降级方向错误）。先写临时文件再 rename。
-        writeAtomically(stateFile, json.encodeToString(DISABLED_SERIALIZER, state.disabled))
+        val disabledBytes = NativeConfigStores.encodeStringSet(state.disabled, pretty = true)
+            ?: json.encodeToString(DISABLED_SERIALIZER, state.disabled).toByteArray(Charsets.UTF_8)
+        writeAtomically(stateFile, disabledBytes)
         lastDisabled = state.disabled
         // Written only once there is something to remember: a device that never downloaded a
         // skill should not carry an empty file around for it.
         if (state.origins.isNotEmpty() || originFile.isFile) {
-            writeAtomically(originFile, json.encodeToString(ORIGIN_SERIALIZER, state.origins))
+            val originBytes = NativeConfigStores.encodeSkillOrigins(state.origins, pretty = true)
+                ?: json.encodeToString(ORIGIN_SERIALIZER, state.origins).toByteArray(Charsets.UTF_8)
+            writeAtomically(originFile, originBytes)
         }
     }
 

@@ -1,6 +1,8 @@
 package com.suixing.agent.plugins
 
+import com.suixing.agent.core.AtomicFiles
 import com.suixing.agent.core.decodeCoreValue
+import com.suixing.agent.data.NativeConfigStores
 import com.suixing.agent.data.SecretBox
 import android.system.Os
 import kotlinx.coroutines.Dispatchers
@@ -235,7 +237,8 @@ class PluginStore(private val baseDir: File) {
             if (value.isEmpty()) map.remove(name) else map[name] = value
         }
         val stored = map.mapValues { (_, secret) -> SecretBox.requireEncrypted(secret) }
-        val bytes = PluginJson.encodeToString(stored).toByteArray(Charsets.UTF_8)
+        val bytes = NativeConfigStores.encodeStringMap(stored, pretty = true)
+            ?: PluginJson.encodeToString(stored).toByteArray(Charsets.UTF_8)
         val temp = File(dir, "${ENV_FILE}.tmp")
         try {
             java.io.FileOutputStream(temp).use { out ->
@@ -340,16 +343,31 @@ class PluginStore(private val baseDir: File) {
 
     private fun readState(dir: File): PluginState {
         val file = File(dir, STATE_FILE)
+        when (val native = NativeConfigStores.readPluginState(file)) {
+            is NativeConfigStores.ReadResult.Loaded -> return native.value
+            NativeConfigStores.ReadResult.Missing -> return PluginState()
+            NativeConfigStores.ReadResult.Fallback -> Unit
+        }
         if (!file.exists()) return PluginState()
         return runCatching { PluginJson.decodeCoreValue<PluginState>(file.readText()) }
             .getOrDefault(PluginState())
     }
 
     private fun writeState(dir: File, state: PluginState) {
-        try { File(dir, STATE_FILE).writeText(PluginJson.encodeToString(PluginState.serializer(), state)) } catch (_: Throwable) {}
+        try {
+            val target = File(dir, STATE_FILE)
+            val bytes = NativeConfigStores.encodePluginState(state, pretty = true)
+                ?: PluginJson.encodeToString(PluginState.serializer(), state).toByteArray(Charsets.UTF_8)
+            AtomicFiles.writeBytes(target, bytes)
+        } catch (_: Throwable) {}
     }
 
     private fun readEnvFile(file: File): Map<String, String> {
+        when (val native = NativeConfigStores.readStringMap(file)) {
+            is NativeConfigStores.ReadResult.Loaded -> return native.value
+            NativeConfigStores.ReadResult.Missing -> return emptyMap()
+            NativeConfigStores.ReadResult.Fallback -> Unit
+        }
         if (!file.exists()) return emptyMap()
         return runCatching {
             PluginJson.decodeCoreValue<Map<String, String>>(file.readText())
@@ -358,13 +376,23 @@ class PluginStore(private val baseDir: File) {
 
     private fun readKnown(): KnownPlugins {
         val file = File(baseDir, KNOWN_FILE)
+        when (val native = NativeConfigStores.readKnownPlugins(file)) {
+            is NativeConfigStores.ReadResult.Loaded -> return native.value
+            NativeConfigStores.ReadResult.Missing -> return KnownPlugins()
+            NativeConfigStores.ReadResult.Fallback -> Unit
+        }
         if (!file.exists()) return KnownPlugins()
         return runCatching { PluginJson.decodeCoreValue<KnownPlugins>(file.readText()) }
             .getOrDefault(KnownPlugins())
     }
 
     private fun writeKnown(known: KnownPlugins) {
-        try { File(baseDir, KNOWN_FILE).writeText(PluginJson.encodeToString(KnownPlugins.serializer(), known)) } catch (_: Throwable) {}
+        try {
+            val target = File(baseDir, KNOWN_FILE)
+            val bytes = NativeConfigStores.encodeKnownPlugins(known, pretty = true)
+                ?: PluginJson.encodeToString(KnownPlugins.serializer(), known).toByteArray(Charsets.UTF_8)
+            AtomicFiles.writeBytes(target, bytes)
+        } catch (_: Throwable) {}
     }
 
     private fun purgeTrash() {

@@ -116,6 +116,14 @@ class PerfMonitor(private val file: File) {
             if (loaded) return
             loaded = true
             records.clear()
+            when (val native = NativeConfigStores.readPerfRecords(file)) {
+                is NativeConfigStores.ReadResult.Loaded -> {
+                    records.addAll(native.value.takeLast(MAX_RECORDS))
+                    return
+                }
+                NativeConfigStores.ReadResult.Missing -> return
+                NativeConfigStores.ReadResult.Fallback -> Unit
+            }
             if (!file.exists()) return
             val text = runCatching { file.readText() }.getOrNull() ?: return
             val list = runCatching {
@@ -158,7 +166,12 @@ class PerfMonitor(private val file: File) {
     /** 原子写盘：写到一半被杀掉时，旧文件还完整。 */
     private fun persist() {
         try {
-            val bytes = json.encodeCoreBytes(PerfRecord.serializer().let { kotlinx.serialization.builtins.ListSerializer(it) }, records.toList())
+            val list = records.toList()
+            val bytes = NativeConfigStores.encodePerfRecords(list)
+                ?: json.encodeCoreBytes(
+                    kotlinx.serialization.builtins.ListSerializer(PerfRecord.serializer()),
+                    list,
+                )
             com.suixing.agent.core.AtomicFiles.writeBytes(file, bytes)
         } catch (_: Throwable) {}
     }
