@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.chat
 
 import com.suixing.agent.tools.ToolSpec
+import com.suixing.agent.data.NativeRuntimeWire
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.data.TranscriptRedaction
@@ -24,7 +25,17 @@ internal data class SlashCommand(
  * tool-like name. A bare `/` or a path such as `/data/...` stays ordinary text.
  */
 internal fun parseSlashCommand(text: String): SlashCommand? {
-    val token = slashCommandToken(text) ?: return null
+    when (val native = NativeRuntimeWire.parseSlashCommandSpan(text)) {
+        is NativeRuntimeWire.SlashParseResult.Matched -> {
+            return SlashCommand(
+                name = text.substring(native.tokenStart + 1, native.tokenEnd).lowercase(),
+                argument = text.substring(native.argStart, native.argEnd),
+            )
+        }
+        NativeRuntimeWire.SlashParseResult.NotMatch -> return null
+        NativeRuntimeWire.SlashParseResult.Fallback -> Unit
+    }
+    val token = slashCommandTokenFallback(text) ?: return null
     val end = token.last + 1
     return SlashCommand(text.substring(token.first + 1, end).lowercase(), text.substring(end).trim())
 }
@@ -33,6 +44,15 @@ private fun Char.isCommandLetter(): Boolean = this in 'A'..'Z' || this in 'a'..'
 
 /** Source range of the slash and tool name, for rendering or parsing the command. */
 internal fun slashCommandToken(text: String): IntRange? {
+    when (val native = NativeRuntimeWire.parseSlashCommandSpan(text)) {
+        is NativeRuntimeWire.SlashParseResult.Matched -> return native.tokenStart until native.tokenEnd
+        NativeRuntimeWire.SlashParseResult.NotMatch -> return null
+        NativeRuntimeWire.SlashParseResult.Fallback -> Unit
+    }
+    return slashCommandTokenFallback(text)
+}
+
+private fun slashCommandTokenFallback(text: String): IntRange? {
     val start = text.indexOfFirst { !it.isWhitespace() }
     if (start < 0 || text[start] != '/' || text.getOrNull(start + 1)?.isCommandLetter() != true) return null
     var end = start + 2
@@ -82,6 +102,10 @@ internal fun editedTranscriptMessage(message: StoredMessage, text: String): Stor
 internal fun slashArguments(spec: ToolSpec, argument: String): JsonObject? {
     if (argument.isBlank()) return buildJsonObject { }
     if (argument.startsWith("{")) {
+        when (val native = NativeRuntimeWire.parseSlashJsonObject(argument)) {
+            is NativeRuntimeWire.DecodeResult.Loaded -> return native.value
+            NativeRuntimeWire.DecodeResult.Fallback -> Unit
+        }
         return runCatching { Json.parseToJsonElement(argument).jsonObject }.getOrNull()
     }
     val properties = runCatching {
@@ -106,3 +130,60 @@ internal fun slashArguments(spec: ToolSpec, argument: String): JsonObject? {
 
 private fun JsonObject.stringType(): Boolean =
     (this["type"] as? JsonPrimitive)?.content == "string"
+
+/**
+ * Fast native-backed slash command filtering (prefix or fuzzy) with exact Kotlin fallback.
+ * Matches [slashSuggestions] semantics when [fuzzy] is false.
+ */
+internal fun filterSlashCommandCandidates(
+    commands: List<Pair<String, String>>,
+    text: String,
+    limit: Int = 5,
+    fuzzy: Boolean = false,
+): List<Pair<String, String>> {
+    if (commands.isEmpty() || limit <= 0) return emptyList()
+    val names = ArrayList<String>(commands.size)
+    for (entry in commands) names.add(entry.first)
+    NativeRuntimeWire.filterSlashCommands(text, names, limit, fuzzy)?.let { indices ->
+        if (indices.isEmpty()) return emptyList()
+        val out = ArrayList<Pair<String, String>>(indices.size)
+        for (idx in indices) out.add(commands[idx])
+        return out
+    }
+    val query = slashQuery(text) ?: return emptyList()
+    if (!fuzzy) {
+        return commands
+            .filter { it.first.startsWith(query, ignoreCase = true) }
+            .sortedBy { if (it.first.equals(query, ignoreCase = true)) 0 else 1 }
+            .take(limit)
+    }
+    val buckets = Array(4) { ArrayList<Pair<String, String>>() }
+    for (entry in commands) {
+        val rank = fuzzySlashRank(entry.first, query) ?: continue
+        buckets[rank].add(entry)
+    }
+    val out = ArrayList<Pair<String, String>>(limit)
+    for (bucket in buckets) {
+        for (item in bucket) {
+            if (out.size >= limit) return out
+            out.add(item)
+        }
+    }
+    return out
+}
+
+private fun fuzzySlashRank(candidate: String, query: String): Int? {
+    if (query.isEmpty()) return if (candidate.isEmpty()) 0 else 1
+    if (candidate.length < query.length) return null
+    if (candidate.equals(query, ignoreCase = true)) return 0
+    if (candidate.startsWith(query, ignoreCase = true)) return 1
+    if (candidate.contains(query, ignoreCase = true)) return 2
+    var qi = 0
+    for (i in candidate.indices) {
+        if (candidate[i].equals(query[qi], ignoreCase = true)) {
+            qi++
+            if (qi == query.length) return 3
+        }
+    }
+    return null
+}

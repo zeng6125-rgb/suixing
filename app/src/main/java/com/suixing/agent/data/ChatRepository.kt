@@ -92,12 +92,20 @@ class ChatRepository(
     }
 
     /** 读回已落盘的恢复副本；损坏或不存在都返回 null（调用方按"不同"处理，保守重写）。 */
-    private fun readSavedPayload(name: String): List<StoredMessage>? = runCatching {
-        json.decodeCoreValue(
-            kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()),
-            File(chatsDir, name).readText(),
-        )
-    }.getOrNull()
+    private fun readSavedPayload(name: String): List<StoredMessage>? {
+        val file = File(chatsDir, name)
+        when (val native = NativeRuntimeWire.readStoredMessageList(file)) {
+            is NativeRuntimeWire.ReadResult.Loaded -> return native.value
+            NativeRuntimeWire.ReadResult.Missing -> return null
+            NativeRuntimeWire.ReadResult.Fallback -> Unit
+        }
+        return runCatching {
+            json.decodeCoreValue(
+                kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()),
+                file.readText(),
+            )
+        }.getOrNull()
+    }
 
     private val draftMessages = object : LinkedHashMap<String, DraftMessages>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DraftMessages>?): Boolean = size > 16
@@ -884,9 +892,13 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
             // 都留一个 MB 级孤儿文件。manifest 是磁盘上的真凭证，按它的名字删才准。
             val manifest = liveFile(draft.chatId)
             val storedPayloadName = previous?.name ?: if (manifest.isFile) {
-                runCatching {
-                    json.decodeCoreValue(LiveDraft.serializer(), manifest.readText()).messageSnapshot
-                }.getOrNull()
+                when (val native = NativeRuntimeWire.readLiveDraft(manifest)) {
+                    is NativeRuntimeWire.ReadResult.Loaded -> native.value.messageSnapshot
+                    NativeRuntimeWire.ReadResult.Missing -> null
+                    NativeRuntimeWire.ReadResult.Fallback -> runCatching {
+                        json.decodeCoreValue(LiveDraft.serializer(), manifest.readText()).messageSnapshot
+                    }.getOrNull()
+                }
             } else null
             val root = ensureDir()
             val payload = if (draft.messages.isEmpty()) null else {
@@ -899,13 +911,16 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
                             "${draft.chatId}.live-${UUID.randomUUID()}.messages").also {
                             // Immutable payload first, then the small manifest. A crash can only
                             // leave an unused payload; it cannot invalidate the preceding draft.
-                            writeAtomically(File(root, it.name), json.encodeCoreBytes(
-                                kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()), snapshot))
+                            val payloadBytes = NativeRuntimeWire.encodeStoredMessageList(snapshot)
+                                ?: json.encodeCoreBytes(
+                                    kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()), snapshot)
+                            writeAtomically(File(root, it.name), payloadBytes)
                         }
                     }
             }
-            val bytes = json.encodeCoreBytes(LiveDraft.serializer(),
-                draft.copy(messages = emptyList(), messageSnapshot = payload?.name))
+            val manifestDraft = draft.copy(messages = emptyList(), messageSnapshot = payload?.name)
+            val bytes = NativeRuntimeWire.encodeLiveDraft(manifestDraft)
+                ?: json.encodeCoreBytes(LiveDraft.serializer(), manifestDraft)
             writeAtomically(File(root, "${draft.chatId}$LIVE_SUFFIX"), bytes)
             if (payload != null) draftMessages[draft.chatId] = payload else draftMessages.remove(draft.chatId)
             // Only discard the prior payloads after the replacement manifest is durable.
@@ -936,12 +951,21 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
         val file = liveFile(chatId)
         if (!file.exists()) return@withLock null
         runCatching {
-            val draft = json.decodeCoreValue(LiveDraft.serializer(), file.readText())
+            val draft = when (val native = NativeRuntimeWire.readLiveDraft(file)) {
+                is NativeRuntimeWire.ReadResult.Loaded -> native.value
+                else -> json.decodeCoreValue(LiveDraft.serializer(), file.readText())
+            }
             val name = draft.messageSnapshot ?: return@runCatching draft // legacy inline format
             require(name.startsWith("$chatId.live-") && name.endsWith(".messages") &&
                 name == File(name).name) { "invalid draft message snapshot" }
-            val messages = json.decodeCoreValue(
-                kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()), File(chatsDir, name).readText())
+            val payloadFile = File(chatsDir, name)
+            val messages = when (val native = NativeRuntimeWire.readStoredMessageList(payloadFile)) {
+                is NativeRuntimeWire.ReadResult.Loaded -> native.value
+                else -> json.decodeCoreValue(
+                    kotlinx.serialization.builtins.ListSerializer(StoredMessage.serializer()),
+                    payloadFile.readText(),
+                )
+            }
             draft.copy(messages = messages, messageSnapshot = null)
         }
             .getOrElse {

@@ -2,6 +2,7 @@ package com.suixing.agent.terminal
 
 import android.content.Context
 import com.suixing.agent.core.AtomicFiles
+import com.suixing.agent.data.NativeRuntimeWire
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,12 +55,18 @@ internal class TerminalSessionManager(
         if (loaded) return
         _entries.value = withContext(runtime.io) {
             runCatching {
-                if (!metadataFile.isFile) return@runCatching emptyList()
-                json.decodeFromString<List<TerminalInfo>>(metadataFile.readBytes().toString(Charsets.UTF_8))
-                    .takeLast(16).map { info ->
-                        TerminalEntry(if (info.phase in listOf("starting", "running", "stopping"))
-                            info.copy(phase = "interrupted", pid = null, note = "应用进程已结束，请新建会话") else info.copy(pid = null))
+                val decoded = when (val native = NativeRuntimeWire.readTerminalSessions(metadataFile)) {
+                    is NativeRuntimeWire.ReadResult.Loaded -> native.value
+                    NativeRuntimeWire.ReadResult.Missing -> return@runCatching emptyList()
+                    NativeRuntimeWire.ReadResult.Fallback -> {
+                        if (!metadataFile.isFile) return@runCatching emptyList()
+                        json.decodeFromString<List<TerminalInfo>>(metadataFile.readBytes().toString(Charsets.UTF_8))
                     }
+                }
+                decoded.takeLast(16).map { info ->
+                    TerminalEntry(if (info.phase in listOf("starting", "running", "stopping"))
+                        info.copy(phase = "interrupted", pid = null, note = "应用进程已结束，请新建会话") else info.copy(pid = null))
+                }
             }.getOrDefault(emptyList())
         }
         loaded = true
@@ -170,7 +177,9 @@ internal class TerminalSessionManager(
     }
 
     private suspend fun saveLocked() = withContext(runtime.io) {
-        val bytes = json.encodeToString(_entries.value.map { it.info }).toByteArray()
+        val infos = _entries.value.map { it.info }
+        val bytes = NativeRuntimeWire.encodeTerminalSessions(infos)
+            ?: json.encodeToString(infos).toByteArray()
         runCatching {
             AtomicFiles.writeBytes(metadataFile, bytes)
         }.onFailure { _backgroundWarning.value = "终端状态保存失败：" + it.message }

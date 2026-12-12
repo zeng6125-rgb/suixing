@@ -8,6 +8,7 @@ import com.suixing.agent.core.Core
 import com.suixing.agent.core.NativeCore
 import com.suixing.agent.data.ChildRunConfig
 import com.suixing.agent.data.NativeMemorySubagent
+import com.suixing.agent.data.NativeRuntimeWire
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.data.TranscriptRedaction
@@ -770,7 +771,8 @@ internal object SubagentRecords {
                     }
                     try {
                         val directory = parentDirectory(value.parentChatId, rootDir)
-                        val bytes = json.encodeCoreBytes(ChildRunRecord.serializer(), value)
+                        val bytes = NativeRuntimeWire.encodeChildRunRecord(value)
+                            ?: json.encodeCoreBytes(ChildRunRecord.serializer(), value)
                         AtomicFiles.writeBytes(File(directory, "${value.id}.json"), bytes)
                         committed = true
                         val recovered = synchronized(entry.lock) {
@@ -885,10 +887,16 @@ internal object SubagentRecords {
         }
     }
 
-    private fun readRecord(file: File): ChildRunRecord? =
-        if (!file.isFile) null else runCatching {
+    private fun readRecord(file: File): ChildRunRecord? {
+        when (val native = NativeRuntimeWire.readChildRunRecord(file)) {
+            is NativeRuntimeWire.ReadResult.Loaded -> return native.value
+            NativeRuntimeWire.ReadResult.Missing -> return null
+            NativeRuntimeWire.ReadResult.Fallback -> Unit
+        }
+        return if (!file.isFile) null else runCatching {
             json.decodeCoreObject(ChildRunRecord.serializer(), file.readBytes().toString(Charsets.UTF_8))
         }.getOrNull()
+    }
 
     /** Read committed child messages without mounting their UI flows or flushing their files. */
     suspend fun usageSources(filesDir: File, parentIds: Set<String>, stamps: Map<String, String>): ChildUsageRead =
