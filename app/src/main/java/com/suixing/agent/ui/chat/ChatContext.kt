@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +40,7 @@ import androidx.compose.material3.Text
 import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -95,19 +97,7 @@ import androidx.compose.runtime.setValue
  */
 @Composable
 internal fun TopBarContextEntry(
-    used: Int,
-    estimated: Boolean,
-    window: Int,
-    sessionTokens: Int,
-    sessionEstimate: Int,
-    sessionSplit: SessionSplit,
-    sessionTurns: Int,
-    sessionPerSecond: Double,
-    sessionCachePercent: Double,
-    sessionElapsedMs: Long,
-    statsFlow: StateFlow<StreamStats?>,
-    /** 当前模型名，用于在面板里说明"窗口是多少、属于谁"（issue #49）。 */
-    model: String = "",
+    readoutState: State<ChatContextReadout>,
 ) {
     var open by remember { mutableStateOf(false) }
     val openEntry = remember { { open = true } }
@@ -149,6 +139,26 @@ internal fun TopBarContextEntry(
             }
         }
         val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+        val cardContent: @Composable ColumnScope.() -> Unit = remember(readoutState) {
+            {
+                val readout = readoutState.value
+                Box {
+                    ContextRingCard(
+                        used = readout.contextUsed,
+                        estimated = readout.reading?.estimated == true,
+                        window = readout.contextWindow,
+                        model = readout.activeModel,
+                        sessionTokens = readout.sessionTokens,
+                        sessionEstimate = readout.sessionEstimate,
+                        sessionSplit = readout.sessionSplit,
+                        sessionTurns = readout.sessionTurns,
+                        sessionPerSecond = readout.session?.perSecond ?: 0.0,
+                        sessionCachePercent = readout.session?.cachePercent ?: 0.0,
+                        sessionElapsedMs = readout.sessionElapsedMs,
+                    )
+                }
+            }
+        }
         MenuCard(
             visible = open,
             onDismiss = closeEntry,
@@ -163,25 +173,8 @@ internal fun TopBarContextEntry(
             glassMaxWidth = popupCap(300.dp, windowWidth),
             glassPreferAbove = false,
             glassAnchorMode = com.suixing.agent.ui.components.GlassPopupAnchorMode.TriggerLeft(),
-        ) {
-            val live by statsFlow.collectAsStateWithLifecycle()
-            Box {
-                ContextRingCard(
-                    used = used,
-                    estimated = estimated,
-                    window = window,
-                    model = model,
-                    sessionTokens = sessionTokens,
-                    sessionEstimate = sessionEstimate,
-                    sessionSplit = sessionSplit,
-                    sessionTurns = sessionTurns,
-                    sessionPerSecond = sessionPerSecond,
-                    sessionCachePercent = sessionCachePercent,
-                    sessionElapsedMs = sessionElapsedMs,
-                    live = live,
-                )
-            }
-        }
+            content = cardContent,
+        )
     }
 }
 
@@ -193,6 +186,9 @@ internal fun TopBarContextEntry(
  * numbers line up on one edge, and as prose when each number starts wherever its label happened
  * to end. The card itself is given a floor width so that column has room to exist.
  */
+private val RingDetailRowModifier = Modifier.fillMaxWidth().padding(vertical = 1.5.dp)
+private val RingDetailGapModifier = Modifier.width(12.dp)
+
 @Composable
 internal fun RingDetail(label: String, value: String) {
     Row(
@@ -201,7 +197,7 @@ internal fun RingDetail(label: String, value: String) {
         // first attempt did, and a popup that should hug its content grew to the full screen.
         // 1.5dp top and bottom is the line spacing the user asked for: two rows meet with 3dp
         // between them, and a card's own 12-14dp of padding swallows the outer two halves.
-        modifier = Modifier.fillMaxWidth().padding(vertical = 1.5.dp),
+        modifier = RingDetailRowModifier,
         // Centred, and it has to be said: the value is a size smaller than its label, so a
         // Top alignment would hang the number off the label's cap line.
         verticalAlignment = Alignment.CenterVertically,
@@ -212,7 +208,7 @@ internal fun RingDetail(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.weight(1f))
-        Spacer(Modifier.width(12.dp))
+        Spacer(RingDetailGapModifier)
         val baseValueStyle = MaterialTheme.typography.labelSmall
         val valueStyle = remember(baseValueStyle) { baseValueStyle.copy(fontWeight = FontWeight.SemiBold) }
         val onSurface = MaterialTheme.colorScheme.onSurface
@@ -501,28 +497,31 @@ internal fun SteerQueueRow(
                 } else {
                     remember { ripple() }
                 }
+                val thumbModifier = remember(thumbIndication, firstImage, rowScope, rowContext) {
+                    QueueThumbModifier.clickable(
+                        interactionSource = null,
+                        indication = thumbIndication,
+                    ) {
+                        val base64 = firstImage ?: return@clickable
+                        rowScope.launch {
+                            val decoded = decodeAttachment(base64, target = FULL_PREVIEW_PX)
+                            if (decoded == null) {
+                                Toast.makeText(rowContext, "这张图片打不开", Toast.LENGTH_SHORT).show()
+                            } else {
+                                fullPicture = decoded.asImageBitmap()
+                            }
+                        }
+                    }
+                }
                 Image(
                     bitmap = picture,
                     contentDescription = "查看图片",
                     contentScale = ContentScale.Crop,
-                    modifier = QueueThumbModifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = thumbIndication,
-                        ) {
-                            val base64 = firstImage ?: return@clickable
-                            rowScope.launch {
-                                val decoded = decodeAttachment(base64, target = FULL_PREVIEW_PX)
-                                if (decoded == null) {
-                                    Toast.makeText(rowContext, "这张图片打不开", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    fullPicture = decoded.asImageBitmap()
-                                }
-                            }
-                        },
+                    modifier = thumbModifier,
                 )
                 Spacer(QueueGapModifier)
             }
+            val dismissFullPicture = remember(firstImage) { { fullPicture = null } }
             fullPicture?.let { picture ->
                 ImagePreviewDialog(
                     bitmap = picture,
@@ -530,7 +529,8 @@ internal fun SteerQueueRow(
                     // 与**对话里的图片预览**一致（用户：我要跟对话那样的图片全屏预览）：
                     // keepKeyboard = false ⇒ 走 Dialog，系统遮罩 + 与气泡里那张同一套交互。
                     keepKeyboard = false,
-                ) { fullPicture = null }
+                    onDismiss = dismissFullPicture,
+                )
             }
             Text(
                 text = if (undelivered) "$label（未送达）" else label,
@@ -683,7 +683,6 @@ private fun CopyGlyphIcon(
      */
     lift: Dp = 0.dp,
 ) {
-    val interaction = remember { MutableInteractionSource() }
     val indication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         LocalIndication.current
     } else {
@@ -691,14 +690,14 @@ private fun CopyGlyphIcon(
     }
     val density = LocalDensity.current
     val liftPx = remember(density, lift) { with(density) { (-lift).roundToPx() } }
-    val boxModifier = remember(touchSize, liftPx, interaction, indication, onClick) {
+    val boxModifier = remember(touchSize, liftPx, indication, onClick) {
         Modifier
             .size(touchSize)
             .offset { IntOffset(0, liftPx) }
             // **圆**：涟漪被这个圆裁住（用户：「还是正方形的」）。
             .clip(CircleShape)
             .clickable(
-                interactionSource = interaction,
+                interactionSource = null,
                 // **有界涟漪**：画在按钮范围内、被上面的圆裁住。
                 // 上一版用的是**无界**涟漪（跟着手指走的小圆，半径只有图标的一半）——
                 // 于是它既小、又和图标对不上（用户：「涟漪和icon位置没不上…涟漪很小」）。

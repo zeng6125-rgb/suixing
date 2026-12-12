@@ -59,8 +59,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -74,7 +78,7 @@ import androidx.compose.ui.Modifier
 import com.suixing.agent.ui.drawer.drawerScrollPriority
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -195,6 +199,7 @@ internal fun popupNudge(anchorLeft: Float, width: Int, windowPx: Float, edgePx: 
 }
 
 /** Position action menus from current layout bounds without publishing coordinates to composition. */
+@Immutable
 internal class ComposerMenuPositionProvider(
     private val edgePx: Float,
     private val offsetYPx: Int,
@@ -377,6 +382,294 @@ private val ComposerFieldLineHeightStyle = LineHeightStyle(
 )
 private val FileReferenceLabelProvider: (String) -> String = ::fileReferenceLabel
 
+@Stable
+private class ComposerOverlayState {
+    var menuOpen by mutableStateOf(false)
+    var sheetOpen by mutableStateOf(false)
+    var approvalOpen by mutableStateOf(false)
+
+    val openMenu: () -> Unit = {
+        sheetOpen = false
+        approvalOpen = false
+        menuOpen = true
+    }
+    val closeMenu: () -> Unit = { menuOpen = false }
+    val openApproval: () -> Unit = {
+        menuOpen = false
+        sheetOpen = false
+        approvalOpen = true
+    }
+    val closeApproval: () -> Unit = { approvalOpen = false }
+    val openSheet: () -> Unit = {
+        menuOpen = false
+        approvalOpen = false
+        sheetOpen = true
+    }
+    val closeSheet: () -> Unit = { sheetOpen = false }
+    val closeAll: () -> Unit = {
+        menuOpen = false
+        sheetOpen = false
+        approvalOpen = false
+    }
+}
+
+@Stable
+private class ComposerFieldState(initial: TextFieldValue) {
+    var value by mutableStateOf(initial)
+    val lines = mutableIntStateOf(1)
+}
+
+@Composable
+private fun ComposerOverlayScrimHost(
+    overlayState: ComposerOverlayState,
+    useMiuix: Boolean,
+    useGlass: Boolean,
+    onPrefetchWindows: () -> Unit,
+) {
+    val menuOpen = overlayState.menuOpen
+    val sheetOpen = overlayState.sheetOpen
+    val approvalOpen = overlayState.approvalOpen
+    if (sheetOpen) {
+        LaunchedEffect(onPrefetchWindows) {
+            withFrameNanos { }
+            onPrefetchWindows()
+        }
+    }
+    // Focus-less popups preserve IME height; outside taps and BACK are caught by this non-focusable scrim + BackHandler.
+    val anyCardOpen = menuOpen || sheetOpen || approvalOpen
+    val menuCardScrimOpen = com.suixing.agent.ui.components.resolveGlassCardScrimOpen(
+        useMiuix = useMiuix,
+        useGlass = useGlass,
+        sheetOpen = sheetOpen,
+        menuOpen = menuOpen,
+        approvalOpen = approvalOpen,
+    )
+    var keepCardScrim by remember { mutableStateOf(false) }
+    LaunchedEffect(menuCardScrimOpen) {
+        if (menuCardScrimOpen) keepCardScrim = true else {
+            delay(MENU_EXIT_MS)
+            keepCardScrim = false
+        }
+    }
+    if (menuCardScrimOpen || keepCardScrim) {
+        val scrimModifier = remember(overlayState) {
+            FullSizeModifier.clickable(
+                interactionSource = null,
+                indication = null,
+                onClick = overlayState.closeAll,
+            )
+        }
+        Popup(properties = PopupProperties(focusable = false)) {
+            Box(scrimModifier)
+        }
+    }
+    // Focus-less popups do not receive BACK either: without this the press falls through to
+    // the activity and finishes it.
+    BackHandler(enabled = anyCardOpen || keepCardScrim, onBack = overlayState.closeAll)
+}
+
+@Composable
+private fun ComposerSuggestionPopups(
+    ctx: android.content.Context,
+    fieldState: ComposerFieldState,
+    slashTools: List<Pair<String, String>>,
+    onInput: (String) -> Unit,
+    goalFocus: FocusRequester,
+    slashPopup: PopupPositionProvider,
+    pillWidthPxState: IntState,
+    slashInsetPx: Int,
+) {
+    val density = LocalDensity.current
+    val field = fieldState.value
+    val suggestions = remember(slashTools, field.text) {
+        slashSuggestions(slashTools, field.text)
+    }
+    val referenceQuery = remember(field.text, field.selection) {
+        if (field.selection.collapsed) activeFileReference(field.text, field.selection.start) else null
+    }
+    var referenceResults by remember {
+        mutableStateOf<Pair<FileReferenceQuery, List<FileReferenceSuggestion>>?>(null)
+    }
+    val referenceSuggestions = referenceResults?.takeIf { it.first == referenceQuery }?.second.orEmpty()
+    LaunchedEffect(ctx, referenceQuery) {
+        referenceResults = null
+        val query = referenceQuery ?: return@LaunchedEffect
+        val suggestionsList = withContext(Dispatchers.IO) {
+            fileReferenceSuggestions(com.suixing.agent.tools.workspaceDir(ctx), query.query)
+        }
+        referenceResults = query to suggestionsList
+    }
+    val referenceItems = remember(referenceSuggestions) {
+        if (referenceSuggestions.isEmpty()) emptyList() else referenceSuggestions.map {
+            (it.path + if (it.directory) "/" else "") to
+                (if (it.directory) "文件夹 · 点击进入" else it.path)
+        }
+    }
+    val hasSlash = suggestions.isNotEmpty()
+    val hasReference = referenceItems.isNotEmpty() && referenceQuery != null
+    val pillWidthPx = pillWidthPxState.intValue
+    val slashWidth = remember(density, pillWidthPx, slashInsetPx) {
+        with(density) { (pillWidthPx - slashInsetPx * 2).coerceAtLeast(0).toDp() }
+    }
+    val onPickSlash: (String) -> Unit = remember(onInput, goalFocus) {
+        { name ->
+            onInput("/$name ")
+            goalFocus.requestFocus()
+        }
+    }
+    // 候选浮层：独立窗口，画在会话上面，不占布局 —— 敲 `/` 时输入框和转录都不动。
+    // focus-less 与这里其它浮层一致：可获焦的窗口会把键盘从输入框手里抢走。
+    SlashSuggestionPopup(
+        visible = hasSlash,
+        items = suggestions,
+        onPick = onPickSlash,
+        popupPositionProvider = slashPopup,
+        width = slashWidth,
+    )
+    val latestReferenceQuery = rememberUpdatedState(referenceQuery)
+    val latestReferenceSuggestions = rememberUpdatedState(referenceSuggestions)
+    val onPickReference: (String) -> Unit = remember(fieldState, onInput, goalFocus) {
+        { path ->
+            val query = latestReferenceQuery.value
+            val suggestion = latestReferenceSuggestions.value.firstOrNull {
+                it.path + (if (it.directory) "/" else "") == path
+            }
+            if (query != null && suggestion != null) {
+                val (text, cursor) = replaceFileReference(fieldState.value.text, query, suggestion)
+                fieldState.value = TextFieldValue(text, TextRange(cursor))
+                onInput(text)
+                goalFocus.requestFocus()
+            }
+        }
+    }
+    SlashSuggestionPopup(
+        visible = hasReference,
+        items = referenceItems,
+        onPick = onPickReference,
+        popupPositionProvider = slashPopup,
+        width = slashWidth,
+        labelForItem = FileReferenceLabelProvider,
+    )
+}
+
+@Composable
+private fun ComposerTextField(
+    fieldState: ComposerFieldState,
+    latestInput: State<String>,
+    onInput: (String) -> Unit,
+    fieldTextStyle: TextStyle,
+    goalFocus: FocusRequester,
+    enterKeySends: Boolean,
+    keyboardActions: KeyboardActions,
+    onFocused: () -> Unit,
+    pendingSteerCount: Int,
+    running: Boolean,
+    assistantName: String,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val field = fieldState.value
+    val commandEnd = remember(field.text) { slashTokenEnd(field.text) }
+    val commandTint = remember(commandEnd, scheme.primary) {
+        FileReferenceTransformation(scheme.primary, commandEnd)
+    }
+    val fieldStyle = remember(fieldTextStyle, scheme.onSurface) {
+        fieldTextStyle.copy(color = scheme.onSurface)
+    }
+    val placeholderStyle = remember(fieldTextStyle, scheme.onSurfaceVariant) {
+        fieldTextStyle.copy(color = scheme.onSurfaceVariant)
+    }
+    val fieldLineHeightPx = remember(density, fieldTextStyle) {
+        with(density) { fieldTextStyle.lineHeight.toPx() }
+    }
+    val fieldTextMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val fieldBaselinePx = remember(fieldTextMeasurer, fieldTextStyle) {
+        fieldTextMeasurer.measure("Ag国", style = fieldTextStyle, maxLines = 1).firstBaseline
+    }
+    val cursorBrush = remember(scheme.primary) { SolidColor(scheme.primary) }
+    val keyboardOptions = remember(enterKeySends) {
+        KeyboardOptions(
+            imeAction = if (enterKeySends) {
+                ImeAction.Send
+            } else {
+                ImeAction.Default
+            },
+        )
+    }
+    val fieldModifier = remember(goalFocus, fieldLineHeightPx, fieldBaselinePx, fieldState, onFocused) {
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clipToBounds()
+            .focusRequester(goalFocus)
+            .padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 4.dp)
+            .composerFieldHeight(fieldLineHeightPx, fieldBaselinePx) { fieldState.lines.intValue }
+            // Accessible label is independent of the changing placeholder.
+            .semantics { contentDescription = "消息输入框" }
+            .onFocusChanged { focus ->
+                if (focus.isFocused) onFocused()
+            }
+    }
+    val onFieldChange: (TextFieldValue) -> Unit = remember(fieldState, onInput, latestInput) {
+        { next ->
+            fieldState.value = next
+            if (next.text != latestInput.value) onInput(next.text)
+        }
+    }
+    val onTextLayout: (androidx.compose.ui.text.TextLayoutResult) -> Unit = remember(fieldState) {
+        { fieldState.lines.intValue = it.lineCount.coerceIn(1, 5) }
+    }
+    val showPlaceholder = field.text.isEmpty()
+    BasicTextField(
+        value = field,
+        onValueChange = onFieldChange,
+        visualTransformation = commandTint,
+        modifier = fieldModifier,
+        textStyle = fieldStyle,
+        onTextLayout = onTextLayout,
+        cursorBrush = cursorBrush,
+        maxLines = 5,
+        // Enter sends — and while a run is live it sends the line to that
+        // run instead of starting a second one. 「回车键发送」 turned off makes
+        // the key a newline instead: the field is already multi-line, and the
+        // action button under it is then the only way to submit.
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        decorationBox = { inner ->
+            Box {
+                if (showPlaceholder) {
+                    ComposerFieldPlaceholder(
+                        pendingSteerCount = pendingSteerCount,
+                        running = running,
+                        assistantName = assistantName,
+                        style = placeholderStyle,
+                    )
+                }
+                inner()
+            }
+        },
+    )
+}
+
+@Composable
+private fun ComposerFieldPlaceholder(
+    pendingSteerCount: Int,
+    running: Boolean,
+    assistantName: String,
+    style: TextStyle,
+) {
+    Text(
+        text = when {
+            pendingSteerCount > 0 -> "还有 $pendingSteerCount 条排队中…"
+            running -> "插一句话…"
+            else -> "让${assistantName.ifBlank { "助手" }}做点什么…"
+        },
+        style = style,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
 @Composable
 internal fun Composer(
     input: String,
@@ -510,47 +803,14 @@ internal fun Composer(
     val focusManager = LocalFocusManager.current
     val goalFocus = remember { FocusRequester() }
     val latestInput = rememberUpdatedState(input)
+    val latestAttachments = rememberUpdatedState(attachments)
     // The field keeps its own selection so an external write (the goal prefix, a restored
     // queued line) can land the caret at the end instead of leaving it before the text.
-    var field by remember { mutableStateOf(TextFieldValue(input, TextRange(input.length))) }
+    val fieldState = remember { ComposerFieldState(TextFieldValue(input, TextRange(input.length))) }
     LaunchedEffect(input) {
-        if (input != field.text) field = TextFieldValue(input, TextRange(input.length))
-    }
-    val commandEnd = remember(field.text) { slashTokenEnd(field.text) }
-    val commandTint = remember(commandEnd, scheme.primary) {
-        FileReferenceTransformation(scheme.primary, commandEnd)
-    }
-    val fieldStyle = remember(fieldTextStyle, scheme.onSurface) {
-        fieldTextStyle.copy(color = scheme.onSurface)
-    }
-    val placeholderStyle = remember(fieldTextStyle, scheme.onSurfaceVariant) {
-        fieldTextStyle.copy(color = scheme.onSurfaceVariant)
-    }
-    val fieldLines = remember { androidx.compose.runtime.mutableIntStateOf(1) }
-    val densityNow = LocalDensity.current
-    val fieldLineHeightPx = remember(densityNow, fieldTextStyle) {
-        with(densityNow) { fieldTextStyle.lineHeight.toPx() }
-    }
-    val fieldTextMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
-    val fieldBaselinePx = remember(fieldTextMeasurer, fieldTextStyle) {
-        fieldTextMeasurer.measure("Ag国", style = fieldTextStyle, maxLines = 1).firstBaseline
-    }
-    val referenceQuery = remember(field.text, field.selection) {
-        if (field.selection.collapsed) activeFileReference(field.text, field.selection.start) else null
+        if (input != fieldState.value.text) fieldState.value = TextFieldValue(input, TextRange(input.length))
     }
     val ctx = LocalContext.current
-    var referenceResults by remember {
-        mutableStateOf<Pair<FileReferenceQuery, List<FileReferenceSuggestion>>?>(null)
-    }
-    val referenceSuggestions = referenceResults?.takeIf { it.first == referenceQuery }?.second.orEmpty()
-    LaunchedEffect(ctx, referenceQuery) {
-        referenceResults = null
-        val query = referenceQuery ?: return@LaunchedEffect
-        val suggestions = withContext(Dispatchers.IO) {
-            fileReferenceSuggestions(com.suixing.agent.tools.workspaceDir(ctx), query.query)
-        }
-        referenceResults = query to suggestions
-    }
     // The goal command lives in the add menu, not as a permanent icon: it is occasional
     // configuration and the row's space belongs to typing and sending. Existing text becomes
     // the goal verbatim; an empty field gets the prefix.
@@ -586,56 +846,14 @@ internal fun Composer(
             ComposerMenuPositionProvider(edgePx = POPUP_EDGE_AIR.toPx(), offsetYPx = -44.dp.roundToPx())
         }
     }
-    var menuOpen by remember { mutableStateOf(false) }
-    var sheetOpen by remember { mutableStateOf(false) }
-    if (sheetOpen) {
-        LaunchedEffect(onPrefetchWindows) {
-            withFrameNanos { }
-            onPrefetchWindows()
-        }
-    }
-    // The approval mode's own card, anchored to its button like the other two.
-    var approvalOpen by remember { mutableStateOf(false) }
-    // Focus-less popups preserve IME height; outside taps and BACK are caught by this non-focusable scrim + BackHandler.
+    val overlayState = remember { ComposerOverlayState() }
     val useGlass = com.suixing.agent.ui.theme.LocalMiuixGlass.current
-    val anyCardOpen = menuOpen || sheetOpen || approvalOpen
-    val menuCardScrimOpen = com.suixing.agent.ui.components.resolveGlassCardScrimOpen(
+    ComposerOverlayScrimHost(
+        overlayState = overlayState,
         useMiuix = useMiuix,
         useGlass = useGlass,
-        sheetOpen = sheetOpen,
-        menuOpen = menuOpen,
-        approvalOpen = approvalOpen,
+        onPrefetchWindows = onPrefetchWindows,
     )
-    var keepCardScrim by remember { mutableStateOf(false) }
-    LaunchedEffect(menuCardScrimOpen) {
-        if (menuCardScrimOpen) keepCardScrim = true else {
-            delay(MENU_EXIT_MS)
-            keepCardScrim = false
-        }
-    }
-    val closeAllCards = remember {
-        {
-            menuOpen = false
-            sheetOpen = false
-            approvalOpen = false
-        }
-    }
-    if (menuCardScrimOpen || keepCardScrim) {
-        val scrimInteraction = remember { MutableInteractionSource() }
-        val scrimModifier = remember(scrimInteraction, closeAllCards) {
-            FullSizeModifier.clickable(
-                interactionSource = scrimInteraction,
-                indication = null,
-                onClick = closeAllCards,
-            )
-        }
-        Popup(properties = PopupProperties(focusable = false)) {
-            Box(scrimModifier)
-        }
-    }
-    // Focus-less popups do not receive BACK either: without this the press falls through to
-    // the activity and finishes it.
-    BackHandler(enabled = anyCardOpen || keepCardScrim, onBack = closeAllCards)
     // Nothing here paints a background: the transcript scrolls right down to the gesture
     // bar behind the pill, so the composer reads as something floating over the
     // conversation rather than an opaque strip that cuts it off.
@@ -671,24 +889,11 @@ internal fun Composer(
                 onRetractSteer = onRetractSteer,
                 onRestoreSteer = onRestoreSteer,
             )
-            // Typing `/` names a command: show what can be run instead of expecting the
-            // user to remember tool names. Only while the name is still being typed.
-            //
-            // **候选不在这条竖列里**（用户：「不用特地为它让一块区域，直接画顶层浮在会话上面」）：
-            // 排在 Column 里时，敲下 `/` 就把 composer 撑高一截 —— 转录底部让位随之变大，
-            // 整条列表跟着往上跳一格。改成 pill 上方的一个独立窗口（见下面 pill 里的 Popup），
-            // 输入框和转录都不动，候选只是浮在会话上面。
-            val suggestions = remember(slashTools, field.text) {
-                slashSuggestions(slashTools, field.text)
-            }
             // 窗口里的内容没有父布局可量，卡片宽度只能取 pill 量到的宽度：左右各缩一个
             // STEER_QUEUE_INSET，与排队行同一个内缩。
-            var pillWidthPx by remember { mutableIntStateOf(0) }
+            val pillWidthPxState = remember { mutableIntStateOf(0) }
             val slashInsetPx = remember(density) { with(density) { STEER_QUEUE_INSET.roundToPx() } }
             val slashGapPx = remember(density) { with(density) { 6.dp.roundToPx() } }
-            val slashWidth = remember(density, pillWidthPx, slashInsetPx) {
-                with(density) { (pillWidthPx - slashInsetPx * 2).coerceAtLeast(0).toDp() }
-            }
             val slashPopup = remember(slashInsetPx, slashGapPx) {
                 object : PopupPositionProvider {
                     override fun calculatePosition(
@@ -709,11 +914,11 @@ internal fun Composer(
                 }
             }
             // Keep the capsule shadow on the outer box, outside the surface clip.
-            val pillOuterModifier = remember {
+            val pillOuterModifier = remember(pillWidthPxState) {
                 Modifier
                     .fillMaxWidth()
                     // 候选卡片的宽度和锚点都来自这里：窗口量不到父布局，只能量 pill。
-                    .onSizeChanged { pillWidthPx = it.width }
+                    .onSizeChanged { pillWidthPxState.intValue = it.width }
                     .shadow(
                         elevation = 8.dp,
                         shape = ComposerPillShape,
@@ -721,54 +926,18 @@ internal fun Composer(
                         spotColor = ComposerShadowBlack25,
                     )
             }
-            val onPickSlash: (String) -> Unit = remember(onInput, goalFocus) {
-                { name ->
-                    onInput("/$name ")
-                    goalFocus.requestFocus()
-                }
-            }
             Box(
                 modifier = pillOuterModifier,
             ) {
-            // 候选浮层：独立窗口，画在会话上面，不占布局 —— 敲 `/` 时输入框和转录都不动。
-            // focus-less 与这里其它浮层一致：可获焦的窗口会把键盘从输入框手里抢走。
-            SlashSuggestionPopup(
-                visible = suggestions.isNotEmpty(),
-                items = suggestions,
-                onPick = onPickSlash,
-                popupPositionProvider = slashPopup,
-                width = slashWidth,
-            )
-            val referenceItems = remember(referenceSuggestions) {
-                if (referenceSuggestions.isEmpty()) emptyList() else referenceSuggestions.map {
-                    (it.path + if (it.directory) "/" else "") to
-                        (if (it.directory) "文件夹 · 点击进入" else it.path)
-                }
-            }
-            val latestReferenceQuery = rememberUpdatedState(referenceQuery)
-            val latestReferenceSuggestions = rememberUpdatedState(referenceSuggestions)
-            val latestFieldText = rememberUpdatedState(field.text)
-            val onPickReference: (String) -> Unit = remember(onInput, goalFocus) {
-                { path ->
-                    val query = latestReferenceQuery.value
-                    val suggestion = latestReferenceSuggestions.value.firstOrNull {
-                        it.path + (if (it.directory) "/" else "") == path
-                    }
-                    if (query != null && suggestion != null) {
-                        val (text, cursor) = replaceFileReference(latestFieldText.value, query, suggestion)
-                        field = TextFieldValue(text, TextRange(cursor))
-                        onInput(text)
-                        goalFocus.requestFocus()
-                    }
-                }
-            }
-            SlashSuggestionPopup(
-                visible = referenceItems.isNotEmpty() && referenceQuery != null,
-                items = referenceItems,
-                onPick = onPickReference,
-                popupPositionProvider = slashPopup,
-                width = slashWidth,
-                labelForItem = FileReferenceLabelProvider,
+            ComposerSuggestionPopups(
+                ctx = ctx,
+                fieldState = fieldState,
+                slashTools = slashTools,
+                onInput = onInput,
+                goalFocus = goalFocus,
+                slashPopup = slashPopup,
+                pillWidthPxState = pillWidthPxState,
+                slashInsetPx = slashInsetPx,
             )
             val dark = LocalDarkTheme.current
             val sameAsBackground = scheme.surface == scheme.background
@@ -787,38 +956,13 @@ internal fun Composer(
                 border = pillBorder,
                 shadowElevation = 0.dp,
             ) {
-                val openAddMenu: () -> Unit = remember {
-                    { sheetOpen = false; approvalOpen = false; menuOpen = true }
-                }
-                val closeAddMenu: () -> Unit = remember { { menuOpen = false } }
-                val openApprovalMenu: () -> Unit = remember {
-                    { menuOpen = false; sheetOpen = false; approvalOpen = true }
-                }
-                val closeApprovalMenu: () -> Unit = remember { { approvalOpen = false } }
-                val openSheetMenu: () -> Unit = remember {
-                    {
-                        menuOpen = false
-                        approvalOpen = false
-                        sheetOpen = true
-                    }
-                }
-                val closeSheetMenu: () -> Unit = remember { { sheetOpen = false } }
                 val compactControls = windowWidth < 360.dp || density.fontScale >= 1.3f || settings.fontScale >= 3
                 val hasText = input.isNotBlank()
-                val cursorBrush = remember(scheme.primary) { SolidColor(scheme.primary) }
-                val keyboardOptions = remember(settings.enterKeySends) {
-                    KeyboardOptions(
-                        imeAction = if (settings.enterKeySends) {
-                            ImeAction.Send
-                        } else {
-                            ImeAction.Default
-                        },
-                    )
-                }
-                val latestAttachments = rememberUpdatedState(attachments)
+                val hasAttachments = attachments.isNotEmpty()
                 val keyboardActions = remember(
                     running,
                     latestInput,
+                    latestAttachments,
                     onSteer,
                     onSend,
                     dismissKeyboard,
@@ -836,21 +980,6 @@ internal fun Composer(
                             // entirely empty composer does nothing here.
                             if (primaryAction == PrimaryChatAction.DISABLED || primaryAction == PrimaryChatAction.STOP) return@KeyboardActions
                             if (primaryAction == PrimaryChatAction.STEER) {
-                                // The attachment rides along: 排队 mode turns this into the next
-                                // turn, 立即 mode into a steer, and either way a picture the user
-                                // attached belongs to the line.
-                                //
-                                // The field is cleared by the **view model**, not here — see
-                                // ChatViewModel.steer, which clears on both accepted paths. This
-                                // used to clear as well, and that second writer is why the text and
-                                // the picture kept coming back: `setDraft`'s defaults come from
-                                // *this composition's* captured draft, so `onInput("")` wrote the old
-                                // uri/name straight back into `_drafts`, and the collector pushed it
-                                // onto the screen a frame later.
-                                //
-                                // A refusal (the run ended between the last frame and this tap)
-                                // falls through to an ordinary send, so the line is never left
-                                // sitting in the box with nothing happening.
                                 withAttachment(currentAttachments, text)
                                     .let { (body, images) -> if (!onSteer(body, images)) onSend() }
                             } else {
@@ -860,63 +989,21 @@ internal fun Composer(
                         },
                     )
                 }
-                val fieldModifier = remember(goalFocus, fieldLineHeightPx, fieldBaselinePx, fieldLines, onFocused) {
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clipToBounds()
-                        .focusRequester(goalFocus)
-                        .padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 4.dp)
-                        .composerFieldHeight(fieldLineHeightPx, fieldBaselinePx) { fieldLines.intValue }
-                        // Accessible label is independent of the changing placeholder.
-                        .semantics { contentDescription = "消息输入框" }
-                        .onFocusChanged { focus ->
-                            if (focus.isFocused) onFocused()
-                        }
-                }
-                val onFieldChange: (TextFieldValue) -> Unit = remember(onInput, latestInput) {
-                    { next ->
-                        field = next
-                        if (next.text != latestInput.value) onInput(next.text)
-                    }
-                }
                 Layout(content = {
                     // Row 1: the field itself, transparent on the capsule — no border,
                     // no container, just text with room to breathe above the controls.
-                    BasicTextField(
-                        value = field,
-                        onValueChange = onFieldChange,
-                        visualTransformation = commandTint,
-                        modifier = fieldModifier,
-                        textStyle = fieldStyle,
-                        onTextLayout = remember(fieldLines) { { fieldLines.intValue = it.lineCount.coerceIn(1, 5) } },
-                        cursorBrush = cursorBrush,
-                        maxLines = 5,
-                        // Enter sends — and while a run is live it sends the line to that
-                        // run instead of starting a second one. 「回车键发送」 turned off makes
-                        // the key a newline instead: the field is already multi-line, and the
-                        // action button under it is then the only way to submit.
-                        keyboardOptions = keyboardOptions,
+                    ComposerTextField(
+                        fieldState = fieldState,
+                        latestInput = latestInput,
+                        onInput = onInput,
+                        fieldTextStyle = fieldTextStyle,
+                        goalFocus = goalFocus,
+                        enterKeySends = settings.enterKeySends,
                         keyboardActions = keyboardActions,
-                        decorationBox = { inner ->
-                            Box {
-                                if (field.text.isEmpty()) {
-                                    Text(
-                                        text = when {
-                                            pendingSteers.isNotEmpty() ->
-                                                "还有 ${pendingSteers.size} 条排队中…"
-
-                                            running -> "插一句话…"
-                                            else -> "让${assistantName.ifBlank { "助手" }}做点什么…"
-                                        },
-                                        style = placeholderStyle,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                inner()
-                            }
-                        },
+                        onFocused = onFocused,
+                        pendingSteerCount = pendingSteers.size,
+                        running = running,
+                        assistantName = assistantName,
                     )
                     // Row 2: attach, the two flat selectors, mic, action — the controls
                     // live under the text now. 48dp of content, not 44: the buttons carry
@@ -926,7 +1013,9 @@ internal fun Composer(
                         ctx = ctx,
                         running = running,
                         hasText = hasText,
+                        hasAttachments = hasAttachments,
                         latestInput = latestInput,
+                        latestAttachments = latestAttachments,
                         settings = settings,
                         contextWindow = contextWindow,
                         contextUsed = contextUsed,
@@ -938,7 +1027,6 @@ internal fun Composer(
                         conversationReasoningEffort = conversationReasoningEffort,
                         onPickModel = onPickModel,
                         onChooseReasoning = onChooseReasoning,
-                        attachments = attachments,
                         onPickImage = onPickImage,
                         onTakePhoto = onTakePhoto,
                         onPickFile = onPickFile,
@@ -955,15 +1043,7 @@ internal fun Composer(
                         menuPopup = menuPopup,
                         windowWidth = windowWidth,
                         compactControls = compactControls,
-                        menuOpen = menuOpen,
-                        onOpenMenu = openAddMenu,
-                        onDismissMenu = closeAddMenu,
-                        approvalOpen = approvalOpen,
-                        onOpenApproval = openApprovalMenu,
-                        onDismissApproval = closeApprovalMenu,
-                        sheetOpen = sheetOpen,
-                        onOpenSheet = openSheetMenu,
-                        onDismissSheet = closeSheetMenu,
+                        overlayState = overlayState,
                         startGoal = startGoal,
                         dismissKeyboard = dismissKeyboard,
                     )
@@ -1150,7 +1230,9 @@ private fun ComposerControlsArea(
     ctx: android.content.Context,
     running: Boolean,
     hasText: Boolean,
-    latestInput: androidx.compose.runtime.State<String>,
+    hasAttachments: Boolean,
+    latestInput: State<String>,
+    latestAttachments: State<List<Attachment>>,
     settings: AppSettings,
     contextWindow: Int,
     contextUsed: Int?,
@@ -1162,7 +1244,6 @@ private fun ComposerControlsArea(
     conversationReasoningEffort: String?,
     onPickModel: (ProviderConfig, String) -> Unit,
     onChooseReasoning: (String) -> Unit,
-    attachments: List<Attachment>,
     onPickImage: () -> Unit,
     onTakePhoto: () -> Unit,
     onPickFile: () -> Unit,
@@ -1179,19 +1260,10 @@ private fun ComposerControlsArea(
     menuPopup: ComposerMenuPositionProvider,
     windowWidth: Dp,
     compactControls: Boolean,
-    menuOpen: Boolean,
-    onOpenMenu: () -> Unit,
-    onDismissMenu: () -> Unit,
-    approvalOpen: Boolean,
-    onOpenApproval: () -> Unit,
-    onDismissApproval: () -> Unit,
-    sheetOpen: Boolean,
-    onOpenSheet: () -> Unit,
-    onDismissSheet: () -> Unit,
+    overlayState: ComposerOverlayState,
     startGoal: () -> Unit,
     dismissKeyboard: () -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
     val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
     if (compactControls) {
         Row(
@@ -1201,9 +1273,7 @@ private fun ComposerControlsArea(
             ComposerLeadingControls(
                 ctx = ctx,
                 useMiuix = useMiuix,
-                menuOpen = menuOpen,
-                onOpenMenu = onOpenMenu,
-                onDismissMenu = onDismissMenu,
+                overlayState = overlayState,
                 menuPopup = menuPopup,
                 windowWidth = windowWidth,
                 onPickImage = onPickImage,
@@ -1213,9 +1283,6 @@ private fun ComposerControlsArea(
                 onRequestCompress = onRequestCompress,
                 onCompressNow = onCompressNow,
                 approvalMode = approvalMode,
-                approvalOpen = approvalOpen,
-                onOpenApproval = onOpenApproval,
-                onDismissApproval = onDismissApproval,
                 onPickApproval = onPickApproval,
             )
         }
@@ -1229,9 +1296,7 @@ private fun ComposerControlsArea(
             ComposerLeadingControls(
                 ctx = ctx,
                 useMiuix = useMiuix,
-                menuOpen = menuOpen,
-                onOpenMenu = onOpenMenu,
-                onDismissMenu = onDismissMenu,
+                overlayState = overlayState,
                 menuPopup = menuPopup,
                 windowWidth = windowWidth,
                 onPickImage = onPickImage,
@@ -1241,36 +1306,20 @@ private fun ComposerControlsArea(
                 onRequestCompress = onRequestCompress,
                 onCompressNow = onCompressNow,
                 approvalMode = approvalMode,
-                approvalOpen = approvalOpen,
-                onOpenApproval = onOpenApproval,
-                onDismissApproval = onDismissApproval,
                 onPickApproval = onPickApproval,
             )
         }
         Box(Modifier.weight(1f)) {
-            Box(FullWidthModifier, contentAlignment = Alignment.CenterEnd) {
-                Box {
-                    GenerationSheet(
-                        settings = settings,
-                        conversationProviderId = conversationProviderId,
-                        conversationModel = conversationModel,
-                        conversationReasoningEffort = conversationReasoningEffort,
-                        onChooseReasoning = onChooseReasoning,
-                        visible = sheetOpen,
-                        scrim = false,
-                        onPickModel = onPickModel,
-                        onOpenSettings = onOpenSettings,
-                        onDismiss = onDismissSheet,
-                    )
-                    UnifiedSelector(
-                        settings = settings,
-                        conversationProviderId = conversationProviderId,
-                        conversationModel = conversationModel,
-                        conversationReasoningEffort = conversationReasoningEffort,
-                        onClick = onOpenSheet,
-                    )
-                }
-            }
+            ComposerModelSelector(
+                overlayState = overlayState,
+                settings = settings,
+                conversationProviderId = conversationProviderId,
+                conversationModel = conversationModel,
+                conversationReasoningEffort = conversationReasoningEffort,
+                onChooseReasoning = onChooseReasoning,
+                onPickModel = onPickModel,
+                onOpenSettings = onOpenSettings,
+            )
         }
         ContextRing(
             used = contextUsed,
@@ -1281,97 +1330,172 @@ private fun ComposerControlsArea(
         )
         Spacer(MicGapModifier)
         if (voiceInput) {
-            val micInteraction = remember { MutableInteractionSource() }
-            SuixingIconButton(
-                onClick = onMic,
-                enabled = !running,
-                modifier = MicButtonBaseModifier
-                    .suixingPressScale(micInteraction, enabled = !running, pressedScale = 0.90f),
-                interactionSource = micInteraction,
-            ) {
-                Icon(
-                    com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_mic),
-                    contentDescription = if (running) "语音输入，正在生成时不可录音" else "语音输入",
-                    tint = scheme.onSurfaceVariant,
-                    modifier = if (useMiuix) ActionStopMiuixIconModifier else ActionStopMaterialIconModifier,
-                )
-            }
+            ComposerMicButton(
+                running = running,
+                useMiuix = useMiuix,
+                onMic = onMic,
+            )
         }
-        val primaryAction = primaryChatAction(running, hasText, attachments.isNotEmpty())
-        val hasSomething = hasText || attachments.isNotEmpty()
-        val steers = primaryAction == PrimaryChatAction.STEER
-        val stopping = primaryAction == PrimaryChatAction.STOP
-        val sendable = primaryAction != PrimaryChatAction.DISABLED
-        val latestAttachments = rememberUpdatedState(attachments)
-        val primaryClick = remember(
-            primaryAction,
-            latestInput,
-            onSteer,
-            onSend,
-            onStop,
-            dismissKeyboard,
-        ) {
-            {
-                when (primaryAction) {
-                    PrimaryChatAction.STEER -> {
-                        withAttachment(latestAttachments.value, latestInput.value.trim())
-                            .let { (body, images) -> if (!onSteer(body, images)) onSend() }
-                        dismissKeyboard()
-                    }
-                    PrimaryChatAction.STOP -> onStop()
-                    PrimaryChatAction.DISABLED -> Unit
-                    PrimaryChatAction.SEND -> {
-                        onSend()
-                        dismissKeyboard()
-                    }
+        ComposerPrimaryActionButton(
+            running = running,
+            hasText = hasText,
+            hasAttachments = hasAttachments,
+            latestInput = latestInput,
+            latestAttachments = latestAttachments,
+            useMiuix = useMiuix,
+            onSend = onSend,
+            onStop = onStop,
+            onSteer = onSteer,
+            dismissKeyboard = dismissKeyboard,
+        )
+    }
+}
+
+@Composable
+private fun ComposerModelSelector(
+    overlayState: ComposerOverlayState,
+    settings: AppSettings,
+    conversationProviderId: String?,
+    conversationModel: String?,
+    conversationReasoningEffort: String?,
+    onChooseReasoning: (String) -> Unit,
+    onPickModel: (ProviderConfig, String) -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Box(FullWidthModifier, contentAlignment = Alignment.CenterEnd) {
+        Box {
+            GenerationSheet(
+                settings = settings,
+                conversationProviderId = conversationProviderId,
+                conversationModel = conversationModel,
+                conversationReasoningEffort = conversationReasoningEffort,
+                onChooseReasoning = onChooseReasoning,
+                visible = overlayState.sheetOpen,
+                scrim = false,
+                onPickModel = onPickModel,
+                onOpenSettings = onOpenSettings,
+                onDismiss = overlayState.closeSheet,
+            )
+            UnifiedSelector(
+                settings = settings,
+                conversationProviderId = conversationProviderId,
+                conversationModel = conversationModel,
+                conversationReasoningEffort = conversationReasoningEffort,
+                onClick = overlayState.openSheet,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComposerMicButton(
+    running: Boolean,
+    useMiuix: Boolean,
+    onMic: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    SuixingIconButton(
+        onClick = onMic,
+        enabled = !running,
+        modifier = MicButtonBaseModifier,
+    ) {
+        Icon(
+            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_mic),
+            contentDescription = if (running) "语音输入，正在生成时不可录音" else "语音输入",
+            tint = scheme.onSurfaceVariant,
+            modifier = if (useMiuix) ActionStopMiuixIconModifier else ActionStopMaterialIconModifier,
+        )
+    }
+}
+
+@Composable
+private fun ComposerPrimaryActionButton(
+    running: Boolean,
+    hasText: Boolean,
+    hasAttachments: Boolean,
+    latestInput: State<String>,
+    latestAttachments: State<List<Attachment>>,
+    useMiuix: Boolean,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    onSteer: (String, List<String>) -> Boolean,
+    dismissKeyboard: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val primaryAction = primaryChatAction(running, hasText, hasAttachments)
+    val hasSomething = hasText || hasAttachments
+    val steers = primaryAction == PrimaryChatAction.STEER
+    val stopping = primaryAction == PrimaryChatAction.STOP
+    val sendable = primaryAction != PrimaryChatAction.DISABLED
+    val primaryClick = remember(
+        primaryAction,
+        latestInput,
+        latestAttachments,
+        onSteer,
+        onSend,
+        onStop,
+        dismissKeyboard,
+    ) {
+        {
+            when (primaryAction) {
+                PrimaryChatAction.STEER -> {
+                    withAttachment(latestAttachments.value, latestInput.value.trim())
+                        .let { (body, images) -> if (!onSteer(body, images)) onSend() }
+                    dismissKeyboard()
+                }
+                PrimaryChatAction.STOP -> onStop()
+                PrimaryChatAction.DISABLED -> Unit
+                PrimaryChatAction.SEND -> {
+                    onSend()
+                    dismissKeyboard()
                 }
             }
         }
-        CircleActionContentButton(
-            contentDescription = when {
-                steers -> "插话发送"
-                running -> "停止"
-                else -> "发送"
-            },
-            onClick = primaryClick,
-            enabled = sendable,
-            size = 40.dp,
-            containerColor = if (running || hasSomething) {
-                scheme.primary
-            } else {
-                scheme.surfaceVariant
-            },
-            contentColor = if (running || hasSomething) {
-                scheme.onPrimary
-            } else {
-                scheme.onSurfaceVariant
-            },
-            shadowElevation = 0.dp,
-        ) { resolvedContentColor ->
-            AnimatedContent(
-                targetState = stopping,
-                transitionSpec = PrimaryActionIconSwapSpec,
-                contentAlignment = Alignment.Center,
-                label = "primaryChatActionIcon",
-            ) { isStopping ->
-                Icon(
-                    imageVector = if (isStopping) {
-                        com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_stop_filled)
-                    } else {
-                        com.suixing.agent.ui.components.suixingVector(
-                            R.drawable.ic_arrow_up,
-                            com.suixing.agent.ui.components.MiuixExtraIcons.Send,
-                        )
-                    },
-                    contentDescription = null,
-                    tint = resolvedContentColor,
-                    modifier = if (isStopping) {
-                        if (useMiuix) ActionStopMiuixIconModifier else ActionStopMaterialIconModifier
-                    } else {
-                        ActionSendIconModifier
-                    },
-                )
-            }
+    }
+    CircleActionContentButton(
+        contentDescription = when {
+            steers -> "插话发送"
+            running -> "停止"
+            else -> "发送"
+        },
+        onClick = primaryClick,
+        enabled = sendable,
+        size = 40.dp,
+        containerColor = if (running || hasSomething) {
+            scheme.primary
+        } else {
+            scheme.surfaceVariant
+        },
+        contentColor = if (running || hasSomething) {
+            scheme.onPrimary
+        } else {
+            scheme.onSurfaceVariant
+        },
+        shadowElevation = 0.dp,
+    ) { resolvedContentColor ->
+        AnimatedContent(
+            targetState = stopping,
+            transitionSpec = PrimaryActionIconSwapSpec,
+            contentAlignment = Alignment.Center,
+            label = "primaryChatActionIcon",
+        ) { isStopping ->
+            Icon(
+                imageVector = if (isStopping) {
+                    com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_stop_filled)
+                } else {
+                    com.suixing.agent.ui.components.suixingVector(
+                        R.drawable.ic_arrow_up,
+                        com.suixing.agent.ui.components.MiuixExtraIcons.Send,
+                    )
+                },
+                contentDescription = null,
+                tint = resolvedContentColor,
+                modifier = if (isStopping) {
+                    if (useMiuix) ActionStopMiuixIconModifier else ActionStopMaterialIconModifier
+                } else {
+                    ActionSendIconModifier
+                },
+            )
         }
     }
 }
@@ -1380,9 +1504,7 @@ private fun ComposerControlsArea(
 private fun ComposerLeadingControls(
     ctx: android.content.Context,
     useMiuix: Boolean,
-    menuOpen: Boolean,
-    onOpenMenu: () -> Unit,
-    onDismissMenu: () -> Unit,
+    overlayState: ComposerOverlayState,
     menuPopup: ComposerMenuPositionProvider,
     windowWidth: Dp,
     onPickImage: () -> Unit,
@@ -1392,14 +1514,49 @@ private fun ComposerLeadingControls(
     onRequestCompress: () -> Boolean,
     onCompressNow: () -> Unit,
     approvalMode: ApprovalMode,
-    approvalOpen: Boolean,
-    onOpenApproval: () -> Unit,
-    onDismissApproval: () -> Unit,
     onPickApproval: (ApprovalMode) -> Unit,
 ) {
+    ComposerAddMenuButton(
+        ctx = ctx,
+        useMiuix = useMiuix,
+        overlayState = overlayState,
+        menuPopup = menuPopup,
+        windowWidth = windowWidth,
+        onPickImage = onPickImage,
+        onTakePhoto = onTakePhoto,
+        onPickFile = onPickFile,
+        startGoal = startGoal,
+        onRequestCompress = onRequestCompress,
+        onCompressNow = onCompressNow,
+    )
+    ComposerApprovalButton(
+        useMiuix = useMiuix,
+        overlayState = overlayState,
+        menuPopup = menuPopup,
+        windowWidth = windowWidth,
+        approvalMode = approvalMode,
+        onPickApproval = onPickApproval,
+    )
+}
+
+@Composable
+private fun ComposerAddMenuButton(
+    ctx: android.content.Context,
+    useMiuix: Boolean,
+    overlayState: ComposerOverlayState,
+    menuPopup: ComposerMenuPositionProvider,
+    windowWidth: Dp,
+    onPickImage: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onPickFile: () -> Unit,
+    startGoal: () -> Unit,
+    onRequestCompress: () -> Boolean,
+    onCompressNow: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
+    val menuOpen = overlayState.menuOpen
+    val onDismissMenu = overlayState.closeMenu
     Box {
-        val menuInteraction = remember { MutableInteractionSource() }
         val plusRotation = animateFloatAsState(
             targetValue = if (menuOpen) 45f else 0f,
             animationSpec = SuixingMotion.ToggleSpring,
@@ -1411,9 +1568,8 @@ private fun ComposerLeadingControls(
                 .graphicsLayer { rotationZ = plusRotation.value }
         }
         SuixingIconButton(
-            onClick = onOpenMenu,
-            modifier = LeadingActionButtonModifier.suixingPressScale(menuInteraction, pressedScale = 0.90f),
-            interactionSource = menuInteraction,
+            onClick = overlayState.openMenu,
+            modifier = LeadingActionButtonModifier,
         ) {
             Icon(
                 imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
@@ -1535,12 +1691,24 @@ private fun ComposerLeadingControls(
             }
         }
     }
+}
+
+@Composable
+private fun ComposerApprovalButton(
+    useMiuix: Boolean,
+    overlayState: ComposerOverlayState,
+    menuPopup: ComposerMenuPositionProvider,
+    windowWidth: Dp,
+    approvalMode: ApprovalMode,
+    onPickApproval: (ApprovalMode) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val approvalOpen = overlayState.approvalOpen
+    val onDismissApproval = overlayState.closeApproval
     Box {
-        val approvalInteraction = remember { MutableInteractionSource() }
         SuixingIconButton(
-            onClick = onOpenApproval,
-            modifier = LeadingActionButtonModifier.suixingPressScale(approvalInteraction, pressedScale = 0.90f),
-            interactionSource = approvalInteraction,
+            onClick = overlayState.openApproval,
+            modifier = LeadingActionButtonModifier,
         ) {
             ApprovalModeIcon(approvalMode)
         }
@@ -1650,12 +1818,15 @@ private fun ApprovalModeIcon(approvalMode: ApprovalMode) {
                 contentDescription = label
                 role = Role.Image
             }
-            .drawBehind {
-                with(painter) {
-                    draw(
-                        size = this@drawBehind.size,
-                        colorFilter = ColorFilter.tint(approvalTint.value),
-                    )
+            .drawWithCache {
+                val filter = ColorFilter.tint(approvalTint.value)
+                onDrawBehind {
+                    with(painter) {
+                        draw(
+                            size = size,
+                            colorFilter = filter,
+                        )
+                    }
                 }
             }
     }

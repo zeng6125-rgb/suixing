@@ -28,6 +28,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -55,7 +56,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +70,7 @@ import com.suixing.agent.ui.components.bottomInsetPadding
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -179,73 +183,80 @@ internal fun ContextRing(
     val fraction = if (known && used != null) (used.toFloat() / window).coerceIn(0f, 1f) else 0f
     val tone = if (fraction >= 0.8f) scheme.error else scheme.primary
     val track = scheme.surfaceVariant
-    var open by remember { mutableStateOf(false) }
-    // A focus-less popup does not receive BACK either: without this the press falls through to the
-    // activity and finishes it. Same pair the composer's own cards use.
-    BackHandler(enabled = open) { open = false }
-    val density = LocalDensity.current
-    val ringPopupMarginPx = remember(density) { with(density) { RING_POPUP_EDGE.toPx() } }
-    val trackStroke = remember(density) { Stroke(width = with(density) { 2.dp.toPx() }) }
-    val arcStroke = remember(density) { Stroke(width = with(density) { 2.dp.toPx() }, cap = StrokeCap.Round) }
+    val openState = remember { mutableStateOf(false) }
+    val knownState = rememberUpdatedState(known)
+    val fractionState = rememberUpdatedState(fraction)
+    val toneState = rememberUpdatedState(tone)
+    val trackState = rememberUpdatedState(track)
+    val usedState = rememberUpdatedState(used)
+    val estimatedState = rememberUpdatedState(estimated)
+    val windowState = rememberUpdatedState(window)
+    val breakSplitState = rememberUpdatedState(breakSplit)
     // The number in the middle, as a whole percent: the arc is a shape and the number is the
     // figure behind it. A known window still shows zero; an unfinished estimate shows an ellipsis.
     val percent = (fraction * 100).roundToInt()
     val ringCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val ringAnchorProvider = remember { { ringCoords[0] } }
-    val openPanel = remember(onPanelOpen) {
+    val openPanel = remember(openState, onPanelOpen) {
         {
-            open = true
+            openState.value = true
             // 打开即按当前上下文算一次三行（不依赖 run）：空闲时也有得显示。
             onPanelOpen()
         }
     }
-    val closePanel = remember { { open = false } }
     val ringIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         LocalIndication.current
     } else {
         remember { ripple() }
     }
-    val ringInteraction = remember { MutableInteractionSource() }
-    val ringButtonModifier = remember(ringInteraction, ringIndication, openPanel) {
+    val ringButtonModifier = remember(ringIndication, openPanel) {
         ContextRingTouchModifier
             .onPlaced { ringCoords[0] = it }
             .clip(CircleShape)
             .clickable(
-                interactionSource = ringInteraction,
+                interactionSource = null,
                 indication = ringIndication,
                 onClick = openPanel,
             )
+    }
+    val ringArcModifier = remember(knownState, fractionState, toneState, trackState) {
+        ContextRingCanvasModifier.drawWithCache {
+            val stroke = 2.dp.toPx()
+            val trackStroke = Stroke(width = stroke)
+            val arcStroke = Stroke(width = stroke, cap = StrokeCap.Round)
+            val ringSize = Size(size.width - stroke, size.height - stroke)
+            val topLeft = Offset(stroke / 2f, stroke / 2f)
+            onDrawBehind {
+                drawArc(
+                    color = trackState.value,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = ringSize,
+                    style = trackStroke,
+                )
+                val currentFraction = fractionState.value
+                if (knownState.value && currentFraction > 0f) {
+                    drawArc(
+                        color = toneState.value,
+                        // From twelve o'clock, clockwise: how a gauge is read.
+                        startAngle = -90f,
+                        sweepAngle = 360f * currentFraction,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = ringSize,
+                        style = arcStroke,
+                    )
+                }
+            }
+        }
     }
     Box(
         modifier = ringButtonModifier,
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(ContextRingCanvasModifier) {
-            val stroke = trackStroke.width
-            val ringSize = Size(size.width - stroke, size.height - stroke)
-            val topLeft = Offset(stroke / 2f, stroke / 2f)
-            drawArc(
-                color = track,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = ringSize,
-                style = trackStroke,
-            )
-            if (known && fraction > 0f) {
-                drawArc(
-                    color = tone,
-                    // From twelve o'clock, clockwise: how a gauge is read.
-                    startAngle = -90f,
-                    sweepAngle = 360f * fraction,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = ringSize,
-                    style = arcStroke,
-                )
-            }
-        }
+        Box(ringArcModifier)
         // 9sp, two steps up from the 7sp the arc's clear space was first sized for: Bold at 7sp
         // was read as "could be a little bigger" twice, the second time with a figure. Three
         // digits at 9sp are about 15dp of the 18dp of clear space inside the arc, so the
@@ -253,13 +264,9 @@ internal fun ContextRing(
         // weight as thin, and the ring is the only place these digits appear — the extra weight
         // costs nothing elsewhere.
         if (known) {
-            Text(
+            ContextRingPercentLabel(
                 text = if (used == null) "…" else percent.toString(),
-                fontSize = 9.sp,
-                lineHeight = 10.sp,
-                fontWeight = FontWeight.Bold,
                 color = tone,
-                maxLines = 1,
             )
         }
         // The card's anchor: a zero-height box at the ring's top edge, so the popup opens
@@ -268,64 +275,93 @@ internal fun ContextRing(
             Modifier
                 .align(Alignment.TopCenter),
         ) {
-            // A focusable window takes the keyboard away from the field below — the user asked why
-            // tapping the ring closes the input method, and that is the whole of the answer: the
-            // popup grabs focus, the IME goes, and the composer is then laid out a keyboard lower
-            // while this card stays where it was. The card is focus-less instead, which means its
-            // window can see neither a tap outside itself nor BACK; both are caught here, the way
-            // the composer's own cards do it (see [MenuCard]'s `focusable`). The scrim is a window
-            // of its own, composed before the card: windows stack in composition order, so a scrim
-            // composed after it would cover it instead.
-            //
-            // 小浮层进出场（用户：「用量统计这些弹窗出现得太生硬」）。`keeping` 让退场动画期间窗口
-            // 仍留在组合里：遮罩和卡片都挂在它上面，否则退场的第一帧窗口就被销毁、动画看不到。
-            // 遮罩层保持原样（用户明确：不需要改小浮层的阴影/遮罩）。只有卡片本身有动效。
-            // **直接复用 MenuCard**（与模型选择同一个组件）；需要显式定位，故传 popupPositionProvider。
-            val windowWidth = LocalConfiguration.current.screenWidthDp.dp
-            val ringPopupProvider = remember(density, ringPopupMarginPx) {
-                val belowGlyphPx = with(density) { 8.dp.roundToPx() }
-                // 卡片离屏幕边至少 12dp（用户：单轮统计卡不要碰屏幕边缘）。
-                val edgePxForPopup = ringPopupMarginPx.toInt().coerceAtLeast(with(density) { 12.dp.roundToPx() })
-                object : PopupPositionProvider {
-                    override fun calculatePosition(
-                        anchorBounds: IntRect,
-                        windowSize: IntSize,
-                        layoutDirection: LayoutDirection,
-                        popupContentSize: IntSize,
-                    ): IntOffset {
-                        // 恢复成**原来那一版**的算法（用户：改布局之前位置是对的）。
-                        // 只额外保证不贴屏幕边：横纵各留 edgePxForPopup。
-                        val margin = edgePxForPopup
-                        val x = (windowSize.width - margin - popupContentSize.width)
-                            .coerceAtLeast(margin)
-                        val y = (anchorBounds.top - popupContentSize.height - belowGlyphPx)
-                            .coerceAtLeast(margin)
-                        return IntOffset(x, y)
-                    }
-                }
-            }
-            MenuCard(
-                visible = open,
-                onDismiss = closePanel,
-                alignment = Alignment.TopCenter,
-                offset = IntOffset.Zero,
-                focusable = false,
-                popupPositionProvider = ringPopupProvider,
-                glassMinWidth = 244.dp,
-                glassMaxWidth = popupCap(300.dp, windowWidth),
-                glassPreferAbove = true,
-                glassAnchorMode = com.suixing.agent.ui.components.GlassPopupAnchorMode.ScreenRight,
-                glassAnchorProvider = ringAnchorProvider,
-            ) {
-                ContextPanelCard(
-                    used = used,
-                    estimated = estimated,
-                    window = window,
-                    split = breakSplit,
-                )
+            ContextRingPopupAnchor(
+                openState = openState,
+                ringAnchorProvider = ringAnchorProvider,
+                usedState = usedState,
+                estimatedState = estimatedState,
+                windowState = windowState,
+                breakSplitState = breakSplitState,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContextRingPercentLabel(text: String, color: Color) {
+    Text(
+        text = text,
+        fontSize = 9.sp,
+        lineHeight = 10.sp,
+        fontWeight = FontWeight.Bold,
+        color = color,
+        maxLines = 1,
+    )
+}
+
+@Composable
+private fun ContextRingPopupAnchor(
+    openState: MutableState<Boolean>,
+    ringAnchorProvider: () -> LayoutCoordinates?,
+    usedState: State<Int?>,
+    estimatedState: State<Boolean>,
+    windowState: State<Int>,
+    breakSplitState: State<Triple<Int, Int, Int>?>,
+) {
+    val open = openState.value
+    val closePanel = remember(openState) { { openState.value = false } }
+    // A focus-less popup does not receive BACK either: without this the press falls through to the
+    // activity and finishes it. Same pair the composer's own cards use.
+    BackHandler(enabled = open, onBack = closePanel)
+    val density = LocalDensity.current
+    val ringPopupMarginPx = remember(density) { with(density) { RING_POPUP_EDGE.toPx() } }
+    val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+    val ringPopupProvider = remember(density, ringPopupMarginPx) {
+        val belowGlyphPx = with(density) { 8.dp.roundToPx() }
+        // 卡片离屏幕边至少 12dp（用户：单轮统计卡不要碰屏幕边缘）。
+        val edgePxForPopup = ringPopupMarginPx.toInt().coerceAtLeast(with(density) { 12.dp.roundToPx() })
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                // 恢复成**原来那一版**的算法（用户：改布局之前位置是对的）。
+                // 只额外保证不贴屏幕边：横纵各留 edgePxForPopup。
+                val margin = edgePxForPopup
+                val x = (windowSize.width - margin - popupContentSize.width)
+                    .coerceAtLeast(margin)
+                val y = (anchorBounds.top - popupContentSize.height - belowGlyphPx)
+                    .coerceAtLeast(margin)
+                return IntOffset(x, y)
             }
         }
     }
+    val panelContent: @Composable ColumnScope.() -> Unit = remember(usedState, estimatedState, windowState, breakSplitState) {
+        {
+            ContextPanelCard(
+                used = usedState.value,
+                estimated = estimatedState.value,
+                window = windowState.value,
+                split = breakSplitState.value,
+            )
+        }
+    }
+    MenuCard(
+        visible = open,
+        onDismiss = closePanel,
+        alignment = Alignment.TopCenter,
+        offset = IntOffset.Zero,
+        focusable = false,
+        popupPositionProvider = ringPopupProvider,
+        glassMinWidth = 244.dp,
+        glassMaxWidth = popupCap(300.dp, windowWidth),
+        glassPreferAbove = true,
+        glassAnchorMode = com.suixing.agent.ui.components.GlassPopupAnchorMode.ScreenRight,
+        glassAnchorProvider = ringAnchorProvider,
+        content = panelContent,
+    )
 }
 
 /** The ring's detail: the numbers a 22dp arc cannot show. */
@@ -351,20 +387,22 @@ internal fun ContextRingCard(
     sessionPerSecond: Double,
     sessionCachePercent: Double,
     sessionElapsedMs: Long,
-    live: StreamStats?,
 ) {
     val scheme = MaterialTheme.colorScheme
     val known = window > 0
     val percent = if (known) (used * 100.0 / window).roundToInt().coerceIn(0, 100) else 0
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val cardModifier = remember(screenWidthDp) {
+        // 264dp, not 240: the value on the 「上下文占用」 line is a sentence of its own
+        // (「12.3k / 200k（6%）」, or the 窗口未设置 form) and the old cap ellipsized it.
+        // Still inside a 360dp screen's own margin, and still narrower than the
+        // transcript's full width. Capped against the window, so a split-screen window
+        // gets a card that fits it rather than one that hangs off its edge.
+        Modifier.widthIn(max = popupCap(264.dp, screenWidthDp.dp))
+    }
     Column(
-        modifier = Modifier
-            // 264dp, not 240: the value on the 「上下文占用」 line is a sentence of its own
-            // (「12.3k / 200k（6%）」, or the 窗口未设置 form) and the old cap ellipsized it.
-            // Still inside a 360dp screen's own margin, and still narrower than the
-            // transcript's full width. Capped against the window, so a split-screen window
-            // gets a card that fits it rather than one that hangs off its edge.
-            .widthIn(max = popupCap(264.dp, LocalConfiguration.current.screenWidthDp.dp))
-                // 卡片外框由 MenuCard 提供，这里只画内容。
+        modifier = cardModifier,
+        // 卡片外框由 MenuCard 提供，这里只画内容。
         // 与 MenuCard（那七处）一致：**不设 verticalArrangement**（用户：和那几处一样）。
     ) {
         if (used <= 0) {
@@ -380,7 +418,7 @@ internal fun ContextRingCard(
         } else {
             // Same intrinsic-width trick as the metric cards: the numbers share one right edge
             // without the card asking for the screen's width.
-            Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 208.dp)) {
+            Column(ContextRingCardInnerModifier) {
             RingDetail(
                 "上下文占用",
                 if (known) {
@@ -545,8 +583,9 @@ internal fun ContextPanelCard(used: Int?, estimated: Boolean, window: Int, split
         if (known && used != null) {
             // 标题与进度条之间留大一点的空（用户：「离下面那个进度条间距再大一点点」）。
             Spacer(PanelProgressGapModifier)
+            val progressProvider = remember(percent) { { (percent / 100f).coerceIn(0f, 1f) } }
             SuixingLinearProgressIndicator(
-                progress = { (percent / 100f).coerceIn(0f, 1f) },
+                progress = progressProvider,
                 modifier = PanelProgressModifier,
             )
         }
@@ -575,11 +614,12 @@ private fun ContextSplitRow(
 ) {
     val dotModifier = remember(tone) { BreakdownDotBaseModifier.background(tone) }
     val fraction = if (denominator > 0) (value.toFloat() / denominator).coerceIn(0f, 1f) else 0f
-    val barFillModifier = remember(barTrack, tone, fraction) {
+    val fractionState = rememberUpdatedState(fraction)
+    val barFillModifier = remember(barTrack, tone, fractionState) {
         BreakdownBarBaseModifier
             .background(barTrack)
             .drawBehind {
-                drawRect(tone, size = Size((size.width * fraction).roundToInt().toFloat(), size.height))
+                drawRect(tone, size = Size((size.width * fractionState.value).roundToInt().toFloat(), size.height))
             }
     }
     Row(
@@ -619,6 +659,7 @@ private fun ContextSplitRow(
 
 private val ContextRingTouchModifier = Modifier.size(26.dp)
 private val ContextRingCanvasModifier = Modifier.size(22.dp)
+private val ContextRingCardInnerModifier = Modifier.width(IntrinsicSize.Max).widthIn(min = 208.dp)
 private val PanelTitleGapModifier = Modifier.width(8.dp)
 private val PanelProgressGapModifier = Modifier.height(6.dp)
 private val PanelBreakdownTopGapModifier = Modifier.height(4.dp)

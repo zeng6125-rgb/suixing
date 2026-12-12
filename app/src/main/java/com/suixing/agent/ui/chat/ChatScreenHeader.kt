@@ -2,14 +2,14 @@ package com.suixing.agent.ui.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -30,16 +30,7 @@ internal fun ChatScreenHeader(
     onOpenBrowser: () -> Unit,
     onOpenTerminal: () -> Unit,
 ) {
-    val contextUsed = contextReadout.contextUsed
-    val reading = contextReadout.reading
-    val contextWindow = contextReadout.contextWindow
-    val sessionTokens = contextReadout.sessionTokens
-    val sessionEstimate = contextReadout.sessionEstimate
-    val sessionSplit = contextReadout.sessionSplit
-    val sessionTurns = contextReadout.sessionTurns
-    val session = contextReadout.session
-    val sessionElapsedMs = contextReadout.sessionElapsedMs
-    val activeModel = contextReadout.activeModel
+    val latestReadout = rememberUpdatedState(contextReadout)
     // Content scrolling behind the floating header fades out instead of being
     // cut by it. It starts at y=0 — behind the status strip too, or the first
     // line still hard-cuts under the clock — and runs statusBar + 96dp, the
@@ -59,6 +50,9 @@ internal fun ChatScreenHeader(
     }
     val onNewConversation = remember(actions) { { actions.newConversation() } }
     val onViewSubagents = remember(subagentUi) { { subagentUi.show() } }
+    val contextEntry: @Composable RowScope.() -> Unit = remember(latestReadout) {
+        { TopBarContextEntry(readoutState = latestReadout) }
+    }
     val scrimModifier = remember(statusBarInset, scrimBrush) {
         HeaderScrimWidthModifier
             .height(statusBarInset + 96.dp)
@@ -74,22 +68,7 @@ internal fun ChatScreenHeader(
         onOpenBrowser = onOpenBrowser,
         onOpenTerminal = onOpenTerminal,
         onViewSubagents = onViewSubagents,
-        contextEntry = {
-            TopBarContextEntry(
-                used = contextUsed,
-                estimated = reading?.estimated == true,
-                window = contextWindow,
-                sessionTokens = sessionTokens,
-                sessionEstimate = sessionEstimate,
-                sessionSplit = sessionSplit,
-                sessionTurns = sessionTurns,
-                sessionPerSecond = session?.perSecond ?: 0.0,
-                sessionCachePercent = session?.cachePercent ?: 0.0,
-                sessionElapsedMs = sessionElapsedMs,
-                statsFlow = actions.liveStats,
-                model = activeModel,
-            )
-        },
+        contextEntry = contextEntry,
     )
 
 }

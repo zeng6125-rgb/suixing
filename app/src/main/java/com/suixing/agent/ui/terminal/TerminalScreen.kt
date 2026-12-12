@@ -42,7 +42,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -182,10 +184,20 @@ private fun ErrorNote(reason: String, modifier: Modifier = Modifier) {
     }
 }
 
+private val HairlineBaseModifier = Modifier.fillMaxWidth().height(1.dp)
+private val KeyStripArrangement = Arrangement.spacedBy(StripGap)
+private val KeyPillMinSizeModifier = Modifier.heightIn(min = KeyMinHeight).widthIn(min = 40.dp)
+private val KeyPillPaddingModifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+private val KeyPillGlyphModifier = Modifier.size(Glyph)
+
 /** 键条上方的发丝线。 */
 @Composable
 internal fun Hairline() {
-    Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)))
+    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
+    val hairlineModifier = remember(outlineVariant) {
+        HairlineBaseModifier.background(outlineVariant.copy(alpha = 0.7f))
+    }
+    Box(hairlineModifier)
 }
 
 /**
@@ -199,12 +211,17 @@ internal fun KeyStrip(
     onKey: (TerminalKey) -> Unit,
     onKeyboard: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
+    val scrollState = rememberScrollState()
+    val stripModifier = remember(scrollState) {
+        Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = Gap),
-        horizontalArrangement = Arrangement.spacedBy(StripGap),
+            .preferredFrameRate(FrameRateCategory.High)
+            .horizontalScroll(scrollState)
+            .padding(horizontal = Gap)
+    }
+    Row(
+        modifier = stripModifier,
+        horizontalArrangement = KeyStripArrangement,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (key in TERMINAL_KEY_BAR) {
@@ -226,7 +243,8 @@ internal fun KeyStrip(
 private fun KeyPill(label: String?, spoken: String, enabled: Boolean, active: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.small
-    val ink = if (enabled) scheme.onSurface else remember(scheme.onSurfaceVariant) { scheme.onSurfaceVariant.copy(alpha = 0.4f) }
+    val disabledInk = remember(scheme.onSurfaceVariant) { scheme.onSurfaceVariant.copy(alpha = 0.4f) }
+    val ink = if (enabled) scheme.onSurface else disabledInk
     val baseLabelStyle = MaterialTheme.typography.labelMedium
     val keyTextStyle = remember(baseLabelStyle) {
         baseLabelStyle.copy(
@@ -234,17 +252,21 @@ private fun KeyPill(label: String?, spoken: String, enabled: Boolean, active: Bo
             fontWeight = FontWeight.Bold,
         )
     }
+    val containerColor = if (active) scheme.primaryContainer else scheme.surface
+    val surfaceModifier = remember(shape, containerColor) {
+        KeyPillMinSizeModifier
+            .clip(shape)
+            .background(containerColor)
+    }
+    val trailingModifier = remember(spoken) {
+        KeyPillPaddingModifier.semantics { contentDescription = spoken }
+    }
     // Key feedback stays neutral; the sticky modifier still uses its original selected background.
     CompositionLocalProvider(LocalContentColor provides neutralRippleColor()) {
         Row(
-            modifier = Modifier
-                .heightIn(min = KeyMinHeight)
-                .widthIn(min = 40.dp)
-                .clip(shape)
-                .background(if (active) scheme.primaryContainer else scheme.surface)
+            modifier = surfaceModifier
                 .suixingClickable(shape, enabled = enabled, role = Role.Button, onClick = onClick)
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-                .semantics { contentDescription = spoken },
+                .then(trailingModifier),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
@@ -253,7 +275,7 @@ private fun KeyPill(label: String?, spoken: String, enabled: Boolean, active: Bo
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_keyboard),
                     contentDescription = null,
                     tint = ink,
-                    modifier = Modifier.size(Glyph),
+                    modifier = KeyPillGlyphModifier,
                 )
             } else {
                 Text(

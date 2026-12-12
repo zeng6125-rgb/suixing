@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
+private val EmptySessionSplit = SessionSplit(0, 0, 0)
+
 /** Endpoint resolution and context estimates are independent of transcript rendering. */
 @androidx.compose.runtime.Stable
 internal class ChatContextReadout(
@@ -143,12 +145,16 @@ internal fun rememberChatContextReadout(
     val estimate = transcriptEstimate?.let { history ->
         if (history == 0) 0 else overhead?.let { (system, tools) -> system + tools + history }
     }
-    val reading = ringReading(
-        newestStored = newestStoredPrompt,
-        persistedContext = session?.contextTokens ?: 0,
-        estimate = estimate,
-        compressed = checkpoint != null,
-    )
+    val persistedContext = session?.contextTokens ?: 0
+    val compressed = checkpoint != null
+    val reading = remember(newestStoredPrompt, persistedContext, estimate, compressed) {
+        ringReading(
+            newestStored = newestStoredPrompt,
+            persistedContext = persistedContext,
+            estimate = estimate,
+            compressed = compressed,
+        )
+    }
     // Tool and system estimates are independent of the transcript and refresh with their inputs.
     LaunchedEffect(state.conversationId, viewport, assistant, catalogRevision) {
         if (state.conversationId.isEmpty()) return@LaunchedEffect
@@ -179,20 +185,35 @@ internal fun rememberChatContextReadout(
     // 「未缓存输入」「缓存读取」「输出」 — and in full, because these are the figures a bill is
     // checked against and a rounded one cannot be checked against anything.
     // **整个会话**的三块花费（原来 `sessionSplitOf(state.messages)` 只算窗口）。
-    val sessionSplit = session?.split ?: SessionSplit(0, 0, 0)
+    val sessionSplit = session?.split ?: EmptySessionSplit
 
-    return ChatContextReadout(
-        assistant = assistant,
-        activeChoice = activeChoice,
-        contextWindow = contextWindow,
-        providerOfModel = providerOfModel,
-        session = session,
-        overhead = overhead,
-        reading = reading,
-        sessionTokens = sessionTokens,
-        sessionTurns = sessionTurns,
-        sessionEstimate = sessionEstimate,
-        sessionElapsedMs = sessionElapsedMs,
-        sessionSplit = sessionSplit,
-    )
+    return remember(
+        assistant,
+        activeChoice,
+        contextWindow,
+        IdentityKey(providerOfModel),
+        session,
+        overhead,
+        reading,
+        sessionTokens,
+        sessionTurns,
+        sessionEstimate,
+        sessionElapsedMs,
+        sessionSplit,
+    ) {
+        ChatContextReadout(
+            assistant = assistant,
+            activeChoice = activeChoice,
+            contextWindow = contextWindow,
+            providerOfModel = providerOfModel,
+            session = session,
+            overhead = overhead,
+            reading = reading,
+            sessionTokens = sessionTokens,
+            sessionTurns = sessionTurns,
+            sessionEstimate = sessionEstimate,
+            sessionElapsedMs = sessionElapsedMs,
+            sessionSplit = sessionSplit,
+        )
+    }
 }

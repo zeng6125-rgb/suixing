@@ -40,7 +40,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -87,7 +89,9 @@ private val AttachmentPreviewClipShape = RoundedCornerShape(12.dp)
 private val AttachmentThumbShape = RoundedCornerShape(8.dp)
 private val ImagePreviewScrimColor = Color.Black.copy(alpha = 0.9f)
 private val FullSizeModifier = Modifier.fillMaxSize()
-private val ImagePreviewScrimModifier = FullSizeModifier.background(ImagePreviewScrimColor)
+private val ImagePreviewScrimModifier = FullSizeModifier
+    .background(ImagePreviewScrimColor)
+    .preferredFrameRate(FrameRateCategory.High)
 private val ImageBlockSpacerModifier = Modifier.height(6.dp)
 private val AttachmentChipInnerPaddingModifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp)
 private val AttachmentChipLabelModifier = Modifier.widthIn(max = 190.dp)
@@ -437,10 +441,9 @@ internal fun ImagePreviewFrame(
         scale = (scale * zoom).coerceIn(1f, 4f)
         offset = if (scale > 1f) offset + pan else Offset.Zero
     }
-    val scrimInteraction = remember { MutableInteractionSource() }
-    val scrimModifier = remember(scrimInteraction, onDismiss) {
+    val scrimModifier = remember(onDismiss) {
         ImagePreviewScrimModifier.clickable(
-            interactionSource = scrimInteraction,
+            interactionSource = null,
             indication = null,
             onClick = onDismiss,
         )
@@ -513,12 +516,11 @@ internal fun ImageBlock(base64: String) {
         remember { ripple() }
     }
     val surfaceBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val imageInteraction = remember { MutableInteractionSource() }
-    val imageModifier = remember(surfaceBg, imageInteraction, imageIndication, openFull) {
+    val imageModifier = remember(surfaceBg, imageIndication, openFull) {
         ToolImageBlockBaseModifier
             .background(surfaceBg)
             .clickable(
-                interactionSource = imageInteraction,
+                interactionSource = null,
                 indication = imageIndication,
                 onClick = openFull,
             )

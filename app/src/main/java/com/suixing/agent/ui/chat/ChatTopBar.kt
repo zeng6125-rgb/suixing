@@ -75,6 +75,17 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private enum class ChatOverflow { Open, Dismissed, Navigating }
 
+private val TopBarRowModifier = Modifier
+    .fillMaxWidth()
+    .statusBarsPadding()
+    .padding(top = 4.dp)
+    .height(56.dp)
+    .padding(horizontal = 16.dp)
+private val TopBarRowArrangement = Arrangement.spacedBy(8.dp)
+private val OverflowMenuWidthModifier = Modifier.width(180.dp)
+private val OverflowMenuIconModifier = Modifier.size(18.dp)
+private val GlassCapsuleActionsRowModifier = Modifier.padding(horizontal = 2.dp)
+private val CapsuleActionSizeModifier = Modifier.size(40.dp)
 private val TopBarCapsuleShape = RoundedCornerShape(50)
 private val TopBarShadowColor = Color.Black.copy(alpha = 0.12f)
 private val ComposerTitlePlatformStyle = PlatformTextStyle(includeFontPadding = false)
@@ -103,23 +114,15 @@ internal fun ChatTopBar(
     contextEntry: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val openDrawer = LocalOpenSidebar.current
-    var overflow by remember { mutableStateOf(ChatOverflow.Dismissed) }
     val openDrawerClick = remember<() -> Unit>(openDrawer) { { openDrawer?.invoke() } }
-    val openOverflow = remember { { overflow = ChatOverflow.Open } }
-    val dismissOverflow = remember { { overflow = ChatOverflow.Dismissed } }
     val useMiuix = LocalUseMiuix.current
     val useGlass = LocalMiuixGlass.current
     val barControlHeight = if (useGlass) 44.dp else 40.dp
     val miuixToolbarColor = if (useMiuix && !useGlass) MiuixTheme.colorScheme.surfaceContainer else null
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(top = 4.dp)
-            .height(56.dp)
-            .padding(horizontal = 16.dp),
+        modifier = TopBarRowModifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = TopBarRowArrangement,
     ) {
         if (useGlass) {
             MiuixGlassCircleButton(
@@ -164,161 +167,187 @@ internal fun ChatTopBar(
         // One capsule for both right-hand actions. The overflow card is a child of this
         // Box, not of the Row: the Row keeps exactly three children whether the card is
         // open or closed, so the buttons cannot move when the menu appears.
-        Box {
-            if (useGlass) {
-                val capsuleInteraction = remember { MutableInteractionSource() }
-                MiuixGlassToolbarCapsule(
-                    height = barControlHeight,
-                    interactionSource = capsuleInteraction,
+        ChatTopBarRightCapsule(
+            onNew = onNew,
+            onOpenBrowser = onOpenBrowser,
+            onOpenTerminal = onOpenTerminal,
+            onViewSubagents = onViewSubagents,
+            useMiuix = useMiuix,
+            useGlass = useGlass,
+            barControlHeight = barControlHeight,
+            miuixToolbarColor = miuixToolbarColor,
+        )
+    }
+}
+
+@Composable
+private fun ChatTopBarRightCapsule(
+    onNew: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onViewSubagents: (() -> Unit)?,
+    useMiuix: Boolean,
+    useGlass: Boolean,
+    barControlHeight: Dp,
+    miuixToolbarColor: Color?,
+) {
+    var overflow by remember { mutableStateOf(ChatOverflow.Dismissed) }
+    val openOverflow = remember { { overflow = ChatOverflow.Open } }
+    val dismissOverflow = remember { { overflow = ChatOverflow.Dismissed } }
+    Box {
+        if (useGlass) {
+            val capsuleInteraction = remember { MutableInteractionSource() }
+            MiuixGlassToolbarCapsule(
+                height = barControlHeight,
+                interactionSource = capsuleInteraction,
+            ) {
+                ChatTopBarCapsuleActions(
+                    onNew = onNew,
+                    onMore = openOverflow,
+                    useMiuix = useMiuix,
+                    useGlass = true,
+                )
+            }
+        } else {
+            val capsuleModifier = TopBarCapsuleModifier
+            if (miuixToolbarColor != null) {
+                com.suixing.agent.ui.components.MiuixSurfaceContainer(
+                    modifier = capsuleModifier,
+                    shape = TopBarCapsuleShape,
+                    color = miuixToolbarColor,
                 ) {
                     ChatTopBarCapsuleActions(
                         onNew = onNew,
                         onMore = openOverflow,
-                        useMiuix = useMiuix,
-                        useGlass = true,
+                        useMiuix = true,
+                        useGlass = false,
                     )
                 }
             } else {
-                val capsuleModifier = TopBarCapsuleModifier
-                if (miuixToolbarColor != null) {
-                    com.suixing.agent.ui.components.MiuixSurfaceContainer(
-                        modifier = capsuleModifier,
-                        shape = TopBarCapsuleShape,
-                        color = miuixToolbarColor,
-                    ) {
-                        ChatTopBarCapsuleActions(
-                            onNew = onNew,
-                            onMore = openOverflow,
-                            useMiuix = true,
-                            useGlass = false,
-                        )
-                    }
-                } else {
-                    Surface(
-                        modifier = capsuleModifier,
-                        shape = TopBarCapsuleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ) {
-                        ChatTopBarCapsuleActions(
-                            onNew = onNew,
-                            onMore = openOverflow,
-                            useMiuix = false,
-                            useGlass = false,
-                        )
-                    }
+                Surface(
+                    modifier = capsuleModifier,
+                    shape = TopBarCapsuleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    ChatTopBarCapsuleActions(
+                        onNew = onNew,
+                        onMore = openOverflow,
+                        useMiuix = false,
+                        useGlass = false,
+                    )
                 }
             }
-            // Navigation covers a chat that stays composed. Remove its popup window on that frame.
-            if (overflow == ChatOverflow.Navigating) return@Box
-            val density = LocalDensity.current
-            // Remembered: a fresh provider on every recomposition would re-run the popup's
-            // positioning while the card is open (see ChatContext.kt's ringProvider).
-            // Right-aligned, directly below the capsule, 8dp gap, 12dp screen margin.
-            val belowCapsule = remember(density) {
-                object : PopupPositionProvider {
-                    override fun calculatePosition(
-                        anchorBounds: IntRect,
-                        windowSize: IntSize,
-                        layoutDirection: LayoutDirection,
-                        popupContentSize: IntSize,
-                    ): IntOffset {
-                        val gap = with(density) { 8.dp.roundToPx() }
-                        val edge = with(density) { 12.dp.roundToPx() }
-                        val maxLeft = (windowSize.width - edge - popupContentSize.width).coerceAtLeast(edge)
-                        val x = (anchorBounds.right - popupContentSize.width).coerceIn(edge, maxLeft)
-                        val maxTop = (windowSize.height - edge - popupContentSize.height).coerceAtLeast(edge)
-                        val y = (anchorBounds.bottom + gap).coerceAtMost(maxTop)
-                        return IntOffset(x, y)
-                    }
+        }
+        // Navigation covers a chat that stays composed. Remove its popup window on that frame.
+        if (overflow == ChatOverflow.Navigating) return@Box
+        val density = LocalDensity.current
+        // Remembered: a fresh provider on every recomposition would re-run the popup's
+        // positioning while the card is open (see ChatContext.kt's ringProvider).
+        // Right-aligned, directly below the capsule, 8dp gap, 12dp screen margin.
+        val belowCapsule = remember(density) {
+            val gap = with(density) { 8.dp.roundToPx() }
+            val edge = with(density) { 12.dp.roundToPx() }
+            object : PopupPositionProvider {
+                override fun calculatePosition(
+                    anchorBounds: IntRect,
+                    windowSize: IntSize,
+                    layoutDirection: LayoutDirection,
+                    popupContentSize: IntSize,
+                ): IntOffset {
+                    val maxLeft = (windowSize.width - edge - popupContentSize.width).coerceAtLeast(edge)
+                    val x = (anchorBounds.right - popupContentSize.width).coerceIn(edge, maxLeft)
+                    val maxTop = (windowSize.height - edge - popupContentSize.height).coerceAtLeast(edge)
+                    val y = (anchorBounds.bottom + gap).coerceAtMost(maxTop)
+                    return IntOffset(x, y)
                 }
             }
-            val openBrowserAction = remember(onOpenBrowser) {
+        }
+        val openBrowserAction = remember(onOpenBrowser) {
+            {
+                overflow = ChatOverflow.Navigating
+                onOpenBrowser()
+            }
+        }
+        val viewSubagentsAction = remember(onViewSubagents) {
+            onViewSubagents?.let { view ->
                 {
                     overflow = ChatOverflow.Navigating
-                    onOpenBrowser()
+                    view()
                 }
             }
-            val viewSubagentsAction = remember(onViewSubagents) {
-                onViewSubagents?.let { view ->
-                    {
-                        overflow = ChatOverflow.Navigating
-                        view()
-                    }
-                }
+        }
+        val openTerminalAction = remember(onOpenTerminal) {
+            {
+                overflow = ChatOverflow.Navigating
+                onOpenTerminal()
             }
-            val openTerminalAction = remember(onOpenTerminal) {
-                {
-                    overflow = ChatOverflow.Navigating
-                    onOpenTerminal()
-                }
-            }
-            BackHandler(enabled = useMiuix && overflow == ChatOverflow.Open) { dismissOverflow() }
-            if (useMiuix) {
-                ActionMenu(
-                    expanded = overflow == ChatOverflow.Open,
-                    onDismissRequest = dismissOverflow,
-                    anchorWidth = 188.dp,
-                    overlayPaneTitle = "更多操作",
-                ) {
+        }
+        BackHandler(enabled = useMiuix && overflow == ChatOverflow.Open, onBack = dismissOverflow)
+        if (useMiuix) {
+            ActionMenu(
+                expanded = overflow == ChatOverflow.Open,
+                onDismissRequest = dismissOverflow,
+                anchorWidth = 188.dp,
+                overlayPaneTitle = "更多操作",
+            ) {
+                ActionMenuItem(
+                    leadingIcon = {
+                        Icon(suixingIcon(R.drawable.ic_globe), null, modifier = OverflowMenuIconModifier)
+                    },
+                    text = { Text("内置浏览器") },
+                    onClick = openBrowserAction,
+                )
+                viewSubagentsAction?.let { action ->
                     ActionMenuItem(
                         leadingIcon = {
-                            Icon(suixingIcon(R.drawable.ic_globe), null, modifier = Modifier.size(18.dp))
+                            Icon(suixingIcon(R.drawable.ic_bot), null, modifier = OverflowMenuIconModifier)
                         },
-                        text = { Text("内置浏览器") },
-                        onClick = openBrowserAction,
-                    )
-                    viewSubagentsAction?.let { action ->
-                        ActionMenuItem(
-                            leadingIcon = {
-                                Icon(suixingIcon(R.drawable.ic_bot), null, modifier = Modifier.size(18.dp))
-                            },
-                            text = { Text("查看子智能体") },
-                            onClick = action,
-                        )
-                    }
-                    ActionMenuItem(
-                        leadingIcon = {
-                            Icon(suixingIcon(R.drawable.ic_terminal), null, modifier = Modifier.size(18.dp))
-                        },
-                        text = { Text("打开终端") },
-                        onClick = openTerminalAction,
+                        text = { Text("查看子智能体") },
+                        onClick = action,
                     )
                 }
-            } else {
-                MenuCard(
-                    visible = overflow == ChatOverflow.Open,
-                    onDismiss = dismissOverflow,
-                    alignment = Alignment.TopEnd,
-                    offset = IntOffset.Zero,
-                    popupPositionProvider = belowCapsule,
-                    // Narrow, fixed width: MenuItemRow uses fillMaxWidth(), so without this the
-                    // card stretches to the popup window's full width.
-                    modifier = Modifier.width(180.dp),
-                    focusable = false,
-                    contentPadding = PopupListPadding,
-                    compactMotion = true,
-                ) {
+                ActionMenuItem(
+                    leadingIcon = {
+                        Icon(suixingIcon(R.drawable.ic_terminal), null, modifier = OverflowMenuIconModifier)
+                    },
+                    text = { Text("打开终端") },
+                    onClick = openTerminalAction,
+                )
+            }
+        } else {
+            MenuCard(
+                visible = overflow == ChatOverflow.Open,
+                onDismiss = dismissOverflow,
+                alignment = Alignment.TopEnd,
+                offset = IntOffset.Zero,
+                popupPositionProvider = belowCapsule,
+                // Narrow, fixed width: MenuItemRow uses fillMaxWidth(), so without this the
+                // card stretches to the popup window's full width.
+                modifier = OverflowMenuWidthModifier,
+                focusable = false,
+                contentPadding = PopupListPadding,
+                compactMotion = true,
+            ) {
+                MenuItemRow(
+                    icon = suixingIcon(R.drawable.ic_globe),
+                    label = "内置浏览器",
+                    iconModifier = PopupListIconOffset,
+                    onClick = openBrowserAction,
+                )
+                viewSubagentsAction?.let { action ->
                     MenuItemRow(
-                        icon = suixingIcon(R.drawable.ic_globe),
-                        label = "内置浏览器",
+                        icon = suixingIcon(R.drawable.ic_bot),
+                        label = "查看子智能体",
                         iconModifier = PopupListIconOffset,
-                        onClick = openBrowserAction,
-                    )
-                    viewSubagentsAction?.let { action ->
-                        MenuItemRow(
-                            icon = suixingIcon(R.drawable.ic_bot),
-                            label = "查看子智能体",
-                            iconModifier = PopupListIconOffset,
-                            onClick = action,
-                        )
-                    }
-                    MenuItemRow(
-                        icon = suixingIcon(R.drawable.ic_terminal),
-                        label = "打开终端",
-                        iconModifier = PopupListIconOffset,
-                        onClick = openTerminalAction,
+                        onClick = action,
                     )
                 }
+                MenuItemRow(
+                    icon = suixingIcon(R.drawable.ic_terminal),
+                    label = "打开终端",
+                    iconModifier = PopupListIconOffset,
+                    onClick = openTerminalAction,
+                )
             }
         }
     }
@@ -339,7 +368,7 @@ private fun ChatTopBarCapsuleActions(
     useGlass: Boolean,
 ) {
     Row(
-        modifier = if (useGlass) Modifier.padding(horizontal = 2.dp) else Modifier,
+        modifier = if (useGlass) GlassCapsuleActionsRowModifier else Modifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CapsuleAction(
@@ -376,10 +405,10 @@ private fun CapsuleAction(
         useMiuix -> LocalIndication.current
         else -> remember { ripple(bounded = false, radius = 20.dp) }
     }
-    val base = Modifier
-        .size(40.dp)
+    val base = CapsuleActionSizeModifier
         .let { if (useGlass) it else it.suixingPressScale(interaction, pressedScale = 0.90f) }
         .let { if (useMiuix || useGlass) it.clip(CircleShape) else it }
+    val iconModifier = remember(glyphSize) { Modifier.size(glyphSize) }
     Box(
         modifier = base
             .semantics { contentDescription = description }
@@ -395,7 +424,7 @@ private fun CapsuleAction(
             painter = painter,
             contentDescription = null,
             tint = if (useMiuix) MiuixTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(glyphSize),
+            modifier = iconModifier,
         )
     }
 }

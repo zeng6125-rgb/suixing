@@ -50,24 +50,32 @@ internal class DeltaBuffer {
      * **调用方必须已在 [locked] 内。**
      */
     fun peek(chatId: String): Pair<String, String> {
-        val batch = pending[chatId]
-        return batch?.text?.toString().orEmpty() to batch?.reasoning?.toString().orEmpty()
+        val batch = pending[chatId] ?: return EmptyDeltaPair
+        if (batch.text == null && batch.reasoning == null) return EmptyDeltaPair
+        return batch.text?.toString().orEmpty() to batch.reasoning?.toString().orEmpty()
     }
 
     /** Change detection without copying a potentially long unpublished tail. Caller holds [locked]. */
     fun sizes(chatId: String): Pair<Int, Int> {
-        val batch = pending[chatId]
-        return (batch?.text?.length ?: 0) to (batch?.reasoning?.length ?: 0)
+        val batch = pending[chatId] ?: return ZeroSizesPair
+        val textLen = batch.text?.length ?: 0
+        val reasoningLen = batch.reasoning?.length ?: 0
+        return if (textLen == 0 && reasoningLen == 0) ZeroSizesPair else textLen to reasoningLen
     }
 
     /** 取走并清空这一份。**调用方必须已在 [locked] 内。** */
     fun take(chatId: String): Pair<String, String> {
-        val batch = pending.remove(chatId)
+        val batch = pending[chatId] ?: return EmptyDeltaPair
+        val rawText = batch.text
+        val rawReasoning = batch.reasoning
+        if (rawText == null && rawReasoning == null) return EmptyDeltaPair
+        batch.text = null
+        batch.reasoning = null
         // **不清 lastPublishAt**（issue #53 D-1 提议在这里清，实测会被 DeltaBufferTest 否掉）：
         // 节流窗口必须跨「取走→再写入」保持，否则每次 take 都重置计时，
         // `throttling holds the text until the interval is over` 立刻失败。
         // 代价只是一个 String→Long 条目随会话存续；会话销毁时 `drop()` 会连带清掉。
-        return takeChunk(batch?.text) to takeChunk(batch?.reasoning)
+        return takeChunk(rawText) to takeChunk(rawReasoning)
     }
 
     /**
@@ -76,7 +84,11 @@ internal class DeltaBuffer {
      * 只丢内容、也清节流记账：下一轮是全新的一轮，不该继承上一轮的发布时刻。
      */
     fun drop(chatId: String) = locked {
-        pending.remove(chatId)
+        val removed = pending.remove(chatId)
+        if (removed != null) {
+            recycleIfSmall(removed.text)
+            recycleIfSmall(removed.reasoning)
+        }
         lastPublishAt.remove(chatId)
         Unit
     }
@@ -97,11 +109,20 @@ internal class DeltaBuffer {
     private fun takeChunk(value: CharSequence?): String {
         if (value !is StringBuilder) return value?.toString().orEmpty()
         val text = value.toString()
+        recycleIfSmall(value)
+        return text
+    }
+
+    private fun recycleIfSmall(value: CharSequence?) {
         // Reuse ordinary streaming batches without retaining a large background transcript.
-        if (spareBuilders.size < 2 && value.capacity() <= 4_096) {
+        if (value is StringBuilder && spareBuilders.size < 2 && value.capacity() <= 4_096) {
             value.setLength(0)
             spareBuilders.addLast(value)
         }
-        return text
+    }
+
+    private companion object {
+        val EmptyDeltaPair = "" to ""
+        val ZeroSizesPair = 0 to 0
     }
 }

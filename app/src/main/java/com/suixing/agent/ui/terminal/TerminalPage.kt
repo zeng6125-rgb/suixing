@@ -46,6 +46,7 @@ import com.suixing.agent.ui.components.PageBackdropScaffold
 import com.suixing.agent.ui.components.PageTopBarTextAction
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.components.SuixingTextButton
+import com.suixing.agent.ui.components.navBarPaddingExcludingIme
 import com.suixing.agent.ui.theme.LocalMiuixCornerScale
 import com.suixing.agent.ui.theme.LocalUseMiuix
 import com.suixing.agent.ui.theme.miuixScaledCorner
@@ -163,10 +164,9 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
         title = "终端",
         onBack = onBack,
         isContentScrolled = false,
-        imeAvoidance = false,
         actions = { PageTopBarTextAction(label = "会话 · ${entries.size}", onClick = { sessions = true }) },
     ) { contentModifier, topPadding ->
-        Column(contentModifier.padding(top = topPadding).navigationBarsPadding().imePadding()) {
+        Column(contentModifier.padding(top = topPadding).navBarPaddingExcludingIme()) {
             error?.let {
                 Surface(
                     shape = MaterialTheme.shapes.small,
@@ -235,6 +235,9 @@ private val TerminalViewportHostModifier = Modifier
     .padding(horizontal = 12.dp)
     .preferredFrameRate(FrameRateCategory.High)
 private val TerminalViewportFillModifier = Modifier.fillMaxSize()
+private val TerminalViewportRelease: (TerminalView) -> Unit = {
+    it.setTerminalCursorBlinkerState(false, true)
+}
 
 @Composable
 private fun TerminalSessionsDialog(
@@ -336,43 +339,48 @@ private fun TerminalContent(
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    var modifierKey by remember { mutableStateOf(TerminalModifier.NONE) }
-    var view by remember { mutableStateOf<TerminalView?>(null) }
+    val modifierKeyState = remember { mutableStateOf(TerminalModifier.NONE) }
+    val viewRef = remember { arrayOfNulls<TerminalView>(1) }
     var paste by remember { mutableStateOf<String?>(null) }
     var logEnabled by remember { mutableStateOf(session.log.enabled) }
-    var menu by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
-    fun keyboard() {
-        if (running) view?.let { terminal ->
-            // Run after a toolbar/menu click has returned focus to the native editor.
-            terminal.post {
-                if (terminal.isAttachedToWindow && terminal.requestFocus()) {
-                    context.getSystemService(InputMethodManager::class.java)
-                        .showSoftInput(terminal, InputMethodManager.SHOW_IMPLICIT)
+    val latestRunning = rememberUpdatedState(running)
+    val keyboard = remember(context, viewRef, latestRunning) {
+        {
+            if (latestRunning.value) viewRef[0]?.let { terminal ->
+                // Run after a toolbar/menu click has returned focus to the native editor.
+                terminal.post {
+                    if (terminal.isAttachedToWindow && terminal.requestFocus()) {
+                        context.getSystemService(InputMethodManager::class.java)
+                            .showSoftInput(terminal, InputMethodManager.SHOW_IMPLICIT)
+                    }
                 }
             }
         }
     }
-    fun requestPaste() {
-        scope.launch {
-            val clipData = clipboard.getClipEntry()?.clipData
-            val text = if (clipData != null && clipData.itemCount > 0) {
-                clipData.getItemAt(0).coerceToText(context)?.toString().orEmpty()
-            } else {
-                ""
+    val requestPaste = remember(scope, clipboard, context, session, latestRunning, keyboard) {
+        {
+            scope.launch {
+                val clipData = clipboard.getClipEntry()?.clipData
+                val text = if (clipData != null && clipData.itemCount > 0) {
+                    clipData.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+                } else {
+                    ""
+                }
+                if (text.toByteArray().size > 16 * 1024) {
+                    Toast.makeText(context, "每次粘贴最多 16 KiB", Toast.LENGTH_SHORT).show()
+                } else if (text.any { it < ' ' && it != '\t' || it.code == 127 }) {
+                    paste = text
+                } else if (latestRunning.value) {
+                    session.takeOver()
+                    session.display.emulator.paste(text)
+                    keyboard()
+                }
             }
-            if (text.toByteArray().size > 16 * 1024) {
-                Toast.makeText(context, "每次粘贴最多 16 KiB", Toast.LENGTH_SHORT).show()
-            } else if (text.any { it < ' ' && it != '\t' || it.code == 127 }) {
-                paste = text
-            } else if (running) {
-                session.takeOver()
-                session.display.emulator.paste(text)
-                keyboard()
-            }
+            Unit
         }
     }
-    val currentPaste by rememberUpdatedState { requestPaste() }
+    val currentPaste by rememberUpdatedState(requestPaste)
     DisposableEffect(session, scope, clipboard) {
         session.onCopy = { copied ->
             scope.launch {
@@ -397,7 +405,7 @@ private fun TerminalContent(
             } },
             confirmButton = { dialog -> SuixingTextButton(onClick = {
                 dialog.closeThen {
-                    if (running && text.toByteArray().size <= 16 * 1024) {
+                    if (latestRunning.value && text.toByteArray().size <= 16 * 1024) {
                         session.takeOver()
                         session.display.emulator.paste(text)
                     }
@@ -416,69 +424,58 @@ private fun TerminalContent(
                 entry.info.note?.let { "启动说明：$it" },
             ).joinToString("\n"), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         } }, confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { details = false } }) { Text("完成") } })
-    Column(modifier.fillMaxWidth()) {
-        Row(TerminalContentHeaderPaddingModifier, verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.labelMedium, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            SuixingTextButton(enabled = running, onClick = { requestPaste() }) { Text("粘贴") }
-            SuixingTextButton(enabled = running, onClick = {
-                session.takeOver()
-                scope.launch {
-                    runCatching { session.interrupt() }.onFailure { onError(it.message ?: "中断失败") }
-                }
-            }) { Text("中断") }
-            Box {
-                SuixingTextButton(onClick = { menu = true }) { Text("更多") }
-                ActionMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    ActionMenuItem(text = { Text("复制全部输出") }, onClick = {
-                        menu = false
-                        scope.launch {
-                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("terminal", session.transcript())))
-                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                        }
-                    })
-                    ActionMenuItem(text = { Text("清屏") }, onClick = { menu = false; session.clearOutput() })
-                    TerminalControlMenu(session, chatId) { menu = false }
-                    ActionMenuItem(text = { Text(if (logEnabled) "关闭日志" else "开启日志") }, onClick = {
-                        menu = false
-                        val enable = !logEnabled
-                        scope.launch {
-                            runCatching { withContext(Dispatchers.IO) { session.log.setEnabled(enable) } }
-                                .onSuccess { logEnabled = session.log.enabled }
-                                .onFailure { onError(it.message ?: "无法切换日志") }
-                        }
-                    })
-                    ActionMenuItem(text = { Text("清除日志") }, onClick = {
-                        menu = false
-                        scope.launch {
-                            runCatching { withContext(Dispatchers.IO) { session.log.clear() } }
-                                .onSuccess { logEnabled = false }
-                                .onFailure { onError(it.message ?: "无法清除日志") }
-                        }
-                    })
-                    ActionMenuItem(text = { Text("会话信息") }, onClick = { menu = false; details = true })
-                    ActionMenuItem(text = { Text(if (running) "停止会话" else "移除记录") }, onClick = {
-                        menu = false
-                        if (running) onStop() else onRemove()
-                    })
-                }
+    val onInterrupt = remember(session, scope, onError) {
+        {
+            session.takeOver()
+            scope.launch {
+                runCatching { session.interrupt() }.onFailure { onError(it.message ?: "中断失败") }
             }
+            Unit
         }
-        if (!running || ended != null) Text(ended ?: sessionStatusLabel(status), style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = TerminalNoticePaddingModifier)
-        if (historyLimited) Text("历史已达到保留上限，较早输出会被替换；开启日志可保存后续输出。",
-            style = MaterialTheme.typography.labelSmall, modifier = TerminalNoticePaddingModifier)
-        TerminalViewport(session, modifierKey, { modifierKey = TerminalModifier.NONE }, { view = it },
-            { keyboard() }, Modifier.weight(1f).fillMaxWidth())
-        Hairline()
-        KeyStrip(enabled = running, activeModifier = modifierKey, onKey = { key ->
+    }
+    val onCopyAll = remember(session, scope, clipboard, context) {
+        {
+            scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("terminal", session.transcript())))
+                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+            }
+            Unit
+        }
+    }
+    val onClearOutput = remember(session) { { session.clearOutput() } }
+    val onToggleLog = remember(session, scope, onError) {
+        {
+            val enable = !logEnabled
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { session.log.setEnabled(enable) } }
+                    .onSuccess { logEnabled = session.log.enabled }
+                    .onFailure { onError(it.message ?: "无法切换日志") }
+            }
+            Unit
+        }
+    }
+    val onClearLog = remember(session, scope, onError) {
+        {
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { session.log.clear() } }
+                    .onSuccess { logEnabled = false }
+                    .onFailure { onError(it.message ?: "无法清除日志") }
+            }
+            Unit
+        }
+    }
+    val onShowDetails = remember { { details = true } }
+    val consumeModifier = remember(modifierKeyState) { { modifierKeyState.value = TerminalModifier.NONE } }
+    val onViewAttached = remember(viewRef) { { terminal: TerminalView -> viewRef[0] = terminal } }
+    val onKeyPress: (TerminalKey) -> Unit = remember(session, scope, modifierKeyState) {
+        { key: TerminalKey ->
             if (isModifier(key)) {
                 val next = modifierFor(key)
-                modifierKey = if (modifierKey == next) TerminalModifier.NONE else next
+                modifierKeyState.value = if (modifierKeyState.value == next) TerminalModifier.NONE else next
             } else {
                 session.takeOver()
-                val bytes = keyBytes(key, modifierKey)
-                modifierKey = TerminalModifier.NONE
+                val bytes = keyBytes(key, modifierKeyState.value)
+                modifierKeyState.value = TerminalModifier.NONE
                 scope.launch {
                     try {
                         session.writeBytes(bytes)
@@ -486,8 +483,116 @@ private fun TerminalContent(
                     }
                 }
             }
-        }, onKeyboard = { keyboard() })
+        }
     }
+    Column(modifier.fillMaxWidth()) {
+        TerminalActionToolbar(
+            title = title,
+            session = session,
+            chatId = chatId,
+            running = running,
+            logEnabled = logEnabled,
+            onPaste = requestPaste,
+            onInterrupt = onInterrupt,
+            onCopyAll = onCopyAll,
+            onClearOutput = onClearOutput,
+            onToggleLog = onToggleLog,
+            onClearLog = onClearLog,
+            onShowDetails = onShowDetails,
+            onStop = onStop,
+            onRemove = onRemove,
+        )
+        if (!running || ended != null) Text(ended ?: sessionStatusLabel(status), style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = TerminalNoticePaddingModifier)
+        if (historyLimited) Text("历史已达到保留上限，较早输出会被替换；开启日志可保存后续输出。",
+            style = MaterialTheme.typography.labelSmall, modifier = TerminalNoticePaddingModifier)
+        TerminalViewport(
+            session = session,
+            modifierKeyState = modifierKeyState,
+            consume = consumeModifier,
+            onView = onViewAttached,
+            onTap = keyboard,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        )
+        Hairline()
+        TerminalKeyStripHost(
+            enabled = running,
+            modifierKeyState = modifierKeyState,
+            onKey = onKeyPress,
+            onKeyboard = keyboard,
+        )
+    }
+}
+
+@Composable
+private fun TerminalActionToolbar(
+    title: String,
+    session: TerminalSession,
+    chatId: String,
+    running: Boolean,
+    logEnabled: Boolean,
+    onPaste: () -> Unit,
+    onInterrupt: () -> Unit,
+    onCopyAll: () -> Unit,
+    onClearOutput: () -> Unit,
+    onToggleLog: () -> Unit,
+    onClearLog: () -> Unit,
+    onShowDetails: () -> Unit,
+    onStop: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    val openMenu = remember { { menu = true } }
+    val dismissMenu = remember { { menu = false } }
+    val copyAllClick = remember(onCopyAll) { { menu = false; onCopyAll() } }
+    val clearOutputClick = remember(onClearOutput) { { menu = false; onClearOutput() } }
+    val toggleLogClick = remember(onToggleLog) { { menu = false; onToggleLog() } }
+    val clearLogClick = remember(onClearLog) { { menu = false; onClearLog() } }
+    val detailsClick = remember(onShowDetails) { { menu = false; onShowDetails() } }
+    val endActionClick = remember(running, onStop, onRemove) {
+        {
+            menu = false
+            if (running) onStop() else onRemove()
+        }
+    }
+    Row(TerminalContentHeaderPaddingModifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        SuixingTextButton(enabled = running, onClick = onPaste) { Text("粘贴") }
+        SuixingTextButton(enabled = running, onClick = onInterrupt) { Text("中断") }
+        Box {
+            SuixingTextButton(onClick = openMenu) { Text("更多") }
+            ActionMenu(expanded = menu, onDismissRequest = dismissMenu) {
+                ActionMenuItem(text = { Text("复制全部输出") }, onClick = copyAllClick)
+                ActionMenuItem(text = { Text("清屏") }, onClick = clearOutputClick)
+                TerminalControlMenu(session, chatId, dismissMenu)
+                ActionMenuItem(text = { Text(if (logEnabled) "关闭日志" else "开启日志") }, onClick = toggleLogClick)
+                ActionMenuItem(text = { Text("清除日志") }, onClick = clearLogClick)
+                ActionMenuItem(text = { Text("会话信息") }, onClick = detailsClick)
+                ActionMenuItem(text = { Text(if (running) "停止会话" else "移除记录") }, onClick = endActionClick)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TerminalKeyStripHost(
+    enabled: Boolean,
+    modifierKeyState: State<TerminalModifier>,
+    onKey: (TerminalKey) -> Unit,
+    onKeyboard: () -> Unit,
+) {
+    KeyStrip(
+        enabled = enabled,
+        activeModifier = modifierKeyState.value,
+        onKey = onKey,
+        onKeyboard = onKeyboard,
+    )
 }
 
 @Composable
@@ -509,11 +614,10 @@ private fun TerminalControlMenu(session: TerminalSession, chatId: String, onDism
 
 @Composable
 private fun TerminalViewport(
-    session: TerminalSession, modifierKey: TerminalModifier, consume: () -> Unit,
+    session: TerminalSession, modifierKeyState: State<TerminalModifier>, consume: () -> Unit,
     onView: (TerminalView) -> Unit, onTap: () -> Unit, modifier: Modifier,
 ) {
-    val revision by session.revision.collectAsStateWithLifecycle()
-    val currentModifier by rememberUpdatedState(modifierKey)
+    val revisionState = session.revision.collectAsStateWithLifecycle()
     val currentConsume by rememberUpdatedState(consume)
     val currentTap by rememberUpdatedState(onTap)
     val density = LocalDensity.current
@@ -530,8 +634,8 @@ private fun TerminalViewport(
             TerminalView(context, null).apply {
                 appliedRevision[0] = Long.MIN_VALUE
                 setTerminalViewClient(TerminalViewBridge(
-                    { currentTap() }, { currentModifier == TerminalModifier.CTRL },
-                    { currentModifier == TerminalModifier.ALT }, { currentConsume() }))
+                    { currentTap() }, { modifierKeyState.value == TerminalModifier.CTRL },
+                    { modifierKeyState.value == TerminalModifier.ALT }, { currentConsume() }))
                 // The upstream XML supplied these flags; this view is created programmatically.
                 isFocusable = true
                 isFocusableInTouchMode = true
@@ -558,8 +662,8 @@ private fun TerminalViewport(
                 colors[TextStyle.COLOR_INDEX_CURSOR] = cursor
             }
             val sessionChanged = terminal.attachSession(session.display)
-            // Reading here refreshes only the AndroidView, not the toolbar or page composition.
-            val outputRevision = revision
+            // Reading State.value inside update refreshes only AndroidView, skipping TerminalViewport recomposition.
+            val outputRevision = revisionState.value
             val outputChanged = appliedRevision[0] != outputRevision
             appliedRevision[0] = outputRevision
             if (sessionChanged || outputChanged) {
@@ -569,6 +673,6 @@ private fun TerminalViewport(
                 // A toolbar or palette update must not rerun output-driven scroll bookkeeping.
                 terminal.invalidate()
             }
-        }, onRelease = { it.setTerminalCursorBlinkerState(false, true) })
+        }, onRelease = TerminalViewportRelease)
     }
 }
