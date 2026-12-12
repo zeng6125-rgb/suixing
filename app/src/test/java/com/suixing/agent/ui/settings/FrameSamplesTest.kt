@@ -31,4 +31,16 @@ class FrameSamplesTest {
         repeat(12) { samples.add(10_000_000) }
         assertEquals(FrameStat(100, 10), samples.summary())
     }
+
+    @Test fun `reset clears previous burst so buffer can be reused without allocation`() {
+        val samples = FrameSamples(capacity = 16)
+        repeat(12) { samples.add(20_000_000) }
+        assertEquals(FrameStat(50, 20), samples.summary())
+
+        samples.reset()
+        assertNull(samples.summary())
+
+        repeat(12) { samples.add(8_333_333) }
+        assertEquals(FrameStat(120, 8), samples.summary())
+    }
 }

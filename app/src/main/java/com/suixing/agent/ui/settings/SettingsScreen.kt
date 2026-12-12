@@ -55,7 +55,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.draw.alpha
@@ -126,6 +128,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 
 /** Outcome of a connection test, shown in the fixed bar above the buttons. */
+@androidx.compose.runtime.Immutable
 internal data class TestOutcome(val ok: Boolean, val message: String)
 
 
@@ -297,7 +300,7 @@ internal fun SettingsRoot(
     ) { listModifier, listPadding, listState ->
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(SettingsRootListFrameRateModifier),
             contentPadding = listPadding,
             cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
@@ -330,14 +333,25 @@ internal fun SettingsRoot(
  * 两条都是现成的读数——[Core.capabilities] 的探测结果，和 [Core.settings] 里的当前模型——
  * 这里只是把它们放到第一屏，不新造数据源。
  */
+internal fun formatSettingsStatusModelLabel(settings: AppSettings): String =
+    if (settings.configured) {
+        val provider = settings.activeProvider()?.label
+        "模型：${settings.shortModel}" + if (provider.isNullOrBlank()) "" else "（$provider）"
+    } else {
+        "模型：还没配置接口与密钥"
+    }
+
 @Composable
 internal fun SettingsStatusCard() {
     // **collect 下沉到唯一消费者**（任务4 #6）：原来在 SettingsRoot 页顶 collect，改任意
     // 设置（主题/字号/开关）都把整个 SettingsRoot + LazyColumn 拖进重组，而这份状态只有
-    // 这张卡读。下沉后改设置只重组这张卡。
+    // 这张卡读。进一步切片到模型文案 + distinctUntilChanged，改主题/字号/开关连这张卡都不重组。
     val capabilities by Core.capabilities.state.collectAsStateWithLifecycle()
-    val settings by Core.settings.flow.collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
-    // 三个推导串 remember：只在状态真变时重拼（原来每次重组都 buildString）。
+    val initialModel = remember { formatSettingsStatusModelLabel(Core.settings.peekOrDefault()) }
+    val model by remember {
+        Core.settings.flow.map(::formatSettingsStatusModelLabel).distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = initialModel)
+    // 两个推导串 remember：只在能力状态真变时重拼（原来每次重组都 buildString）。
     val tier = remember(capabilities) {
         when {
             capabilities.rootReady -> "Root 档"
@@ -355,18 +369,10 @@ internal fun SettingsStatusCard() {
             append(if (capabilities.rootReady) "Root 已就绪" else "Root 未检测")
         }
     }
-    val model = remember(settings) {
-        if (settings.configured) {
-            val provider = settings.activeProvider()?.label
-            "模型：${settings.shortModel}" + if (provider.isNullOrBlank()) "" else "（$provider）"
-        } else {
-            "模型：还没配置接口与密钥"
-        }
-    }
     SuixingCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SoftIcon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_shield_user))
-            Spacer(Modifier.width(12.dp))
+            Spacer(SettingsStatusIconGapModifier)
             Column(Modifier.weight(1f)) {
                 Text("当前能力", style = SettingsStyle.cardTitle)
                 Text(
@@ -377,13 +383,13 @@ internal fun SettingsStatusCard() {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(SettingsStatusPillGapModifier)
             StatusPill(
                 text = tier,
                 tone = if (tier == "标准档") Tone.OFF else Tone.OK,
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(SettingsStatusBottomGapModifier)
         Text(
             text = model,
             style = SettingsStyle.description,
@@ -395,15 +401,42 @@ internal fun SettingsStatusCard() {
 }
 
 /** One row of a group: the title and the value it currently holds, plus the way in. */
+@androidx.compose.runtime.Immutable
 internal class SettingsGroupRow(
     val title: String,
     val summary: String,
     val onClick: () -> Unit,
 )
 
+private val SettingsRootListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val SettingsStatusIconGapModifier = Modifier.width(12.dp)
+private val SettingsStatusPillGapModifier = Modifier.width(8.dp)
+private val SettingsStatusBottomGapModifier = Modifier.height(8.dp)
 private val ZeroMiuixCardPadding = PaddingValues(0.dp)
 private val SettingsGroupRowPadding = PaddingValues(horizontal = SettingsStyle.CardPadding)
 private val SettingsGroupDividerModifier = Modifier.padding(horizontal = SettingsStyle.CardPadding)
+private val SettingsFillWidthModifier = Modifier.fillMaxWidth()
+private val SettingsDialogScrollHighFpsModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val SettingsAddModelScrollModifier = Modifier
+    .fillMaxWidth()
+    .heightIn(max = 380.dp)
+    .preferredFrameRate(FrameRateCategory.High)
+private val SettingsAddModelSpacing = Arrangement.spacedBy(8.dp)
+private val SettingsAddModelFieldModifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+private val SettingsIcon18Modifier = Modifier.size(18.dp)
+private val SettingsIcon15Modifier = Modifier.size(15.dp)
+private val SettingsCloseButton24Modifier = Modifier.size(24.dp)
+private val SettingsGap8HorizontalModifier = Modifier.width(8.dp)
+private val SettingsGap10HorizontalModifier = Modifier.width(10.dp)
+private val SettingsFieldGapHorizontalModifier = Modifier.width(SettingsStyle.FieldGap)
+private val SettingsRowGapVerticalModifier = Modifier.height(SettingsStyle.RowGap)
+private val SettingsFieldGapVerticalModifier = Modifier.height(SettingsStyle.FieldGap)
+private val SettingsGap8VerticalModifier = Modifier.height(8.dp)
+private val SettingsAdvancedMiuixContentModifier = Modifier.padding(SettingsStyle.RowPadding)
+private val SettingsAdvancedMaterialContentModifier = Modifier.padding(12.dp)
+private val SettingsGroupHeaderRowModifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+private val SettingsGroupHeaderButtonPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+private val SettingsSliderBottomPaddingModifier = Modifier.padding(bottom = 4.dp)
 
 /** A group name over one rounded card that holds all of that group's rows. */
 @Composable
@@ -708,7 +741,7 @@ internal fun ChatInfoDialog(info: ChatRepository.ChatFile?, onDismiss: () -> Uni
         onDismissRequest = onDismiss,
         title = { Text("会话文件") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(SettingsDialogScrollHighFpsModifier.verticalScroll(rememberScrollState())) {
                 if (info == null) {
                     Text("这个会话在磁盘上没有对应的文件（可能还没落盘）。")
                 } else {
@@ -717,11 +750,13 @@ internal fun ChatInfoDialog(info: ChatRepository.ChatFile?, onDismiss: () -> Uni
                         "大小：${humanBytes(info.bytes)} · 修改：${lastUpdated(info.modifiedAt)}",
                         style = SettingsStyle.badge,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(SettingsGap8VerticalModifier)
                     Text("原始记录（尾部 4000 字）：", style = SettingsStyle.badge)
+                    val baseBadge = SettingsStyle.badge
+                    val monoBadge = remember(baseBadge) { baseBadge.copy(fontFamily = FontFamily.Monospace) }
                     Text(
                         text = info.tail,
-                        style = SettingsStyle.badge.copy(fontFamily = FontFamily.Monospace),
+                        style = monoBadge,
                     )
                 }
             }
@@ -748,7 +783,7 @@ internal fun AdvancedSection(content: @Composable ColumnScope.() -> Unit) {
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_sliders_horizontal),
                         contentDescription = null,
                         tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                        modifier = Modifier.size(18.dp),
+                        modifier = SettingsIcon18Modifier,
                     )
                 },
                 control = {
@@ -757,25 +792,24 @@ internal fun AdvancedSection(content: @Composable ColumnScope.() -> Unit) {
                             if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down,
                         ),
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        modifier = SettingsIcon18Modifier,
                     )
                 },
                 onClick = { expanded = !expanded },
                 contentPadding = SettingsGroupRowPadding,
             )
-            if (expanded) Column(Modifier.padding(SettingsStyle.RowPadding), content = content)
+            if (expanded) Column(SettingsAdvancedMiuixContentModifier, content = content)
         }
         return
     }
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = SettingsFillWidthModifier,
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
+                modifier = SettingsFillWidthModifier
                     .heightIn(min = 44.dp)
                     // clip(圆角) 在 clickable 之前：原来是裸 .clickable，涟漪是方角矩形压在
                     // 圆角 Surface 上（用户说"没有填充满"）。顺序必须是 clip → clickable → padding。
@@ -787,9 +821,9 @@ internal fun AdvancedSection(content: @Composable ColumnScope.() -> Unit) {
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_sliders_horizontal),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+                    modifier = SettingsIcon18Modifier,
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(SettingsGap8HorizontalModifier)
                 Text(
                     text = "高级参数",
                     style = SettingsStyle.controlLabel,
@@ -802,11 +836,11 @@ internal fun AdvancedSection(content: @Composable ColumnScope.() -> Unit) {
                     ),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+                    modifier = SettingsIcon18Modifier,
                 )
             }
             if (expanded) {
-                Column(Modifier.padding(12.dp), content = content)
+                Column(SettingsAdvancedMaterialContentModifier, content = content)
             }
         }
     }
@@ -823,14 +857,14 @@ internal fun LabeledBlock(
     Column(Modifier.padding(top = topPadding)) {
         Text(label, style = SettingsStyle.rowTitle)
         if (hint != null) {
-            Spacer(Modifier.height(SettingsStyle.RowGap))
+            Spacer(SettingsRowGapVerticalModifier)
             Text(
                 text = hint,
                 style = SettingsStyle.description,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Spacer(Modifier.height(SettingsStyle.FieldGap))
+        Spacer(SettingsFieldGapVerticalModifier)
         content()
     }
 }
@@ -849,22 +883,22 @@ internal fun OutcomeCard(outcome: TestOutcome, onDismiss: () -> Unit) {
                 ),
                 contentDescription = null,
                 tint = tint,
-                modifier = Modifier.size(18.dp),
+                modifier = SettingsIcon18Modifier,
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(SettingsGap10HorizontalModifier)
             Text(
                 text = outcome.message,
                 style = SettingsStyle.description,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(SettingsStyle.FieldGap))
-            SuixingIconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
+            Spacer(SettingsFieldGapHorizontalModifier)
+            SuixingIconButton(onClick = onDismiss, modifier = SettingsCloseButton24Modifier) {
                 Icon(
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
                     contentDescription = "关闭",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(15.dp),
+                    modifier = SettingsIcon15Modifier,
                 )
             }
         }
@@ -881,7 +915,7 @@ internal fun GroupHeader(
 ) {
     val all = ids.all { it in picked }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+        modifier = SettingsGroupHeaderRowModifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -897,7 +931,7 @@ internal fun GroupHeader(
         )
         SuixingTextButton(
             onClick = { onToggle(!all) },
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            contentPadding = SettingsGroupHeaderButtonPadding,
         ) {
             Text(
                 text = if (all) "取消全选" else "全选",
@@ -932,11 +966,8 @@ internal fun AddModelDialog(
         title = { Text("自定义模型") },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = SettingsAddModelScrollModifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = SettingsAddModelSpacing,
             ) {
                 OutlinedTextField(
                     textStyle = settingsFieldText,
@@ -946,7 +977,7 @@ internal fun AddModelDialog(
                     placeholder = { Text("例如：gpt-4o / deepseek-chat") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                    modifier = SettingsAddModelFieldModifier,
                 )
                 OutlinedTextField(
                     textStyle = settingsFieldText,
@@ -958,7 +989,7 @@ internal fun AddModelDialog(
                     isError = contextInvalid,
                     supportingText = contextSupporting,
                     shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                    modifier = SettingsAddModelFieldModifier,
                 )
                 OutlinedTextField(
                     textStyle = settingsFieldText,
@@ -970,7 +1001,7 @@ internal fun AddModelDialog(
                     isError = outputInvalid,
                     supportingText = outputSupporting,
                     shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                    modifier = SettingsAddModelFieldModifier,
                 )
             }
         },
@@ -1057,14 +1088,14 @@ internal fun LabeledSlider(
         // 外部值变化（重置/切换配置）时同步进来；拖动期间外部不会变。
         LaunchedEffect(value) { local = value }
         if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(SettingsGap8VerticalModifier)
             com.suixing.agent.ui.components.MiuixSettingsSlider(
                 value = local,
                 range = range,
                 steps = steps,
                 onValueChange = { local = it },
                 onValueChangeFinished = { onValueChange(local) },
-                modifier = Modifier.padding(bottom = 4.dp),
+                modifier = SettingsSliderBottomPaddingModifier,
             )
         } else {
             Slider(

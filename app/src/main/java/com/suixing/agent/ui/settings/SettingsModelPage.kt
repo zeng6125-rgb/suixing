@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.settings
 
 import com.suixing.agent.core.formatFixed1
+import com.suixing.agent.core.formatFixed2
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.CompletionDot
 import com.suixing.agent.ui.components.DialogScope
@@ -45,6 +46,7 @@ import androidx.compose.material3.Surface
 import com.suixing.agent.ui.components.SettingsSwitch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableFloatStateOf
@@ -120,6 +122,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -132,7 +135,6 @@ import kotlinx.coroutines.flow.drop
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ModelSettingsPage(onBack: () -> Unit) {
-    val pendingFields = rememberDebouncedSettingsWrites()
     val initialStored = remember { Core.settings.peekStoredOrNull() }
     val initialDecrypted = remember(initialStored) {
         val cached = Core.settings.peekDecryptedPairOrNull()
@@ -228,6 +230,20 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
     var baseUrlText by remember { mutableStateOf(initialSelected?.baseUrl.orEmpty()) }
     var nameText by remember { mutableStateOf(initialSelected?.name.orEmpty()) }
     var apiKeyText by remember { mutableStateOf(if (initialDecrypted != null) initialSelected?.apiKey.orEmpty() else "") }
+    val initialHeadersRaw = remember(initialDisplay) { formatRequestHeaders(initialDisplay?.requestHeaders.orEmpty()) }
+    var headersRaw by remember { mutableStateOf(initialHeadersRaw) }
+    var headersPersistedRaw by remember { mutableStateOf(initialHeadersRaw) }
+    var headersTouched by remember { mutableStateOf(false) }
+    val headerWriteTail = remember { arrayOfNulls<Job>(1) }
+    val persistHeaders: (Map<String, String>) -> Unit = remember {
+        { parsed ->
+            val previous = headerWriteTail[0]
+            headerWriteTail[0] = Core.appScope.launch {
+                previous?.join()
+                Core.settings.update { it.copy(requestHeaders = parsed) }
+            }
+        }
+    }
     var lastSeededProviderId by remember { mutableStateOf(initialSelected?.id) }
     var testModelText by remember(selected?.id, seeded) {
         mutableStateOf(stored.model.takeIf {
@@ -250,14 +266,22 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                 nameText = picked?.name.orEmpty()
                 apiKeyText = picked?.apiKey.orEmpty()
             }
+            if (!headersTouched) {
+                val formatted = formatRequestHeaders(current.requestHeaders)
+                headersRaw = formatted
+                headersPersistedRaw = formatted
+            }
             lastSyncedStored = current
             seeded = true
         } else {
             if (current.providers.none { it.id == selectedId }) {
                 selectedId = current.activeProvider()?.id ?: current.providers.firstOrNull()?.id.orEmpty()
             }
-            if (!endpointTouched && form == lastSyncedStored && current != lastSyncedStored) {
+            if (!endpointTouched && !headersTouched && form == lastSyncedStored && current != lastSyncedStored) {
                 form = current
+                val formatted = formatRequestHeaders(current.requestHeaders)
+                headersRaw = formatted
+                headersPersistedRaw = formatted
                 lastSyncedStored = current
             }
         }
@@ -277,11 +301,20 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
         apiKeyText = selected?.apiKey.orEmpty()
     }
     fun flushEndpointFields() {
-        if (!endpointTouched) return
-        form = form.copy(baseUrl = baseUrlText, apiKey = apiKeyText)
-            .mapProvider(selectedId) {
-                it.copy(baseUrl = baseUrlText, name = nameText, apiKey = apiKeyText)
+        var next = form
+        if (endpointTouched) {
+            next = next.copy(baseUrl = baseUrlText, apiKey = apiKeyText)
+                .mapProvider(selectedId) {
+                    it.copy(baseUrl = baseUrlText, name = nameText, apiKey = apiKeyText)
+                }
+        }
+        if (headersTouched) {
+            val parsed = parseRequestHeaders(headersRaw)
+            if (next.requestHeaders != parsed) {
+                next = next.copy(requestHeaders = parsed)
             }
+        }
+        if (next !== form) form = next
     }
     LaunchedEffect(Unit) {
         snapshotFlow { Triple(baseUrlText, nameText, apiKeyText) }
@@ -291,6 +324,30 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                 delay(400)
                 if (endpointTouched) flushEndpointFields()
             }
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow { headersRaw }
+            .drop(1)
+            .collectLatest { raw ->
+                if (!headersTouched) return@collectLatest
+                delay(400)
+                if (!headersTouched || raw == headersPersistedRaw) return@collectLatest
+                val parsed = parseRequestHeaders(raw)
+                if (form.requestHeaders != parsed) {
+                    form = form.copy(requestHeaders = parsed)
+                }
+                headersPersistedRaw = raw
+                persistHeaders(parsed)
+            }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (headersTouched && headersRaw != headersPersistedRaw) {
+                val raw = headersRaw
+                headersPersistedRaw = raw
+                persistHeaders(parseRequestHeaders(raw))
+            }
+        }
     }
 
     // A chip tap rewrites the endpoint triple (address, key, model) in the draft without
@@ -344,8 +401,22 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
     suspend fun saveForm(): Boolean {
         flushEndpointFields()
         val snapshot = form
-        val saved = snapshot.forSaving(stored)
-        if (!Core.settings.save(saved)) return false
+        val snapshotHeadersRaw = headersRaw
+        val wasHeadersTouched = headersTouched
+        // Prevent any pending 400ms debounce or dispose write from racing while save() is in flight.
+        headersTouched = false
+        var savedOk = false
+        val saved = try {
+            headerWriteTail[0]?.join()
+            val candidate = snapshot.forSaving(stored)
+            savedOk = Core.settings.save(candidate)
+            candidate
+        } finally {
+            if (!savedOk && wasHeadersTouched && headersRaw == snapshotHeadersRaw) {
+                headersTouched = true
+            }
+        }
+        if (!savedOk) return false
         // Do not replace edits typed while persistence was running.
         if (form === snapshot) {
             form = saved
@@ -357,9 +428,16 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
             baseUrlText = keptProvider?.baseUrl ?: saved.baseUrl
             nameText = keptProvider?.name.orEmpty()
             apiKeyText = keptProvider?.apiKey ?: saved.apiKey
+            if (headersRaw == snapshotHeadersRaw) {
+                val formatted = formatRequestHeaders(saved.requestHeaders)
+                headersRaw = formatted
+                headersPersistedRaw = formatted
+            }
             testModelText = testModelText.takeIf { it in keptProvider?.enabled.orEmpty() }.orEmpty()
             endpointTouched = false
             selectedId = keptId
+        } else if (headersRaw == snapshotHeadersRaw) {
+            headersPersistedRaw = snapshotHeadersRaw
         }
         return true
     }
@@ -895,7 +973,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                         label = if (!form.sendTopP) {
                             "Top P · 不发送"
                         } else {
-                            "Top P ${"%.2f".format(own?.topP ?: form.topP)}"
+                            "Top P ${formatFixed2((own?.topP ?: form.topP).toDouble(), java.util.Locale.getDefault())}"
                         },
                         // 档位：0 = 不发送；1..10 = 0.1 .. 1.0。
                         hint = "最左「不发」；其余是核采样阈值（1.0 = 不过滤）。",
@@ -918,15 +996,7 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                     Spacer(ModelPageLargeGapModifier)
                     // 自定义请求头（用户：「模型与生成要加入请求头的设置有些需要，加到高级参数」）：
                     // 一行一条 `Name: Value`，随每个请求发出（对话与模型列表都带）。raw 文本跟手指
-                    // 走、form 解析后单向写 —— 与最大输出输入框同一条教训：value 从 form 反推会在
-                    // 每次击键重组时丢焦点。
-                    var headersRaw by remember(seeded) {
-                        mutableStateOf(
-                            form.requestHeaders.entries.joinToString("\n") {
-                                "${it.key}: ${it.value}"
-                            },
-                        )
-                    }
+                    // 走、400ms 防抖或保存/离开时统一解析回 form，击键不再整页重组。
                     LabeledBlock(
                         label = "自定义请求头",
                         hint = "一行一条，格式 Name: Value；随每个请求发送（含模型列表拉取）。留空＝不加。",
@@ -935,23 +1005,12 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
                             textStyle = SettingsStyle.fieldText,
                             value = headersRaw,
                             onValueChange = { input ->
+                                headersTouched = true
                                 headersRaw = input
-                                val parsed = input.lines()
-                                    .mapNotNull { line ->
-                                        val at = line.indexOf(':')
-                                        if (at <= 0) return@mapNotNull null
-                                        val name = line.substring(0, at).trim()
-                                        val value = line.substring(at + 1).trim()
-                                        if (name.isEmpty()) return@mapNotNull null
-                                        name to value
-                                    }
-                                    .toMap()
-                                form = form.copy(requestHeaders = parsed)
-                                pendingFields.put("request-headers") { it.copy(requestHeaders = parsed) }
                             },
                             minLines = 3,
                             shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = ModelPageCardColumnModifier,
                             placeholder = { Text("X-Custom-Header: value") },
                         )
                     }
@@ -1085,6 +1144,29 @@ internal fun ModelSettingsPage(onBack: () -> Unit) {
             dismissButton = { scope -> SuixingTextButton(onClick = { scope.closeThen { pendingDelete = null } }) { Text("取消") } },
         )
     }
+}
+
+internal fun formatRequestHeaders(headers: Map<String, String>): String =
+    headers.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+
+internal fun parseRequestHeaders(raw: String): Map<String, String> {
+    if (raw.isBlank()) return emptyMap()
+    val result = LinkedHashMap<String, String>()
+    var start = 0
+    val len = raw.length
+    while (start <= len) {
+        val end = raw.indexOf('\n', start).let { if (it < 0) len else it }
+        val lineEnd = if (end > start && raw[end - 1] == '\r') end - 1 else end
+        val colon = raw.indexOf(':', start)
+        if (colon in (start + 1) until lineEnd) {
+            val name = raw.substring(start, colon).trim()
+            if (name.isNotEmpty()) {
+                result[name] = raw.substring(colon + 1, lineEnd).trim()
+            }
+        }
+        start = end + 1
+    }
+    return result
 }
 
 private val FetchModelsButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)

@@ -37,10 +37,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -141,11 +143,11 @@ fun PluginsTab(onNotify: (String) -> Unit) {
     // fillMaxWidth, not fillMaxSize: this section is drawn as an item of the tab's LazyColumn, where
     // the height constraint is unbounded — a fillMaxHeight there is meaningless at best.
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = PluginFillWidthModifier,
+        verticalArrangement = PluginListSpacing,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = PluginFillWidthModifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -156,15 +158,15 @@ fun PluginsTab(onNotify: (String) -> Unit) {
             )
             SuixingOutlinedButton(
                 onClick = { picker.launch(arrayOf("*/*")) },
-                modifier = Modifier.height(36.dp),
+                modifier = PluginInstallButtonModifier,
                 contentPadding = PluginInstallButtonPadding,
             ) {
                 Icon(
                     imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    modifier = PluginInstallIconModifier,
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(PluginInstallGapModifier)
                 Text("安装插件", style = SettingsStyle.metadata)
             }
         }
@@ -180,7 +182,7 @@ fun PluginsTab(onNotify: (String) -> Unit) {
                         "· id 与工具名：小写字母开头，只含小写字母、数字、横杠（id）或下划线（工具名）\n" +
                         "· id 不含点号、总长 ≤32；工具名 ≤32\n" +
                         "· 注册名＝<id>_<tool>，要发给模型网关，网关只收字母数字下划线横杠",
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = PluginEmptyPaddingModifier,
                 )
             }
         } else {
@@ -190,8 +192,8 @@ fun PluginsTab(onNotify: (String) -> Unit) {
             // crash (v0.8.92, tapping the plugins tab). The tab already scrolls; the list is short;
             // there is nothing for a lazy list to do here.
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = PluginFillWidthModifier,
+                verticalArrangement = PluginListSpacing,
             ) {
                 entries.forEach { entry ->
                     key(entry.id) {
@@ -311,6 +313,13 @@ fun PluginsTab(onNotify: (String) -> Unit) {
     }
 }
 
+private val PluginListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val PluginListSpacing = Arrangement.spacedBy(10.dp)
+private val PluginFillWidthModifier = Modifier.fillMaxWidth()
+private val PluginInstallButtonModifier = Modifier.height(36.dp)
+private val PluginInstallIconModifier = Modifier.size(16.dp)
+private val PluginInstallGapModifier = Modifier.width(6.dp)
+private val PluginEmptyPaddingModifier = Modifier.padding(top = 8.dp)
 private val PluginInstallButtonPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
 private val PluginDetailButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
 
@@ -318,6 +327,12 @@ private val PluginDetailButtonPadding = PaddingValues(horizontal = 10.dp, vertic
 @Composable
 private fun PluginRow(entry: PluginEntry, onOpen: () -> Unit, onToggle: (Boolean) -> Unit) {
     val spec = entry.spec
+    val subtitle = remember(spec?.version, spec?.author) {
+        listOfNotNull(
+            spec?.version?.let { "v$it" },
+            spec?.author?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+    }
     SuixingCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -327,10 +342,7 @@ private fun PluginRow(entry: PluginEntry, onOpen: () -> Unit, onToggle: (Boolean
                 )
                 Spacer(SettingsStyle.SubtitleSpacerModifier)
                 Text(
-                    text = listOfNotNull(
-                        spec?.version?.let { "v$it" },
-                        spec?.author?.takeIf { it.isNotBlank() },
-                    ).joinToString(" · "),
+                    text = subtitle,
                     style = SettingsStyle.badge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -619,11 +631,15 @@ private fun InstallConfirmDialog(
 private fun pluginDetailsScrollModifier(): Modifier {
     val scroll = rememberScrollState()
     return if (LocalUseMiuix.current) {
-        Modifier.fillMaxWidth().verticalScroll(scroll)
+        PluginDetailsVerticalScrollModifier.verticalScroll(scroll)
     } else {
-        Modifier.horizontalScroll(scroll)
+        PluginListFrameRateModifier.horizontalScroll(scroll)
     }
 }
+
+private val PluginDetailsVerticalScrollModifier = Modifier
+    .fillMaxWidth()
+    .preferredFrameRate(FrameRateCategory.High)
 
 @Composable
 private fun EnvDialog(
@@ -638,7 +654,7 @@ private fun EnvDialog(
         title = { Text("填写 ${spec.displayName.zh} 需要的值") },
         text = {
             val modifier = if (LocalUseMiuix.current) {
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                PluginDetailsVerticalScrollModifier.verticalScroll(rememberScrollState())
             } else Modifier
             Column(modifier) {
                 fields.forEach { decl: EnvDecl ->
@@ -683,10 +699,10 @@ internal fun PluginsSection(
 ) {
     LazyColumn(
         state = listState,
-        modifier = listModifier,
+        modifier = listModifier.then(PluginListFrameRateModifier),
         // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = PluginListSpacing,
         cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
         if (header != null) {

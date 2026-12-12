@@ -41,6 +41,10 @@ import kotlinx.coroutines.launch
  * [ContextWindowEditor], which writes straight through. Both go through
  * [withContextWindow], so the key a window is filed under is decided in one place.
  */
+private val ContextWindowDialogSpacing = Arrangement.spacedBy(8.dp)
+private val ContextWindowFieldModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+private val ContextWindowDecimalKeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+
 @Composable
 internal fun ContextWindowDialog(
     model: String,
@@ -65,7 +69,7 @@ internal fun ContextWindowDialog(
         onDismissRequest = onDismiss,
         title = { Text("上下文窗口") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = ContextWindowDialogSpacing) {
                 Text(
                     text = "这个模型一次能读多少 token。填了它，输入框左边的圆环才会按占用比例" +
                         "显示，并在快满时变红；留空＝不限（圆环不显示比例）。",
@@ -85,9 +89,9 @@ internal fun ContextWindowDialog(
                     singleLine = true,
                     // Decimal 而不是 Number：输入框接受小数点（见上面的 filter），数字键盘
                     // 打不出「.」的话，1.5k 这种值就只有建议按钮写得进去。
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    keyboardOptions = ContextWindowDecimalKeyboardOptions,
                     shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    modifier = ContextWindowFieldModifier,
                     isError = invalid,
                     supportingText = supporting,
                 )

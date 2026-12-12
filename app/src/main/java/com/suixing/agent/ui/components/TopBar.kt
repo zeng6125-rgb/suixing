@@ -31,9 +31,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
@@ -258,9 +260,9 @@ fun SuixingTopBar(
                                     text = subtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (interactive) {
-                                        MaterialTheme.colorScheme.primary
+                                        scheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        scheme.onSurfaceVariant
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -270,7 +272,7 @@ fun SuixingTopBar(
                                     Icon(
                                         painter = suixingIconPainter(R.drawable.ic_chevron_down),
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = scheme.primary,
                                         modifier = TopBarSubtitleChevronModifier,
                                     )
                                 }
@@ -367,12 +369,23 @@ private object GlassOverscrollDefaults {
     }
 }
 private val TopBarHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val TopBarZeroWindowInsets = WindowInsets(0, 0, 0, 0)
 private val MaterialPageTopBarRowModifier = Modifier
     .fillMaxWidth()
     .statusBarsPadding()
     .heightIn(min = 72.dp)
     .padding(horizontal = 12.dp)
     .offset(y = 16.dp)
+
+/**
+ * Evaluates whether the floating glass top bar is scrolled while short-circuiting scroll-state
+ * reads completely outside MIUIX Glass mode so non-glass top bars never subscribe to list scroll.
+ */
+internal inline fun resolveTopBarScrolled(
+    useGlass: Boolean,
+    verticalOverscrolled: Boolean,
+    isContentScrolled: () -> Boolean,
+): Boolean = useGlass && (verticalOverscrolled || isContentScrolled())
 
 @Composable
 internal fun GlassBackdropOverscrollHost(
@@ -384,12 +397,13 @@ internal fun GlassBackdropOverscrollHost(
         content(Modifier)
         return
     }
+    val hostModifier = remember(backdrop, onVerticalOverscrollOffsetChange) {
+        Modifier
+            .layerBackdrop(backdrop)
+            .overScrollVertical(onOffsetChanged = onVerticalOverscrollOffsetChange)
+    }
     CompositionLocalProvider(LocalOverscrollFactory provides GlassOverscrollDefaults.horizontalOnly) {
-        content(
-            Modifier
-                .layerBackdrop(backdrop)
-                .overScrollVertical(onOffsetChanged = onVerticalOverscrollOffsetChange),
-        )
+        content(hostModifier)
     }
 }
 
@@ -406,19 +420,23 @@ internal fun PageBackdropScaffold(
     bottomBar: @Composable () -> Unit = {},
     imeAvoidance: Boolean = true,
     content: @Composable (contentModifier: Modifier, topPadding: Dp) -> Unit,
-) = PageBackdropScaffold(
-    title = title,
-    onBack = onBack,
-    isContentScrolledProvider = { isContentScrolled },
-    modifier = modifier,
-    subtitle = subtitle,
-    actions = actions,
-    topBarBottomContent = topBarBottomContent,
-    snackbarHost = snackbarHost,
-    bottomBar = bottomBar,
-    imeAvoidance = imeAvoidance,
-    content = content,
-)
+) {
+    val scrolledState = rememberUpdatedState(isContentScrolled)
+    val scrolledProvider = remember { { scrolledState.value } }
+    PageBackdropScaffold(
+        title = title,
+        onBack = onBack,
+        isContentScrolledProvider = scrolledProvider,
+        modifier = modifier,
+        subtitle = subtitle,
+        actions = actions,
+        topBarBottomContent = topBarBottomContent,
+        snackbarHost = snackbarHost,
+        bottomBar = bottomBar,
+        imeAvoidance = imeAvoidance,
+        content = content,
+    )
+}
 
 @Composable
 internal fun PageBackdropScaffold(
@@ -446,6 +464,11 @@ internal fun PageBackdropScaffold(
             }
         }
     }
+    val isTopBarScrolledState = remember(useGlass, isContentScrolledProvider) {
+        derivedStateOf {
+            resolveTopBarScrolled(useGlass, verticalOverscrolled, isContentScrolledProvider)
+        }
+    }
     val heldImePx = LocalHeldImePx.current
     Scaffold(
         modifier = modifier
@@ -453,14 +476,14 @@ internal fun PageBackdropScaffold(
             .background(pageColor)
             .then(if (imeAvoidance) Modifier.imePaddingBottom(heldImePx) else Modifier),
         containerColor = pageColor,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = TopBarZeroWindowInsets,
         topBar = {
             PageTopBar(
                 title = title,
                 onBack = onBack,
                 subtitle = subtitle,
                 backdrop = backdrop,
-                isContentScrolled = pageBackdropScrolled(useGlass, isContentScrolledProvider(), verticalOverscrolled),
+                isContentScrolled = isTopBarScrolledState.value,
                 bottomContent = topBarBottomContent,
                 actions = actions,
             )
@@ -500,10 +523,11 @@ internal fun PageListBackdropScaffold(
     content: @Composable (Modifier, PaddingValues, androidx.compose.foundation.lazy.LazyListState) -> Unit,
 ) {
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    val isContentScrolled = remember(state) { { state.canScrollBackward } }
     PageBackdropScaffold(
         title = title,
         onBack = onBack,
-        isContentScrolledProvider = { state.canScrollBackward },
+        isContentScrolledProvider = isContentScrolled,
         modifier = modifier,
         subtitle = subtitle,
         actions = actions,
@@ -628,8 +652,9 @@ internal fun PageTopBar(
                         // 编译不过（TextUnit 的类型推断也跟着塌：Unresolved reference 'plus'）。
                         // 读出来再换算就没这个问题；`(titleLine + subLine)` 保持 TextUnit、`/ 2` 也在
                         // TextUnit 上算，最后 `.toDp()`（会算上 fontScale ⇒ 字号档自动跟随）。
-                        val titleLine = MaterialTheme.typography.titleMedium.lineHeight
-                        val subLine = MaterialTheme.typography.bodySmall.lineHeight
+                        val subStyle = MaterialTheme.typography.bodySmall
+                        val titleLine = baseTitleStyle.lineHeight
+                        val subLine = subStyle.lineHeight
                         // 用 Dp 相加而不是 TextUnit 相加：TextUnit 的 `+` 在类型推断不稳时会被解析成
                         // 歧义候选（本轮就踩到：Unresolved reference 'plus' + 重载歧义）。先各自 toDp()
                         // 再相加，类型是明确的 Dp。toDp() 会算上 fontScale ⇒ 字号档自动跟随。
@@ -639,7 +664,7 @@ internal fun PageTopBar(
                         }
                         Text(
                             text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = subStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

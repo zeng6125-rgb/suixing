@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
+import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.SubagentModelSelection
 import com.suixing.agent.data.resolve
 import com.suixing.agent.data.ChatRepository
@@ -119,10 +120,34 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 
+@androidx.compose.runtime.Immutable
+internal data class NetworkVoiceSettingsSlice(
+    val searchEndpoint: String,
+    val searchApiKey: String,
+    val speakReplies: Boolean,
+    val voiceInput: Boolean,
+    val asrModel: String,
+    val asrBaseUrl: String,
+    val asrApiKey: String,
+)
+
+internal fun AppSettings.toNetworkVoiceSettingsSlice(): NetworkVoiceSettingsSlice =
+    NetworkVoiceSettingsSlice(
+        searchEndpoint = searchEndpoint,
+        searchApiKey = searchApiKey,
+        speakReplies = speakReplies,
+        voiceInput = voiceInput,
+        asrModel = asrModel,
+        asrBaseUrl = asrBaseUrl,
+        asrApiKey = asrApiKey,
+    )
+
 @Composable
 internal fun NetworkVoiceSettingsPage(onBack: () -> Unit) {
-    val initialStored = remember { Core.settings.peekOrDefault() }
-    val stored by Core.settings.flow.collectAsStateWithLifecycle(initialValue = initialStored)
+    val initialStored = remember { Core.settings.peekOrDefault().toNetworkVoiceSettingsSlice() }
+    val stored by remember {
+        Core.settings.flow.map { it.toNetworkVoiceSettingsSlice() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = initialStored)
     val scope = rememberCoroutineScope()
     val pendingFields = rememberDebouncedSettingsWrites()
     val initialSearchKeySeed = remember {

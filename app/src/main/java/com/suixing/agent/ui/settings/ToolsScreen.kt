@@ -40,7 +40,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
@@ -481,7 +483,7 @@ private fun ToolsTab(
 
     LazyColumn(
         state = listState,
-        modifier = listModifier,
+        modifier = listModifier.then(ToolsListFrameRateModifier),
         // 末行避让手势条（issue #47）：内容本身画到手势条底下，滚动时穿过去。
         contentPadding = contentPadding,
         verticalArrangement = ToolsListSpacing,
@@ -506,7 +508,7 @@ private fun ToolsTab(
                     label = { Text("搜索工具名") },
                     placeholder = { Text("输入工具名或用途关键字") },
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(ToolsHeaderGap8Modifier)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         // 内置工具是全局的、不可修改的，所以「已启用 X / 共 X」这种计数没有意义
@@ -530,7 +532,7 @@ private fun ToolsTab(
                     style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(ToolsHeaderGap6Modifier)
             }
         }
         if (grouped.isEmpty()) {
@@ -557,6 +559,9 @@ private fun ToolsTab(
     }
 }
 
+private val ToolsListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val ToolsHeaderGap8Modifier = Modifier.height(8.dp)
+private val ToolsHeaderGap6Modifier = Modifier.height(6.dp)
 private val ToolsMenuIconModifier = Modifier.size(20.dp)
 private val ToolsSnackbarPaddingModifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
 private val ToolsSearchFieldModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)

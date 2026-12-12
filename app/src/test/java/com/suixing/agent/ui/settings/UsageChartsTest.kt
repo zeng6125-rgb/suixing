@@ -43,4 +43,25 @@ class UsageChartsTest {
         assertEquals(1, usageHeatLevel(1, 100))
         assertEquals(4, usageHeatLevel(100, 100))
     }
+
+    @Test
+    fun `prepareDailyBars precomputes normalized total and prompt ratios`() {
+        val days = listOf(
+            DayUsage("2026-04-01", TokenTally(prompt = 0, completion = 0)),
+            DayUsage("2026-04-02", TokenTally(prompt = 25, completion = 25)),
+            DayUsage("2026-04-03", TokenTally(prompt = 80, completion = 20)),
+        )
+        val bars = prepareDailyBars(days, peak = 100L)
+        assertEquals(3, bars.totalRatios.size)
+        assertEquals(0f, bars.totalRatios[0], 1e-6f)
+        assertEquals(0f, bars.promptRatios[0], 1e-6f)
+        assertEquals(0.5f, bars.totalRatios[1], 1e-6f)
+        assertEquals(0.5f, bars.promptRatios[1], 1e-6f)
+        assertEquals(1.0f, bars.totalRatios[2], 1e-6f)
+        assertEquals(0.8f, bars.promptRatios[2], 1e-6f)
+
+        val zeroPeak = prepareDailyBars(days, peak = 0L)
+        assertEquals(0f, zeroPeak.totalRatios[2], 1e-6f)
+        assertEquals(0f, zeroPeak.promptRatios[2], 1e-6f)
+    }
 }

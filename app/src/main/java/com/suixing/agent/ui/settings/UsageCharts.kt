@@ -1,6 +1,5 @@
 package com.suixing.agent.ui.settings
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -10,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -85,12 +85,37 @@ internal fun usageHeatColumns(days: List<DayUsage>): List<UsageHeatWeekColumn> {
     }
 }
 
-private data class PreparedHeatGrid(
+@androidx.compose.runtime.Immutable
+private class PreparedHeatGrid(
     val columns: List<UsageHeatWeekColumn>,
     val levels: IntArray,
     val hollow: BooleanArray,
     val dates: Array<String?>,
+    val cellIndexByDate: Map<String, Int>,
 )
+
+@androidx.compose.runtime.Immutable
+internal class PreparedDailyBars(
+    val totalRatios: FloatArray,
+    val promptRatios: FloatArray,
+)
+
+internal fun prepareDailyBars(days: List<DayUsage>, peak: Long): PreparedDailyBars {
+    val count = days.size
+    val totalRatios = FloatArray(count)
+    val promptRatios = FloatArray(count)
+    if (peak > 0L) {
+        val peakDouble = peak.toDouble()
+        for (i in 0 until count) {
+            val total = days[i].tokens.total
+            if (total > 0L) {
+                totalRatios[i] = (total.toDouble() / peakDouble).toFloat()
+                promptRatios[i] = (days[i].tokens.prompt.toDouble() / total.toDouble()).toFloat()
+            }
+        }
+    }
+    return PreparedDailyBars(totalRatios, promptRatios)
+}
 
 private val HeatLegendShape = RoundedCornerShape(2.dp)
 private val HeatBarShape = RoundedCornerShape(3.dp)
@@ -126,6 +151,7 @@ internal fun UsageHeatmap(days: List<DayUsage>) {
         val levels = IntArray(cellCount)
         val hollow = BooleanArray(cellCount)
         val dates = arrayOfNulls<String>(cellCount)
+        val cellIndexByDate = HashMap<String, Int>(days.size * 2)
         columns.forEachIndexed { col, week ->
             val base = col * 7
             for (row in 0 until 7) {
@@ -135,18 +161,21 @@ internal fun UsageHeatmap(days: List<DayUsage>) {
                     levels[idx] = usageHeatLevel(day.tokens.total, peak)
                     hollow[idx] = day.unreported > 0 && day.reported == 0L
                     dates[idx] = day.date
+                    cellIndexByDate[day.date] = idx
                 }
             }
         }
-        PreparedHeatGrid(columns, levels, hollow, dates)
+        PreparedHeatGrid(columns, levels, hollow, dates, cellIndexByDate)
     }
-    var selected by rememberSaveable(days.firstOrNull()?.date) { mutableStateOf(days.lastOrNull()?.date.orEmpty()) }
+    val firstDateKey = days.firstOrNull()?.date
+    var selected by rememberSaveable(firstDateKey) { mutableStateOf(days.lastOrNull()?.date.orEmpty()) }
     val dayIndexByDate = remember(days) {
         HashMap<String, Int>(days.size * 2).apply {
             days.forEachIndexed { i, day -> put(day.date, i) }
         }
     }
     val selectedIndex = dayIndexByDate[selected] ?: days.lastIndex
+    val selectedCellIndexState = rememberUpdatedState(grid.cellIndexByDate[selected] ?: -1)
     val current = days.getOrNull(selectedIndex)
     val density = LocalDensity.current
     val lineHeight = MaterialTheme.typography.labelSmall.lineHeight
@@ -187,7 +216,7 @@ internal fun UsageHeatmap(days: List<DayUsage>) {
     }
     val thinStroke = remember(density) { with(density) { Stroke(width = 1.dp.toPx()) } }
     val selStroke = remember(density) { with(density) { Stroke(width = 2.dp.toPx()) } }
-    val onSelectDate = remember { { date: String -> selected = date } }
+    val onSelectDate = remember(firstDateKey) { { date: String -> selected = date } }
     val colCount = grid.columns.size
     val gridDescription = current?.let {
         "活动热力图：${it.date}，已报告 ${usageExact(it.tokens.total)} tokens，${it.unreported} 次未报告用量"
@@ -196,7 +225,7 @@ internal fun UsageHeatmap(days: List<DayUsage>) {
         Text("活动热力图", style = SettingsStyle.cardTitle)
         Text("近 90 个自然日 · 按已报告 tokens 着色", style = SettingsStyle.description, color = scheme.onSurfaceVariant)
         Spacer(HeatTopSpacerModifier)
-        Canvas(
+        Spacer(
             Modifier
                 .fillMaxWidth()
                 .layout { measurable, constraints ->
@@ -231,86 +260,100 @@ internal fun UsageHeatmap(days: List<DayUsage>) {
                         if (localX - col * step > cellPx || localY - row * step > cellPx) return@detectTapGestures
                         grid.dates[col * 7 + row]?.let { tappedDate -> selected = tappedDate }
                     }
+                }
+                .drawWithCache {
+                    val gapInt = HeatGap.roundToPx()
+                    val gapPx = gapInt.toFloat()
+                    val labelWidthInt = HeatLabelWidth.roundToPx()
+                    val headerHeightInt = headerHeight.roundToPx()
+                    val cellPx = if (colCount == 0) {
+                        0f
+                    } else {
+                        ((size.width.roundToInt() - labelWidthInt - gapInt * colCount) / colCount).coerceAtLeast(0).toFloat()
+                    }
+                    val originX = labelWidthInt + gapPx
+                    val originY = headerHeightInt + gapPx
+                    val step = cellPx + gapPx
+                    val cornerPx = 3.dp.toPx()
+                    val strokeThinPx = thinStroke.width
+                    val strokeSelectedPx = selStroke.width
+                    val headerBottom = headerHeightInt.toFloat()
+                    val fillSize = Size(cellPx, cellPx)
+                    val fillCorner = CornerRadius(cornerPx, cornerPx)
+                    val thinInset = strokeThinPx * 0.5f
+                    val thinSize = Size((cellPx - strokeThinPx).coerceAtLeast(0f), (cellPx - strokeThinPx).coerceAtLeast(0f))
+                    val thinCorner = CornerRadius((cornerPx - thinInset).coerceAtLeast(0f))
+                    val selInset = strokeSelectedPx * 0.5f
+                    val selSize = Size((cellPx - strokeSelectedPx).coerceAtLeast(0f), (cellPx - strokeSelectedPx).coerceAtLeast(0f))
+                    val selCorner = CornerRadius((cornerPx - selInset).coerceAtLeast(0f))
+                    val colXs = FloatArray(colCount) { col -> originX + col * step }
+                    val rowYs = FloatArray(7) { row -> originY + row * step }
+                    val weekOffsets = Array(weekLabelLayouts.size) { row ->
+                        val measured = weekLabelLayouts[row]
+                        if (measured != null) {
+                            Offset(
+                                x = (labelWidthInt - measured.size.width) * 0.5f,
+                                y = rowYs[row] + (cellPx - measured.size.height) * 0.5f,
+                            )
+                        } else {
+                            Offset.Zero
+                        }
+                    }
+                    val selectedStrokeColor = scheme.onSurface
+                    val hollowStrokeColor = scheme.primary
+                    onDrawBehind {
+                        for (row in weekLabelLayouts.indices) {
+                            val measured = weekLabelLayouts[row] ?: continue
+                            drawText(textLayoutResult = measured, topLeft = weekOffsets[row])
+                        }
+                        if (colCount > 0 && cellPx > 0f) {
+                            for (col in monthLabelLayouts.indices) {
+                                val measured = monthLabelLayouts[col] ?: continue
+                                val x = colXs[col]
+                                clipRect(left = x, top = 0f, right = x + cellPx, bottom = headerBottom) {
+                                    drawText(textLayoutResult = measured, topLeft = Offset(x, 0f))
+                                }
+                            }
+                        }
+                        val selIdx = selectedCellIndexState.value
+                        for (col in 0 until colCount) {
+                            val x = colXs[col]
+                            val base = col * 7
+                            for (row in 0 until 7) {
+                                val idx = base + row
+                                if (grid.dates[idx] == null) continue
+                                val y = rowYs[row]
+                                drawRoundRect(
+                                    color = palette[grid.levels[idx]],
+                                    topLeft = Offset(x, y),
+                                    size = fillSize,
+                                    cornerRadius = fillCorner,
+                                )
+                                if (idx != selIdx && grid.hollow[idx]) {
+                                    drawRoundRect(
+                                        color = hollowStrokeColor,
+                                        topLeft = Offset(x + thinInset, y + thinInset),
+                                        size = thinSize,
+                                        cornerRadius = thinCorner,
+                                        style = thinStroke,
+                                    )
+                                }
+                            }
+                        }
+                        if (selIdx in grid.dates.indices && grid.dates[selIdx] != null) {
+                            val selCol = selIdx / 7
+                            val selRow = selIdx % 7
+                            drawRoundRect(
+                                color = selectedStrokeColor,
+                                topLeft = Offset(colXs[selCol] + selInset, rowYs[selRow] + selInset),
+                                size = selSize,
+                                cornerRadius = selCorner,
+                                style = selStroke,
+                            )
+                        }
+                    }
                 },
-        ) {
-            val gapInt = HeatGap.roundToPx()
-            val gapPx = gapInt.toFloat()
-            val labelWidthInt = HeatLabelWidth.roundToPx()
-            val headerHeightInt = headerHeight.roundToPx()
-            val cellPx = if (colCount == 0) {
-                0f
-            } else {
-                ((size.width.roundToInt() - labelWidthInt - gapInt * colCount) / colCount).coerceAtLeast(0).toFloat()
-            }
-            val originX = labelWidthInt + gapPx
-            val originY = headerHeightInt + gapPx
-            val step = cellPx + gapPx
-            val cornerPx = 3.dp.toPx()
-            val strokeThinPx = thinStroke.width
-            val strokeSelectedPx = selStroke.width
-
-            for (row in weekLabelLayouts.indices) {
-                val measured = weekLabelLayouts[row] ?: continue
-                drawText(
-                    textLayoutResult = measured,
-                    topLeft = Offset(
-                        x = (labelWidthInt - measured.size.width) * 0.5f,
-                        y = originY + row * step + (cellPx - measured.size.height) * 0.5f,
-                    ),
-                )
-            }
-            if (colCount > 0 && cellPx > 0f) {
-                val headerBottom = headerHeightInt.toFloat()
-                for (col in monthLabelLayouts.indices) {
-                    val measured = monthLabelLayouts[col] ?: continue
-                    val x = originX + col * step
-                    clipRect(left = x, top = 0f, right = x + cellPx, bottom = headerBottom) {
-                        drawText(textLayoutResult = measured, topLeft = Offset(x, 0f))
-                    }
-                }
-            }
-
-            val fillSize = Size(cellPx, cellPx)
-            val fillCorner = CornerRadius(cornerPx, cornerPx)
-            val thinInset = strokeThinPx * 0.5f
-            val thinSize = Size((cellPx - strokeThinPx).coerceAtLeast(0f), (cellPx - strokeThinPx).coerceAtLeast(0f))
-            val thinCorner = CornerRadius((cornerPx - thinInset).coerceAtLeast(0f))
-            val selInset = strokeSelectedPx * 0.5f
-            val selSize = Size((cellPx - strokeSelectedPx).coerceAtLeast(0f), (cellPx - strokeSelectedPx).coerceAtLeast(0f))
-            val selCorner = CornerRadius((cornerPx - selInset).coerceAtLeast(0f))
-            for (col in 0 until colCount) {
-                val x = originX + col * step
-                val base = col * 7
-                for (row in 0 until 7) {
-                    val idx = base + row
-                    val date = grid.dates[idx] ?: continue
-                    val y = originY + row * step
-                    drawRoundRect(
-                        color = palette[grid.levels[idx]],
-                        topLeft = Offset(x, y),
-                        size = fillSize,
-                        cornerRadius = fillCorner,
-                    )
-                    if (date == selected) {
-                        drawRoundRect(
-                            color = scheme.onSurface,
-                            topLeft = Offset(x + selInset, y + selInset),
-                            size = selSize,
-                            cornerRadius = selCorner,
-                            style = selStroke,
-                        )
-                    } else if (grid.hollow[idx]) {
-                        drawRoundRect(
-                            color = scheme.primary,
-                            topLeft = Offset(x + thinInset, y + thinInset),
-                            size = thinSize,
-                            cornerRadius = thinCorner,
-                            style = thinStroke,
-                        )
-                    }
-                }
-            }
-        }
+        )
         Row(HeatLegendRowModifier, verticalAlignment = Alignment.CenterVertically) {
             Text("少", style = SettingsStyle.badge, color = scheme.onSurfaceVariant)
             for (i in palette.indices) {
@@ -330,19 +373,22 @@ internal fun UsageHeatmap(days: List<DayUsage>) {
 internal fun UsageDailyChart(days: List<DayUsage>, range: Int) {
     val scheme = MaterialTheme.colorScheme
     val peak = remember(days) { days.maxOfOrNull { it.tokens.total } ?: 0L }
-    var selected by rememberSaveable(days.firstOrNull()?.date) { mutableStateOf(days.lastOrNull()?.date.orEmpty()) }
+    val bars = remember(days, peak) { prepareDailyBars(days, peak) }
+    val firstDateKey = days.firstOrNull()?.date
+    var selected by rememberSaveable(firstDateKey) { mutableStateOf(days.lastOrNull()?.date.orEmpty()) }
     val dayIndexByDate = remember(days) {
         HashMap<String, Int>(days.size * 2).apply {
             days.forEachIndexed { i, day -> put(day.date, i) }
         }
     }
     val selectedIndex = dayIndexByDate[selected] ?: days.lastIndex
+    val selectedIndexState = rememberUpdatedState(selectedIndex)
     val current = days.getOrNull(selectedIndex)
     val gridLineColor = remember(scheme.outlineVariant) { scheme.outlineVariant.copy(alpha = .5f) }
     val selectedLineColor = remember(scheme.onSurface) { scheme.onSurface.copy(alpha = .35f) }
     val firstDateLabel = remember(days) { days.firstOrNull()?.date?.drop(5).orEmpty() }
     val lastDateLabel = remember(days) { days.lastOrNull()?.date?.drop(5).orEmpty() }
-    val onSelectDate = remember { { date: String -> selected = date } }
+    val onSelectDate = remember(firstDateKey) { { date: String -> selected = date } }
     SuixingCard {
         Text("每日用量", style = SettingsStyle.cardTitle)
         Text("近 $range 天 · 峰值 ${usageExact(peak)} tokens", style = SettingsStyle.description, color = scheme.onSurfaceVariant)
@@ -350,7 +396,7 @@ internal fun UsageDailyChart(days: List<DayUsage>, range: Int) {
             UsageLegend("输入", scheme.primary)
             UsageLegend("输出", scheme.tertiary)
         }
-        Canvas(
+        Spacer(
             HeatDailyCanvasBaseModifier
                 .semantics { contentDescription = "近 $range 天输入输出堆叠条形图；下方可逐日查看精确值" }
                 .pointerInput(days) {
@@ -359,37 +405,42 @@ internal fun UsageDailyChart(days: List<DayUsage>, range: Int) {
                             selected = days[(tap.x / size.width * days.size).toInt().coerceIn(days.indices)].date
                         }
                     }
-                },
-        ) {
-            val strokePx = 1.dp.toPx()
-            for (step in 1..3) drawLine(
-                gridLineColor,
-                Offset(0f, size.height * step / 3),
-                Offset(size.width, size.height * step / 3),
-                strokePx,
-            )
-            if (days.isNotEmpty()) {
-                val slot = size.width / days.size
-                val width = (slot * .68f).coerceAtLeast(1f)
-                val barOffset = (slot - width) / 2
-                for (index in days.indices) {
-                    val day = days[index]
-                    val height = if (peak == 0L) 0f else (day.tokens.total.toDouble() / peak * size.height).toFloat()
-                    val input = if (day.tokens.total == 0L) 0f else (day.tokens.prompt.toDouble() / day.tokens.total * height).toFloat()
-                    val x = slot * index + barOffset
-                    if (height > 0f) {
-                        drawRect(scheme.primary, Offset(x, size.height - input), Size(width, input))
-                        drawRect(scheme.tertiary, Offset(x, size.height - height), Size(width, height - input))
-                    }
-                    if (day.date == selected) drawLine(
-                        selectedLineColor,
-                        Offset(slot * (index + .5f), 0f),
-                        Offset(slot * (index + .5f), size.height),
-                        strokePx,
-                    )
                 }
-            }
-        }
+                .drawWithCache {
+                    val strokePx = 1.dp.toPx()
+                    val count = bars.totalRatios.size
+                    val chartHeight = size.height
+                    val chartWidth = size.width
+                    val slot = if (count > 0) chartWidth / count else 0f
+                    val barWidth = (slot * .68f).coerceAtLeast(1f)
+                    val barOffset = (slot - barWidth) / 2f
+                    val barX = FloatArray(count) { i -> slot * i + barOffset }
+                    val barTotalH = FloatArray(count) { i -> bars.totalRatios[i] * chartHeight }
+                    val barPromptH = FloatArray(count) { i -> bars.promptRatios[i] * barTotalH[i] }
+                    val inputColor = scheme.primary
+                    val outputColor = scheme.tertiary
+                    onDrawBehind {
+                        for (step in 1..3) {
+                            val y = chartHeight * step / 3f
+                            drawLine(gridLineColor, Offset(0f, y), Offset(chartWidth, y), strokePx)
+                        }
+                        for (index in 0 until count) {
+                            val height = barTotalH[index]
+                            if (height > 0f) {
+                                val x = barX[index]
+                                val input = barPromptH[index]
+                                drawRect(inputColor, Offset(x, chartHeight - input), Size(barWidth, input))
+                                drawRect(outputColor, Offset(x, chartHeight - height), Size(barWidth, height - input))
+                            }
+                        }
+                        val selIdx = selectedIndexState.value
+                        if (selIdx in 0 until count) {
+                            val centerX = slot * (selIdx + 0.5f)
+                            drawLine(selectedLineColor, Offset(centerX, 0f), Offset(centerX, chartHeight), strokePx)
+                        }
+                    }
+                },
+        )
         Row(HeatDailyAxisRowModifier) {
             Text(firstDateLabel, style = SettingsStyle.badge, color = scheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))

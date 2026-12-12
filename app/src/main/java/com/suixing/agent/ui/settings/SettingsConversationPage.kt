@@ -121,16 +121,60 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 
+@androidx.compose.runtime.Immutable
+internal data class ConversationSettingsSlice(
+    val enterKeySends: Boolean,
+    val steerMode: Int,
+    val maxToolRounds: Int,
+    val toolParallel: Int,
+    val approvalMode: ApprovalMode,
+    val autoCompress: Boolean,
+    val compressAtPercent: Int,
+    val injectMemory: Boolean,
+    val injectProfile: Boolean,
+    val retryOnFailure: Boolean,
+    val retryMaxAttempts: Int,
+    val retryDelaySeconds: Int,
+    val showReasoning: Boolean,
+    val expandReasoning: Boolean,
+    val reasoningHeight: Int,
+    val followReasoning: Boolean,
+    val autoFollow: Boolean,
+    val showTimestamps: Boolean,
+    val expandTools: Boolean,
+)
+
+internal fun AppSettings.toConversationSettingsSlice(): ConversationSettingsSlice =
+    ConversationSettingsSlice(
+        enterKeySends = enterKeySends,
+        steerMode = steerMode,
+        maxToolRounds = maxToolRounds,
+        toolParallel = toolParallel,
+        approvalMode = approvalMode,
+        autoCompress = autoCompress,
+        compressAtPercent = compressAtPercent,
+        injectMemory = injectMemory,
+        injectProfile = injectProfile,
+        retryOnFailure = retryOnFailure,
+        retryMaxAttempts = retryMaxAttempts,
+        retryDelaySeconds = retryDelaySeconds,
+        showReasoning = showReasoning,
+        expandReasoning = expandReasoning,
+        reasoningHeight = reasoningHeight,
+        followReasoning = followReasoning,
+        autoFollow = autoFollow,
+        showTimestamps = showTimestamps,
+        expandTools = expandTools,
+    )
+
 @Composable
 internal fun ConversationSettingsPage(onBack: () -> Unit) {
-    val stored by Core.settings.flow.collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
+    val initialStored = remember { Core.settings.peekOrDefault().toConversationSettingsSlice() }
+    val stored by remember {
+        Core.settings.flow.map { it.toConversationSettingsSlice() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = initialStored)
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    val allowed by Core.gate.alwaysAllowedTools.collectAsStateWithLifecycle()
-    val denied by Core.gate.alwaysDeniedTools.collectAsStateWithLifecycle()
-    // 排序只依赖这两个集合：别每次重组都在 items() 里重排一遍。
-    val allowSorted = remember(allowed) { allowed.sorted() }
-    val denySorted = remember(denied) { denied.sorted() }
     val onEnterKeySendsChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(enterKeySends = on) } } }
     val onSteerModeSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(steerMode = index) } } }
     val onMaxToolRoundsChange: (Float) -> Unit = remember(scope) { { turns -> scope.persist { it.copy(maxToolRounds = turns.toInt()) } } }
@@ -182,11 +226,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
     val onAutoFollowChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(autoFollow = on) } } }
     val onShowTimestampsChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(showTimestamps = on) } } }
     val onExpandToolsChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(expandTools = on) } } }
-    val compressStepperAlpha = animateFloatAsState(
-        targetValue = if (stored.autoCompress) 1f else 0.38f,
-        animationSpec = ConversationStepperAlphaTween,
-        label = "compress-stepper-alpha",
-    )
+    val onNotify = remember(scope, snackbar) { { msg: String -> scope.launch { snackbar.showSnackbar(msg) }; Unit } }
 
     SettingsListScaffold(
         title = SettingsPage.CONVERSATION.title,
@@ -319,171 +359,21 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
             }
             if (stored.approvalMode == ApprovalMode.ASK) {
                 item(key = "card-allow-tools", contentType = "card") {
-                    SuixingCard {
-                        Column(
-                            modifier = ConversationCardColumnModifier,
-                            verticalArrangement = ConversationCardSpacing8,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("总是允许的工具", style = SettingsStyle.sectionTitle)
-                                    Text(
-                                        text = if (allowed.isEmpty()) {
-                                            "还没有。审批时选「总是允许」，这里会记住它，重启也在。"
-                                        } else {
-                                            "${allowed.size} 个，重启后依然有效"
-                                        },
-                                        style = SettingsStyle.description,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (allowed.isNotEmpty()) {
-                                    SuixingTextButton(
-                                        onClick = {
-                                            Core.gate.forgetAlways()
-                                            scope.launch { snackbar.showSnackbar("已清除全部记忆") }
-                                        },
-                                    ) { Text("全部清除") }
-                                }
-                            }
-                            if (allowSorted.isNotEmpty()) {
-                                SuixingHorizontalDivider()
-                                allowSorted.forEachIndexed { index, name ->
-                                    if (index > 0) SuixingHorizontalDivider()
-                                    Row(
-                                        modifier = ConversationCardColumnModifier,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = name,
-                                            style = SettingsStyle.body,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        val forgetAllowed = remember(name) { { Core.gate.forgetAlways(name) } }
-                                        SuixingIconButton(onClick = forgetAllowed) {
-                                            Icon(
-                                                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
-                                                contentDescription = "忘记 $name",
-                                                modifier = ConversationRemoveIconModifier,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    AlwaysAllowedToolsCard(onNotify = onNotify)
                 }
                 item(key = "card-deny-tools", contentType = "card") {
-                    SuixingCard {
-                        Column(
-                            modifier = ConversationCardColumnModifier,
-                            verticalArrangement = ConversationCardSpacing8,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("总是拒绝的工具", style = SettingsStyle.sectionTitle)
-                                    Text(
-                                        text = if (denied.isEmpty()) {
-                                            "还没有。审批时选「总是拒绝」，它不会再问第二次。"
-                                        } else {
-                                            "${denied.size} 个，重启后依然有效"
-                                        },
-                                        style = SettingsStyle.description,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (denied.isNotEmpty()) {
-                                    SuixingTextButton(
-                                        onClick = {
-                                            Core.gate.forgetDenied()
-                                            scope.launch { snackbar.showSnackbar("已清除全部拒绝记忆") }
-                                        },
-                                    ) { Text("全部清除") }
-                                }
-                            }
-                            if (denySorted.isNotEmpty()) {
-                                SuixingHorizontalDivider()
-                                denySorted.forEachIndexed { index, name ->
-                                    if (index > 0) SuixingHorizontalDivider()
-                                    Row(
-                                        modifier = ConversationCardColumnModifier,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = name,
-                                            style = SettingsStyle.body,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        val forgetDenied = remember(name) { { Core.gate.forgetDenied(name) } }
-                                        SuixingIconButton(onClick = forgetDenied) {
-                                            Icon(
-                                                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
-                                                contentDescription = "不再拒绝 $name",
-                                                modifier = ConversationRemoveIconModifier,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    AlwaysDeniedToolsCard(onNotify = onNotify)
                 }
             }
             item(key = "sec-context", contentType = "section") { SectionHeader("上下文管理") }
             item(key = "card-context", contentType = "card") {
-                SuixingCard {
-                    Column(
-                        modifier = ConversationCardColumnModifier,
-                        verticalArrangement = ConversationCardSpacing12,
-                    ) {
-                        SettingRow(
-                            title = "自动压缩上下文",
-                            subtitle = "上下文接近窗口上限时把旧消息压成摘要。超窗是接口直接报错，" +
-                                "压缩最坏只是丢些细节；只在「模型与生成」里设了上下文条数时才可能触发。",
-                            verticalPadding = 4.dp,
-                            control = {
-                                SettingsSwitch(
-                                    checked = stored.autoCompress,
-                                    onCheckedChange = onAutoCompressChange,
-                                )
-                            },
-                        )
-                        SuixingHorizontalDivider()
-                        SettingRow(
-                            title = "自动压缩阈值",
-                            subtitle = "上下文用到窗口的这个比例时，自动把较早的对话压成摘要；" +
-                                "调高更省钱但更容易触顶，调低更保险但会提前丢细节。" +
-                                (if (stored.autoCompress) "" else "（自动压缩已关闭，这一项暂不生效。）"),
-                            verticalPadding = 4.dp,
-                            control = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.graphicsLayer { alpha = compressStepperAlpha.value },
-                                ) {
-                                    SuixingIconButton(
-                                        enabled = stored.autoCompress,
-                                        onClick = onDecrementCompress,
-                                    ) { Text("−", style = MaterialTheme.typography.titleLarge) }
-                                    Text(
-                                        text = "${stored.compressAtPercent.coerceIn(
-                                            COMPRESS_MIN_PERCENT,
-                                            COMPRESS_MAX_PERCENT,
-                                        )}%",
-                                        style = SettingsStyle.rowTitle,
-                                        textAlign = TextAlign.Center,
-                                        modifier = ConversationThresholdValueModifier,
-                                    )
-                                    SuixingIconButton(
-                                        enabled = stored.autoCompress,
-                                        onClick = onIncrementCompress,
-                                    ) { Text("+", style = MaterialTheme.typography.titleLarge) }
-                                }
-                            },
-                        )
-                    }
-                }
+                ContextCompressionCard(
+                    autoCompress = stored.autoCompress,
+                    compressAtPercent = stored.compressAtPercent,
+                    onAutoCompressChange = onAutoCompressChange,
+                    onDecrementCompress = onDecrementCompress,
+                    onIncrementCompress = onIncrementCompress,
+                )
             }
             item(key = "sec-memory", contentType = "section") { SectionHeader("记忆与画像") }
             item(key = "card-memory", contentType = "card") {
@@ -674,6 +564,194 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AlwaysAllowedToolsCard(onNotify: (String) -> Unit) {
+    val allowed by Core.gate.alwaysAllowedTools.collectAsStateWithLifecycle()
+    val allowSorted = remember(allowed) { allowed.sorted() }
+    val onClearAll = remember(onNotify) {
+        {
+            Core.gate.forgetAlways()
+            onNotify("已清除全部记忆")
+        }
+    }
+    SuixingCard {
+        Column(
+            modifier = ConversationCardColumnModifier,
+            verticalArrangement = ConversationCardSpacing8,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("总是允许的工具", style = SettingsStyle.sectionTitle)
+                    Text(
+                        text = if (allowed.isEmpty()) {
+                            "还没有。审批时选「总是允许」，这里会记住它，重启也在。"
+                        } else {
+                            "${allowed.size} 个，重启后依然有效"
+                        },
+                        style = SettingsStyle.description,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (allowed.isNotEmpty()) {
+                    SuixingTextButton(onClick = onClearAll) { Text("全部清除") }
+                }
+            }
+            if (allowSorted.isNotEmpty()) {
+                SuixingHorizontalDivider()
+                allowSorted.forEachIndexed { index, name ->
+                    if (index > 0) SuixingHorizontalDivider()
+                    Row(
+                        modifier = ConversationCardColumnModifier,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = name,
+                            style = SettingsStyle.body,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val forgetAllowed = remember(name) { { Core.gate.forgetAlways(name) } }
+                        SuixingIconButton(onClick = forgetAllowed) {
+                            Icon(
+                                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
+                                contentDescription = "忘记 $name",
+                                modifier = ConversationRemoveIconModifier,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlwaysDeniedToolsCard(onNotify: (String) -> Unit) {
+    val denied by Core.gate.alwaysDeniedTools.collectAsStateWithLifecycle()
+    val denySorted = remember(denied) { denied.sorted() }
+    val onClearAll = remember(onNotify) {
+        {
+            Core.gate.forgetDenied()
+            onNotify("已清除全部拒绝记忆")
+        }
+    }
+    SuixingCard {
+        Column(
+            modifier = ConversationCardColumnModifier,
+            verticalArrangement = ConversationCardSpacing8,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("总是拒绝的工具", style = SettingsStyle.sectionTitle)
+                    Text(
+                        text = if (denied.isEmpty()) {
+                            "还没有。审批时选「总是拒绝」，它不会再问第二次。"
+                        } else {
+                            "${denied.size} 个，重启后依然有效"
+                        },
+                        style = SettingsStyle.description,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (denied.isNotEmpty()) {
+                    SuixingTextButton(onClick = onClearAll) { Text("全部清除") }
+                }
+            }
+            if (denySorted.isNotEmpty()) {
+                SuixingHorizontalDivider()
+                denySorted.forEachIndexed { index, name ->
+                    if (index > 0) SuixingHorizontalDivider()
+                    Row(
+                        modifier = ConversationCardColumnModifier,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = name,
+                            style = SettingsStyle.body,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val forgetDenied = remember(name) { { Core.gate.forgetDenied(name) } }
+                        SuixingIconButton(onClick = forgetDenied) {
+                            Icon(
+                                com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
+                                contentDescription = "不再拒绝 $name",
+                                modifier = ConversationRemoveIconModifier,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextCompressionCard(
+    autoCompress: Boolean,
+    compressAtPercent: Int,
+    onAutoCompressChange: (Boolean) -> Unit,
+    onDecrementCompress: () -> Unit,
+    onIncrementCompress: () -> Unit,
+) {
+    val compressStepperAlpha = animateFloatAsState(
+        targetValue = if (autoCompress) 1f else 0.38f,
+        animationSpec = ConversationStepperAlphaTween,
+        label = "compress-stepper-alpha",
+    )
+    SuixingCard {
+        Column(
+            modifier = ConversationCardColumnModifier,
+            verticalArrangement = ConversationCardSpacing12,
+        ) {
+            SettingRow(
+                title = "自动压缩上下文",
+                subtitle = "上下文接近窗口上限时把旧消息压成摘要。超窗是接口直接报错，" +
+                    "压缩最坏只是丢些细节；只在「模型与生成」里设了上下文条数时才可能触发。",
+                verticalPadding = 4.dp,
+                control = {
+                    SettingsSwitch(
+                        checked = autoCompress,
+                        onCheckedChange = onAutoCompressChange,
+                    )
+                },
+            )
+            SuixingHorizontalDivider()
+            SettingRow(
+                title = "自动压缩阈值",
+                subtitle = "上下文用到窗口的这个比例时，自动把较早的对话压成摘要；" +
+                    "调高更省钱但更容易触顶，调低更保险但会提前丢细节。" +
+                    (if (autoCompress) "" else "（自动压缩已关闭，这一项暂不生效。）"),
+                verticalPadding = 4.dp,
+                control = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.graphicsLayer { alpha = compressStepperAlpha.value },
+                    ) {
+                        SuixingIconButton(
+                            enabled = autoCompress,
+                            onClick = onDecrementCompress,
+                        ) { Text("−", style = MaterialTheme.typography.titleLarge) }
+                        Text(
+                            text = "${compressAtPercent.coerceIn(
+                                COMPRESS_MIN_PERCENT,
+                                COMPRESS_MAX_PERCENT,
+                            )}%",
+                            style = SettingsStyle.rowTitle,
+                            textAlign = TextAlign.Center,
+                            modifier = ConversationThresholdValueModifier,
+                        )
+                        SuixingIconButton(
+                            enabled = autoCompress,
+                            onClick = onIncrementCompress,
+                        ) { Text("+", style = MaterialTheme.typography.titleLarge) }
+                    }
+                },
+            )
         }
     }
 }

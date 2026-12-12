@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -131,9 +131,13 @@ internal fun PerfScreen(onBack: () -> Unit) {
                     }
                 }
             } else {
-                // **不加 key**：`PerfRecord` 没有唯一字段（只有毫秒时间戳 `at`，同毫秒可能重复），
-                // 而 LazyColumn 遇到重复 key 会直接崩。没有唯一键时，不给 key 比给一个可能撞的 key 安全。
-                items(records, contentType = { "perf-record" }) { record ->
+                // Combine timestamp with list index so duplicate millisecond timestamps remain unique
+                // while still giving LazyColumn stable keys for item recycling.
+                itemsIndexed(
+                    records,
+                    key = { index, record -> "${record.at}#$index" },
+                    contentType = { _, _ -> "perf-record" },
+                ) { _, record ->
                     RecordRow(record)
                 }
             }
@@ -141,6 +145,7 @@ internal fun PerfScreen(onBack: () -> Unit) {
     }
 }
 
+@androidx.compose.runtime.Immutable
 private data class PerfScreenSnapshot(
     val records: List<PerfRecord> = emptyList(),
     val summary: PerfSummary = PerfSummary(),
@@ -315,9 +320,10 @@ private fun rememberFrameStat(visible: Boolean): FrameStat? {
         if (!visible) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val choreographer = Choreographer.getInstance()
+            val samples = FrameSamples()
             while (true) {
+                samples.reset()
                 val measured = suspendCancellableCoroutine<FrameStat?> { continuation ->
-                    val samples = FrameSamples()
                     var start = 0L
                     var last = 0L
                     val callback = object : Choreographer.FrameCallback {

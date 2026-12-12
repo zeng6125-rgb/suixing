@@ -33,6 +33,40 @@ import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import com.suixing.agent.ui.components.SuixingOutlinedButton
 import com.suixing.agent.ui.theme.AppearancePalette
 import com.suixing.agent.ui.theme.UI_THEME_MIUIX
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+@androidx.compose.runtime.Immutable
+internal data class AppearanceSettingsSlice(
+    val uiTheme: Int,
+    val miuixGlass: Boolean,
+    val themeMode: Int,
+    val paletteMode: Int,
+    val fontPreset: Int,
+    val fontScale: Int,
+    val cornerScale: Int,
+    val assistantCard: Boolean,
+    val flatPadding: Int,
+    val bubbleWidth: Int,
+    val typewriter: Boolean,
+    val bannerSeconds: Int,
+)
+
+internal fun AppSettings.toAppearanceSettingsSlice(): AppearanceSettingsSlice =
+    AppearanceSettingsSlice(
+        uiTheme = uiTheme,
+        miuixGlass = miuixGlass,
+        themeMode = themeMode,
+        paletteMode = paletteMode,
+        fontPreset = fontPreset,
+        fontScale = fontScale,
+        cornerScale = cornerScale,
+        assistantCard = assistantCard,
+        flatPadding = flatPadding,
+        bubbleWidth = bubbleWidth,
+        typewriter = typewriter,
+        bannerSeconds = bannerSeconds,
+    )
 
 private val UiThemeOptions = listOf("默认", "MIUIX")
 private val ThemeModeOptions = listOf("跟随系统", "浅色", "深色")
@@ -48,7 +82,10 @@ private val BannerSecondsValues = intArrayOf(5, 10, 30, 0)
 
 @Composable
 internal fun AppearanceSettingsPage(onBack: () -> Unit) {
-    val stored by Core.settings.flow.collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
+    val initialStored = remember { Core.settings.peekOrDefault().toAppearanceSettingsSlice() }
+    val stored by remember {
+        Core.settings.flow.map { it.toAppearanceSettingsSlice() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = initialStored)
     val scope = rememberCoroutineScope()
     val onUiThemeSelect: (Int) -> Unit = remember(scope) { { index -> scope.persist { it.copy(uiTheme = index) } } }
     val onGlassToggle: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(miuixGlass = on) } } }

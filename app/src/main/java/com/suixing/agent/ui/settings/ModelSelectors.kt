@@ -151,7 +151,7 @@ private fun ModelDropdownMenu(
         // **滚动必须在卡片内容里、不能挂在 MenuCard 的 modifier 上**：那个 modifier 在
         // `popupCardSurface()`（画背景与阴影）**外层** ⇒ 滚动时背景和阴影会跟着内容一起挪。
         // 放在这里，卡片本体（圆角 + 阴影）固定，只有菜单项滚。
-        Column(Modifier.fillMaxWidth().heightIn(max = ActionMenuStyle.MaxHeight).verticalScroll(rememberScrollState())) {
+        Column(ModelDropdownScrollModifier.verticalScroll(rememberScrollState())) {
             content()
         }
     }
@@ -515,28 +515,34 @@ internal fun FetchedModelsDialog(
                 ) {
                     groups.forEach { (group, ids) ->
                         item(key = "group:$group", contentType = "model-group") {
+                            val headerModifier = remember(this) {
+                                ModelGroupHeaderModifier.animateItem(
+                                    fadeInSpec = ModelPickerFadeInSpec,
+                                    placementSpec = ModelPickerPlacementSpec,
+                                    fadeOutSpec = ModelPickerFadeOutSpec,
+                                )
+                            }
                             Text(
                                 group,
                                 style = SettingsStyle.badge,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = ModelGroupHeaderModifier.animateItem(
-                                    fadeInSpec = ModelPickerFadeInSpec,
-                                    placementSpec = ModelPickerPlacementSpec,
-                                    fadeOutSpec = ModelPickerFadeOutSpec,
-                                ),
+                                modifier = headerModifier,
                             )
                         }
                         items(ids, key = { "model:$it" }, contentType = { "model-choice" }) { id ->
                             val selected = id in enabledSet
                             val toggleRow = remember(id, selected, onToggle) { { onToggle(id, !selected) } }
                             val toggleChecked = remember(id, onToggle) { { checked: Boolean -> onToggle(id, checked) } }
-                            MenuRippleSurface(
-                                onClick = toggleRow,
-                                modifier = Modifier.animateItem(
+                            val itemModifier = remember(this) {
+                                Modifier.animateItem(
                                     fadeInSpec = ModelPickerFadeInSpec,
                                     placementSpec = ModelPickerPlacementSpec,
                                     fadeOutSpec = ModelPickerFadeOutSpec,
-                                ),
+                                )
+                            }
+                            MenuRippleSurface(
+                                onClick = toggleRow,
+                                modifier = itemModifier,
                                 shape = MaterialTheme.shapes.small,
                                 color = if (selected) selectedModelColor
                                     else androidx.compose.ui.graphics.Color.Transparent,
@@ -555,6 +561,10 @@ internal fun FetchedModelsDialog(
     )
 }
 
+private val ModelDropdownScrollModifier = Modifier
+    .fillMaxWidth()
+    .heightIn(max = ActionMenuStyle.MaxHeight)
+    .preferredFrameRate(FrameRateCategory.High)
 private val SelectorFillWidthModifier = Modifier.fillMaxWidth()
 private val SelectorProviderTopModifier = Modifier.fillMaxWidth().padding(top = 8.dp)
 private val SelectorButtonRowModifier = Modifier.heightIn(min = SettingsStyle.ControlHeight).padding(horizontal = 12.dp, vertical = 6.dp)

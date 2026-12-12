@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -21,6 +22,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,8 +78,22 @@ private val UsageModelFadeInSpec = tween<Float>(180)
 private val UsageModelFadeOutSpec = tween<Float>(120)
 private val UsageChevronTween = tween<Float>(220)
 private val UsageToggleSizeSpec = spring<IntSize>(dampingRatio = 0.88f, stiffness = 560f)
+private val UsageListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val UsageListSpacing = Arrangement.spacedBy(10.dp)
+private val UsageLoadingRowModifier = Modifier.fillMaxWidth().padding(vertical = 24.dp)
+private val UsageLoadingRowSpacing = Arrangement.spacedBy(12.dp)
+private val UsageSectionHeaderModifier = Modifier.fillMaxWidth().padding(top = SettingsStyle.SectionTop)
+private val UsageToggleButtonSizeModifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight)
+private val UsageNoteTopPaddingModifier = Modifier.padding(top = 8.dp)
+private val UsageSummarySpacerModifier = Modifier.height(12.dp)
+private val UsageBreakdownSpacing = Arrangement.spacedBy(6.dp)
+private val UsageBreakdownCompactModifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+private val UsageBreakdownFullModifier = Modifier.fillMaxWidth()
+private val UsageStatRowSpacing = Arrangement.spacedBy(8.dp)
+private val UsageStatCardPaddingModifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
+private val UsageStatCardGapModifier = Modifier.height(4.dp)
 private val UsageToggleIconGapModifier = Modifier.width(4.dp)
-private val UsageToggleChevronSizeModifier = Modifier.size(18.dp)
+private val UsageToggleChevronSizeModifier = Modifier.size(18.dp).preferredFrameRate(FrameRateCategory.High)
 
 @Composable
 fun UsageScreen(onBack: () -> Unit) {
@@ -127,9 +143,9 @@ fun UsageScreen(onBack: () -> Unit) {
         }
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(UsageListFrameRateModifier),
             contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = UsageListSpacing,
             cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             if (error != null) item(key = "error", contentType = "usage-error") {
@@ -142,8 +158,8 @@ fun UsageScreen(onBack: () -> Unit) {
             }
             if (current == null) {
                 if (loading) item(key = "loading", contentType = "usage-loading") {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(UsageLoadingRowModifier,
+                        horizontalArrangement = UsageLoadingRowSpacing, verticalAlignment = Alignment.CenterVertically) {
                         SuixingCircularProgressIndicator(size = 20.dp, strokeWidth = 2.dp)
                         Text("正在汇总用量…", style = SettingsStyle.body)
                     }
@@ -172,7 +188,7 @@ fun UsageScreen(onBack: () -> Unit) {
                 }
                 item(key = "models-title", contentType = "section-header") {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = SettingsStyle.SectionTop),
+                        modifier = UsageSectionHeaderModifier,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("模型用量", style = SettingsStyle.cardTitle, modifier = Modifier.weight(1f))
@@ -210,19 +226,21 @@ fun UsageScreen(onBack: () -> Unit) {
                         animationSpec = UsageChevronTween,
                         label = "usage-models-chevron",
                     )
-                    SuixingOutlinedButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            modelsExpanded = !modelsExpanded
-                        },
-                        modifier = Modifier
+                    val toggleModifier = remember(this) {
+                        Modifier
                             .animateItem(
                                 fadeInSpec = null,
                                 placementSpec = UsageModelPlacementSpec,
                                 fadeOutSpec = null,
                             )
-                            .fillMaxWidth()
-                            .heightIn(min = SettingsStyle.ControlHeight),
+                            .then(UsageToggleButtonSizeModifier)
+                    }
+                    SuixingOutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            modelsExpanded = !modelsExpanded
+                        },
+                        modifier = toggleModifier,
                         shape = MaterialTheme.shapes.small,
                     ) {
                         Row(
@@ -248,13 +266,14 @@ fun UsageScreen(onBack: () -> Unit) {
                     }
                 }
                 item(key = "all-time", contentType = "usage-all-time") {
-                    SuixingCard(
-                        modifier = Modifier.animateItem(
+                    val allTimeModifier = remember(this) {
+                        Modifier.animateItem(
                             fadeInSpec = null,
                             placementSpec = UsageModelPlacementSpec,
                             fadeOutSpec = null,
-                        ),
-                    ) {
+                        )
+                    }
+                    SuixingCard(modifier = allTimeModifier) {
                         Text("全部历史用量", style = SettingsStyle.cardTitle)
                         Text("${usageExact(current.all.tokens.total)} tokens · ${usageExact(current.all.requests)} 次已记录响应",
                             style = SettingsStyle.body)
@@ -266,11 +285,11 @@ fun UsageScreen(onBack: () -> Unit) {
                         if (current.deleted.requests > 0) Text(
                             "其中已删除会话：${usageExact(current.deleted.tokens.total)} tokens · ${usageExact(current.deleted.requests)} 次响应",
                             style = SettingsStyle.description, color = scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp),
+                            modifier = UsageNoteTopPaddingModifier,
                         )
                         Text("按已保存的模型响应累计输入与输出；缓存、推理单独展示，不重复加进总量。未保存或未上报的用量无法还原，计费以服务商账单为准。",
                             style = SettingsStyle.description, color = scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp))
+                            modifier = UsageNoteTopPaddingModifier)
                     }
                 }
             }
@@ -297,21 +316,23 @@ private val USAGE_INTEGER_FORMAT = object : ThreadLocal<Pair<java.util.Locale, N
 private fun UsageSummary(window: UsageWindow, range: Int) {
     val usage = window.usage
     val activeDays = remember(window.days) { window.days.count { it.reported + it.unreported > 0 } }
+    val compactTotal = remember(usage.tokens.total) { compact(usage.tokens.total) }
+    val exactTotal = remember(usage.tokens.total) { "${usageExact(usage.tokens.total)} tokens" }
     SuixingCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("近 ${range} 天已报告用量", style = SettingsStyle.metadata, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
             Text("$activeDays 天有活动", style = SettingsStyle.metadata)
         }
-        Text(compact(usage.tokens.total), style = MaterialTheme.typography.headlineLarge)
-        Text("${usageExact(usage.tokens.total)} tokens", style = SettingsStyle.description,
+        Text(compactTotal, style = MaterialTheme.typography.headlineLarge)
+        Text(exactTotal, style = SettingsStyle.description,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(12.dp))
+        Spacer(UsageSummarySpacerModifier)
         val values = remember(usage) { listOf(compact(usage.tokens.prompt), compact(usage.tokens.completion), compact(usage.requests)) }
         StatCards(USAGE_SUMMARY_TITLES, values)
         if (usage.unreported > 0) Text("其中 ${usageExact(usage.unreported)} 次响应未报告用量，以上 tokens 仅为已报告部分。",
             style = SettingsStyle.description, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 10.dp))
+            modifier = UsageBreakdownCompactModifier)
         UsageBreakdown(usage.tokens, usage.reported, usage.unreported, compact = true)
     }
 }
@@ -321,10 +342,10 @@ internal fun UsageBreakdown(tokens: TokenTally, reported: Long, unreported: Long
     val values = remember(tokens, reported, unreported) {
         listOf(tokens.prompt, tokens.completion, tokens.cached, tokens.reasoning, reported, unreported).map { usageExact(it) }
     }
-    Column(Modifier.fillMaxWidth().padding(top = if (compact) 10.dp else 0.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(if (compact) UsageBreakdownCompactModifier else UsageBreakdownFullModifier,
+        verticalArrangement = UsageBreakdownSpacing) {
         USAGE_BREAKDOWN_LABELS.forEachIndexed { index, label ->
-            Row(Modifier.fillMaxWidth()) {
+            Row(UsageBreakdownFullModifier) {
                 Text(label, modifier = Modifier.weight(1f), style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(values[index], style = SettingsStyle.description)
@@ -394,10 +415,9 @@ private fun StatCards(titles: List<String>, values: List<String>) {
     }
     val resolvedValueStyle = remember(base, fontSize) { base.copy(fontSize = fontSize) }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = UsageBreakdownFullModifier
             .onSizeChanged { if (measuredWidthPx != it.width) measuredWidthPx = it.width },
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = UsageStatRowSpacing,
     ) {
         titles.forEachIndexed { index, title ->
             StatCard(title, values[index], resolvedValueStyle, Modifier.weight(1f))
@@ -420,16 +440,16 @@ private fun StatCard(
         color = scheme.surfaceContainer,
         border = border,
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp)) {
+        Column(UsageStatCardPaddingModifier) {
             Text(
                 text = title,
                 style = SettingsStyle.badge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = scheme.onSurfaceVariant,
                 // 标签也必须单行：它一折行，这一张卡就比旁边两张高，三张卡又回到"不齐"。
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(UsageStatCardGapModifier)
             Text(
                 text = value,
                 style = valueStyle,

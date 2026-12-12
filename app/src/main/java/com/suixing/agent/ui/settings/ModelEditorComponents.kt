@@ -30,8 +30,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
@@ -279,9 +281,12 @@ internal fun EnabledModelCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
+                val limitsText = remember(contextWindow, maxTokens) {
                     "上下文 ${if (contextWindow > 0) formatModelTokenLimit(contextWindow) else "不限"} · " +
-                        "输出 ${if (maxTokens > 0) formatModelTokenLimit(maxTokens) else "默认"}",
+                        "输出 ${if (maxTokens > 0) formatModelTokenLimit(maxTokens) else "默认"}"
+                }
+                Text(
+                    limitsText,
                     style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -357,7 +362,10 @@ private val EditorActionIconModifier = Modifier.size(16.dp)
 private val EditorButtonIconGapModifier = Modifier.width(6.dp)
 private val EditorPasswordKeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
 private val EditorUriKeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
-private val EditorAddDialogScrollModifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+private val EditorAddDialogScrollModifier = Modifier
+    .fillMaxWidth()
+    .heightIn(max = 420.dp)
+    .preferredFrameRate(FrameRateCategory.High)
 private val EditorChoosingSpacing = Arrangement.spacedBy(4.dp)
 private val EditorFormSpacing = Arrangement.spacedBy(10.dp)
 private val EditorTemplateRowModifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp)
@@ -368,5 +376,7 @@ private val EnabledModelTitleSpacing = Arrangement.spacedBy(6.dp)
 private val EnabledModelTestIconModifier = Modifier.size(15.dp)
 private val EnabledModelBadgeClipModifier = Modifier.clip(RoundedCornerShape(6.dp))
 private val EnabledModelBadgePadModifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-private val EnabledModelDialogScrollModifier = Modifier.heightIn(max = 380.dp)
+private val EnabledModelDialogScrollModifier = Modifier
+    .heightIn(max = 380.dp)
+    .preferredFrameRate(FrameRateCategory.High)
 private val EnabledModelDialogSpacing = Arrangement.spacedBy(8.dp)

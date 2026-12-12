@@ -27,8 +27,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -85,26 +87,28 @@ fun SchedulesScreen(onBack: () -> Unit) {
     // Mutate the latest stored board under the shared writer lock, then arm from the same
     // commit. A toggle based on this page's old list therefore cannot erase a reminder the
     // agent created in the meantime.
-    val apply: ((List<Schedule>) -> List<Schedule>) -> Unit = { mutate ->
-        schedules = mutate(schedules) // optimistic local view
-        Core.appScope.launch(Dispatchers.IO) {
-            try {
-                val stored = Core.scheduleWriter.mutate(mutate)
-                withContext(Dispatchers.Main.immediate) {
-                    if (screenActive.get()) schedules = stored
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                val persisted = try { Core.schedules.read() } catch (_: Exception) { null }
-                withContext(Dispatchers.Main.immediate) {
-                    if (!screenActive.get()) return@withContext
-                    if (persisted != null) schedules = persisted
-                    Toast.makeText(
-                        context,
-                        "保存定时任务失败：${failure.message ?: "未知错误"}",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+    val apply: ((List<Schedule>) -> List<Schedule>) -> Unit = remember(context, screenActive) {
+        { mutate ->
+            schedules = mutate(schedules) // optimistic local view
+            Core.appScope.launch(Dispatchers.IO) {
+                try {
+                    val stored = Core.scheduleWriter.mutate(mutate)
+                    withContext(Dispatchers.Main.immediate) {
+                        if (screenActive.get()) schedules = stored
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    val persisted = try { Core.schedules.read() } catch (_: Exception) { null }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!screenActive.get()) return@withContext
+                        if (persisted != null) schedules = persisted
+                        Toast.makeText(
+                            context,
+                            "保存定时任务失败：${failure.message ?: "未知错误"}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 }
             }
         }
@@ -122,22 +126,25 @@ fun SchedulesScreen(onBack: () -> Unit) {
         }
         LazyColumn(
             state = listState,
-            modifier = contentModifier,
+            modifier = contentModifier.then(ScheduleListFrameRateModifier),
             contentPadding = listPadding,
             verticalArrangement = ScheduleListSpacing,
             cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
         ) {
             if (loaded && schedules.isEmpty()) {
                 item(key = "empty", contentType = "schedule-empty") {
+                    val emptyModifier = remember(this) {
+                        ScheduleEmptyModifier.animateItem(
+                            fadeInSpec = ScheduleFadeInSpec,
+                            placementSpec = SchedulePlacementSpec,
+                            fadeOutSpec = ScheduleFadeOutSpec,
+                        )
+                    }
                     EmptyState(
                         title = "还没有定时任务",
                         subtitle = "让JAgent帮你建就行，例如「每天早上八点提醒我把今天的待办念一遍」——" +
                             "到点它会在一个新会话里执行，并发一条通知。",
-                        modifier = ScheduleEmptyModifier.animateItem(
-                            fadeInSpec = ScheduleFadeInSpec,
-                            placementSpec = SchedulePlacementSpec,
-                            fadeOutSpec = ScheduleFadeOutSpec,
-                        ),
+                        modifier = emptyModifier,
                     )
                 }
             }
@@ -146,21 +153,24 @@ fun SchedulesScreen(onBack: () -> Unit) {
                 key = { it.id },
                 contentType = { "schedule-row" },
             ) { schedule ->
-                val onToggle = remember(schedule.id) {
+                val onToggle = remember(schedule.id, apply) {
                     { on: Boolean ->
                         apply { list -> list.map { if (it.id == schedule.id) it.copy(enabled = on) else it } }
                     }
                 }
                 val onDelete = remember(schedule) { { pendingDelete = schedule } }
+                val rowModifier = remember(this) {
+                    Modifier.animateItem(
+                        fadeInSpec = ScheduleFadeInSpec,
+                        placementSpec = SchedulePlacementSpec,
+                        fadeOutSpec = ScheduleFadeOutSpec,
+                    )
+                }
                 ScheduleRow(
                     schedule = schedule,
                     onToggle = onToggle,
                     onDelete = onDelete,
-                    modifier = Modifier.animateItem(
-                        fadeInSpec = ScheduleFadeInSpec,
-                        placementSpec = SchedulePlacementSpec,
-                        fadeOutSpec = ScheduleFadeOutSpec,
-                    ),
+                    modifier = rowModifier,
                 )
             }
         }
@@ -190,9 +200,11 @@ fun SchedulesScreen(onBack: () -> Unit) {
  * about it. The prompt itself is deliberately not shown — it is a sentence meant for the
  * model, and two lines of it per row would push the timing off the row it belongs to.
  */
+private val ScheduleListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val ScheduleListSpacing = Arrangement.spacedBy(10.dp)
 private val ScheduleEmptyModifier = Modifier.padding(top = 56.dp)
 private val ScheduleActionGapModifier = Modifier.width(8.dp)
+private val ScheduleRowFillWidthModifier = Modifier.fillMaxWidth()
 private val ScheduleRowPadding = PaddingValues(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
 private val SchedulePlacementSpec = spring<IntOffset>(
     dampingRatio = 0.88f,
@@ -218,7 +230,7 @@ private fun ScheduleRow(
         contentPadding = ScheduleRowPadding,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = ScheduleRowFillWidthModifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {

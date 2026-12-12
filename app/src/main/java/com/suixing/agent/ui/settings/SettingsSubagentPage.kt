@@ -19,7 +19,11 @@ import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.core.Core
+import com.suixing.agent.data.AppSettings
+import com.suixing.agent.data.Assistant
+import com.suixing.agent.data.ProviderConfig
 import com.suixing.agent.data.SubagentModelSelection
+import com.suixing.agent.data.SubagentProfile
 import com.suixing.agent.data.resolve
 import com.suixing.agent.ui.components.SegmentedPill
 import com.suixing.agent.ui.components.SettingRow
@@ -27,6 +31,30 @@ import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SettingsSwitch
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+@androidx.compose.runtime.Immutable
+internal data class SubagentSettingsSlice(
+    val subagentsEnabled: Boolean,
+    val subagentParallelism: Int,
+    val subagentModel: SubagentModelSelection?,
+    val providers: List<ProviderConfig>,
+    val assistants: List<Assistant>,
+    val subagentProfiles: List<SubagentProfile>,
+    val defaultSubagentProfileId: String,
+)
+
+internal fun AppSettings.toSubagentSettingsSlice(): SubagentSettingsSlice =
+    SubagentSettingsSlice(
+        subagentsEnabled = subagentsEnabled,
+        subagentParallelism = subagentParallelism,
+        subagentModel = subagentModel,
+        providers = providers,
+        assistants = assistants,
+        subagentProfiles = subagentProfiles,
+        defaultSubagentProfileId = defaultSubagentProfileId,
+    )
 
 private val SubagentModelSourceOptions = listOf("跟随当前会话", "指定模型")
 private val SubagentListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
@@ -36,7 +64,10 @@ private val SubagentCardSpacing = Arrangement.spacedBy(12.dp)
 
 @Composable
 internal fun SubagentSettingsPage(onBack: () -> Unit) {
-    val stored by Core.settings.flow.collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
+    val initialStored = remember { Core.settings.peekOrDefault().toSubagentSettingsSlice() }
+    val stored by remember {
+        Core.settings.flow.map { it.toSubagentSettingsSlice() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = initialStored)
     val scope = rememberCoroutineScope()
     val parallelism = stored.subagentParallelism.coerceIn(1, 3)
     val selection = stored.subagentModel

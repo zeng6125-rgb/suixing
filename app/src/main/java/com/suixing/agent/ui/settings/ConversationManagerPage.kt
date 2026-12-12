@@ -19,8 +19,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+private val ConversationListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val ConversationEmptyModifier = Modifier.padding(top = 56.dp)
 private val ConversationListSpacing = Arrangement.spacedBy(10.dp)
 private val ConversationPlacementSpec = spring<IntOffset>(
@@ -116,7 +119,7 @@ internal fun ConversationManagerScreen(
         val active = remember(sections) { sections.pinned + sections.normal }
         LazyColumn(
             state = listState,
-            modifier = listModifier,
+            modifier = listModifier.then(ConversationListFrameRateModifier),
             contentPadding = listPadding,
             verticalArrangement = ConversationListSpacing,
             cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,

@@ -44,11 +44,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.agent.ProfileSummary
 import com.suixing.agent.core.Core
+import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.PROFILE_MAX_TURNS
 import com.suixing.agent.data.PROFILE_MIN_TURNS
 import com.suixing.agent.data.PROFILE_STEP_TURNS
 import com.suixing.agent.data.UserProfileStore
 import com.suixing.agent.ui.components.SettingRow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -73,14 +76,24 @@ private val ProfileFieldModifier = Modifier
 private val ProfileIntervalValueModifier = Modifier.widthIn(min = 44.dp)
 private val ProfileStepperAlphaTween = tween<Float>(durationMillis = 160)
 
+@androidx.compose.runtime.Immutable
+internal data class ProfileSettingsSlice(
+    val autoProfile: Boolean,
+    val profileTurnThreshold: Int,
+)
+
+internal fun AppSettings.toProfileSettingsSlice(): ProfileSettingsSlice =
+    ProfileSettingsSlice(
+        autoProfile = autoProfile,
+        profileTurnThreshold = profileTurnThreshold,
+    )
+
 @Composable
 fun ProfileScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val stored by Core.profile.text.collectAsStateWithLifecycle()
     val summary by Core.profile.summary.collectAsStateWithLifecycle()
-    // 这两行「自动整理」的开关原来在「插话与运行」页，现在跟着画像本身走（字段与存储没动）。
-    val settings by Core.settings.flow.collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
     // null = 输入框还没被碰过，显示 store 里的值；一旦开始输入就以草稿为准，免得后台的
     // 一次 load 把用户正在写的东西冲掉。
     var draft by remember { mutableStateOf<String?>(null) }
@@ -134,38 +147,6 @@ fun ProfileScreen(onBack: () -> Unit) {
             Unit
         }
     }
-    val onToggleAutoProfile: (Boolean) -> Unit = remember(scope) {
-        { on ->
-            scope.persist { it.copy(autoProfile = on) }
-        }
-    }
-    val onDecrementTurns: () -> Unit = remember(scope) {
-        {
-            scope.persist { s ->
-                s.copy(
-                    profileEveryTurns =
-                        (s.profileTurnThreshold - PROFILE_STEP_TURNS)
-                            .coerceIn(PROFILE_MIN_TURNS, PROFILE_MAX_TURNS),
-                )
-            }
-        }
-    }
-    val onIncrementTurns: () -> Unit = remember(scope) {
-        {
-            scope.persist { s ->
-                s.copy(
-                    profileEveryTurns =
-                        (s.profileTurnThreshold + PROFILE_STEP_TURNS)
-                            .coerceIn(PROFILE_MIN_TURNS, PROFILE_MAX_TURNS),
-                )
-            }
-        }
-    }
-    val stepperAlpha = animateFloatAsState(
-        targetValue = if (settings.autoProfile) 1f else 0.38f,
-        animationSpec = ProfileStepperAlphaTween,
-        label = "profile-stepper-alpha",
-    )
 
     PageBackdropScaffold(
         title = "用户画像",
@@ -263,54 +244,96 @@ fun ProfileScreen(onBack: () -> Unit) {
             // 总结），放在画像页比放在「数据」页合适：那一页是纯入口列表，一行一个跳转，
             // 塞开关会破坏它的形态。
             SectionHeader("自动整理")
-            SuixingCard {
-                Column(
-                    modifier = ProfileCardColumnModifier,
-                    verticalArrangement = ProfileCardSpacing,
-                ) {
-                    SettingRow(
-                        title = "自动整理用户画像",
-                        subtitle = "每几轮之后，用这个会话的端点单独跑一次总结，把关于用户这个人的长期信息" +
-                            "写进画像。与记忆不同：记忆是模型在任务里主动记下的键值，画像是它定期从对话里" +
-                            "读出来的滚动摘要。总结失败不打扰你，也不改动已有画像。",
-                        verticalPadding = 4.dp,
-                        control = {
-                            SettingsSwitch(
-                                checked = settings.autoProfile,
-                                onCheckedChange = onToggleAutoProfile,
-                            )
-                        },
-                    )
-                    SuixingHorizontalDivider()
-                    SettingRow(
-                        title = "画像整理间隔",
-                        subtitle = "每这么多轮整理一次；一轮 = 一次跑完的运行，跨会话累计。" +
-                            (if (settings.autoProfile) "" else "（自动整理已关闭，这一项暂不生效。）"),
-                        verticalPadding = 4.dp,
-                        control = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.graphicsLayer { alpha = stepperAlpha.value },
-                            ) {
-                                SuixingIconButton(
-                                    enabled = settings.autoProfile,
-                                    onClick = onDecrementTurns,
-                                ) { Text("−", style = MaterialTheme.typography.titleLarge) }
-                                Text(
-                                    text = "${settings.profileTurnThreshold} 轮",
-                                    style = SettingsStyle.rowTitle,
-                                    textAlign = TextAlign.Center,
-                                    modifier = ProfileIntervalValueModifier,
-                                )
-                                SuixingIconButton(
-                                    enabled = settings.autoProfile,
-                                    onClick = onIncrementTurns,
-                                ) { Text("+", style = MaterialTheme.typography.titleLarge) }
-                            }
-                        },
-                    )
-                }
+            ProfileAutoOrganizeCard()
+        }
+    }
+}
+
+@Composable
+private fun ProfileAutoOrganizeCard() {
+    val scope = rememberCoroutineScope()
+    val initialSettings = remember { Core.settings.peekOrDefault().toProfileSettingsSlice() }
+    val settings by remember {
+        Core.settings.flow.map { it.toProfileSettingsSlice() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = initialSettings)
+    val onToggleAutoProfile: (Boolean) -> Unit = remember(scope) {
+        { on ->
+            scope.persist { it.copy(autoProfile = on) }
+        }
+    }
+    val onDecrementTurns: () -> Unit = remember(scope) {
+        {
+            scope.persist { s ->
+                s.copy(
+                    profileEveryTurns =
+                        (s.profileTurnThreshold - PROFILE_STEP_TURNS)
+                            .coerceIn(PROFILE_MIN_TURNS, PROFILE_MAX_TURNS),
+                )
             }
+        }
+    }
+    val onIncrementTurns: () -> Unit = remember(scope) {
+        {
+            scope.persist { s ->
+                s.copy(
+                    profileEveryTurns =
+                        (s.profileTurnThreshold + PROFILE_STEP_TURNS)
+                            .coerceIn(PROFILE_MIN_TURNS, PROFILE_MAX_TURNS),
+                )
+            }
+        }
+    }
+    val stepperAlpha = animateFloatAsState(
+        targetValue = if (settings.autoProfile) 1f else 0.38f,
+        animationSpec = ProfileStepperAlphaTween,
+        label = "profile-stepper-alpha",
+    )
+    SuixingCard {
+        Column(
+            modifier = ProfileCardColumnModifier,
+            verticalArrangement = ProfileCardSpacing,
+        ) {
+            SettingRow(
+                title = "自动整理用户画像",
+                subtitle = "每几轮之后，用这个会话的端点单独跑一次总结，把关于用户这个人的长期信息" +
+                    "写进画像。与记忆不同：记忆是模型在任务里主动记下的键值，画像是它定期从对话里" +
+                    "读出来的滚动摘要。总结失败不打扰你，也不改动已有画像。",
+                verticalPadding = 4.dp,
+                control = {
+                    SettingsSwitch(
+                        checked = settings.autoProfile,
+                        onCheckedChange = onToggleAutoProfile,
+                    )
+                },
+            )
+            SuixingHorizontalDivider()
+            SettingRow(
+                title = "画像整理间隔",
+                subtitle = "每这么多轮整理一次；一轮 = 一次跑完的运行，跨会话累计。" +
+                    (if (settings.autoProfile) "" else "（自动整理已关闭，这一项暂不生效。）"),
+                verticalPadding = 4.dp,
+                control = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.graphicsLayer { alpha = stepperAlpha.value },
+                    ) {
+                        SuixingIconButton(
+                            enabled = settings.autoProfile,
+                            onClick = onDecrementTurns,
+                        ) { Text("−", style = MaterialTheme.typography.titleLarge) }
+                        Text(
+                            text = "${settings.profileTurnThreshold} 轮",
+                            style = SettingsStyle.rowTitle,
+                            textAlign = TextAlign.Center,
+                            modifier = ProfileIntervalValueModifier,
+                        )
+                        SuixingIconButton(
+                            enabled = settings.autoProfile,
+                            onClick = onIncrementTurns,
+                        ) { Text("+", style = MaterialTheme.typography.titleLarge) }
+                    }
+                },
+            )
         }
     }
 }

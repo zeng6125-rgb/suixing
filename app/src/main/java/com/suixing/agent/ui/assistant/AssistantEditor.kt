@@ -46,6 +46,7 @@ import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.preferredFrameRate
@@ -174,7 +176,7 @@ fun AssistantEditor(
             promptText = current.third
         }
     }
-    val isNew = settings.assistant(initial.id) == null
+    val isNew = remember(settings.assistants, initial.id) { settings.assistant(initial.id) == null }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     /** Set when picking a picture fails; cleared on the next successful pick. */
@@ -212,7 +214,7 @@ fun AssistantEditor(
     // 设备上四道保险丝（decorFits / 清背景 / MATCH_PARENT / 状态栏色透明）全部实测无效，状态栏那
     // 一条始终不对；主窗口的沉浸行为是真机验证过正确的（聊天页/设置页都对）。宿主决定它画在哪：
     // 设置页就地画，聊天页画在根覆盖层（见 AssistantSheet 的 editorHost）。BACK 由 BackHandler 收。
-    Box(Modifier.fillMaxSize()) {
+    Box(EditorFillSizeModifier) {
         BackHandler(enabled = backEnabled) { onDismiss() }
         val pageColor = MaterialTheme.colorScheme.background
         val backdrop = com.suixing.agent.ui.components.rememberGlassTopBarBackdrop(pageColor)
@@ -227,17 +229,63 @@ fun AssistantEditor(
                 }
             }
         }
-        Surface(Modifier.fillMaxSize(), color = pageColor) {
+        val isTopBarScrolledState = remember(useGlass, scrollState) {
+            derivedStateOf {
+                com.suixing.agent.ui.components.resolveTopBarScrolled(useGlass, verticalOverscrolled) {
+                    scrollState.canScrollBackward
+                }
+            }
+        }
+        val onNameChange = remember(initial) { { value: String -> nameText = value } }
+        val onDescriptionChange = remember(initial) { { value: String -> descriptionText = value } }
+        val onPromptChange = remember(initial) { { value: String -> promptText = value } }
+        val onPickPicture = remember(pickPicture) {
+            {
+                pickPicture.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            }
+        }
+        val onClearPicture = remember(initial, scope, context) {
+            {
+                val previous = draft.avatarPath
+                draft = draft.copy(avatarPath = "")
+                scope.launch { AssistantAvatarStore.delete(context, previous) }
+                Unit
+            }
+        }
+        val onPickEmoji = remember(initial, scope, context) {
+            { emoji: String ->
+                val previous = draft.avatarPath
+                draft = draft.copy(avatar = emoji, avatarPath = "")
+                if (previous.isNotBlank()) {
+                    scope.launch { AssistantAvatarStore.delete(context, previous) }
+                }
+                Unit
+            }
+        }
+        val onRestoreDefaultPrompt = remember(initial) { { draft = draft.copy(systemPrompt = DEFAULT_SYSTEM_PROMPT) } }
+        val onTemperatureChange = remember(initial) { { next: Double? -> draft = draft.copy(temperature = next) } }
+        val onEnableAllTools = remember(initial) { { draft = draft.copy(disabledTools = emptyList()) } }
+        val onToggleTool = remember(initial) {
+            { name: String ->
+                val current = draft.disabledTools
+                draft = draft.copy(
+                    disabledTools = if (name in current) current - name else current + name,
+                )
+            }
+        }
+        val onRequestDelete = remember { { confirmingDelete = true } }
+        Surface(EditorFillSizeModifier, color = pageColor) {
             Scaffold(
-                modifier = Modifier
-                    .preferredFrameRate(FrameRateCategory.High)
+                modifier = EditorHighFrameRateModifier
                     .imePaddingBottom(LocalHeldImePx.current),
                 containerColor = pageColor,
                 // 系统栏内边距交给顶栏自己吃（SuixingTopBar 内部就是 statusBarsPadding()），
                 // Scaffold 不再算一份：默认的 contentWindowInsets 会把这套 inset 消费掉，顶栏那句
                 // 便读成 0，于是窗口铺到状态栏了、内容却没让开——用户看到的「状态栏不沉浸」。
                 // 与设置页各页一致（SettingsScreen 里每页都是 WindowInsets(0,0,0,0)）。
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                contentWindowInsets = EditorZeroWindowInsets,
                 topBar = {
                     // The shell's drawer handle rides on SuixingTopBar and the composition
                     // local follows the composition into this dialog's window — but the
@@ -256,11 +304,7 @@ fun AssistantEditor(
                             startPadding = 16.dp,
                             onBack = onDismiss,
                             backdrop = backdrop,
-                            isContentScrolled = com.suixing.agent.ui.components.pageBackdropScrolled(
-                                useGlass,
-                                scrollState.canScrollBackward,
-                                verticalOverscrolled,
-                            ),
+                            isContentScrolled = isTopBarScrolledState.value,
                             leading = {
                                 val primary = MaterialTheme.colorScheme.primary
                                 AssistantAvatar(
@@ -297,60 +341,48 @@ fun AssistantEditor(
                     onVerticalOverscrollOffsetChange = onOverscrollChange,
                 ) { overscrollBackdropModifier ->
                     val bodyModifier = if (backdrop == null) {
-                        Modifier
-                            .fillMaxSize()
+                        EditorFillSizeModifier
                             .padding(padding)
                             .verticalScroll(scrollState)
                             .padding(settingsPagePadding())
                     } else {
-                        Modifier
-                            .fillMaxSize()
+                        EditorFillSizeModifier
                             .padding(bottom = padding.calculateBottomPadding())
                             .then(overscrollBackdropModifier)
                             .verticalScroll(scrollState)
                             .padding(settingsPagePadding(padding.calculateTopPadding()))
                     }
                     Column(
-                        modifier = bodyModifier.padding(top = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = bodyModifier.then(EditorBodyTopPaddingModifier),
+                        verticalArrangement = EditorBodySpacing,
                     ) {
                         IdentitySection(
-                            draft = draft,
+                            face = draft.face,
+                            selectedEmoji = draft.avatar,
+                            avatarPath = draft.avatarPath,
                             nameText = nameText,
-                            onNameChange = { nameText = it },
+                            onNameChange = onNameChange,
                             descriptionText = descriptionText,
-                            onDescriptionChange = { descriptionText = it },
-                            onPickPicture = {
-                                pickPicture.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                )
-                            },
-                            onClearPicture = {
-                                // Explicitly "remove my picture", so the file goes with the path:
-                                // leaving it would keep a photo the user asked to be rid of, and the
-                                // id sweep on delete is not what this is.
-                                val previous = draft.avatarPath
-                                draft = draft.copy(avatarPath = "")
-                                scope.launch { AssistantAvatarStore.delete(context, previous) }
-                            },
-                            onPickEmoji = { emoji ->
-                                // An emoji tap means "this is my face": it takes the picture's place
-                                // instead of being hidden behind it, which is what a picture that
-                                // wins over the grid would have looked like.
-                                val previous = draft.avatarPath
-                                draft = draft.copy(avatar = emoji, avatarPath = "")
-                                if (previous.isNotBlank()) {
-                                    scope.launch { AssistantAvatarStore.delete(context, previous) }
-                                }
-                            },
+                            onDescriptionChange = onDescriptionChange,
+                            onPickPicture = onPickPicture,
+                            onClearPicture = onClearPicture,
+                            onPickEmoji = onPickEmoji,
                         )
                         PromptSection(
                             promptText = promptText,
-                            onPromptChange = { promptText = it },
-                            onRestoreDefault = { draft = draft.copy(systemPrompt = DEFAULT_SYSTEM_PROMPT) },
+                            onPromptChange = onPromptChange,
+                            onRestoreDefault = onRestoreDefaultPrompt,
                         )
-                        TemperatureSection(draft = draft, onDraft = { draft = it })
-                        ToolSection(draft = draft, toolNames = toolNames, onDraft = { draft = it })
+                        TemperatureSection(
+                            temperature = draft.temperature,
+                            onTemperatureChange = onTemperatureChange,
+                        )
+                        ToolSection(
+                            disabledTools = draft.disabledTools,
+                            toolNames = toolNames,
+                            onEnableAll = onEnableAllTools,
+                            onToggleTool = onToggleTool,
+                        )
                         notice?.let { message ->
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
@@ -360,14 +392,14 @@ fun AssistantEditor(
                                 Text(
                                     text = message,
                                     style = SettingsStyle.description,
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    modifier = EditorNoticeTextModifier,
                                 )
                             }
                         }
                         if (onDelete != null) {
                             SuixingOutlinedButton(
-                                onClick = { confirmingDelete = true },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight),
+                                onClick = onRequestDelete,
+                                modifier = EditorDeleteButtonModifier,
                                 shape = MaterialTheme.shapes.small,
                             ) {
                                 Text("删除这个助手", color = MaterialTheme.colorScheme.error)
@@ -379,14 +411,14 @@ fun AssistantEditor(
                                 text = "至少要留一个助手，所以这个删不掉：先新建一个，再回来删它。",
                                 style = SettingsStyle.description,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp),
+                                modifier = EditorFootnoteModifier,
                             )
                         }
                         Text(
                             text = "留空的项会跟随「设置」里的当前值，所以只改名字也能用。",
                             style = SettingsStyle.description,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            modifier = EditorFootnoteModifier,
                         )
                     }
                 }
@@ -454,13 +486,60 @@ fun AssistantEditor(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 private val AvatarActionPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+private val EditorFillSizeModifier = Modifier.fillMaxSize()
+private val EditorFillWidthModifier = Modifier.fillMaxWidth()
+private val EditorHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val EditorZeroWindowInsets = WindowInsets(0, 0, 0, 0)
+private val EditorBodyTopPaddingModifier = Modifier.padding(top = 10.dp)
+private val EditorBodySpacing = Arrangement.spacedBy(10.dp)
+private val EditorNoticeTextModifier = Modifier.fillMaxWidth().padding(14.dp)
+private val EditorDeleteButtonModifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight)
+private val EditorFootnoteModifier = Modifier.padding(horizontal = 4.dp)
+private val EditorFieldModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+private val EditorPromptFieldModifier = Modifier.fillMaxWidth().heightIn(min = 96.dp)
+private val EditorGap8Horizontal = Modifier.width(8.dp)
+private val EditorGap8Vertical = Modifier.height(8.dp)
+private val EditorGap10Vertical = Modifier.height(10.dp)
+private val EditorGap12Vertical = Modifier.height(12.dp)
+private val EditorSliderBottomPadding = Modifier.padding(bottom = 4.dp)
+private val AvatarActionHorizontalSpacing = Arrangement.spacedBy(2.dp)
+private val AvatarActionVerticalSpacing = Arrangement.spacedBy(0.dp)
+private val ToolChipSpacing = Arrangement.spacedBy(SettingsStyle.RowGap)
+
+private val AvatarPickerMeasurePolicy = MeasurePolicy { measurables, constraints ->
+    val maxWidthDp = constraints.maxWidth.toDp()
+    val gap = 8.dp
+    val ideal = 48.dp
+    val columns = (((maxWidthDp + gap) / (ideal + gap)).toInt()).coerceIn(4, measurables.size.coerceAtLeast(4))
+    val cellDp = ((maxWidthDp - gap * (columns - 1)) / columns).coerceIn(40.dp, 56.dp)
+    val cellPx = cellDp.roundToPx()
+    val gapPx = gap.roundToPx()
+    val childConstraints = Constraints.fixed(cellPx, cellPx)
+    val placeables = measurables.map { it.measure(childConstraints) }
+    val rows = (placeables.size + columns - 1) / columns
+    val totalHeight = if (rows == 0) 0 else rows * cellPx + (rows - 1) * gapPx
+    layout(constraints.maxWidth, totalHeight) {
+        for (r in 0 until rows) {
+            val start = r * columns
+            val count = minOf(columns, placeables.size - start)
+            val rowWidth = count * cellPx + (count - 1) * gapPx
+            var x = ((constraints.maxWidth - rowWidth) / 2).coerceAtLeast(0)
+            val y = r * (cellPx + gapPx)
+            for (c in 0 until count) {
+                placeables[start + c].placeRelative(x, y)
+                x += cellPx + gapPx
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IdentitySection(
-    draft: Assistant,
+    face: String,
+    selectedEmoji: String,
+    avatarPath: String,
     /** 名字与描述走本地态（任务4 #4）：击键只重组这两个输入框，不拖动 emoji/工具行。 */
     nameText: String,
     onNameChange: (String) -> Unit,
@@ -476,26 +555,26 @@ private fun IdentitySection(
         // does not want to hand over a picture.
         Row(verticalAlignment = Alignment.CenterVertically) {
             AssistantAvatar(
-                face = draft.face,
-                avatarPath = draft.avatarPath,
+                face = face,
+                avatarPath = avatarPath,
                 size = 64.dp,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(EditorGap8Horizontal)
             // 两个入口并排成一组：竖排时它们各自占满一个 40dp 的按钮框，读起来是「一个在顶、
             // 一个在底」，中间那一大段空白其实是按钮的触控框。并排之后竖向只剩一行，头像右侧的
             // 空档也从 24dp（12dp 间隔 + 12dp 按钮内边距）收到 16dp。
             // FlowRow 而不是 Row：字号放大到一行放不下时它会自己折行，不会把「恢复默认图标」挤出去。
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp),
+                horizontalArrangement = AvatarActionHorizontalSpacing,
+                verticalArrangement = AvatarActionVerticalSpacing,
             ) {
                 SuixingTextButton(
                     onClick = onPickPicture,
                     contentPadding = AvatarActionPadding,
                 ) {
-                    Text(if (draft.avatarPath.isBlank()) "上传图片" else "换一张")
+                    Text(if (avatarPath.isBlank()) "上传图片" else "换一张")
                 }
-                if (draft.avatarPath.isNotBlank()) {
+                if (avatarPath.isNotBlank()) {
                     SuixingTextButton(
                         onClick = onClearPicture,
                         contentPadding = AvatarActionPadding,
@@ -503,16 +582,16 @@ private fun IdentitySection(
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(EditorGap10Vertical)
         // Isolate the 16-emoji grid so keystrokes in Name/Description skip re-composing it.
         AvatarPickerGrid(
-            selectedEmoji = draft.avatar,
-            hasCustomAvatar = draft.avatarPath.isNotBlank(),
+            selectedEmoji = selectedEmoji,
+            hasCustomAvatar = avatarPath.isNotBlank(),
             onPickEmoji = onPickEmoji,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(EditorGap12Vertical)
         SuixingHorizontalDivider()
-        Spacer(Modifier.height(12.dp))
+        Spacer(EditorGap12Vertical)
         OutlinedTextField(
             // bodyMedium(14sp)：bodySmall 那次是「为了压高度把字缩了」，用户直接否掉（「字体还
             // 过于小了」）。字号回到正常，高度改由下面那个 heightIn 下限控制。
@@ -527,18 +606,18 @@ private fun IdentitySection(
             value = nameText,
             onValueChange = onNameChange,
             // 下限，不是固定高度：内容需要时它自己长高，字号放大也不会裁字。
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            modifier = EditorFieldModifier,
             label = { Text("名字") },
             placeholder = { Text("例如：代码助手") },
             singleLine = true,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(EditorGap10Vertical)
         OutlinedTextField(
             // 与「名字」同一个字号、同一个下限：三个框看起来必须是同一种控件。
             textStyle = SettingsStyle.fieldText,
             value = descriptionText,
             onValueChange = onDescriptionChange,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            modifier = EditorFieldModifier,
             label = { Text("一句话说明") },
             placeholder = { Text("例如：只读代码、不改文件") },
             singleLine = true,
@@ -560,14 +639,17 @@ private fun AvatarPickerGrid(
     val useMiuix = LocalUseMiuix.current
     // Single-pass custom Layout avoids BoxWithConstraints subcomposition on editor open.
     Layout(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = EditorFillWidthModifier,
+        measurePolicy = AvatarPickerMeasurePolicy,
         content = {
             ASSISTANT_AVATARS.forEach { emoji ->
                 val selected = !hasCustomAvatar && selectedEmoji == emoji
                 val click = remember(emoji, onPickEmoji) { { onPickEmoji(emoji) } }
-                val emojiContent: @Composable () -> Unit = {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(emoji, style = emojiStyle)
+                val emojiContent: @Composable () -> Unit = remember(emoji, emojiStyle) {
+                    {
+                        Box(EditorFillSizeModifier, contentAlignment = Alignment.Center) {
+                            Text(emoji, style = emojiStyle)
+                        }
                     }
                 }
                 if (useMiuix) {
@@ -592,32 +674,7 @@ private fun AvatarPickerGrid(
                 }
             }
         },
-    ) { measurables, constraints ->
-        val maxWidthDp = constraints.maxWidth.toDp()
-        val gap = 8.dp
-        val ideal = 48.dp
-        val columns = (((maxWidthDp + gap) / (ideal + gap)).toInt()).coerceIn(4, measurables.size.coerceAtLeast(4))
-        val cellDp = ((maxWidthDp - gap * (columns - 1)) / columns).coerceIn(40.dp, 56.dp)
-        val cellPx = cellDp.roundToPx()
-        val gapPx = gap.roundToPx()
-        val childConstraints = Constraints.fixed(cellPx, cellPx)
-        val placeables = measurables.map { it.measure(childConstraints) }
-        val rows = (placeables.size + columns - 1) / columns
-        val totalHeight = if (rows == 0) 0 else rows * cellPx + (rows - 1) * gapPx
-        layout(constraints.maxWidth, totalHeight) {
-            for (r in 0 until rows) {
-                val start = r * columns
-                val count = minOf(columns, placeables.size - start)
-                val rowWidth = count * cellPx + (count - 1) * gapPx
-                var x = ((constraints.maxWidth - rowWidth) / 2).coerceAtLeast(0)
-                val y = r * (cellPx + gapPx)
-                for (c in 0 until count) {
-                    placeables[start + c].placeRelative(x, y)
-                    x += cellPx + gapPx
-                }
-            }
-        }
-    }
+    )
 }
 
 @Composable
@@ -641,7 +698,7 @@ private fun PromptSection(
             onValueChange = onPromptChange,
             // 150 → 120：提示词框也是"太高"被点名的之一，而这里同样用**下限**——写多长它长多高，
             // 永远不会因为框小而把字裁掉。
-            modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+            modifier = EditorPromptFieldModifier,
             minLines = 3,
             placeholder = { Text("留空则沿用「设置」里的系统提示词") },
         )
@@ -650,9 +707,12 @@ private fun PromptSection(
 
 @Composable
 private fun TemperatureSection(
-    draft: Assistant,
-    onDraft: (Assistant) -> Unit,
+    temperature: Double?,
+    onTemperatureChange: (Double?) -> Unit,
 ) {
+    val onToggleCustom = remember(onTemperatureChange) {
+        { on: Boolean -> onTemperatureChange(if (on) 0.6 else null) }
+    }
     // **助手不再指定模型**（用户：「助手不要指定有模型这种东西，模型只靠用户选，
     // 模型选中会话隔离」）：模型是会话级的选择，人设只管它自己的温度。
     SectionCard(title = "生成参数", icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_cpu), subtitle = "模型在对话里选，这里只定温度") {
@@ -662,14 +722,12 @@ private fun TemperatureSection(
             verticalPadding = 4.dp,
             control = {
                 SettingsSwitch(
-                    checked = draft.temperature != null,
-                    onCheckedChange = { on ->
-                        onDraft(draft.copy(temperature = if (on) 0.6 else null))
-                    },
+                    checked = temperature != null,
+                    onCheckedChange = onToggleCustom,
                 )
             },
         )
-        draft.temperature?.let { value ->
+        temperature?.let { value ->
             // **拖动期间只改本地态，松手才写 draft**（性能审计 P0.3）：原来 `onValueChange`
             // 每帧都写 draft ⇒ 整个助手编辑器每帧重组（16 格 emoji FlowRow + 全部工具
             // FilterChip + 3 个输入框都跟着重跑）。与 SettingsScreen 的 `LabeledSlider`
@@ -677,29 +735,31 @@ private fun TemperatureSection(
             var local by remember { mutableFloatStateOf(value.toFloat()) }
             // 外部值变化（重置草稿）时同步进来；拖动期间外部不会变。
             LaunchedEffect(value) { local = value.toFloat() }
-            Spacer(Modifier.height(8.dp))
+            Spacer(EditorGap8Vertical)
             SuixingHorizontalDivider()
-            Spacer(Modifier.height(10.dp))
+            Spacer(EditorGap10Vertical)
             Text(
                 text = "温度 ${formatFixed1(local.toDouble(), java.util.Locale.getDefault())}",
                 style = SettingsStyle.metadata,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val onSliderChange = remember { { v: Float -> local = v } }
+            val onSliderFinish = remember(onTemperatureChange) { { onTemperatureChange(local.toDouble()) } }
             if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(EditorGap8Vertical)
                 com.suixing.agent.ui.components.MiuixSettingsSlider(
                     value = local,
                     range = 0f..2f,
                     steps = 19,
-                    onValueChange = { local = it },
-                    onValueChangeFinished = { onDraft(draft.copy(temperature = local.toDouble())) },
-                    modifier = Modifier.padding(bottom = 4.dp),
+                    onValueChange = onSliderChange,
+                    onValueChangeFinished = onSliderFinish,
+                    modifier = EditorSliderBottomPadding,
                 )
             } else {
                 Slider(
                     value = local,
-                    onValueChange = { local = it },
-                    onValueChangeFinished = { onDraft(draft.copy(temperature = local.toDouble())) },
+                    onValueChange = onSliderChange,
+                    onValueChangeFinished = onSliderFinish,
                     valueRange = 0f..2f,
                     steps = 19,
                 )
@@ -714,17 +774,18 @@ private fun TemperatureSection(
 @Suppress("DEPRECATION")
 @Composable
 private fun ToolSection(
-    draft: Assistant,
+    disabledTools: List<String>,
     toolNames: List<String>,
-    onDraft: (Assistant) -> Unit,
+    onEnableAll: () -> Unit,
+    onToggleTool: (String) -> Unit,
 ) {
-    val off = remember(draft.disabledTools) { draft.disabledTools.toSet() }
+    val off = remember(disabledTools) { disabledTools.toHashSet() }
     SectionCard(
         title = "工具",
         icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_wrench),
         subtitle = "关掉的工具这个助手不能调用",
         trailing = {
-            SuixingTextButton(onClick = { onDraft(draft.copy(disabledTools = emptyList())) }) {
+            SuixingTextButton(onClick = onEnableAll) {
                 Text("全开")
             }
         },
@@ -736,26 +797,15 @@ private fun ToolSection(
         // 全站的 48dp 触控下限是刻意的，只有这一屏的 chip 密度值得让 8dp。
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) {
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(SettingsStyle.RowGap),
-                verticalArrangement = Arrangement.spacedBy(SettingsStyle.RowGap),
+                modifier = EditorFillWidthModifier,
+                horizontalArrangement = ToolChipSpacing,
+                verticalArrangement = ToolChipSpacing,
             ) {
                 toolNames.forEach { name ->
-                    val enabled = name !in off
-                    SuixingFilterChip(
-                        selected = enabled,
-                        onClick = {
-                            onDraft(
-                                draft.copy(
-                                    disabledTools = if (enabled) {
-                                        draft.disabledTools + name
-                                    } else {
-                                        draft.disabledTools - name
-                                    },
-                                ),
-                            )
-                        },
-                        label = { Text(name, style = SettingsStyle.badge) },
+                    AssistantToolChip(
+                        name = name,
+                        selected = name !in off,
+                        onToggle = onToggleTool,
                     )
                 }
             }
@@ -768,4 +818,18 @@ private fun ToolSection(
             )
         }
     }
+}
+
+@Composable
+private fun AssistantToolChip(
+    name: String,
+    selected: Boolean,
+    onToggle: (String) -> Unit,
+) {
+    val onClick = remember(name, onToggle) { { onToggle(name) } }
+    SuixingFilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(name, style = SettingsStyle.badge) },
+    )
 }

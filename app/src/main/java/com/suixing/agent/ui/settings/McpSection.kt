@@ -32,7 +32,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.R
@@ -54,6 +56,24 @@ import com.suixing.agent.ui.theme.MonoStyle
 import com.suixing.agent.ui.theme.Tone
 import com.suixing.agent.ui.theme.color
 import kotlinx.coroutines.launch
+private val McpListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val McpListSpacing = Arrangement.spacedBy(10.dp)
+private val McpFillWidthModifier = Modifier.fillMaxWidth()
+private val McpDialogScrollModifier = Modifier.fillMaxWidth().preferredFrameRate(FrameRateCategory.High)
+private val McpFieldMinHeightModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+private val McpTargetTextModifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
+private val McpActionIconModifier = Modifier.size(20.dp)
+private val McpGap12Horizontal = Modifier.width(12.dp)
+private val McpGap10Horizontal = Modifier.width(10.dp)
+private val McpGap8Horizontal = Modifier.width(8.dp)
+private val McpGap4Horizontal = Modifier.width(4.dp)
+private val McpGap14Vertical = Modifier.height(14.dp)
+private val McpGap12Vertical = Modifier.height(12.dp)
+private val McpGap10Vertical = Modifier.height(10.dp)
+private val McpGap8Vertical = Modifier.height(8.dp)
+private val McpGap4Vertical = Modifier.height(4.dp)
+private val McpTransportOptions = listOf("stdio", "http")
+
 @Composable
 internal fun McpSection(
     onEdit: (McpServerConfig) -> Unit,
@@ -74,9 +94,9 @@ internal fun McpSection(
 
     LazyColumn(
         state = listState,
-        modifier = listModifier,
+        modifier = listModifier.then(McpListFrameRateModifier),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = McpListSpacing,
         cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
         if (header != null) {
@@ -160,17 +180,17 @@ private fun McpIntroCard(containerColor: androidx.compose.ui.graphics.Color) {
     SuixingCard(containerColor = containerColor) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SoftIcon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_info), size = 34.dp, tint = MaterialTheme.colorScheme.secondary)
-            Spacer(Modifier.width(12.dp))
+            Spacer(McpGap12Horizontal)
             Text("什么是 MCP", style = SettingsStyle.cardTitle)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(McpGap12Vertical)
         Text(
             text = "MCP（Model Context Protocol）是给模型外挂工具的标准协议。接上服务器后，" +
                 "它提供的每个工具都会以 mcp__服务器名__工具名 出现在模型可调用的工具列表里，" +
                 "和内置工具一样受审批闸门管控。",
             style = SettingsStyle.description,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(McpGap8Vertical)
         Text(
             text = "stdio：填一条启动命令，JAgent会把它当子进程跑，用管道收发 JSON-RPC。" +
                 "手机上的进程默认以应用身份运行，读不到 Termux 私有目录；" +
@@ -203,7 +223,7 @@ private fun ServerCard(
     SuixingCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SoftIcon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_server), tint = tone.color(dark))
-            Spacer(Modifier.width(12.dp))
+            Spacer(McpGap12Horizontal)
             Column(Modifier.weight(1f)) {
                 Text(
                     text = state.config.name,
@@ -220,20 +240,20 @@ private fun ServerCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(McpGap8Horizontal)
             SettingsSwitch(checked = state.config.enabled, onCheckedChange = onToggleEnabled)
         }
 
         val target = if (state.config.isStdio) state.config.command else state.config.url
         if (target.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(McpGap10Vertical)
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Text(
                     text = target,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = McpTargetTextModifier,
                     style = MonoStyle,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -242,9 +262,9 @@ private fun ServerCard(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(McpGap10Vertical)
         SuixingHorizontalDivider()
-        Spacer(Modifier.height(4.dp))
+        Spacer(McpGap4Vertical)
         Row(verticalAlignment = Alignment.CenterVertically) {
             StatusPill(
                 text = if (state.config.isStdio) "stdio" else "http",
@@ -272,10 +292,10 @@ private fun ServerCard(
                 }
             }
             SuixingIconButton(onClick = onEdit, colors = actionIconButtonColors()) {
-                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_square_pen), contentDescription = "编辑", modifier = Modifier.size(20.dp))
+                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_square_pen), contentDescription = "编辑", modifier = McpActionIconModifier)
             }
             SuixingIconButton(onClick = onDelete, colors = actionIconButtonColors()) {
-                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash), contentDescription = "删除", modifier = Modifier.size(20.dp))
+                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash), contentDescription = "删除", modifier = McpActionIconModifier)
             }
         }
     }
@@ -325,12 +345,10 @@ internal fun McpEditorDialog(
         title = { Text(if (initial == null) "添加 MCP 服务器" else "编辑 ${initial.name}") },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                modifier = McpDialogScrollModifier.verticalScroll(rememberScrollState()),
             ) {
                 SegmentedPill(
-                    options = listOf("stdio", "http"),
+                    options = McpTransportOptions,
                     selectedIndex = if (stdio) 0 else 1,
                     onSelect = { index ->
                         transport = if (index == 0) {
@@ -340,7 +358,7 @@ internal fun McpEditorDialog(
                         }
                     },
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(McpGap12Vertical)
                 OutlinedTextField(
                     textStyle = SettingsStyle.fieldText,
                     value = name,
@@ -349,9 +367,9 @@ internal fun McpEditorDialog(
                     placeholder = { Text("例如：github / filesystem") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    modifier = McpFieldMinHeightModifier,
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(McpGap10Vertical)
 
                 if (stdio) {
                     OutlinedTextField(
@@ -362,9 +380,9 @@ internal fun McpEditorDialog(
                         placeholder = { Text("python /sdcard/mcp/server.py") },
                         minLines = 1,
                         shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = McpFillWidthModifier,
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(McpGap10Vertical)
                     OutlinedTextField(
                         textStyle = SettingsStyle.fieldText,
                         value = env,
@@ -373,7 +391,7 @@ internal fun McpEditorDialog(
                         placeholder = { Text("API_KEY=your_token") },
                         minLines = 1,
                         shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = McpFillWidthModifier,
                     )
                 } else {
                     OutlinedTextField(
@@ -384,9 +402,9 @@ internal fun McpEditorDialog(
                         placeholder = { Text("http://127.0.0.1:3000/mcp") },
                         singleLine = true,
                         shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        modifier = McpFieldMinHeightModifier,
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(McpGap10Vertical)
                     OutlinedTextField(
                         textStyle = SettingsStyle.fieldText,
                         value = headers,
@@ -395,19 +413,19 @@ internal fun McpEditorDialog(
                         placeholder = { Text("Authorization: Bearer your_token") },
                         minLines = 1,
                         shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = McpFillWidthModifier,
                     )
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(McpGap14Vertical)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SettingsSwitch(checked = enabled, onCheckedChange = { enabled = it })
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(McpGap10Horizontal)
                     Text("启用（启动时自动连接）", style = SettingsStyle.body)
                 }
 
                 result?.let {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(McpGap10Vertical)
                     Text(
                         text = it,
                         style = SettingsStyle.description,
@@ -440,7 +458,7 @@ internal fun McpEditorDialog(
                     },
                     enabled = !testing && nameOk && targetOk,
                 ) { Text(if (testing) "测试中…" else "测试") }
-                Spacer(Modifier.width(4.dp))
+                Spacer(McpGap4Horizontal)
                 SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("取消") }
             }
         },

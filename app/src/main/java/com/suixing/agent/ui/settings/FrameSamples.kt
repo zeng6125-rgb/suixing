@@ -17,6 +17,11 @@ internal class FrameSamples(capacity: Int = 240) {
         count = (count + 1).coerceAtMost(intervals.size)
     }
 
+    fun reset() {
+        count = 0
+        next = 0
+    }
+
     fun summary(): FrameStat? {
         if (count < 10) return null
         val sorted = intervals.copyOf(count)

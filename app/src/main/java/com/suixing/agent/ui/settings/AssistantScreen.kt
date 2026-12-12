@@ -33,6 +33,7 @@ import com.suixing.agent.ui.components.navBarContentPadding
  * 那个全屏对话框自己吃掉 BACK，于是「先关编辑、再退页面」是两级，不会一步跳出整页。
  */
 private val NoOpAssistantPicked: () -> Unit = {}
+private val AssistantScreenFillSizeModifier = Modifier.fillMaxSize()
 
 @Composable
 fun AssistantScreen(
@@ -58,7 +59,7 @@ fun AssistantScreen(
     val scrollState = rememberScrollState()
     val isContentScrolled = remember(scrollState) { { scrollState.canScrollBackward } }
     val onOpenEditor = remember { { id: String -> editingId = id } }
-    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+    androidx.compose.foundation.layout.Box(AssistantScreenFillSizeModifier) {
         PageBackdropScaffold(
             title = "助手",
             onBack = onBack,

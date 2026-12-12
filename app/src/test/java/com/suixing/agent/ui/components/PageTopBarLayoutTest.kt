@@ -84,4 +84,19 @@ class PageTopBarLayoutTest {
         assertTrue(pageBackdropScrolled(useMiuixGlass = true, canScrollBackward = false, verticalOverscrolled = true))
         assertFalse(pageBackdropScrolled(useMiuixGlass = true, canScrollBackward = false, verticalOverscrolled = false))
     }
+
+    @Test
+    fun `resolveTopBarScrolled short-circuits scroll provider when glass is off or already overscrolled`() {
+        var calls = 0
+        assertFalse(resolveTopBarScrolled(useGlass = false, verticalOverscrolled = false) { calls++; true })
+        assertFalse(resolveTopBarScrolled(useGlass = false, verticalOverscrolled = true) { calls++; true })
+        assertEquals(0, calls)
+
+        assertTrue(resolveTopBarScrolled(useGlass = true, verticalOverscrolled = true) { calls++; false })
+        assertEquals(0, calls)
+
+        assertFalse(resolveTopBarScrolled(useGlass = true, verticalOverscrolled = false) { calls++; false })
+        assertTrue(resolveTopBarScrolled(useGlass = true, verticalOverscrolled = false) { calls++; true })
+        assertEquals(2, calls)
+    }
 }
