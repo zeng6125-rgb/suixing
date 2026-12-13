@@ -9,8 +9,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -94,23 +98,37 @@ internal fun SuixingDialog(
             MenuRippleHost {
             Column {
                 icon?.let {
-                    Box(
-                        DialogBlockTop24Modifier,
-                        contentAlignment = Alignment.Center,
-                    ) { it() }
+                    CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.iconContentColor) {
+                        Box(
+                            DialogBlockTop24Modifier,
+                            contentAlignment = Alignment.Center,
+                        ) { it() }
+                    }
                 }
                 title?.let {
-                    Box(if (icon == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
+                    CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.titleContentColor) {
+                        ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
+                            Box(if (icon == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
+                        }
+                    }
                 }
                 text?.let {
-                    Box(if (title == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
+                    CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.textContentColor) {
+                        ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                            Box(if (title == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
+                        }
+                    }
                 }
                 Row(
                     modifier = DialogActionsRowModifier,
                     horizontalArrangement = DialogActionsArrangement,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    dismissButton?.invoke(scope)
+                    if (dismissButton != null) {
+                        CompositionLocalProvider(LocalDialogSecondaryAction provides true) {
+                            dismissButton.invoke(scope)
+                        }
+                    }
                     confirmButton(scope)
                 }
             }

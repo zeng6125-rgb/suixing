@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -34,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -46,6 +50,7 @@ import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.AppUpdateCoordinator
 import com.suixing.agent.data.AppUpdateDownloadState
+import com.suixing.agent.data.JOB_RUNNING
 import com.suixing.agent.data.StorageAnalysisReport
 import com.suixing.agent.data.StorageAnalyzer
 import com.suixing.agent.data.StorageCategory
@@ -67,28 +72,41 @@ import kotlinx.coroutines.launch
 private val StorageListModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val StorageListSpacing = Arrangement.spacedBy(12.dp)
 private val StorageFullWidthModifier = Modifier.fillMaxWidth()
-private val StorageCardInnerModifier = Modifier.fillMaxWidth().padding(16.dp)
-private val StorageLoadingModifier = Modifier.fillMaxWidth().padding(vertical = 32.dp)
+private val StorageHeroInnerModifier = Modifier.fillMaxWidth().padding(18.dp)
+private val StorageLoadingModifier = Modifier.fillMaxWidth().padding(vertical = 36.dp)
 private val StorageBarShape = RoundedCornerShape(6.dp)
-private val StorageBarModifier = Modifier.fillMaxWidth().height(10.dp).clip(StorageBarShape)
-private val StorageDotModifier = Modifier.size(9.dp).clip(CircleShape)
-private val StorageRowModifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)
+private val StorageBarModifier = Modifier.fillMaxWidth().height(12.dp).clip(StorageBarShape)
+private val StorageMicroBarModifier = Modifier.fillMaxWidth().height(3.dp)
+private val StorageLegendDotModifier = Modifier.size(7.dp).clip(CircleShape)
+private val StorageLegendFlowH = Arrangement.spacedBy(12.dp)
+private val StorageLegendFlowV = Arrangement.spacedBy(6.dp)
+private val StoragePillBadgeShape = RoundedCornerShape(999.dp)
+private val StoragePillBadgePadding = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+private val StorageIconBoxShape = RoundedCornerShape(12.dp)
+private val StorageIconBoxModifier = Modifier.size(38.dp).clip(StorageIconBoxShape)
+private val StorageIconSizeModifier = Modifier.size(19.dp)
+private val StorageRowModifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)
 private val StorageActionButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
 private val StorageActionButtonModifier = Modifier.heightIn(min = 32.dp)
 private val StorageCleanAllButtonModifier = Modifier.fillMaxWidth().heightIn(min = SettingsStyle.ControlHeight)
-private val StorageSectionTitleModifier = Modifier.padding(start = 4.dp, top = 4.dp)
-private val StorageDividerModifier = Modifier.padding(horizontal = 16.dp)
-private val StorageSpacer4 = Modifier.height(4.dp)
-private val StorageSpacer14 = Modifier.height(14.dp)
-private val StorageWidthGap8 = Modifier.width(8.dp)
+private val StorageSectionTitleModifier = Modifier.padding(start = 6.dp, top = 4.dp)
+private val StorageDividerModifier = Modifier.padding(start = 66.dp, end = 16.dp)
+private val StorageSpacer3 = Modifier.height(3.dp)
+private val StorageSpacer6 = Modifier.height(6.dp)
+private val StorageSpacer10 = Modifier.height(10.dp)
+private val StorageSpacer16 = Modifier.height(16.dp)
+private val StorageWidthGap6 = Modifier.width(6.dp)
 private val StorageWidthGap10 = Modifier.width(10.dp)
+private val StorageWidthGap12 = Modifier.width(12.dp)
 
-private val StorageColorAttachments = Color(0xFF3B82F6)
-private val StorageColorChats = Color(0xFF8B5CF6)
-private val StorageColorToolLogs = Color(0xFFF59E0B)
-private val StorageColorCache = Color(0xFFEF4444)
-private val StorageColorWorkspace = Color(0xFF10B981)
-private val StorageColorSystem = Color(0xFF64748B)
+// Soft, balanced accent palette tuned for both light & dark themes.
+private val StorageColorAttachments = Color(0xFF4F7CFF)
+private val StorageColorChats = Color(0xFF8B6CF6)
+private val StorageColorToolLogs = Color(0xFFE59436)
+private val StorageColorCache = Color(0xFFE55D5D)
+private val StorageColorWorkspace = Color(0xFF27A87D)
+private val StorageColorSystem = Color(0xFF7A8699)
+private val StorageColorCleanBadge = Color(0xFF27A87D)
 
 private fun StorageCategory.accentColor(): Color = when (this) {
     StorageCategory.ATTACHMENTS -> StorageColorAttachments
@@ -98,6 +116,33 @@ private fun StorageCategory.accentColor(): Color = when (this) {
     StorageCategory.WORKSPACE -> StorageColorWorkspace
     StorageCategory.SYSTEM_DATA -> StorageColorSystem
 }
+
+private fun StorageCategory.iconRes(): Int = when (this) {
+    StorageCategory.ATTACHMENTS -> R.drawable.ic_image
+    StorageCategory.CHATS -> R.drawable.ic_book_open
+    StorageCategory.TOOL_OUTPUTS_LOGS -> R.drawable.ic_wrench
+    StorageCategory.APP_CACHE -> R.drawable.ic_download
+    StorageCategory.WORKSPACE -> R.drawable.ic_folder_open
+    StorageCategory.SYSTEM_DATA -> R.drawable.ic_terminal
+}
+
+private fun StorageCategory.shortLegendLabel(): String = when (this) {
+    StorageCategory.ATTACHMENTS -> "附件"
+    StorageCategory.CHATS -> "对话"
+    StorageCategory.TOOL_OUTPUTS_LOGS -> "输出/日志"
+    StorageCategory.APP_CACHE -> "缓存"
+    StorageCategory.WORKSPACE -> "工作区"
+    StorageCategory.SYSTEM_DATA -> "终端/配置"
+}
+
+private fun activeProtectedStoragePaths(): Set<String> = runCatching {
+    Core.jobs.list()
+        .asSequence()
+        .filter { it.status == JOB_RUNNING }
+        .map { it.info.logPath }
+        .filter { it.isNotBlank() }
+        .toSet()
+}.getOrDefault(emptySet())
 
 @Composable
 internal fun StorageAnalysisScreen(
@@ -117,7 +162,8 @@ internal fun StorageAnalysisScreen(
     LaunchedEffect(scanEpoch) {
         scanning = true
         try {
-            report = StorageAnalyzer.analyze(context)
+            val protectedPaths = activeProtectedStoragePaths()
+            report = StorageAnalyzer.analyze(context, protectedPaths = protectedPaths)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Throwable) {
@@ -133,26 +179,31 @@ internal fun StorageAnalysisScreen(
         scope.launch {
             try {
                 val skipUpdates = AppUpdateCoordinator.state.value.download is AppUpdateDownloadState.Downloading
-                val skipJobs = runCatching { Core.engine.runsFlow.value.isNotEmpty() }.getOrDefault(false)
+                val protectedPaths = activeProtectedStoragePaths()
                 val result = if (category == null) {
                     StorageAnalyzer.clearAllReclaimable(
                         context = context,
                         skipActiveUpdateDownloads = skipUpdates,
-                        skipActiveJobs = skipJobs,
+                        protectedPaths = protectedPaths,
                     )
                 } else {
                     StorageAnalyzer.clearCategory(
                         context = context,
                         category = category,
                         skipActiveUpdateDownloads = skipUpdates,
-                        skipActiveJobs = skipJobs,
+                        protectedPaths = protectedPaths,
                     )
                 }
-                report = StorageAnalyzer.analyze(context)
-                val msg = if (result.deletedFiles > 0) {
-                    "已释放 ${formatStorageBytes(result.freedBytes)}（清理 ${result.deletedFiles} 个文件）"
-                } else {
-                    "当前没有可清理的临时文件"
+                report = StorageAnalyzer.analyze(context, protectedPaths = activeProtectedStoragePaths())
+                val msg = when {
+                    result.deletedFiles > 0 && result.skippedFiles > 0 ->
+                        "已释放 ${formatStorageBytes(result.freedBytes)}（清理 ${result.deletedFiles} 项，跳过 ${result.skippedFiles} 项占用中文件）"
+                    result.deletedFiles > 0 ->
+                        "已释放 ${formatStorageBytes(result.freedBytes)}（清理 ${result.deletedFiles} 个文件）"
+                    result.skippedFiles > 0 ->
+                        "有 ${result.skippedFiles} 个文件正在使用中，已跳过"
+                    else ->
+                        "当前没有可清理的临时文件"
                 }
                 snackbar.showSnackbar(msg)
             } catch (cancelled: CancellationException) {
@@ -271,12 +322,14 @@ internal fun StorageAnalysisScreen(
 
     if (confirmCleanAll) {
         val reclaimable = report?.reclaimableBytes ?: 0L
+        val reclaimableCount = report?.reclaimableFiles ?: 0
         SuixingDialog(
             onDismissRequest = dismissCleanAllDialog,
             title = { Text("一键清理可回收空间") },
             text = {
                 Text(
-                    "将清理附件暂存区、工具输出与日志、缓存与更新包（预计释放 ${formatStorageBytes(reclaimable)}）。\n\n" +
+                    "将清理附件暂存区、工具输出与日志、缓存与更新包，共 $reclaimableCount 个临时文件" +
+                        "（预计释放 ${formatStorageBytes(reclaimable)}）。\n\n" +
                         "对话记录、工作区文件、记忆、用户画像及 Linux 终端环境不会被删除。",
                 )
             },
@@ -337,6 +390,7 @@ internal fun StorageAnalysisScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageSummaryCard(
     report: StorageAnalysisReport,
@@ -345,12 +399,23 @@ private fun StorageSummaryCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val trackColor = scheme.surfaceContainerHighest
+    val hasReclaimable = report.reclaimableBytes > 0L || report.reclaimableFiles > 0
+    val badgeBg = if (hasReclaimable) {
+        scheme.primary.copy(alpha = 0.12f)
+    } else {
+        StorageColorCleanBadge.copy(alpha = 0.12f)
+    }
+    val badgeInk = if (hasReclaimable) scheme.primary else StorageColorCleanBadge
+    val nonEmptyCategories = remember(report.categories) {
+        report.categories.filter { it.bytes > 0L }
+    }
+
     SuixingCard(modifier = StorageFullWidthModifier) {
-        Column(StorageCardInnerModifier) {
+        Column(StorageHeroInnerModifier) {
             Row(
                 modifier = StorageFullWidthModifier,
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
+                verticalAlignment = Alignment.Top,
             ) {
                 Column {
                     Text(
@@ -358,31 +423,33 @@ private fun StorageSummaryCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = scheme.onSurfaceVariant,
                     )
-                    Spacer(StorageSpacer4)
+                    Spacer(StorageSpacer3)
                     Text(
                         text = formatStorageBytes(report.totalBytes),
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
                     )
                 }
-                Column(horizontalAlignment = Alignment.End) {
+                Box(
+                    modifier = Modifier
+                        .background(badgeBg, StoragePillBadgeShape)
+                        .then(StoragePillBadgePadding),
+                ) {
                     Text(
-                        text = "可安全清理",
+                        text = if (hasReclaimable) {
+                            "可清理 ${formatStorageBytes(report.reclaimableBytes)}"
+                        } else {
+                            "空间清爽"
+                        },
                         style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSurfaceVariant,
-                    )
-                    Spacer(StorageSpacer4)
-                    Text(
-                        text = formatStorageBytes(report.reclaimableBytes),
-                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (report.reclaimableBytes > 0L) scheme.primary else scheme.onSurfaceVariant,
+                        color = badgeInk,
                     )
                 }
             }
 
-            Spacer(StorageSpacer14)
+            Spacer(StorageSpacer16)
 
             StorageStackedBar(
                 categories = report.categories,
@@ -390,20 +457,45 @@ private fun StorageSummaryCard(
                 trackColor = trackColor,
             )
 
-            Spacer(StorageSpacer14)
+            if (nonEmptyCategories.isNotEmpty() && report.totalBytes > 0L) {
+                Spacer(StorageSpacer10)
+                FlowRow(
+                    modifier = StorageFullWidthModifier,
+                    horizontalArrangement = StorageLegendFlowH,
+                    verticalArrangement = StorageLegendFlowV,
+                ) {
+                    for (item in nonEmptyCategories) {
+                        val pct = ((item.bytes * 100.0) / report.totalBytes.toDouble())
+                            .toInt()
+                            .coerceIn(1, 100)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = StorageLegendDotModifier.background(item.category.accentColor()),
+                            )
+                            Spacer(StorageWidthGap6)
+                            Text(
+                                text = "${item.category.shortLegendLabel()} $pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(StorageSpacer16)
 
             SuixingButton(
                 onClick = onCleanAll,
-                enabled = report.reclaimableBytes > 0L && !busy,
+                enabled = hasReclaimable && !busy,
+                cornerRadius = 14.dp,
                 modifier = StorageCleanAllButtonModifier,
             ) {
                 Text(
-                    text = if (busy) {
-                        "处理中…"
-                    } else if (report.reclaimableBytes > 0L) {
-                        "一键清理可回收空间（${formatStorageBytes(report.reclaimableBytes)}）"
-                    } else {
-                        "暂无需清理的缓存或暂存文件"
+                    text = when {
+                        busy -> "正在清理…"
+                        hasReclaimable -> "一键清理可回收空间 · ${formatStorageBytes(report.reclaimableBytes)}"
+                        else -> "暂无需清理的缓存或临时文件"
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -422,7 +514,7 @@ private fun StorageStackedBar(
     Canvas(modifier = StorageBarModifier) {
         drawRect(color = trackColor, topLeft = Offset.Zero, size = size)
         if (totalBytes <= 0L || size.width <= 0f) return@Canvas
-        val gapPx = 2.dp.toPx()
+        val gapPx = 2.5.dp.toPx()
         val nonEmpty = categories.filter { it.bytes > 0L }
         val totalGaps = (nonEmpty.size - 1).coerceAtLeast(0) * gapPx
         val usableWidth = (size.width - totalGaps).coerceAtLeast(0f)
@@ -433,7 +525,7 @@ private fun StorageStackedBar(
             val w = if (i == nonEmpty.lastIndex) {
                 (size.width - x).coerceAtLeast(0f)
             } else {
-                (usableWidth * fraction).coerceAtLeast(2.dp.toPx()).coerceAtMost((size.width - x).coerceAtLeast(0f))
+                (usableWidth * fraction).coerceAtLeast(3.dp.toPx()).coerceAtMost((size.width - x).coerceAtLeast(0f))
             }
             if (w > 0f) {
                 drawRect(
@@ -470,7 +562,7 @@ private fun StorageCategoryGroupCard(
                 if (i < items.lastIndex) {
                     HorizontalDivider(
                         modifier = StorageDividerModifier,
-                        color = scheme.outlineVariant.copy(alpha = 0.4f),
+                        color = scheme.outlineVariant.copy(alpha = 0.35f),
                     )
                 }
             }
@@ -487,70 +579,118 @@ private fun StorageCategoryRow(
     onOpen: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val dotModifier = remember(item.category) {
-        StorageDotModifier.background(item.category.accentColor())
+    val accent = item.category.accentColor()
+    val iconBoxModifier = remember(accent) {
+        StorageIconBoxModifier.background(accent.copy(alpha = 0.13f))
     }
-    val pct = if (totalBytes > 0L && item.bytes > 0L) {
-        ((item.bytes * 100.0) / totalBytes.toDouble()).toInt().coerceIn(1, 100)
+    val hasContent = item.bytes > 0L || item.fileCount > 0
+    val shareFraction = if (totalBytes > 0L && item.bytes > 0L) {
+        (item.bytes.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 1f)
     } else {
-        0
+        0f
     }
-    val sizeSummary = buildString {
-        append(formatStorageBytes(item.bytes))
-        if (pct > 0) append(" · ").append(pct).append('%')
-        if (item.fileCount > 0) append(" · ").append(item.fileCount).append(" 项")
+    val subtitle = buildString {
+        if (item.detail.isNotBlank()) {
+            append(item.detail)
+            if (item.fileCount > 0) append(" · ").append(item.fileCount).append(" 项")
+        } else if (item.fileCount > 0) {
+            append(item.category.description).append(" · ").append(item.fileCount).append(" 项")
+        } else {
+            append(item.category.description)
+        }
     }
+    val trackColor = scheme.surfaceContainerHighest
+
     Row(
         modifier = StorageRowModifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(dotModifier)
-        Spacer(StorageWidthGap10)
+        Box(
+            modifier = iconBoxModifier,
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = suixingIcon(item.category.iconRes()),
+                contentDescription = null,
+                tint = accent,
+                modifier = StorageIconSizeModifier,
+            )
+        }
+        Spacer(StorageWidthGap12)
         Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = StorageFullWidthModifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = item.category.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(StorageWidthGap6)
+                Text(
+                    text = formatStorageBytes(item.bytes),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (hasContent) scheme.onSurface else scheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            Spacer(StorageSpacer3)
             Text(
-                text = item.category.title,
-                style = MaterialTheme.typography.titleSmall,
-                color = scheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(StorageSpacer4)
-            Text(
-                text = sizeSummary,
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
                 color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(StorageSpacer4)
-            Text(
-                text = if (item.detail.isNotBlank()) item.detail else item.category.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant.copy(alpha = 0.85f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (shareFraction > 0f) {
+                Spacer(StorageSpacer6)
+                Canvas(modifier = StorageMicroBarModifier) {
+                    val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                    drawRoundRect(color = trackColor, size = size, cornerRadius = radius)
+                    drawRoundRect(
+                        color = accent,
+                        size = Size(size.width * shareFraction, size.height),
+                        cornerRadius = radius,
+                    )
+                }
+            }
         }
         val route = item.category.managementRoute
         val routeLabel = item.category.managementLabel
         if (item.category.cleanable) {
-            Spacer(StorageWidthGap8)
-            val cleanClick = remember(onClean, item) { { onClean(item) } }
-            SuixingOutlinedButton(
-                onClick = cleanClick,
-                enabled = item.bytes > 0L && !busy,
-                modifier = StorageActionButtonModifier,
-                contentPadding = StorageActionButtonPadding,
-            ) {
-                Text("清理", style = MaterialTheme.typography.labelMedium)
+            Spacer(StorageWidthGap10)
+            if (hasContent) {
+                val cleanClick = remember(onClean, item) { { onClean(item) } }
+                SuixingOutlinedButton(
+                    onClick = cleanClick,
+                    enabled = !busy,
+                    cornerRadius = 10.dp,
+                    modifier = StorageActionButtonModifier,
+                    contentPadding = StorageActionButtonPadding,
+                ) {
+                    Text("清理", style = MaterialTheme.typography.labelMedium)
+                }
+            } else {
+                Text(
+                    text = "已清爽",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                )
             }
         } else if (route != null && routeLabel != null) {
-            Spacer(StorageWidthGap8)
+            Spacer(StorageWidthGap10)
             val openClick = remember(onOpen, route) { { onOpen(route) } }
             SuixingOutlinedButton(
                 onClick = openClick,
                 enabled = !busy,
+                cornerRadius = 10.dp,
                 modifier = StorageActionButtonModifier,
                 contentPadding = StorageActionButtonPadding,
             ) {

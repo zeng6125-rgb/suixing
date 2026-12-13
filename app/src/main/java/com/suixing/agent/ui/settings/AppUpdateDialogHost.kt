@@ -6,17 +6,23 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +57,7 @@ import com.suixing.agent.data.ReleaseAsset
 import com.suixing.agent.data.ReleaseInfo
 import com.suixing.agent.data.formatUpdateBytes
 import com.suixing.agent.data.formatUpdateSpeed
+import com.suixing.agent.ui.components.LocalDialogSecondaryAction
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.components.SuixingLinearProgressIndicator
@@ -63,6 +70,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 private const val STARTUP_UPDATE_CHECK_DELAY_MS = 2_500L
+private val UpdateNotesCardShape = RoundedCornerShape(12.dp)
 
 private enum class UpdateDownloadPhase { IDLE, DOWNLOADING, READY, FAILED }
 
@@ -226,8 +234,10 @@ private fun AppUpdateDialog() {
                 modifier = UpdateDialogScrollModifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = UpdateDialogSpacing,
             ) {
+                val bodyInk = LocalContentColor.current
+                val headingInk = MaterialTheme.colorScheme.onSurface
                 if (chrome.message.isNotBlank()) {
-                    Text(chrome.message, style = SettingsStyle.body)
+                    Text(chrome.message, color = headingInk)
                 }
                 if (update != null && selectedAsset != null) {
                     val assetLabel = remember(selectedAsset) {
@@ -241,7 +251,7 @@ private fun AppUpdateDialog() {
                     Text(
                         text = assetLabel,
                         style = SettingsStyle.description,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = bodyInk,
                     )
                 }
 
@@ -257,7 +267,7 @@ private fun AppUpdateDialog() {
                                 "已下载 $fileName。首次应用内更新需要先授予「安装未知应用」权限，授权后将自动继续安装。"
                             },
                             style = SettingsStyle.description,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = bodyInk,
                         )
                     }
 
@@ -273,34 +283,42 @@ private fun AppUpdateDialog() {
                 }
 
                 if (update != null && update.notes.isNotBlank()) {
-                    val headingColor = MaterialTheme.colorScheme.onSurface
-                    val bodyColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
-                    val formattedNotes = remember(update.notes, headingColor, bodyColor, codeBg) {
-                        formatReleaseNotesAnnotated(update.notes.take(3000), headingColor, bodyColor, codeBg)
+                    val notesContainerColor = headingInk.copy(alpha = 0.045f)
+                    val codeBg = headingInk.copy(alpha = 0.08f)
+                    val formattedNotes = remember(update.notes, headingInk, bodyInk, codeBg) {
+                        formatReleaseNotesAnnotated(update.notes.take(3000), headingInk, bodyInk, codeBg)
                     }
-                    Text(
-                        text = formattedNotes,
-                        style = SettingsStyle.description,
-                        color = bodyColor,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(notesContainerColor, UpdateNotesCardShape)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = formattedNotes,
+                            style = SettingsStyle.description,
+                            color = bodyInk,
+                        )
+                    }
                 }
 
                 if (update != null && chrome.phase != UpdateDownloadPhase.DOWNLOADING) {
                     val onOpenRelease = remember(context, update.url) {
                         { openExternalReleaseUrl(context, update.url) }
                     }
-                    Row(
-                        modifier = UpdateSecondaryRowModifier,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SuixingTextButton(onClick = onIgnoreUpdate) {
-                            Text("忽略此版本")
-                        }
-                        Spacer(Modifier.weight(1f))
-                        if (selectedAsset != null) {
-                            SuixingTextButton(onClick = onOpenRelease) {
-                                Text("发布页")
+                    CompositionLocalProvider(LocalDialogSecondaryAction provides true) {
+                        Row(
+                            modifier = UpdateSecondaryRowModifier,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SuixingTextButton(onClick = onIgnoreUpdate) {
+                                Text("忽略此版本")
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (selectedAsset != null) {
+                                SuixingTextButton(onClick = onOpenRelease) {
+                                    Text("发布页")
+                                }
                             }
                         }
                     }
@@ -428,7 +446,7 @@ private fun AppUpdateDownloadProgress() {
     Text(
         text = progressLabel,
         style = SettingsStyle.description,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = LocalContentColor.current,
     )
 }
 

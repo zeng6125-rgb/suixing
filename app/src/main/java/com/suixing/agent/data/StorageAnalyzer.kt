@@ -30,7 +30,7 @@ internal enum class StorageCategory(
     ),
     TOOL_OUTPUTS_LOGS(
         title = "工具输出与日志",
-        description = "超长工具输出、自动化截图、任务日志与诊断文件",
+        description = "超长工具输出、截图、任务日志与临时诊断文件",
         cleanable = true,
     ),
     APP_CACHE(
@@ -64,6 +64,7 @@ internal data class StorageCategoryReport(
 internal data class StorageAnalysisReport(
     val totalBytes: Long,
     val reclaimableBytes: Long,
+    val reclaimableFiles: Int,
     val categories: List<StorageCategoryReport>,
     val scannedAtMillis: Long,
 )
@@ -72,6 +73,7 @@ internal data class StorageAnalysisReport(
 internal data class StorageCleanupResult(
     val freedBytes: Long,
     val deletedFiles: Int,
+    val skippedFiles: Int = 0,
 )
 
 internal data class StorageRoots(
@@ -86,7 +88,9 @@ internal object StorageAnalyzer {
         "last-http-error.json",
         "http-dump-full",
         "plugin-trace.log",
+        "plugin-trace.log.1",
         "retry-trace.log",
+        "profile.md.bak",
     )
 
     private val CHAT_SUBDIRS = setOf("chats", "subagent_records", "deleted-usage")
@@ -100,14 +104,19 @@ internal object StorageAnalyzer {
         externalCacheDir = context.externalCacheDir,
     )
 
-    suspend fun analyze(context: Context): StorageAnalysisReport = withContext(Dispatchers.IO) {
-        analyze(roots(context))
+    suspend fun analyze(
+        context: Context,
+        protectedPaths: Set<String> = emptySet(),
+    ): StorageAnalysisReport = withContext(Dispatchers.IO) {
+        analyze(roots(context), protectedPaths = protectedPaths)
     }
 
     internal fun analyze(
         roots: StorageRoots,
         nowMillis: Long = System.currentTimeMillis(),
+        protectedPaths: Set<String> = emptySet(),
     ): StorageAnalysisReport {
+        val canonicalProtected = canonicalizePaths(protectedPaths)
         val workspaceRoot = roots.externalFilesDir ?: roots.filesDir
         val distinctExternalFiles = roots.externalFilesDir?.takeUnless { samePath(it, roots.filesDir) }
         val distinctExternalCache = roots.externalCacheDir?.takeUnless { samePath(it, roots.cacheDir) }
@@ -117,13 +126,13 @@ internal object StorageAnalyzer {
         val appUpdatesDir = File(roots.cacheDir, "app_updates")
 
         // 1. Attachments staging (inbox + camera_captures)
-        val inboxStats = measurePath(inboxDir)
-        val cameraStats = measurePath(cameraDir)
+        val inboxStats = measurePath(inboxDir, canonicalProtected)
+        val cameraStats = measurePath(cameraDir, canonicalProtected)
         val attachmentBytes = inboxStats.bytes + cameraStats.bytes
         val attachmentFiles = inboxStats.files + cameraStats.files
         val attachmentDetail = buildDetail(
-            if (inboxStats.bytes > 0L) "暂存文件 ${formatStorageBytes(inboxStats.bytes)}" else null,
-            if (cameraStats.bytes > 0L) "拍照临时 ${formatStorageBytes(cameraStats.bytes)}" else null,
+            if (inboxStats.files > 0) "暂存文件 ${formatStorageBytes(inboxStats.bytes)}" else null,
+            if (cameraStats.files > 0) "拍照临时 ${formatStorageBytes(cameraStats.bytes)}" else null,
         )
 
         // 2. Chats & subagent transcripts
@@ -142,35 +151,46 @@ internal object StorageAnalyzer {
         val chatCount = countConversations(File(roots.filesDir, "chats"))
         val chatDetail = if (chatCount > 0) "共 $chatCount 个会话" else ""
 
-        // 3. Tool outputs, automation shots, shell job logs, diagnostic logs
-        var toolBytes = 0L
-        var toolFiles = 0
-        val tooloutStats = measurePath(File(roots.filesDir, "toolout"))
-        val shotsStats = measurePath(File(roots.filesDir, "shots"))
-        val jobsStats = measurePath(File(roots.filesDir, "jobs"))
-        toolBytes += tooloutStats.bytes + shotsStats.bytes + jobsStats.bytes
-        toolFiles += tooloutStats.files + shotsStats.files + jobsStats.files
+        // 3. Tool outputs, automation shots, finished shell job logs, diagnostic/temp files
+        val tooloutStats = measurePath(File(roots.filesDir, "toolout"), canonicalProtected)
+        val shotsStats = measurePath(File(roots.filesDir, "shots"), canonicalProtected)
+        val jobsStats = measurePath(File(roots.filesDir, "jobs"), canonicalProtected)
         val diagFiles = listDiagnosticFiles(roots.filesDir)
+        var diagBytes = 0L
+        var diagCount = 0
         for (file in diagFiles) {
+            if (canonicalPathOf(file) in canonicalProtected) continue
             val s = measurePath(file)
-            toolBytes += s.bytes
-            toolFiles += s.files
+            diagBytes += s.bytes
+            diagCount += s.files
         }
+        val toolBytes = tooloutStats.bytes + shotsStats.bytes + jobsStats.bytes + diagBytes
+        val toolFiles = tooloutStats.files + shotsStats.files + jobsStats.files + diagCount
         val toolDetail = buildDetail(
-            if (tooloutStats.bytes > 0L) "输出 ${formatStorageBytes(tooloutStats.bytes)}" else null,
-            if (shotsStats.bytes > 0L) "截图 ${formatStorageBytes(shotsStats.bytes)}" else null,
-            if (jobsStats.bytes > 0L) "任务日志 ${formatStorageBytes(jobsStats.bytes)}" else null,
+            if (tooloutStats.files > 0) "输出 ${formatStorageBytes(tooloutStats.bytes)}" else null,
+            if (shotsStats.files > 0) "截图 ${formatStorageBytes(shotsStats.bytes)}" else null,
+            if (jobsStats.files > 0) "任务日志 ${formatStorageBytes(jobsStats.bytes)}" else null,
+            if (diagCount > 0) "日志与临时 ${formatStorageBytes(diagBytes)}" else null,
         )
 
         // 4. App cache + downloaded APK updates (excluding camera_captures already counted above)
-        val updatesStats = measurePath(appUpdatesDir)
-        val internalCacheStats = measureChildrenExcluding(roots.cacheDir, excludedNames = setOf("camera_captures"))
-        val externalCacheStats = distinctExternalCache?.let { measurePath(it) } ?: DirStats.ZERO
+        val updatesStats = measurePath(appUpdatesDir, canonicalProtected)
+        val internalCacheStats = measureChildrenExcluding(
+            roots.cacheDir,
+            excludedNames = setOf("camera_captures"),
+            protectedPaths = canonicalProtected,
+        )
+        val externalCacheStats = distinctExternalCache?.let { measurePath(it, canonicalProtected) } ?: DirStats.ZERO
         val cacheBytes = internalCacheStats.bytes + externalCacheStats.bytes
         val cacheFiles = internalCacheStats.files + externalCacheStats.files
+        val otherCacheBytes = (cacheBytes - updatesStats.bytes).coerceAtLeast(0L)
         val cacheDetail = buildDetail(
-            if (updatesStats.bytes > 0L) "安装包 ${formatStorageBytes(updatesStats.bytes)}" else null,
-            if (cacheBytes - updatesStats.bytes > 0L) "图片与运行缓存 ${formatStorageBytes(cacheBytes - updatesStats.bytes)}" else null,
+            if (updatesStats.files > 0) "安装包 ${formatStorageBytes(updatesStats.bytes)}" else null,
+            if (otherCacheBytes > 0L || (cacheFiles - updatesStats.files) > 0) {
+                "图片与运行缓存 ${formatStorageBytes(otherCacheBytes)}"
+            } else {
+                null
+            },
         )
 
         // 5. Workspace files (externalFilesDir excluding inbox)
@@ -189,7 +209,7 @@ internal object StorageAnalyzer {
         val systemStats = measureChildrenExcluding(
             roots.filesDir,
             excludedNames = excludedFromSystem,
-            excludeLogFiles = true,
+            excludeDiagnosticTempFiles = true,
         )
         val linuxStats = measurePath(File(roots.filesDir, "linux"))
         val systemDetail = if (linuxStats.bytes > 0L) {
@@ -207,10 +227,13 @@ internal object StorageAnalyzer {
             StorageCategoryReport(StorageCategory.SYSTEM_DATA, systemStats.bytes, systemStats.files, systemDetail),
         )
         val totalBytes = reports.sumOf { it.bytes }
-        val reclaimableBytes = reports.filter { it.category.cleanable }.sumOf { it.bytes }
+        val cleanableReports = reports.filter { it.category.cleanable }
+        val reclaimableBytes = cleanableReports.sumOf { it.bytes }
+        val reclaimableFiles = cleanableReports.sumOf { it.fileCount }
         return StorageAnalysisReport(
             totalBytes = totalBytes,
             reclaimableBytes = reclaimableBytes,
+            reclaimableFiles = reclaimableFiles,
             categories = reports,
             scannedAtMillis = nowMillis,
         )
@@ -221,12 +244,14 @@ internal object StorageAnalyzer {
         category: StorageCategory,
         skipActiveUpdateDownloads: Boolean = false,
         skipActiveJobs: Boolean = false,
+        protectedPaths: Set<String> = emptySet(),
     ): StorageCleanupResult = withContext(Dispatchers.IO) {
         clearCategory(
             roots = roots(context),
             category = category,
             skipActiveUpdateDownloads = skipActiveUpdateDownloads,
             skipActiveJobs = skipActiveJobs,
+            protectedPaths = protectedPaths,
         )
     }
 
@@ -234,11 +259,13 @@ internal object StorageAnalyzer {
         context: Context,
         skipActiveUpdateDownloads: Boolean = false,
         skipActiveJobs: Boolean = false,
+        protectedPaths: Set<String> = emptySet(),
     ): StorageCleanupResult = withContext(Dispatchers.IO) {
         clearAllReclaimable(
             roots = roots(context),
             skipActiveUpdateDownloads = skipActiveUpdateDownloads,
             skipActiveJobs = skipActiveJobs,
+            protectedPaths = protectedPaths,
         )
     }
 
@@ -246,16 +273,19 @@ internal object StorageAnalyzer {
         roots: StorageRoots,
         skipActiveUpdateDownloads: Boolean = false,
         skipActiveJobs: Boolean = false,
+        protectedPaths: Set<String> = emptySet(),
     ): StorageCleanupResult {
         var freed = 0L
         var deleted = 0
+        var skipped = 0
         for (category in StorageCategory.entries) {
             if (!category.cleanable) continue
-            val res = clearCategory(roots, category, skipActiveUpdateDownloads, skipActiveJobs)
+            val res = clearCategory(roots, category, skipActiveUpdateDownloads, skipActiveJobs, protectedPaths)
             freed += res.freedBytes
             deleted += res.deletedFiles
+            skipped += res.skippedFiles
         }
-        return StorageCleanupResult(freedBytes = freed, deletedFiles = deleted)
+        return StorageCleanupResult(freedBytes = freed, deletedFiles = deleted, skippedFiles = skipped)
     }
 
     internal fun clearCategory(
@@ -263,34 +293,44 @@ internal object StorageAnalyzer {
         category: StorageCategory,
         skipActiveUpdateDownloads: Boolean = false,
         skipActiveJobs: Boolean = false,
+        protectedPaths: Set<String> = emptySet(),
     ): StorageCleanupResult {
-        if (!category.cleanable) return StorageCleanupResult(0L, 0)
+        if (!category.cleanable) return StorageCleanupResult(0L, 0, 0)
+        val canonicalProtected = canonicalizePaths(protectedPaths)
         val workspaceRoot = roots.externalFilesDir ?: roots.filesDir
         val distinctExternalCache = roots.externalCacheDir?.takeUnless { samePath(it, roots.cacheDir) }
         var freed = 0L
         var deleted = 0
+        var skipped = 0
 
-        fun add(stats: DirStats) {
+        fun add(stats: DeleteStats) {
             freed += stats.bytes
             deleted += stats.files
+            skipped += stats.skipped
         }
 
         when (category) {
             StorageCategory.ATTACHMENTS -> {
-                add(deleteChildren(File(workspaceRoot, "inbox")))
-                add(deleteChildren(File(roots.cacheDir, "camera_captures")))
+                add(deleteChildren(File(workspaceRoot, "inbox"), canonicalProtected))
+                add(deleteChildren(File(roots.cacheDir, "camera_captures"), canonicalProtected))
             }
             StorageCategory.TOOL_OUTPUTS_LOGS -> {
-                add(deleteChildren(File(roots.filesDir, "toolout")))
-                add(deleteChildren(File(roots.filesDir, "shots")))
+                add(deleteChildren(File(roots.filesDir, "toolout"), canonicalProtected))
+                add(deleteChildren(File(roots.filesDir, "shots"), canonicalProtected))
                 if (!skipActiveJobs) {
-                    add(deleteChildren(File(roots.filesDir, "jobs")))
+                    add(deleteChildren(File(roots.filesDir, "jobs"), canonicalProtected))
                 }
                 for (file in listDiagnosticFiles(roots.filesDir)) {
+                    if (canonicalPathOf(file) in canonicalProtected) {
+                        skipped++
+                        continue
+                    }
                     val len = if (file.isFile) file.length().coerceAtLeast(0L) else 0L
-                    if (runCatching { file.delete() }.getOrDefault(false)) {
+                    if (forceDeleteFile(file)) {
                         freed += len
                         deleted++
+                    } else {
+                        skipped++
                     }
                 }
             }
@@ -299,9 +339,9 @@ internal object StorageAnalyzer {
                     add("camera_captures")
                     if (skipActiveUpdateDownloads) add("app_updates")
                 }
-                add(deleteChildrenExcluding(roots.cacheDir, excludedNames = excluded))
+                add(deleteChildrenExcluding(roots.cacheDir, excludedNames = excluded, protectedPaths = canonicalProtected))
                 if (distinctExternalCache != null) {
-                    add(deleteChildren(distinctExternalCache))
+                    add(deleteChildren(distinctExternalCache, canonicalProtected))
                 }
             }
             StorageCategory.CHATS,
@@ -309,7 +349,7 @@ internal object StorageAnalyzer {
             StorageCategory.SYSTEM_DATA,
             -> Unit
         }
-        return StorageCleanupResult(freedBytes = freed, deletedFiles = deleted)
+        return StorageCleanupResult(freedBytes = freed, deletedFiles = deleted, skippedFiles = skipped)
     }
 
     private fun countConversations(chatsDir: File): Int {
@@ -329,24 +369,50 @@ internal object StorageAnalyzer {
         return chatsDir.listFiles()?.count { it.isFile && it.name.endsWith(".json") } ?: 0
     }
 
+    private fun isDiagnosticOrTempFile(file: File): Boolean {
+        if (!file.isFile) return false
+        val name = file.name
+        return name in DIAGNOSTIC_FILE_NAMES ||
+            name.endsWith(".log") ||
+            name.contains(".log.") ||
+            name.endsWith(".tmp") ||
+            name.endsWith(".part") ||
+            name.endsWith(".bak")
+    }
+
     private fun listDiagnosticFiles(filesDir: File): List<File> {
         if (!filesDir.isDirectory) return emptyList()
         val children = filesDir.listFiles() ?: return emptyList()
-        return children.filter { file ->
-            file.isFile && (file.name in DIAGNOSTIC_FILE_NAMES || file.name.endsWith(".log"))
-        }
+        return children.filter(::isDiagnosticOrTempFile)
+    }
+
+    private fun canonicalPathOf(file: File): String =
+        runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+
+    private fun canonicalizePaths(paths: Set<String>): Set<String> {
+        if (paths.isEmpty()) return emptySet()
+        return paths.mapTo(HashSet(paths.size)) { canonicalPathOf(File(it)) }
     }
 
     private fun samePath(a: File, b: File): Boolean =
-        runCatching { a.canonicalPath == b.canonicalPath }.getOrDefault(a.absolutePath == b.absolutePath)
+        canonicalPathOf(a) == canonicalPathOf(b)
 
     private fun isSymlink(file: File): Boolean =
         runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
 
+    private fun forceDeleteFile(file: File): Boolean {
+        if (runCatching { file.delete() }.getOrDefault(false)) return true
+        return runCatching {
+            file.setWritable(true)
+            file.delete()
+        }.getOrDefault(false)
+    }
+
     private fun measureChildrenExcluding(
         dir: File,
         excludedNames: Set<String>,
-        excludeLogFiles: Boolean = false,
+        excludeDiagnosticTempFiles: Boolean = false,
+        protectedPaths: Set<String> = emptySet(),
     ): DirStats {
         if (!dir.isDirectory) return DirStats.ZERO
         val children = dir.listFiles() ?: return DirStats.ZERO
@@ -354,16 +420,17 @@ internal object StorageAnalyzer {
         var files = 0
         for (child in children) {
             if (child.name in excludedNames) continue
-            if (excludeLogFiles && child.isFile && child.name.endsWith(".log")) continue
-            val s = measurePath(child)
+            if (excludeDiagnosticTempFiles && isDiagnosticOrTempFile(child)) continue
+            val s = measurePath(child, protectedPaths)
             bytes += s.bytes
             files += s.files
         }
         return DirStats(bytes, files)
     }
 
-    private fun measurePath(root: File): DirStats {
+    private fun measurePath(root: File, protectedPaths: Set<String> = emptySet()): DirStats {
         if (!root.exists() || isSymlink(root)) return DirStats.ZERO
+        if (protectedPaths.isNotEmpty() && canonicalPathOf(root) in protectedPaths) return DirStats.ZERO
         if (root.isFile) return DirStats(root.length().coerceAtLeast(0L), 1)
         var bytes = 0L
         var files = 0
@@ -374,6 +441,7 @@ internal object StorageAnalyzer {
             val children = current.listFiles() ?: continue
             for (child in children) {
                 if (isSymlink(child)) continue
+                if (protectedPaths.isNotEmpty() && canonicalPathOf(child) in protectedPaths) continue
                 if (child.isDirectory) {
                     stack.addLast(child)
                 } else if (child.isFile) {
@@ -385,43 +453,61 @@ internal object StorageAnalyzer {
         return DirStats(bytes, files)
     }
 
-    private fun deleteChildren(dir: File): DirStats = deleteChildrenExcluding(dir, emptySet())
+    private fun deleteChildren(dir: File, protectedPaths: Set<String> = emptySet()): DeleteStats =
+        deleteChildrenExcluding(dir, emptySet(), protectedPaths)
 
-    private fun deleteChildrenExcluding(dir: File, excludedNames: Set<String>): DirStats {
-        if (!dir.isDirectory) return DirStats.ZERO
-        val children = dir.listFiles() ?: return DirStats.ZERO
+    private fun deleteChildrenExcluding(
+        dir: File,
+        excludedNames: Set<String>,
+        protectedPaths: Set<String> = emptySet(),
+    ): DeleteStats {
+        if (!dir.isDirectory) return DeleteStats.ZERO
+        val children = dir.listFiles() ?: return DeleteStats.ZERO
         var bytes = 0L
         var files = 0
+        var skipped = 0
         for (child in children) {
             if (child.name in excludedNames) continue
-            val s = deleteTree(child)
+            val s = deleteTree(child, protectedPaths)
             bytes += s.bytes
             files += s.files
+            skipped += s.skipped
         }
-        return DirStats(bytes, files)
+        return DeleteStats(bytes, files, skipped)
     }
 
-    private fun deleteTree(target: File): DirStats {
-        if (!target.exists()) return DirStats.ZERO
+    private fun deleteTree(target: File, protectedPaths: Set<String> = emptySet()): DeleteStats {
+        if (!target.exists()) return DeleteStats.ZERO
+        if (protectedPaths.isNotEmpty() && canonicalPathOf(target) in protectedPaths) {
+            return DeleteStats(0L, 0, skipped = 1)
+        }
         if (isSymlink(target) || target.isFile) {
             val len = if (target.isFile && !isSymlink(target)) target.length().coerceAtLeast(0L) else 0L
-            return if (runCatching { target.delete() }.getOrDefault(false)) DirStats(len, 1) else DirStats.ZERO
+            return if (forceDeleteFile(target)) {
+                DeleteStats(len, 1, 0)
+            } else {
+                DeleteStats(0L, 0, 1)
+            }
         }
         var bytes = 0L
         var files = 0
+        var skipped = 0
         val children = target.listFiles()
         if (children != null) {
             for (child in children) {
-                val s = deleteTree(child)
+                val s = deleteTree(child, protectedPaths)
                 bytes += s.bytes
                 files += s.files
+                skipped += s.skipped
             }
         }
-        try {
-            target.delete()
-        } catch (_: Throwable) {
+        if (skipped == 0) {
+            try {
+                target.delete()
+            } catch (_: Throwable) {
+            }
         }
-        return DirStats(bytes, files)
+        return DeleteStats(bytes, files, skipped)
     }
 
     private fun buildDetail(vararg parts: String?): String =
@@ -430,6 +516,12 @@ internal object StorageAnalyzer {
     private data class DirStats(val bytes: Long, val files: Int) {
         companion object {
             val ZERO = DirStats(0L, 0)
+        }
+    }
+
+    private data class DeleteStats(val bytes: Long, val files: Int, val skipped: Int) {
+        companion object {
+            val ZERO = DeleteStats(0L, 0, 0)
         }
     }
 }

@@ -25,6 +25,7 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +63,9 @@ internal fun resolveTextButtonContentColor(
     if (enabled) defaultInk else disabledInk,
 )
 
+/** Marks secondary/dismiss dialog buttons so their default ink stays calm and muted vs confirm. */
+internal val LocalDialogSecondaryAction = staticCompositionLocalOf { false }
+
 private val MiuixTextButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 
 @Composable
@@ -91,11 +95,12 @@ internal fun SuixingTextButton(
             disabledOverride = colors?.disabledContainerColor,
             enabled = enabled,
         )
+        val secondary = LocalDialogSecondaryAction.current
         val ink = resolveTextButtonContentColor(
             override = colors?.contentColor,
             disabledOverride = colors?.disabledContentColor,
             enabled = enabled,
-            defaultInk = scheme.primary,
+            defaultInk = if (secondary) scheme.onBackgroundVariant else scheme.primary,
             disabledInk = scheme.disabledOnSurface,
         )
         val compact = contentPadding != null
@@ -149,12 +154,18 @@ internal fun SuixingTextButton(
         }
         return
     }
+    val secondary = LocalDialogSecondaryAction.current
+    val resolvedColors = colors ?: if (secondary) {
+        ButtonDefaults.textButtonColors(contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)
+    } else {
+        ButtonDefaults.textButtonColors()
+    }
     TextButton(
         onClick = onClick,
         modifier = scaledModifier,
         enabled = enabled,
         shape = shape ?: ButtonDefaults.textShape,
-        colors = colors ?: ButtonDefaults.textButtonColors(),
+        colors = resolvedColors,
         elevation = elevation,
         border = border,
         contentPadding = contentPadding ?: ButtonDefaults.TextButtonContentPadding,

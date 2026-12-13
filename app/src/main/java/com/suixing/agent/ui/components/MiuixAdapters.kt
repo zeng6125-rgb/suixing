@@ -1002,11 +1002,13 @@ internal fun MiuixDialog(
                 }
                 if (title != null) {
                     val titleStyle = remember(styles.title4, scheme.onBackground) {
-                        styles.title4.copy(fontWeight = FontWeight.Bold, color = scheme.onBackground)
+                        styles.title4.copy(fontWeight = FontWeight.SemiBold, color = scheme.onBackground)
                     }
-                    ProvideTextStyle(titleStyle) {
-                        Box(if (text != null) MiuixDialogTitleBottom12Modifier else MiuixDialogTitleBottom16Modifier) {
-                            title()
+                    ProvideDualContentColor(scheme.onBackground) {
+                        ProvideTextStyle(titleStyle) {
+                            Box(if (text != null) MiuixDialogTitleBottom12Modifier else MiuixDialogTitleBottom16Modifier) {
+                                title()
+                            }
                         }
                     }
                 }
@@ -1014,9 +1016,11 @@ internal fun MiuixDialog(
                     val bodyStyle = remember(styles.body1, scheme.onBackgroundVariant) {
                         styles.body1.copy(color = scheme.onBackgroundVariant)
                     }
-                    ProvideTextStyle(bodyStyle) {
-                        Box(Modifier.weight(1f, fill = false).then(MiuixDialogTextBottom16Modifier)) {
-                            text()
+                    ProvideDualContentColor(scheme.onBackgroundVariant) {
+                        ProvideTextStyle(bodyStyle) {
+                            Box(Modifier.weight(1f, fill = false).then(MiuixDialogTextBottom16Modifier)) {
+                                text()
+                            }
                         }
                     }
                 }
@@ -1026,7 +1030,11 @@ internal fun MiuixDialog(
                     verticalArrangement = MiuixDialogActionsVerticalArrangement,
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    dismissButton?.invoke(scope)
+                    if (dismissButton != null) {
+                        CompositionLocalProvider(LocalDialogSecondaryAction provides true) {
+                            dismissButton.invoke(scope)
+                        }
+                    }
                     confirmButton(scope)
                 }
             }

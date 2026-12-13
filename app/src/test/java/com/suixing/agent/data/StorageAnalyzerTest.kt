@@ -143,4 +143,44 @@ class StorageAnalyzerTest {
         assertEquals("2.5 MB", formatStorageBytes((2.5 * 1024 * 1024).toLong()))
         assertEquals("1.50 GB", formatStorageBytes((1.5 * 1024 * 1024 * 1024).toLong()))
     }
+
+    @Test
+    fun `protectedPaths only excludes running job log while finished jobs, rotated logs, and 0-byte temps clean`() {
+        val sandbox = Files.createTempDirectory("storage-protected-test").toFile()
+        try {
+            val filesDir = File(sandbox, "files").apply { mkdirs() }
+            val cacheDir = File(sandbox, "cache").apply { mkdirs() }
+
+            val activeJobLog = File(filesDir, "jobs/running.log").also { writeBytes(it, 1_000) }
+            val finishedJobLog = File(filesDir, "jobs/done.log").also { writeBytes(it, 800) }
+            val rotatedLog = File(filesDir, "plugin-trace.log.1").also { writeBytes(it, 400) }
+            val zeroTemp = File(filesDir, "stale.tmp").also { writeBytes(it, 0) }
+            val bakFile = File(filesDir, "profile.md.bak").also { writeBytes(it, 200) }
+
+            val roots = StorageRoots(filesDir, cacheDir, null, null)
+            val protected = setOf(activeJobLog.absolutePath)
+
+            val report = StorageAnalyzer.analyze(roots, protectedPaths = protected)
+            val toolReport = report.categories.first { it.category == StorageCategory.TOOL_OUTPUTS_LOGS }
+            assertEquals(1_400L, toolReport.bytes)
+            assertEquals(4, toolReport.fileCount)
+            assertEquals(4, report.reclaimableFiles)
+
+            val result = StorageAnalyzer.clearCategory(
+                roots = roots,
+                category = StorageCategory.TOOL_OUTPUTS_LOGS,
+                protectedPaths = protected,
+            )
+            assertEquals(1_400L, result.freedBytes)
+            assertEquals(4, result.deletedFiles)
+            assertEquals(1, result.skippedFiles)
+            assertTrue("active job log must survive", activeJobLog.exists())
+            assertFalse(finishedJobLog.exists())
+            assertFalse(rotatedLog.exists())
+            assertFalse(zeroTemp.exists())
+            assertFalse(bakFile.exists())
+        } finally {
+            sandbox.deleteRecursively()
+        }
+    }
 }
