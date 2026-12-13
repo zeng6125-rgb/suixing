@@ -100,7 +100,7 @@ internal fun SuixingTextButton(
             override = colors?.contentColor,
             disabledOverride = colors?.disabledContentColor,
             enabled = enabled,
-            defaultInk = if (secondary) scheme.onBackgroundVariant else scheme.primary,
+            defaultInk = if (secondary) scheme.onBackground.copy(alpha = 0.72f) else scheme.primary,
             disabledInk = scheme.disabledOnSurface,
         )
         val compact = contentPadding != null
@@ -156,7 +156,9 @@ internal fun SuixingTextButton(
     }
     val secondary = LocalDialogSecondaryAction.current
     val resolvedColors = colors ?: if (secondary) {
-        ButtonDefaults.textButtonColors(contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)
+        ButtonDefaults.textButtonColors(
+            contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+        )
     } else {
         ButtonDefaults.textButtonColors()
     }

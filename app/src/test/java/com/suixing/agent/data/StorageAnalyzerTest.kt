@@ -2,6 +2,7 @@ package com.suixing.agent.data
 
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -77,7 +78,7 @@ class StorageAnalyzerTest {
     }
 
     @Test
-    fun `cleanup deletes only cleanable buckets and respects active download and job guards`() {
+    fun `cleanup deletes only cleanable buckets and respects active download and job guards`() = runBlocking {
         val sandbox = Files.createTempDirectory("storage-cleanup-test").toFile()
         try {
             val filesDir = File(sandbox, "files").apply { mkdirs() }
@@ -145,7 +146,7 @@ class StorageAnalyzerTest {
     }
 
     @Test
-    fun `protectedPaths only excludes running job log while finished jobs, rotated logs, and 0-byte temps clean`() {
+    fun `protectedPaths only excludes running job log while finished jobs, rotated logs, and 0-byte temps clean`() = runBlocking {
         val sandbox = Files.createTempDirectory("storage-protected-test").toFile()
         try {
             val filesDir = File(sandbox, "files").apply { mkdirs() }
@@ -165,6 +166,8 @@ class StorageAnalyzerTest {
             assertEquals(1_400L, toolReport.bytes)
             assertEquals(4, toolReport.fileCount)
             assertEquals(4, report.reclaimableFiles)
+            // Protected active job log is not counted as cleanable; total still reflects full disk usage.
+            assertEquals(2_400L, report.totalBytes)
 
             val result = StorageAnalyzer.clearCategory(
                 roots = roots,
@@ -173,7 +176,7 @@ class StorageAnalyzerTest {
             )
             assertEquals(1_400L, result.freedBytes)
             assertEquals(4, result.deletedFiles)
-            assertEquals(1, result.skippedFiles)
+            assertEquals(0, result.skippedFiles)
             assertTrue("active job log must survive", activeJobLog.exists())
             assertFalse(finishedJobLog.exists())
             assertFalse(rotatedLog.exists())

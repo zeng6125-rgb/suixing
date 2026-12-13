@@ -106,14 +106,15 @@ internal fun SuixingDialog(
                     }
                 }
                 title?.let {
-                    CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.titleContentColor) {
+                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
                         ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
                             Box(if (icon == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
                         }
                     }
                 }
                 text?.let {
-                    CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.textContentColor) {
+                    val bodyInk = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f)
+                    CompositionLocalProvider(LocalContentColor provides bodyInk) {
                         ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
                             Box(if (title == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
                         }

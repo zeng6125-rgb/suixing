@@ -1013,10 +1013,11 @@ internal fun MiuixDialog(
                     }
                 }
                 if (text != null) {
-                    val bodyStyle = remember(styles.body1, scheme.onBackgroundVariant) {
-                        styles.body1.copy(color = scheme.onBackgroundVariant)
+                    val bodyInk = scheme.onBackground.copy(alpha = 0.84f)
+                    val bodyStyle = remember(styles.body1, bodyInk) {
+                        styles.body1.copy(color = bodyInk)
                     }
-                    ProvideDualContentColor(scheme.onBackgroundVariant) {
+                    ProvideDualContentColor(bodyInk) {
                         ProvideTextStyle(bodyStyle) {
                             Box(Modifier.weight(1f, fill = false).then(MiuixDialogTextBottom16Modifier)) {
                                 text()
