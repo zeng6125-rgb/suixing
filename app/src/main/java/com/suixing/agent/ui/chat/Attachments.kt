@@ -3,6 +3,8 @@ package com.suixing.agent.ui.chat
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -243,36 +245,78 @@ internal const val FULL_PREVIEW_PX = 2160
  * push that field off the screen. The tally covers the items that do not fit.
  */
 
-internal const val ATTACHMENT_MAX_WIDTH = 1280
+internal const val ATTACHMENT_MAX_WIDTH = 2048
+private const val ATTACHMENT_JPEG_QUALITY = 86
+
+internal fun attachmentSampleSize(width: Int, height: Int, maxEdge: Int = ATTACHMENT_MAX_WIDTH): Int {
+    val longest = maxOf(width, height)
+    if (longest <= 0 || maxEdge <= 0) return 1
+    var scale = 1
+    while (longest / (scale * 2) >= maxEdge) {
+        scale *= 2
+    }
+    return scale
+}
 
 internal fun readAttachment(context: Context, uri: Uri, kind: AttachKind): Attachment? = when (kind) {
     AttachKind.IMAGE -> decodeImage(context, uri)
     AttachKind.FILE -> importFile(context, uri)
 }
 
-internal fun decodeImage(context: Context, uri: Uri): Attachment? = runCatching {
+internal fun decodeImage(context: Context, uri: Uri, labelOverride: String? = null): Attachment? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
 
-    var scale = 1
-    while (bounds.outWidth / scale > ATTACHMENT_MAX_WIDTH || bounds.outHeight / scale > ATTACHMENT_MAX_WIDTH) {
-        scale *= 2
-    }
+    val scale = attachmentSampleSize(bounds.outWidth, bounds.outHeight, ATTACHMENT_MAX_WIDTH)
     val options = BitmapFactory.Options().apply { inSampleSize = scale }
-    val bitmap = context.contentResolver.openInputStream(uri)?.use {
+    val decoded = context.contentResolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it, null, options)
     } ?: return@runCatching null
-    bitmapAttachment(bitmap, displayName(context, uri) ?: "图片")
+    val oriented = applyExifOrientation(context, uri, decoded)
+    try {
+        bitmapAttachment(oriented, labelOverride ?: displayName(context, uri) ?: "图片")
+    } finally {
+        if (oriented !== decoded && !decoded.isRecycled) decoded.recycle()
+    }
 }.getOrNull()
 
-/** Camera and gallery both land here: one JPEG, small enough to send every turn. */
+private fun applyExifOrientation(context: Context, uri: Uri, bitmap: Bitmap): Bitmap {
+    val orientation = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }
+    }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f)
+            matrix.postScale(-1f, 1f)
+        }
+        else -> return bitmap
+    }
+    return runCatching {
+        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }.getOrDefault(bitmap)
+}
+
+/** Camera and gallery both land here: sharp JPEG up to [ATTACHMENT_MAX_WIDTH] on the longest edge. */
 internal fun bitmapAttachment(bitmap: Bitmap, label: String = "照片"): Attachment {
-    val scaled = if (bitmap.width > ATTACHMENT_MAX_WIDTH) {
-        val ratio = ATTACHMENT_MAX_WIDTH.toFloat() / bitmap.width
+    val longest = maxOf(bitmap.width, bitmap.height)
+    val scaled = if (longest > ATTACHMENT_MAX_WIDTH) {
+        val ratio = ATTACHMENT_MAX_WIDTH.toFloat() / longest
         Bitmap.createScaledBitmap(
             bitmap,
-            ATTACHMENT_MAX_WIDTH,
+            (bitmap.width * ratio).toInt().coerceAtLeast(1),
             (bitmap.height * ratio).toInt().coerceAtLeast(1),
             true,
         )
@@ -280,7 +324,7 @@ internal fun bitmapAttachment(bitmap: Bitmap, label: String = "照片"): Attachm
         bitmap
     }
     val bytes = java.io.ByteArrayOutputStream()
-    scaled.compress(Bitmap.CompressFormat.JPEG, 82, bytes)
+    scaled.compress(Bitmap.CompressFormat.JPEG, ATTACHMENT_JPEG_QUALITY, bytes)
     val thumbnailScale = minOf(1f, 160f / maxOf(scaled.width, scaled.height))
     val thumbnail = if (thumbnailScale < 1f) Bitmap.createScaledBitmap(
         scaled,
@@ -288,6 +332,9 @@ internal fun bitmapAttachment(bitmap: Bitmap, label: String = "照片"): Attachm
         (scaled.height * thumbnailScale).toInt().coerceAtLeast(1),
         true,
     ) else scaled
+    if (scaled !== bitmap && scaled !== thumbnail && !scaled.isRecycled) {
+        scaled.recycle()
+    }
     return Attachment(
         base64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP),
         label = label,

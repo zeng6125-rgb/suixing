@@ -188,15 +188,13 @@ class ShellTools(
             .mapNotNull { (it as? JsonPrimitive)?.content?.takeIf { value -> java.io.File(value).isAbsolute }?.let { value -> java.io.File(value) } }
         return@withContext TouchFx.withUiOperation(context, if (shellToolDrivesUi(toolName, command)) "正在操作屏幕" else null) {
             drawInputFx(command, tool = toolName)
-            observeFileChanges(fileObservationRoots(runCatching { workspaceDir(context) }.getOrNull(), command, explicit)) {
+            val executeBlock: suspend () -> ToolResult = {
                 val strictBash = toolName == "bash"
                 val result: ShellResult = when (chosen) {
                     "root" -> if (strictBash) Shell.root(command, "bash") else Shell.root(command)
                     "shizuku" -> if (strictBash) Shell.shizuku(command, "bash") else Shell.shizuku(command)
                     else -> Shell.local(command, shell = shell)
                 }
-                // **bundledBash() 只探一次**（优化清单 tools-P2）：它是 NativeLib 目录上的 file.exists 探测，
-                // 原来在同一次调用里最多探两次。
                 val bundled = Shell.bundledBash() != null
                 val label = when (chosen) {
                     // root 档现在也走随包 bash（见 Shell.root），前缀照实标出来：没接上时仍写 root。
@@ -218,6 +216,14 @@ class ShellTools(
                 } else {
                     ToolResult.failure(prefix + result.render())
                 }
+            }
+            if (explicit.isEmpty() && isLikelyReadOnlyShellCommand(command)) {
+                executeBlock()
+            } else {
+                observeFileChanges(
+                    fileObservationRoots(runCatching { workspaceDir(context) }.getOrNull(), command, explicit),
+                    executeBlock,
+                )
             }
         }
     }
@@ -263,6 +269,10 @@ class ShellTools(
      */
     private fun drawInputFx(command: String, tool: String) {
         val fx = inspectInputFx(command)
+        if (!fx.hasAny) {
+            TouchFx.traceCall(context, tool = tool, detail = command, matched = emptyList())
+            return
+        }
         val matched = ArrayList<String>(4)
         if (fx.hasTap) {
             matched += "tap"
@@ -497,7 +507,10 @@ internal data class InputFxInspection(
     val hasSwipe: Boolean = false,
     val hasHandoff: Boolean = false,
     val hasTextOrKey: Boolean = false,
-)
+) {
+    val hasAny: Boolean
+        get() = hasTap || hasLongPress || hasSwipeHold || hasSwipe || hasHandoff || hasTextOrKey
+}
 
 internal fun inspectInputFx(command: String): InputFxInspection {
     val words = NativeShellInspect.inspectInputFx(command)
@@ -640,3 +653,178 @@ private val ShellTier.channel: String
         ShellTier.SHIZUKU -> "shizuku"
         ShellTier.LOCAL -> "local"
     }
+
+private val STRICT_READONLY_SHELL_CMDS = setOf(
+    "ls", "ll", "cat", "head", "tail", "pwd", "id", "whoami", "uname", "date",
+    "getprop", "ps", "df", "du", "free", "stat", "wc", "grep", "egrep", "fgrep", "rg",
+    "which", "type", "echo", "printf", "env", "printenv", "dumpsys", "wm", "logcat",
+    "uptime", "hostname", "realpath", "readlink", "dirname", "basename", "file",
+    "md5sum", "sha256sum", "sha1sum", "cksum", "tr", "cut", "sort", "uniq", "nl",
+    "rev", "fold", "diff", "cmp", "comm", "input", "am", "monkey", "ip", "ifconfig",
+    "ss", "netstat", "ping", "true", "false", "test", "[", "[[", "expr", "seq", "lsmod", "lscpu",
+)
+
+private val FIND_MUTATION_FLAGS = setOf(
+    "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
+)
+
+private val GIT_READONLY_SUBCMDS = setOf(
+    "status", "log", "diff", "show", "rev-parse", "ls-files", "describe", "remote",
+)
+
+/**
+ * Conservative fast-path classifier: returns true ONLY when every pipeline/chain segment is a
+ * strictly read-only command with no unquoted output redirection, command substitution, or subshell.
+ * Any unknown or potentially mutating command returns false and runs full filesystem observation.
+ */
+internal fun isLikelyReadOnlyShellCommand(command: String): Boolean {
+    val text = command.trim()
+    if (text.isEmpty() || text.length > 4_096) return false
+    var inSingle = false
+    var inDouble = false
+    var escaped = false
+    val segments = ArrayList<String>(4)
+    var segStart = 0
+    val n = text.length
+    var i = 0
+    while (i < n) {
+        val c = text[i]
+        if (escaped) {
+            escaped = false
+            i++
+            continue
+        }
+        if (c == '\\' && !inSingle) {
+            escaped = true
+            i++
+            continue
+        }
+        if (c == '\'' && !inDouble) {
+            inSingle = !inSingle
+            i++
+            continue
+        }
+        if (c == '"' && !inSingle) {
+            inDouble = !inDouble
+            i++
+            continue
+        }
+        if (!inSingle) {
+            // Command substitution can mutate inside double quotes too.
+            if (c == '`' || (c == '$' && i + 1 < n && text[i + 1] == '(')) return false
+        }
+        if (!inSingle && !inDouble) {
+            when (c) {
+                '>', '(', ')', '{', '}' -> return false
+                '|', ';', '\n' -> {
+                    segments += text.substring(segStart, i)
+                    if (c == '|' && i + 1 < n && text[i + 1] == '|') i++
+                    segStart = i + 1
+                }
+                '&' -> {
+                    if (i + 1 < n && text[i + 1] == '&') {
+                        segments += text.substring(segStart, i)
+                        i++
+                        segStart = i + 1
+                    } else {
+                        return false
+                    }
+                }
+            }
+        }
+        i++
+    }
+    if (inSingle || inDouble) return false
+    segments += text.substring(segStart, n)
+    var sawAny = false
+    for (rawSegment in segments) {
+        val tokens = tokenizeSimpleSegment(rawSegment) ?: return false
+        if (tokens.isEmpty()) continue
+        sawAny = true
+        var idx = 0
+        while (idx < tokens.size && isEnvAssignmentToken(tokens[idx])) idx++
+        if (idx >= tokens.size) return false
+        var cmd = tokens[idx]
+        if ((cmd == "\$BB" || cmd == "\"\$BB\"" || cmd.endsWith("/libbusybox.so") || cmd == "busybox") && idx + 1 < tokens.size) {
+            idx++
+            cmd = tokens[idx]
+        }
+        val base = cmd.substringAfterLast('/')
+        val arg1 = tokens.getOrNull(idx + 1)
+        val ok = when (base) {
+            in STRICT_READONLY_SHELL_CMDS -> true
+            "pm" -> arg1 == "list" || arg1 == "path" || arg1 == "dump"
+            "settings" -> arg1 == "get" || arg1 == "list"
+            "find" -> (idx + 1 until tokens.size).none { tokens[it] in FIND_MUTATION_FLAGS }
+            "git" -> {
+                var gitIdx = idx + 1
+                while (gitIdx < tokens.size && (tokens[gitIdx] == "-C" || tokens[gitIdx] == "--git-dir" || tokens[gitIdx] == "--work-tree")) {
+                    gitIdx += 2
+                }
+                val sub = tokens.getOrNull(gitIdx)
+                sub in GIT_READONLY_SUBCMDS
+            }
+            else -> false
+        }
+        if (!ok) return false
+    }
+    return sawAny
+}
+
+private fun isEnvAssignmentToken(token: String): Boolean {
+    val eq = token.indexOf('=')
+    if (eq <= 0) return false
+    val first = token[0]
+    if (!(first == '_' || first in 'A'..'Z' || first in 'a'..'z')) return false
+    for (i in 1 until eq) {
+        val c = token[i]
+        if (!(c == '_' || c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9')) return false
+    }
+    return true
+}
+
+private fun tokenizeSimpleSegment(segment: String): List<String>? {
+    val out = ArrayList<String>(8)
+    val cur = StringBuilder()
+    var inSingle = false
+    var inDouble = false
+    var escaped = false
+    var hasToken = false
+    for (i in segment.indices) {
+        val c = segment[i]
+        if (escaped) {
+            cur.append(c)
+            escaped = false
+            hasToken = true
+            continue
+        }
+        if (c == '\\' && !inSingle) {
+            escaped = true
+            hasToken = true
+            continue
+        }
+        if (c == '\'' && !inDouble) {
+            inSingle = !inSingle
+            hasToken = true
+            continue
+        }
+        if (c == '"' && !inSingle) {
+            inDouble = !inDouble
+            hasToken = true
+            continue
+        }
+        if (!inSingle && !inDouble && c.isWhitespace()) {
+            if (hasToken) {
+                out += cur.toString()
+                cur.setLength(0)
+                hasToken = false
+            }
+        } else {
+            cur.append(c)
+            hasToken = true
+        }
+    }
+    if (inSingle || inDouble) return null
+    if (hasToken) out += cur.toString()
+    return out
+}

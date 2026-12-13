@@ -241,16 +241,20 @@ internal suspend fun AgentRun.executeOneTool(
     // 正则去扫**完整参数**（修 5.1 后从 600 字预览改成了全文，`write_file` 的 content
     // 可达 4MB），是 O(参数长度 × hook 数) 的 CPU 活儿；而 `executeOneTool` 只把工具本体
     // 切到 IO，这里仍跑在调用方（Main）线程上。
-    val verdict = runCatching {
-        withContext(Dispatchers.IO) {
-            PluginRuntime.preExecute(hooks, call.name, call.arguments, risk)
+    val verdict = if (hooks.isEmpty()) {
+        HookVerdict(deny = false)
+    } else {
+        runCatching {
+            withContext(Dispatchers.IO) {
+                PluginRuntime.preExecute(hooks, call.name, call.arguments, risk)
+            }
         }
+            .getOrElse { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                PluginRuntime.logPluginError("hook 裁决失败（拒绝本次调用）", error)
+                HookVerdict(deny = true, message = "插件规则检查失败，本次调用未执行。")
+            }
     }
-        .getOrElse { error ->
-            if (error is kotlinx.coroutines.CancellationException) throw error
-            PluginRuntime.logPluginError("hook 裁决失败（拒绝本次调用）", error)
-            HookVerdict(deny = true, message = "插件规则检查失败，本次调用未执行。")
-        }
     var toolMs = 0L
     val result = if (runner == null) {
         ToolResult.failure("未知工具：${call.name}")

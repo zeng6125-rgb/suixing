@@ -17,10 +17,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
@@ -28,6 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.data.AppUpdateCoordinator
 import com.suixing.agent.data.AppUpdateDownloadState
@@ -49,12 +54,28 @@ private const val STARTUP_UPDATE_CHECK_DELAY_MS = 2_500L
 @Composable
 internal fun AppUpdateHost(onboardingVisible: Boolean) {
     val context = LocalContext.current
+    val onboardingNow by rememberUpdatedState(onboardingVisible)
     LaunchedEffect(onboardingVisible) {
         AppUpdateCoordinator.ensureInitialized(context)
         if (!onboardingVisible) {
             delay(STARTUP_UPDATE_CHECK_DELAY_MS)
             AppUpdateCoordinator.maybeAutoCheck(context)
         }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, context) {
+        var sawInitialStart = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                if (!sawInitialStart) {
+                    sawInitialStart = true
+                } else if (!onboardingNow) {
+                    AppUpdateCoordinator.maybeAutoCheck(context)
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
     val state by AppUpdateCoordinator.state.collectAsStateWithLifecycle()
     if (state.dialogVisible) {

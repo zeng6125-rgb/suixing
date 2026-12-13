@@ -116,4 +116,46 @@ class ShellInspectTest {
         assertFalse(isValidPackageName("com.example/app"))
         assertFalse(isValidPackageName("com.example\$(id)"))
     }
+
+    @Test fun readOnlyShellClassifierAcceleratesSafeReadsAndNeverSkipsMutations() {
+        val readOnly = listOf(
+            "ls -la /sdcard/Download",
+            "cat report.txt | grep -n 'foo > bar' | head -n 20",
+            "pwd && id && uname -a",
+            "pm list packages -3",
+            "settings get system screen_brightness",
+            "dumpsys activity top | head -n 40",
+            "find . -maxdepth 3 -name '*.kt'",
+            "git -C /data/local/tmp/repo status --short",
+            "\"\$BB\" grep -rn hello .",
+            "input tap 540 1200",
+        )
+        for (cmd in readOnly) {
+            assertTrue("expected read-only: $cmd", isLikelyReadOnlyShellCommand(cmd))
+        }
+        val mutatingOrUnknown = listOf(
+            "",
+            "echo hello > out.txt",
+            "cat a.txt >> b.txt",
+            "rm -rf /tmp/x",
+            "mv a.txt b.txt",
+            "cp a.txt b.txt",
+            "mkdir -p work/out",
+            "touch a.txt",
+            "find . -name '*.tmp' -delete",
+            "find . -exec rm {} +",
+            "sed -i 's/a/b/g' file.txt",
+            "ls -la; touch x",
+            "echo \$(touch x)",
+            "echo `touch x`",
+            "pm clear com.example.app",
+            "settings put system screen_brightness 100",
+            "git commit -m test",
+            "python3 gen.py",
+            "curl -o out.bin https://example.com",
+        )
+        for (cmd in mutatingOrUnknown) {
+            assertFalse("expected observed/mutating: $cmd", isLikelyReadOnlyShellCommand(cmd))
+        }
+    }
 }

@@ -1013,52 +1013,87 @@ object TouchFx {
      * Typed text is masked: a trace that records what the user typed would be a keylogger.
      */
     fun traceCall(context: Context, tool: String, detail: String, matched: List<String>) {
-        val masked = maskTouchFxDetail(detail)
-        trace(
-            context,
-            "entry=call tool=$tool matched=${matched.joinToString("+").ifEmpty { "无" }} detail=$masked",
-        )
+        val matchedSummary = if (matched.isEmpty()) "无" else matched.joinToString("+")
+        val app = context.applicationContext
+        val overlay = view?.let { "up" } ?: lastOverlayNote ?: "none"
+        val edge = if (view?.lit == true) "live" else "off"
+        val at = System.currentTimeMillis()
+        val foreground = lastForeground
+        val alpha = view?.edgeAlpha ?: 0f
+        val runCount = Core.engine.runsFlow.value.size
+        traceWorker.execute {
+            val masked = maskTouchFxDetail(detail)
+            writeTraceEntry(
+                app = app,
+                at = at,
+                line = "entry=call tool=$tool matched=$matchedSummary detail=$masked",
+                source = "entry=call",
+                overlay = overlay,
+                edge = edge,
+                foreground = foreground,
+                alpha = alpha,
+                runCount = runCount,
+            )
+        }
         // 回合的开启/续期/结束已收口到引擎分发处的单一埋点（executeOneTool → noteToolActivity），
         // 这里只写日志行 —— 否则同一次 run_shell 会 arm 两遍。
     }
 
-    /**
-     * Appends one line to `filesDir/fx-trace.log`.
-     *
-     * Source names the explicit event, not an expensive caller stack. Event fields are captured
-     * on the calling thread; formatting and file work happen on [traceWorker].
-     */
     private fun trace(context: Context, line: String, episode: String? = null) {
         val app = context.applicationContext
         val overlay = view?.let { "up" } ?: lastOverlayNote ?: "none"
         // episode 只在转折点上给（start/extend/end）；其它行写的是此刻的 latch 状态。
         val edge = episode ?: if (view?.lit == true) "live" else "off"
         val at = System.currentTimeMillis()
-        val zone = java.time.ZoneId.systemDefault()
         val foreground = lastForeground
         val alpha = view?.edgeAlpha ?: 0f
         val runCount = Core.engine.runsFlow.value.size
         // Event/tool fields are retained. Explicit event provenance replaces a full stack capture.
         val source = line.substringBefore(' ')
         traceWorker.execute {
-            try {
-                val entry = "${traceStamp(at, zone)} $line source=event:$source overlay=$overlay " +
-                    "episode=$edge fg=${if (foreground) "self" else "other"} " +
-                    "alpha=${formatFixed2(alpha.toDouble(), Locale.US)} runs=$runCount"
-                val file = traceFile ?: File(app.filesDir, FX_TRACE_FILE).also { traceFile = it }
-                if (file.length() > FX_TRACE_MAX_BYTES) {
-                    // Bytes, not characters, and the first (partial) line of the tail is dropped:
-                    // cutting a UTF-8 log at a byte offset lands mid-character, and a line starting
-                    // mid-word is worse than no line. One rewrite per [FX_TRACE_KEEP_BYTES] written.
-                    val bytes = file.readBytes()
-                    val from = (bytes.size - FX_TRACE_KEEP_BYTES).coerceAtLeast(0)
-                    val tail = String(bytes, from, bytes.size - from, Charsets.UTF_8)
-                        .substringAfter('\n', "")
-                    file.writeText("— 已截断，仅保留最近一段 —\n$tail\n")
-                }
-                file.appendText("$entry\n")
-            } catch (_: Throwable) {
+            writeTraceEntry(
+                app = app,
+                at = at,
+                line = line,
+                source = source,
+                overlay = overlay,
+                edge = edge,
+                foreground = foreground,
+                alpha = alpha,
+                runCount = runCount,
+            )
+        }
+    }
+
+    private fun writeTraceEntry(
+        app: Context,
+        at: Long,
+        line: String,
+        source: String,
+        overlay: String,
+        edge: String,
+        foreground: Boolean,
+        alpha: Float,
+        runCount: Int,
+    ) {
+        try {
+            val zone = java.time.ZoneId.systemDefault()
+            val entry = "${traceStamp(at, zone)} $line source=event:$source overlay=$overlay " +
+                "episode=$edge fg=${if (foreground) "self" else "other"} " +
+                "alpha=${formatFixed2(alpha.toDouble(), Locale.US)} runs=$runCount"
+            val file = traceFile ?: File(app.filesDir, FX_TRACE_FILE).also { traceFile = it }
+            if (file.length() > FX_TRACE_MAX_BYTES) {
+                // Bytes, not characters, and the first (partial) line of the tail is dropped:
+                // cutting a UTF-8 log at a byte offset lands mid-character, and a line starting
+                // mid-word is worse than no line. One rewrite per [FX_TRACE_KEEP_BYTES] written.
+                val bytes = file.readBytes()
+                val from = (bytes.size - FX_TRACE_KEEP_BYTES).coerceAtLeast(0)
+                val tail = String(bytes, from, bytes.size - from, Charsets.UTF_8)
+                    .substringAfter('\n', "")
+                file.writeText("— 已截断，仅保留最近一段 —\n$tail\n")
             }
+            file.appendText("$entry\n")
+        } catch (_: Throwable) {
         }
     }
 

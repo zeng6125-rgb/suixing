@@ -29,7 +29,9 @@ private const val KEY_CACHED_ETAG = "cached_etag"
 private const val KEY_CACHED_JSON = "cached_json"
 private const val UPDATE_CACHE_SUBDIR = "app_updates"
 
-internal const val AUTO_UPDATE_COOLDOWN_MS = 6L * 60L * 60L * 1000L
+// Conditional ETag/304 checks do not consume GitHub API rate limit, so a 15-minute cooldown keeps
+// users promptly notified of newly published releases without spamming requests.
+internal const val AUTO_UPDATE_COOLDOWN_MS = 15L * 60L * 1000L
 
 @Immutable
 internal sealed interface AppUpdateDownloadState {
@@ -104,6 +106,12 @@ internal object AppUpdateCoordinator {
     @Volatile
     private var cachedVersionName: String? = null
 
+    @Volatile
+    private var promptedVersionThisProcess: String? = null
+
+    @Volatile
+    private var lastAutoCheckFailed = false
+
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
 
@@ -138,10 +146,11 @@ internal object AppUpdateCoordinator {
             val autoEnabled = sp.getBoolean(KEY_AUTO_CHECK, true)
             val lastCheckMs = sp.getLong(KEY_LAST_CHECK_MS, 0L)
             val nowMs = System.currentTimeMillis()
-            if (!shouldRunAutoUpdateCheck(autoEnabled, lastCheckMs, nowMs)) {
-                restoreCachedBadgeIfNewer(appContext, sp)
+            if (!lastAutoCheckFailed && !shouldRunAutoUpdateCheck(autoEnabled, lastCheckMs, nowMs)) {
+                restoreCachedUpdateIfNewer(appContext, sp)
                 return@launch
             }
+            if (!autoEnabled) return@launch
             performCheck(appContext, manual = false)
         }
     }
@@ -287,21 +296,29 @@ internal object AppUpdateCoordinator {
         }
     }
 
-    private fun restoreCachedBadgeIfNewer(appContext: Context, sp: SharedPreferences) {
+    private fun restoreCachedUpdateIfNewer(appContext: Context, sp: SharedPreferences) {
         val cachedJson = sp.getString(KEY_CACHED_JSON, null) ?: return
         val info = runCatching { parseReleaseInfo(cachedJson) }.getOrNull() ?: return
         val version = readVersionName(appContext)
         if (version == "?") return
         val relation = runCatching { releaseRelation(version, info.version) }.getOrNull() ?: return
         if (relation != ReleaseRelation.UPDATE_AVAILABLE) return
+        val ignored = sp.getString(KEY_IGNORED_VERSION, null)?.takeIf { it.isNotBlank() }
         val asset = selectReleaseApk(info.assets, supportedDeviceAbis())
+        val shouldAutoPrompt = shouldPromptForUpdate(relation, info.version, ignored) &&
+            !info.version.equals(promptedVersionThisProcess, ignoreCase = true)
+        if (shouldAutoPrompt) {
+            promptedVersionThisProcess = info.version
+        }
         _state.update { current ->
-            if (current.latestRelease != null) current else current.copy(
+            current.copy(
                 currentVersion = version,
                 latestRelease = info,
                 relation = relation,
                 selectedAsset = asset,
+                ignoredVersion = ignored,
                 message = "当前版本 v$version，可更新至 ${info.version}。",
+                dialogVisible = current.dialogVisible || shouldAutoPrompt,
             )
         }
     }
@@ -337,6 +354,7 @@ internal object AppUpdateCoordinator {
                 }
             }
             editor.apply()
+            lastAutoCheckFailed = false
 
             if (info == null) {
                 _state.update {
@@ -362,7 +380,13 @@ internal object AppUpdateCoordinator {
                 ReleaseRelation.CURRENT -> "当前已是最新正式版本 v$version。"
                 ReleaseRelation.LOCAL_AHEAD -> "当前 v$version，已领先最新正式版 ${info.version}。"
             }
-            val shouldShow = manual || shouldPromptForUpdate(relation, info.version, ignored)
+            val shouldAutoPrompt = !manual &&
+                shouldPromptForUpdate(relation, info.version, ignored) &&
+                !info.version.equals(promptedVersionThisProcess, ignoreCase = true)
+            if (shouldAutoPrompt || (manual && relation == ReleaseRelation.UPDATE_AVAILABLE)) {
+                promptedVersionThisProcess = info.version
+            }
+            val shouldShow = manual || shouldAutoPrompt
             _state.update { current ->
                 val resetDownload = current.download is AppUpdateDownloadState.ReadyToInstall &&
                     current.download.version != info.version
@@ -382,6 +406,7 @@ internal object AppUpdateCoordinator {
             _state.update { it.copy(checking = false) }
             throw cancelled
         } catch (error: Exception) {
+            if (!manual) lastAutoCheckFailed = true
             _state.update { current ->
                 current.copy(
                     checking = false,

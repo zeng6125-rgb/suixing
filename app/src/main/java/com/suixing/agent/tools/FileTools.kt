@@ -223,7 +223,17 @@ class FileTools(private val context: Context) : ToolGroup() {
             }
             val header = "${file.absolutePath}（共 ${window.totalLines} 行，显示 $offset-${offset + window.lines.size - 1}）\n" +
                 "revision=${window.revision}\n"
-            ToolResult.success(header + window.lines.joinToString("\n"))
+            var totalChars = header.length
+            for (i in window.lines.indices) {
+                totalChars += window.lines[i].length + 1
+            }
+            val joined = StringBuilder(totalChars)
+            joined.append(header)
+            for (i in window.lines.indices) {
+                if (i > 0) joined.append('\n')
+                joined.append(window.lines[i])
+            }
+            ToolResult.success(joined.toString())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -727,12 +737,22 @@ class FileTools(private val context: Context) : ToolGroup() {
     }
 }
 
+@Volatile
+private var cachedWorkspacePair: Pair<Context, File>? = null
+
 /**
  * The agent's default working directory. App-private external storage needs no
  * runtime permission, so relative paths work on a freshly installed phone.
+ * Cached per application Context to avoid repeated Binder IPC on every tool call.
  */
-internal fun workspaceDir(context: Context): File =
-    context.getExternalFilesDir(null) ?: context.filesDir
+internal fun workspaceDir(context: Context): File {
+    cachedWorkspacePair?.let { (cachedCtx, cachedDir) ->
+        if (cachedCtx === context) return cachedDir
+    }
+    val dir = context.getExternalFilesDir(null) ?: context.filesDir
+    cachedWorkspacePair = context to dir
+    return dir
+}
 
 private val PROTECTED_DIRS = arrayOf("chats", "datastore", "jobs", "plugins")
 private val PROTECTED_PARENT_DIRS = arrayOf("databases", "shared_prefs")

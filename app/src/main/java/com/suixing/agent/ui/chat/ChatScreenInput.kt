@@ -9,10 +9,16 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -165,14 +171,37 @@ internal fun rememberChatInputBindings(
         ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris -> uris.forEach { controller.attach(it, AttachKind.IMAGE) } }
 
+    var pendingCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicturePreview(),
-    ) { bitmap ->
-        if (bitmap != null) {
-            val chatId = state.conversationId
-            scope.launch {
-                val picked = withContext(Dispatchers.Default) { bitmapAttachment(bitmap) }
-                controller.keepAttachment(chatId, picked)
+        ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        val capturePath = pendingCameraPath
+        pendingCameraPath = null
+        if (capturePath != null) {
+            val captureFile = File(capturePath)
+            if (saved && captureFile.isFile && captureFile.length() > 0L) {
+                val chatId = state.conversationId
+                scope.launch {
+                    val picked = withContext(Dispatchers.IO) {
+                        try {
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.filedelivery",
+                                captureFile,
+                            )
+                            decodeImage(context, uri, labelOverride = "照片")
+                        } finally {
+                            try { captureFile.delete() } catch (_: Throwable) {}
+                        }
+                    }
+                    if (picked != null) {
+                        controller.keepAttachment(chatId, picked)
+                    } else {
+                        snackbarHostState.showSnackbar("读取拍摄的照片失败")
+                    }
+                }
+            } else {
+                try { captureFile.delete() } catch (_: Throwable) {}
             }
         }
     }
@@ -186,7 +215,27 @@ internal fun rememberChatInputBindings(
         ChatInputBindings(
             controller = controller,
             pickImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            takePhoto = { cameraLauncher.launch(null) },
+            takePhoto = {
+                try {
+                    val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
+                    dir.listFiles()?.forEach { old ->
+                        if (old.isFile && System.currentTimeMillis() - old.lastModified() > 30 * 60 * 1000L) {
+                            try { old.delete() } catch (_: Throwable) {}
+                        }
+                    }
+                    val target = File(dir, "photo_${System.currentTimeMillis()}.jpg")
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.filedelivery",
+                        target,
+                    )
+                    pendingCameraPath = target.absolutePath
+                    cameraLauncher.launch(uri)
+                } catch (_: Throwable) {
+                    pendingCameraPath = null
+                    scope.launch { snackbarHostState.showSnackbar("无法打开相机") }
+                }
+            },
             pickFile = { filePicker.launch("*/*") },
             openMic = {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {

@@ -9,7 +9,12 @@ import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.File
 import java.lang.reflect.Method
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** seccomp 杀死进程时的退出码：128 + SIGSYS(31)。 */
 internal const val SECCOMP_SIGSYS_EXIT = 159
@@ -77,27 +82,78 @@ object Shell {
     @Volatile
     private var binDir: String = ""
 
+    @Volatile
+    private var cachedBashPath: String? = null
+
+    @Volatile
+    private var cachedBusyboxPath: String? = null
+
+    @Volatile
+    private var cachedLocalEnv: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var binariesCachedForDir: String? = null
+
+    private val streamThreadCounter = AtomicInteger(1)
+    private val streamExecutor = ThreadPoolExecutor(
+        0,
+        32,
+        30L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        ThreadFactory { runnable ->
+            Thread(runnable, "shell-io-${streamThreadCounter.getAndIncrement()}").apply { isDaemon = true }
+        },
+    )
+
     fun initBinaries(nativeLibraryDir: String) {
         binDir = nativeLibraryDir
+        binariesCachedForDir = null
+        refreshBinaryCache(nativeLibraryDir)
+    }
+
+    private fun refreshBinaryCache(dir: String) {
+        if (dir.isEmpty()) {
+            cachedBashPath = null
+            cachedBusyboxPath = null
+            cachedLocalEnv = emptyMap()
+            binariesCachedForDir = dir
+            return
+        }
+        val bash = File(dir, "libbash.so").takeIf { it.canExecute() }?.absolutePath
+        val busybox = File(dir, "libbusybox.so").takeIf { it.canExecute() }?.absolutePath
+        cachedBashPath = bash
+        cachedBusyboxPath = busybox
+        cachedLocalEnv = buildMap(3) {
+            busybox?.let { put("BB", it) }
+            put("PATH", "$dir:/system/bin:/system/xbin")
+            put("TERM", "dumb")
+        }
+        binariesCachedForDir = dir
+    }
+
+    private fun ensureBinaryCache() {
+        val dir = binDir
+        if (binariesCachedForDir != dir) refreshBinaryCache(dir)
     }
 
     /** 自带的 bash 路径；没打包或不可执行时返回 null（调用方退回系统 sh）。 */
-    fun bundledBash(): String? = bundled("libbash.so")
+    fun bundledBash(): String? {
+        ensureBinaryCache()
+        return cachedBashPath
+    }
 
     /** 自带的 busybox 路径。它按 `argv[0]` 分派 applet，所以要用 `"$BB" <applet>` 调。 */
-    fun bundledBusybox(): String? = bundled("libbusybox.so")
-
-    private fun bundled(name: String): String? = binDir
-        .takeIf { it.isNotEmpty() }
-        ?.let { File(it, name) }
-        ?.takeIf { it.canExecute() }
-        ?.absolutePath
+    fun bundledBusybox(): String? {
+        ensureBinaryCache()
+        return cachedBusyboxPath
+    }
 
     /** POSIX 单引号包裹：内部单引号写成 `'\''`，这样整串能安全地作为单个参数交给 sh。 */
     private fun quote(text: String): String = "'" + text.replace("'", "'\\''") + "'"
 
-    /** How often a wait re-checks: short enough that a stop is noticed in a fraction of a second. */
-    private const val POLL_MS = 200L
+    /** How often a wait re-checks: short enough that a stop is noticed almost immediately. */
+    private const val POLL_MS = 50L
 
     /**
      * How much of a command's output is kept. `yes`, a full `logcat` or a broad `dumpsys` all
@@ -151,13 +207,7 @@ object Shell {
             }
         }
         if (shell == "sh") return run(arrayOf("sh", "-c", command), cwd = cwd)
-        val env = buildMap {
-            // 自带 busybox 以 $BB 暴露（applet 名要靠 argv[0]，所以不放进 PATH 当命令名用）：
-            // 命令里写 `"$BB" grep -n foo *.kt` 即可拿到完整的 coreutils 级工具。
-            bundledBusybox()?.let { put("BB", it) }
-            put("PATH", "$binDir:/system/bin:/system/xbin")
-            put("TERM", "dumb")
-        }
+        val env = cachedLocalEnv
         val result = run(arrayOf(bash, "--noprofile", "--norc", "-c", command), env, cwd = cwd)
         // 自带 bash 在本进程里可能被系统的 seccomp 过滤器杀掉（exit 159 = 128+SIGSYS）：app 派生的
         // 子进程**继承**那份过滤器，而 su 起的是另一棵进程树、不继承，所以只有 local 档会中招。
@@ -288,10 +338,21 @@ object Shell {
         try { process.outputStream.close() } catch (_: Throwable) {}
         val stdout = OutputCapture()
         val stderr = OutputCapture()
-        val outThread = Thread { readInto(process.inputStream.bufferedReader(), stdout) }.apply { isDaemon = true }
-        val errThread = Thread { readInto(process.errorStream.bufferedReader(), stderr) }.apply { isDaemon = true }
-        outThread.start()
-        errThread.start()
+        val drainedLatch = CountDownLatch(2)
+        submitStreamDrain {
+            try {
+                readInto(process.inputStream.bufferedReader(), stdout)
+            } finally {
+                drainedLatch.countDown()
+            }
+        }
+        submitStreamDrain {
+            try {
+                readInto(process.errorStream.bufferedReader(), stderr)
+            } finally {
+                drainedLatch.countDown()
+            }
+        }
         try {
             val deadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
             var finished = false
@@ -307,10 +368,8 @@ object Shell {
                 if (System.currentTimeMillis() >= deadline) break
             }
             if (!finished) process.killAndReap()
-            outThread.join(if (finished) 1500L else 500L)
-            errThread.join(if (finished) 1500L else 500L)
-            // 读者线程没 join 完 ⇒ stdout/stderr 可能只读了一半，这时不能报成功（issue #54 A-6）。
-            val drained = !outThread.isAlive && !errThread.isAlive
+            // 读者线程没 drain 完 ⇒ stdout/stderr 可能只读了一半，这时不能报成功（issue #54 A-6）。
+            val drained = drainedLatch.await(if (finished) 1500L else 500L, TimeUnit.MILLISECONDS)
             return ShellResult(
                 finished && drained && process.exitValue() == 0,
                 stdout.snapshot(),
@@ -324,16 +383,29 @@ object Shell {
         }
     }
 
+    private fun submitStreamDrain(task: () -> Unit) {
+        try {
+            streamExecutor.execute(task)
+        } catch (_: Throwable) {
+            Thread(task, "shell-io-fallback").apply { isDaemon = true }.start()
+        }
+    }
+
     /** Reader threads and timeout snapshots share one lock, including the truncation counter. */
     private class OutputCapture {
         private val text = StringBuilder()
         private var total = 0L
 
-        @Synchronized fun append(buffer: CharArray, count: Int) {
+        @Synchronized fun append(buffer: CharArray, count: Int): Boolean {
             total += count
             if (text.length < MAX_OUTPUT_CHARS) {
                 text.append(buffer, 0, minOf(count, MAX_OUTPUT_CHARS - text.length))
             }
+            return text.length >= MAX_OUTPUT_CHARS
+        }
+
+        @Synchronized fun addOverflowChars(count: Long) {
+            if (count > 0L) total += count
         }
 
         @Synchronized fun snapshot(): String = if (total <= text.length) text.toString() else
@@ -366,13 +438,20 @@ object Shell {
     private fun readInto(reader: BufferedReader, target: OutputCapture) {
         try {
             reader.use { source ->
-                val buffer = CharArray(4096)
+                val buffer = CharArray(8192)
+                var capped = false
+                var overflowCount = 0L
                 while (true) {
                     val read = source.read(buffer)
                     if (read < 0) break
                     if (read == 0) continue
-                    target.append(buffer, read)
+                    if (!capped) {
+                        capped = target.append(buffer, read)
+                    } else {
+                        overflowCount += read
+                    }
                 }
+                if (overflowCount > 0L) target.addOverflowChars(overflowCount)
             }
         } catch (_: Throwable) {}
     }

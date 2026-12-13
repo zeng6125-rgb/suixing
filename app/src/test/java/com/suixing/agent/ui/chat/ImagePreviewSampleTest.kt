@@ -48,4 +48,14 @@ class ImagePreviewSampleTest {
             assertTrue("side=$side decoded=$decoded", decoded <= 2048)
         }
     }
+
+    @Test
+    fun `attachmentSampleSize keeps high-res photos at or above target before smooth scaling`() {
+        assertEquals(2048, ATTACHMENT_MAX_WIDTH)
+        assertEquals(1, attachmentSampleSize(1920, 1080))
+        assertEquals(1, attachmentSampleSize(4032, 3024))
+        assertEquals(2, attachmentSampleSize(4096, 3072))
+        assertEquals(2, attachmentSampleSize(6000, 4500))
+        assertEquals(4, attachmentSampleSize(8192, 6144))
+    }
 }
