@@ -187,6 +187,7 @@ private val SETTINGS_SUBROUTES = listOf(
     "settings/network",
     "settings/data",
     "settings/chats",
+    "settings/storage",
     "settings/usage",
     "settings/perf",
 )

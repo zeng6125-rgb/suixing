@@ -151,6 +151,7 @@ internal enum class SettingsPage(val title: String, val route: String) {
     NETWORK("网络与语音", "settings/network"),
     DATA("数据", "settings/data"),
     CHATS("会话管理", "settings/chats"),
+    STORAGE("存储空间分析", "settings/storage"),
     USAGE("用量", "settings/usage"),
     PERF("性能", "settings/perf"),
 }
@@ -212,6 +213,7 @@ internal fun SettingsPageRoute(
             onBack = onBack,
             onOpenConversation = onOpenConversation,
         )
+        SettingsPage.STORAGE -> StorageAnalysisScreen(onBack = onBack, onOpen = onOpen)
         SettingsPage.USAGE -> UsageScreen(onBack = onBack)
         SettingsPage.PERF -> PerfScreen(onBack = onBack)
         null -> Unit
@@ -277,7 +279,7 @@ internal fun SettingsRoot(
     }.collectAsStateWithLifecycle(initialValue = null)
     val dataRows = remember(availableUpdateVersion) {
         listOf(
-            SettingsGroupRow("数据", "记忆、助手与会话文件") {
+            SettingsGroupRow("数据", "记忆、助手、会话与存储分析") {
                 openNow.value(SettingsPage.DATA.route)
             },
             SettingsGroupRow("用量", "tokens · 30 日柱状 · 按模型") {

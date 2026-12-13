@@ -81,4 +81,28 @@ class ImagePreviewSampleTest {
         assertEquals(1f to 0f, horizontalEdgeFadeStrengths(0, maxValue = 200, fadePx = 60f, isRtl = true))
         assertEquals(0f to 1f, horizontalEdgeFadeStrengths(200, maxValue = 200, fadePx = 60f, isRtl = true))
     }
+
+    @Test
+    fun `reconcileMountedAttachments keeps removed chips mounted for exit animation and preserves keys`() {
+        var seq = 0
+        val nextKey = { ++seq }
+        val a = Attachment(base64 = "a", label = "photo.jpg")
+        val b = Attachment(base64 = "b", label = "photo.jpg")
+        val c = Attachment(base64 = "c", label = "doc.txt", filePath = "/tmp/doc.txt")
+
+        val initial = reconcileMountedAttachments(emptyList(), listOf(a, b, c), nextKey)
+        assertEquals(listOf(1, 2, 3), initial.map { it.key })
+        assertTrue(initial.all { it.visible })
+
+        // Removing the first duplicate keeps b's key (2) and c's key (3) intact while marking a invisible.
+        val afterRemoveA = reconcileMountedAttachments(initial, listOf(b, c), nextKey)
+        assertEquals(listOf(1, 2, 3), afterRemoveA.map { it.key })
+        assertEquals(listOf(false, true, true), afterRemoveA.map { it.visible })
+
+        // Adding a new item while a is still exiting assigns a new key without dropping the exiting entry.
+        val d = Attachment(base64 = "d", label = "new.jpg")
+        val afterAddD = reconcileMountedAttachments(afterRemoveA, listOf(b, c, d), nextKey)
+        assertEquals(listOf(1, 2, 3, 4), afterAddD.map { it.key })
+        assertEquals(listOf(false, true, true, true), afterAddD.map { it.visible })
+    }
 }

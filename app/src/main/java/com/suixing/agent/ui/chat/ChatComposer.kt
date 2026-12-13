@@ -12,7 +12,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -1110,9 +1114,33 @@ private fun ComposerPendingPanels(
             }
         }
     }
-    var lastAttachments by remember { mutableStateOf<List<Attachment>>(emptyList()) }
-    if (attachments.isNotEmpty() && lastAttachments !== attachments) lastAttachments = attachments
-    val latestAttachmentCount = rememberUpdatedState(attachments.size)
+    val mountedState = remember { mutableStateOf<List<MountedAttachment>>(emptyList()) }
+    val lastSyncedAttachments = remember { arrayOfNulls<List<Attachment>>(1) }
+    val nextAttachmentKey = remember { IntArray(1) }
+    if (attachments !== lastSyncedAttachments[0]) {
+        lastSyncedAttachments[0] = attachments
+        if (attachments.isNotEmpty()) {
+            mountedState.value = reconcileMountedAttachments(
+                current = mountedState.value,
+                incoming = attachments,
+                nextKey = { ++nextAttachmentKey[0] },
+            )
+        }
+    }
+    val mountedAttachments = mountedState.value
+    val exitingCount = mountedAttachments.count { !it.visible }
+    val latestAttachments = rememberUpdatedState(attachments)
+    LaunchedEffect(attachments.isEmpty(), exitingCount) {
+        if (attachments.isEmpty()) {
+            if (mountedState.value.isNotEmpty()) {
+                delay(ATTACHMENT_PANEL_CLEAR_MS)
+                if (latestAttachments.value.isEmpty()) mountedState.value = emptyList()
+            }
+        } else if (exitingCount > 0) {
+            delay(ATTACHMENT_CHIP_EXIT_MS)
+            mountedState.value = mountedState.value.filter { it.visible }
+        }
+    }
     AnimatedVisibility(
         visible = attachments.isNotEmpty(),
         enter = SuixingMotion.PanelEnter,
@@ -1127,26 +1155,41 @@ private fun ComposerPendingPanels(
         }
         val scrollAndFadeModifier = remember(attachmentScroll) {
             Modifier
-                .horizontalScrollEdgeFade(attachmentScroll)
+                .horizontalScrollEdgeFade(attachmentScroll, fadeWidth = 18.dp)
                 .horizontalScroll(attachmentScroll)
                 .then(AttachmentsRowContentPaddingModifier)
         }
         Column(FullWidthModifier) {
             Row(
-                modifier = FullWidthModifier
+                modifier = AttachmentStripBleedModifier
                     .drawerScrollPriority(canScrollAttachments)
                     .then(scrollAndFadeModifier),
-                horizontalArrangement = AttachmentsRowArrangement,
             ) {
-                for (index in lastAttachments.indices) {
-                    val item = lastAttachments[index]
-                    val onRemoveAt = remember(onRemoveAttachment, index) {
-                        { if (index < latestAttachmentCount.value) onRemoveAttachment(index) }
+                for (i in mountedAttachments.indices) {
+                    val entry = mountedAttachments[i]
+                    key(entry.key) {
+                        val onRemoveEntry = remember(onRemoveAttachment, entry.key, entry.attachment) {
+                            {
+                                val liveList = latestAttachments.value
+                                val liveIdx = liveList.indexOfFirst { it === entry.attachment }
+                                    .takeIf { it >= 0 } ?: liveList.indexOf(entry.attachment)
+                                if (liveIdx >= 0) onRemoveAttachment(liveIdx)
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = entry.visible,
+                            enter = AttachmentChipEnter,
+                            exit = AttachmentChipExit,
+                            label = "attachmentChip",
+                        ) {
+                            Box(AttachmentChipTrailingGapModifier) {
+                                AttachmentChip(
+                                    attachment = entry.attachment,
+                                    onRemove = onRemoveEntry,
+                                )
+                            }
+                        }
                     }
-                    AttachmentChip(
-                        attachment = item,
-                        onRemove = onRemoveAt,
-                    )
                 }
             }
             Spacer(AttachmentsGapModifier)
@@ -1789,12 +1832,101 @@ private fun ComposerApprovalButton(
 
 private val FullWidthModifier = Modifier.fillMaxWidth()
 private val FullSizeModifier = Modifier.fillMaxSize()
-private val AttachmentsRowContentPaddingModifier = Modifier.padding(horizontal = STEER_QUEUE_INSET)
-private val AttachmentsRowArrangement = Arrangement.spacedBy(8.dp)
+// Row spans full screen width via bleedHorizontal(16.dp); each chip carries 8.dp trailing padding
+// so 16.dp start + (8.dp + 8.dp) end keeps both resting ends aligned cleanly with the composer pill.
+private val AttachmentStripBleedModifier = FullWidthModifier.bleedHorizontal(16.dp)
+private val AttachmentsRowContentPaddingModifier = Modifier.padding(start = 16.dp, end = 8.dp)
+private val AttachmentChipTrailingGapModifier = Modifier.padding(end = 8.dp)
+private const val ATTACHMENT_CHIP_EXIT_MS = 175L
+private const val ATTACHMENT_PANEL_CLEAR_MS = 220L
+private val AttachmentChipEnter = fadeIn(tween(140, easing = FastOutSlowInEasing)) +
+    scaleIn(tween(160, easing = FastOutSlowInEasing), initialScale = 0.88f) +
+    expandHorizontally(tween(160, easing = FastOutSlowInEasing))
+private val AttachmentChipExit = fadeOut(tween(120, easing = FastOutLinearInEasing)) +
+    scaleOut(tween(150, easing = FastOutSlowInEasing), targetScale = 0.84f) +
+    shrinkHorizontally(tween(165, easing = FastOutSlowInEasing))
 private val AttachmentEdgeFadeLeftColors = listOf(Color.Transparent, Color.Black)
 private val AttachmentEdgeFadeRightColors = listOf(Color.Black, Color.Transparent)
 private val AttachmentOffscreenLayerModifier = Modifier.graphicsLayer {
     compositingStrategy = CompositingStrategy.Offscreen
+}
+
+@Immutable
+internal data class MountedAttachment(
+    val key: Int,
+    val attachment: Attachment,
+    val visible: Boolean,
+)
+
+/** Reconciles animated attachment strip entries so removed chips stay mounted until their exit settles. */
+internal fun reconcileMountedAttachments(
+    current: List<MountedAttachment>,
+    incoming: List<Attachment>,
+    nextKey: () -> Int,
+): List<MountedAttachment> {
+    val activeCurrent = current.filter { it.visible }
+    val matchedIncoming = BooleanArray(incoming.size)
+    val matchedCurrent = IntArray(activeCurrent.size) { -1 }
+
+    // Pass 1: reference identity matches preserve exact chip keys even for duplicate labels/images.
+    for (ci in activeCurrent.indices) {
+        val target = activeCurrent[ci].attachment
+        for (ii in incoming.indices) {
+            if (!matchedIncoming[ii] && incoming[ii] === target) {
+                matchedIncoming[ii] = true
+                matchedCurrent[ci] = ii
+                break
+            }
+        }
+    }
+    // Pass 2: structural equality matches for copied instances.
+    for (ci in activeCurrent.indices) {
+        if (matchedCurrent[ci] >= 0) continue
+        val target = activeCurrent[ci].attachment
+        for (ii in incoming.indices) {
+            if (!matchedIncoming[ii] && incoming[ii] == target) {
+                matchedIncoming[ii] = true
+                matchedCurrent[ci] = ii
+                break
+            }
+        }
+    }
+
+    val result = ArrayList<MountedAttachment>(current.size + incoming.size)
+    var activeCursor = 0
+    for (entry in current) {
+        if (!entry.visible) {
+            result.add(entry)
+            continue
+        }
+        val mappedIncoming = matchedCurrent[activeCursor++]
+        if (mappedIncoming >= 0) {
+            result.add(entry.copy(attachment = incoming[mappedIncoming], visible = true))
+        } else {
+            result.add(entry.copy(visible = false))
+        }
+    }
+    for (ii in incoming.indices) {
+        if (!matchedIncoming[ii]) {
+            result.add(MountedAttachment(key = nextKey(), attachment = incoming[ii], visible = true))
+        }
+    }
+    return result
+}
+
+/** Expands a child's horizontal bounds beyond its padded parent so edge-to-edge scrollers reclaim side margins. */
+private fun Modifier.bleedHorizontal(bleed: Dp): Modifier = this.layout { measurable, constraints ->
+    val bleedPx = bleed.roundToPx()
+    val expandedMax = if (constraints.hasBoundedWidth) {
+        (constraints.maxWidth.toLong() + bleedPx * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    } else {
+        constraints.maxWidth
+    }
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = expandedMax))
+    val reportedWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else placeable.width
+    layout(reportedWidth, placeable.height) {
+        placeable.placeRelative(x = -bleedPx, y = 0)
+    }
 }
 
 /** Dynamic left/right edge fade strengths in [0f, 1f] based on horizontal scroll headroom. */

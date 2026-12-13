@@ -36,6 +36,9 @@ internal fun DataSettingsPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
             SettingsGroupRow("工作区文件", "agent 在会话里读写的工作区文件，与聊天记录无关") {
                 openNow.value("files")
             },
+            SettingsGroupRow("存储空间分析", "查看附件暂存区、对话记录与缓存占用并按项清理") {
+                openNow.value(SettingsPage.STORAGE.route)
+            },
         )
     }
     SettingsListScaffold(
