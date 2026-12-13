@@ -715,21 +715,30 @@ class SettingsRepository internal constructor(private val dataStore: DataStore<P
 
     suspend fun current(): AppSettings = flow.first()
 
+    private fun decodeAppSettingsJson(raw: String): AppSettings =
+        when (val decoded = NativeSettingsWire.decode(raw)) {
+            is NativeSettingsWire.DecodeResult.Loaded -> decoded.value
+            NativeSettingsWire.DecodeResult.Fallback -> json.decodeCoreObject(AppSettings.serializer(), raw)
+        }
+
+    private fun encodeAppSettingsJson(settings: AppSettings): String =
+        NativeSettingsWire.encode(settings) ?: json.encodeToString(AppSettings.serializer(), settings)
+
     /** Persist explicit supplier cleanup on model-page entry, without adding work to cold startup. */
     suspend fun cleanupEmptyProviders() = persist {
         dataStore.edit { prefs ->
             val raw = prefs[key] ?: return@edit
-            val parsed = runCatching { json.decodeCoreObject(AppSettings.serializer(), raw) }.getOrNull() ?: return@edit
+            val parsed = runCatching { decodeAppSettingsJson(raw) }.getOrNull() ?: return@edit
             val clean = parsed.withoutEmptyProviders()
             if (clean !== parsed) {
-                prefs[key] = json.encodeToString(AppSettings.serializer(), clean.encryptedForStorage())
+                prefs[key] = encodeAppSettingsJson(clean.encryptedForStorage())
             }
         }
     }
 
     suspend fun save(settings: AppSettings): Boolean = persist {
         dataStore.edit { prefs ->
-            val encoded = json.encodeToString(AppSettings.serializer(), settings.encryptedForStorage())
+            val encoded = encodeAppSettingsJson(settings.encryptedForStorage())
             if (prefs[key] != encoded) prefs[key] = encoded
         }
     }
@@ -737,7 +746,7 @@ class SettingsRepository internal constructor(private val dataStore: DataStore<P
     suspend fun update(block: (AppSettings) -> AppSettings): Boolean = persist {
         dataStore.edit { prefs ->
             val stored = decode(prefs[key])
-            val encoded = json.encodeToString(AppSettings.serializer(), block(stored).encryptedForStorage())
+            val encoded = encodeAppSettingsJson(block(stored).encryptedForStorage())
             if (prefs[key] != encoded) prefs[key] = encoded
         }
     }
@@ -752,7 +761,7 @@ class SettingsRepository internal constructor(private val dataStore: DataStore<P
         val parsed = if (raw.isNullOrBlank()) {
             AppSettings()
         } else {
-            runCatching { json.decodeCoreObject(AppSettings.serializer(), raw) }.getOrElse { AppSettings() }
+            runCatching { decodeAppSettingsJson(raw) }.getOrElse { AppSettings() }
         }
         // **这里不解密**（2026-10-21 起）：AndroidKeyStore 每次冷启动要 ~150ms（provider 每次
         // 进程重载），解密放在读路径上会连累**设置的首个 emit** ⇒ 会话列表迟迟不出
@@ -779,10 +788,7 @@ class SettingsRepository internal constructor(private val dataStore: DataStore<P
         if (!hasPlainSecret(raw)) return@persist
         dataStore.edit { prefs ->
             val current = prefs[key] ?: return@edit
-            val encrypted = json.encodeToString(
-                AppSettings.serializer(),
-                decode(current).encryptedForStorage(),
-            )
+            val encrypted = encodeAppSettingsJson(decode(current).encryptedForStorage())
             if (encrypted != current) prefs[key] = encrypted
         }
     }
@@ -799,6 +805,7 @@ private val secretMigrationJson = Json { ignoreUnknownKeys = true; coerceInputVa
 private fun String.isPlainSecret(): Boolean = isNotBlank() && !SecretBox.isEncrypted(this)
 
 internal fun hasPlainSecret(raw: String): Boolean {
+    NativeSettingsWire.hasPlainSecret(raw)?.let { return it }
     val settings = runCatching { secretMigrationJson.decodeCoreObject(AppSettings.serializer(), raw) }.getOrNull() ?: return false
     if (settings.apiKey.isPlainSecret() || settings.searchApiKey.isPlainSecret() || settings.asrApiKey.isPlainSecret()) {
         return true

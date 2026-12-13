@@ -949,6 +949,7 @@ mod pty_android;
 mod request_budget;
 pub mod run_ledger;
 mod runtime_wire;
+mod settings_wire;
 pub mod sha256;
 mod shell_inspect;
 mod skill_catalog;
