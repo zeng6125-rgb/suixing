@@ -2,10 +2,10 @@
 
 手机端 AI Agent。接入兼容的 LLM 接口后，可在本地完成多轮对话、屏幕理解与 UI 自动化、文件读写、Shell / 交互式终端操作、内置浏览器检索以及定时任务执行。
 
-- **技术栈**：Kotlin + Jetpack Compose（Material 3，Compose BOM `2026.12.00` / Kotlin `2.5.0` / AGP `9.5.3` / Gradle `9.8.2`），可选 **MIUIX** (`0.9.5-rc03`) 主题，并通过 NDK/JNI 接入 **Rust `1.100.0`**（`suixing-search`）原生加速与终端仿真内核，图片加载基于 Coil `3.6.3`。
+- **技术栈**：Kotlin + Jetpack Compose（Material 3，Compose BOM `2026.12.00` / Kotlin `2.5.0` / AGP `9.5.3` / Gradle `9.8.2`），可选 **MIUIX** (`0.9.5-rc05`) 主题，并通过 NDK/JNI 接入 **Rust `1.100.0`**（`suixing-search`）原生加速与终端仿真内核，图片加载基于 Coil `3.6.3`。
 - **目标平台**：Android `8.0`（`minSdk 26`）及以上，`compileSdk 37.2`、`targetSdk 37`；包名沿用 `com.suixing.agent`。
 - **隐私与本地存储**：纯本地运行，无云同步与遥测；API Key 等凭据经 Android Keystore（AES/GCM）加密落盘（见 [SECURITY.md](SECURITY.md)）。会话采用 `chats/store/<id>.meta`（元数据与统计）与 `<id>.<gen>.jsonl`（增量追加日志），抽屉仅加载元数据、正文按需读取。
-- **当前版本**：**0.9.16**（`versionCode 744`），打包产物与更新说明见 [Releases](https://github.com/zeng6125-rgb/suixing/releases)。
+- **当前版本**：**0.9.18**（`versionCode 746`），支持启动/前台自动检测 GitHub 正式版并应用内下载安装，打包产物与更新说明见 [Releases](https://github.com/zeng6125-rgb/suixing/releases)。
 
 ## 首次使用
 
@@ -36,7 +36,7 @@
 | 系统 | `device_info` `list_apps` `open_app` `open_url` `clipboard_read` `clipboard_write` `memory_write` `memory_read` `profile_write` `profile_read` |
 | 文件 | `read_file` `write_file` `edit_file` `deliver_file` `list_dir` `find_files` `grep_files` |
 | 界面与虚拟屏 | `ui_dump` `ui_screenshot` `ui_tap` `ui_long_press` `ui_swipe` `ui_click_text` `ui_type` `ui_type_into` `ui_key` `ui_current_app` `ui_wait` `ui_virtual_screen` |
-| Shell 与终端 | `run_shell` `bash` `app_action` `settings_get` `settings_put` `terminal_open` `terminal_list` `terminal_read` `terminal_write` `terminal_interrupt` `terminal_close` |
+| Shell 与终端 | `bash` `run_shell` `app_action` `settings_get` `settings_put` `terminal_open` `terminal_list` `terminal_read` `terminal_write` `terminal_interrupt` `terminal_close` |
 | 网络与浏览器 | `web_fetch` `web_download` `web_search` `browser_open` |
 | 任务、目标与定时 | `todo_write` `todo_read` `goal` `goal_read` `goal_resume` `goal_update` `job_start` `job_list` `job_output` `job_kill` `schedule_create` `schedule_list` `schedule_update` `schedule_delete` |
 | 技能、语音与助手 | `skill_list` `skill_read` `skill_save` `skill_download` `speak` `stop_speaking` `create_assistant` `get_session_status` |
