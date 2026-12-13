@@ -1196,9 +1196,7 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
         if (message.imagesBase64.isEmpty()) {
             message.imageBase64?.let { ImageBlock(it) }
         } else {
-            for (i in message.imagesBase64.indices) {
-                ImageBlock(message.imagesBase64[i])
-            }
+            ImageBlocksGrid(message.imagesBase64)
         }
     }
     val openSubagent = LocalOpenSubagent.current

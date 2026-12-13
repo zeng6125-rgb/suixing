@@ -58,4 +58,27 @@ class ImagePreviewSampleTest {
         assertEquals(2, attachmentSampleSize(6000, 4500))
         assertEquals(4, attachmentSampleSize(8192, 6144))
     }
+
+    @Test
+    fun `imageGridColumns packs multi-photo bubbles cleanly`() {
+        assertEquals(1, imageGridColumns(0))
+        assertEquals(1, imageGridColumns(1))
+        assertEquals(2, imageGridColumns(2))
+        assertEquals(3, imageGridColumns(3))
+        assertEquals(2, imageGridColumns(4))
+        assertEquals(3, imageGridColumns(5))
+        assertEquals(3, imageGridColumns(9))
+    }
+
+    @Test
+    fun `horizontalEdgeFadeStrengths ramps symmetrically at start, middle, end, and RTL`() {
+        assertEquals(0f to 0f, horizontalEdgeFadeStrengths(0, maxValue = 0, fadePx = 60f))
+        assertEquals(0f to 1f, horizontalEdgeFadeStrengths(0, maxValue = 200, fadePx = 60f))
+        assertEquals(0.5f to 1f, horizontalEdgeFadeStrengths(30, maxValue = 200, fadePx = 60f))
+        assertEquals(1f to 1f, horizontalEdgeFadeStrengths(100, maxValue = 200, fadePx = 60f))
+        assertEquals(1f to 0.5f, horizontalEdgeFadeStrengths(170, maxValue = 200, fadePx = 60f))
+        assertEquals(1f to 0f, horizontalEdgeFadeStrengths(200, maxValue = 200, fadePx = 60f))
+        assertEquals(1f to 0f, horizontalEdgeFadeStrengths(0, maxValue = 200, fadePx = 60f, isRtl = true))
+        assertEquals(0f to 1f, horizontalEdgeFadeStrengths(200, maxValue = 200, fadePx = 60f, isRtl = true))
+    }
 }

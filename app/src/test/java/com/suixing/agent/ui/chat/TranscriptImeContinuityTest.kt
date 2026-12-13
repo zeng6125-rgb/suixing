@@ -471,4 +471,27 @@ class TranscriptImeContinuityTest {
         // 622 lands exactly on item 44 offset 0.
         assertEquals(44 to 0, findForwardScrollTarget(layout, 622))
     }
+
+    @Test
+    fun `send from mid-history during keyboard close does not pop translationY upward`() {
+        val motion = TranscriptImeMotionState()
+        motion.onLayoutExpanded(
+            nextPadPx = 0,
+            shiftBackPx = 0,
+            latestRequestGeneration = 1L,
+            startedAtBottom = false,
+        )
+        // Glide reaches bottom (!canScrollForward) while keyboard is still 350px above bottom.
+        val shift = motion.computeTranslationY(
+            viewportHeightPx = 2200,
+            contentBottomPx = 2200,
+            maxShiftPx = 350,
+            stickToBottom = true,
+            canScrollForward = false,
+            hasVisibleItems = true,
+            isLastItemVisible = true,
+            latestRequestGeneration = 2L,
+        )
+        assertEquals(0f, shift, 0.01f)
+    }
 }

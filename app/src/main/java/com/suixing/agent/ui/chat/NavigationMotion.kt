@@ -31,11 +31,11 @@ internal class NavigationMotion {
         // The end sentinel is a placement request, not a pixel distance. Use a normal item-top
         // estimate while the target is offscreen, then track measured bottom error once visible.
         val targetOffset = navigationEstimateOffset(offset)
-        val measuredDistance: ((LazyLayoutScrollSession) -> Int)? = if (alignTargetBottom) {
-            { scrollScope ->
+        val measuredDistanceForIndex: ((LazyLayoutScrollSession, Int) -> Int)? = if (alignTargetBottom) {
+            { scrollScope, liveIndex ->
                 val layout = list.layoutInfo
-                val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
-                if (item == null) scrollScope.calculateDistanceTo(index, targetOffset)
+                val item = layout.visibleItemsInfo.firstOrNull { it.index == liveIndex }
+                if (item == null) scrollScope.calculateDistanceTo(liveIndex, targetOffset)
                 else navigationEndAlignmentError(
                     item.offset,
                     item.size,
@@ -54,7 +54,8 @@ internal class NavigationMotion {
                     targetIndex = index,
                     targetOffset = targetOffset,
                     canScrollForward = canForward,
-                    measuredDistance = measuredDistance,
+                    trackListEnd = alignTargetBottom,
+                    measuredDistanceForIndex = measuredDistanceForIndex,
                 )
                 var previousFrameNanos: Long? = null
                 var frameDeltaNanos = 0L
@@ -141,43 +142,60 @@ internal class NavigationLandingController(
     private val targetIndex: Int,
     private val targetOffset: Int,
     private val canScrollForward: (() -> Boolean)? = null,
+    private val trackListEnd: Boolean = false,
+    private val measuredDistanceForIndex: ((LazyLayoutScrollSession, Int) -> Int)? = null,
     private val measuredDistance: ((LazyLayoutScrollSession) -> Int)? = null,
 ) {
     private var velocityPxPerSecond = 0f
 
-    fun targetIsVisible(scope: LazyLayoutScrollSession): Boolean =
-        targetIndex in scope.firstVisibleItemIndex..scope.lastVisibleItemIndex
+    private fun activeTargetIndex(scope: LazyLayoutScrollSession): Int =
+        if (trackListEnd) scope.itemCount - 1 else targetIndex
 
-    fun distanceToTarget(scope: LazyLayoutScrollSession): Int =
-        if (targetIsVisible(scope)) {
-            measuredDistance?.invoke(scope) ?: scope.calculateDistanceTo(targetIndex, targetOffset)
+    fun targetIsVisible(scope: LazyLayoutScrollSession): Boolean {
+        val activeIndex = activeTargetIndex(scope)
+        return activeIndex in scope.firstVisibleItemIndex..scope.lastVisibleItemIndex
+    }
+
+    fun distanceToTarget(scope: LazyLayoutScrollSession): Int {
+        val activeIndex = activeTargetIndex(scope)
+        return if (activeIndex in scope.firstVisibleItemIndex..scope.lastVisibleItemIndex) {
+            measuredDistanceForIndex?.invoke(scope, activeIndex)
+                ?: measuredDistance?.invoke(scope)
+                ?: scope.calculateDistanceTo(activeIndex, targetOffset)
         } else {
-            scope.calculateDistanceTo(targetIndex, targetOffset)
+            scope.calculateDistanceTo(activeIndex, targetOffset)
         }
+    }
 
     fun scrollFrame(
         scope: LazyLayoutScrollSession,
         frameDeltaNanos: Long,
         viewportHeight: Int,
     ): NavigationFrameResult {
-        if (targetIndex !in 0 until scope.itemCount) return NavigationFrameResult.TargetUnavailable
+        val activeIndex = activeTargetIndex(scope)
+        if (activeIndex !in 0 until scope.itemCount) return NavigationFrameResult.TargetUnavailable
 
-        val targetVisible = targetIsVisible(scope)
+        val targetVisible = activeIndex in scope.firstVisibleItemIndex..scope.lastVisibleItemIndex
         val distance = distanceToTarget(scope)
-        if (targetVisible && distance <= 0 && canScrollForward?.invoke() == true) {
-            return NavigationFrameResult.ScrollClamped
+        if (targetVisible && distance <= 0) {
+            if (canScrollForward?.invoke() == true) {
+                if (!trackListEnd) return NavigationFrameResult.ScrollClamped
+            } else if (trackListEnd || distance == 0) {
+                return NavigationFrameResult.Arrived
+            }
         }
-        if (targetVisible && distance == 0) return NavigationFrameResult.Arrived
 
         // LazyLayoutScrollScope only approximates the position of offscreen items. A degenerate
         // layout (for example, an empty or zero-sized viewport during a resize) can report zero
         // or a wrong-sign estimate before the target is visible. Keep moving in the known item
         // direction at the normal speed limit until placement gives us measured geometry.
         var effectiveDistance = when {
-            !targetVisible && targetIndex > scope.lastVisibleItemIndex && distance <= 0 ->
+            !targetVisible && activeIndex > scope.lastVisibleItemIndex && distance <= 0 ->
                 viewportHeight.coerceAtLeast(1)
-            !targetVisible && targetIndex < scope.firstVisibleItemIndex && distance >= 0 ->
+            !targetVisible && activeIndex < scope.firstVisibleItemIndex && distance >= 0 ->
                 -viewportHeight.coerceAtLeast(1)
+            trackListEnd && targetVisible && distance <= 0 && canScrollForward?.invoke() == true ->
+                1
             else -> distance
         }
 
@@ -192,10 +210,17 @@ internal class NavigationLandingController(
         if (requested == 0f) return NavigationFrameResult.Continue
 
         val consumed = scope.scrollBy(requested)
-        if (targetIndex !in 0 until scope.itemCount) return NavigationFrameResult.TargetUnavailable
+        val updatedActiveIndex = activeTargetIndex(scope)
+        if (updatedActiveIndex !in 0 until scope.itemCount) return NavigationFrameResult.TargetUnavailable
+        if (trackListEnd && canScrollForward?.invoke() == false) return NavigationFrameResult.Arrived
         if (consumed == 0f || abs(consumed - requested) > SCROLL_TOLERANCE_PX) return NavigationFrameResult.ScrollClamped
 
-        if (targetIsVisible(scope) && distanceToTarget(scope) == 0) return NavigationFrameResult.Arrived
+        if (targetIsVisible(scope)) {
+            val remaining = distanceToTarget(scope)
+            if (remaining == 0 || (trackListEnd && remaining <= 0 && canScrollForward?.invoke() != true)) {
+                return NavigationFrameResult.Arrived
+            }
+        }
         return NavigationFrameResult.Continue
     }
 

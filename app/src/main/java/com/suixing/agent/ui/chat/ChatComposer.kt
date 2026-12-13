@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -85,11 +86,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.layout.Layout
@@ -1120,12 +1125,17 @@ private fun ComposerPendingPanels(
                 if (delta < 0f) attachmentScroll.canScrollForward else attachmentScroll.canScrollBackward
             }
         }
-        val horizontalAttachmentScrollModifier = remember(attachmentScroll) { Modifier.horizontalScroll(attachmentScroll) }
+        val scrollAndFadeModifier = remember(attachmentScroll) {
+            Modifier
+                .horizontalScrollEdgeFade(attachmentScroll)
+                .horizontalScroll(attachmentScroll)
+                .then(AttachmentsRowContentPaddingModifier)
+        }
         Column(FullWidthModifier) {
             Row(
-                modifier = AttachmentsRowBaseModifier
+                modifier = FullWidthModifier
                     .drawerScrollPriority(canScrollAttachments)
-                    .then(horizontalAttachmentScrollModifier),
+                    .then(scrollAndFadeModifier),
                 horizontalArrangement = AttachmentsRowArrangement,
             ) {
                 for (index in lastAttachments.indices) {
@@ -1779,8 +1789,83 @@ private fun ComposerApprovalButton(
 
 private val FullWidthModifier = Modifier.fillMaxWidth()
 private val FullSizeModifier = Modifier.fillMaxSize()
-private val AttachmentsRowBaseModifier = Modifier.fillMaxWidth().padding(start = STEER_QUEUE_INSET)
+private val AttachmentsRowContentPaddingModifier = Modifier.padding(horizontal = STEER_QUEUE_INSET)
 private val AttachmentsRowArrangement = Arrangement.spacedBy(8.dp)
+private val AttachmentEdgeFadeLeftColors = listOf(Color.Transparent, Color.Black)
+private val AttachmentEdgeFadeRightColors = listOf(Color.Black, Color.Transparent)
+private val AttachmentOffscreenLayerModifier = Modifier.graphicsLayer {
+    compositingStrategy = CompositingStrategy.Offscreen
+}
+
+/** Dynamic left/right edge fade strengths in [0f, 1f] based on horizontal scroll headroom. */
+internal fun horizontalEdgeFadeStrengths(
+    scrollValue: Int,
+    maxValue: Int,
+    fadePx: Float,
+    isRtl: Boolean = false,
+): Pair<Float, Float> {
+    if (maxValue <= 0 || fadePx <= 0f) return 0f to 0f
+    val clamped = scrollValue.coerceIn(0, maxValue)
+    val startStrength = (clamped / fadePx).coerceIn(0f, 1f)
+    val endStrength = ((maxValue - clamped) / fadePx).coerceIn(0f, 1f)
+    return if (isRtl) endStrength to startStrength else startStrength to endStrength
+}
+
+private fun Modifier.horizontalScrollEdgeFade(
+    scrollState: ScrollState,
+    fadeWidth: Dp = 20.dp,
+): Modifier = this
+    .then(AttachmentOffscreenLayerModifier)
+    .drawWithCache {
+        val fadePx = minOf(fadeWidth.toPx(), size.width / 2f)
+        val leftBrush = if (fadePx > 0f) {
+            Brush.horizontalGradient(
+                colors = AttachmentEdgeFadeLeftColors,
+                startX = 0f,
+                endX = fadePx,
+            )
+        } else null
+        val rightBrush = if (fadePx > 0f) {
+            Brush.horizontalGradient(
+                colors = AttachmentEdgeFadeRightColors,
+                startX = 0f,
+                endX = fadePx,
+            )
+        } else null
+        onDrawWithContent {
+            drawContent()
+            if (fadePx <= 0f || leftBrush == null || rightBrush == null) return@onDrawWithContent
+            val (leftStrength, rightStrength) = horizontalEdgeFadeStrengths(
+                scrollValue = scrollState.value,
+                maxValue = scrollState.maxValue,
+                fadePx = fadePx,
+                isRtl = layoutDirection == LayoutDirection.Rtl,
+            )
+            if (leftStrength > 0f) {
+                val leftWidth = leftStrength * fadePx
+                val offset = fadePx - leftWidth
+                translate(left = -offset) {
+                    drawRect(
+                        brush = leftBrush,
+                        topLeft = Offset(offset, 0f),
+                        size = Size(leftWidth, size.height),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            }
+            if (rightStrength > 0f) {
+                val rightWidth = rightStrength * fadePx
+                translate(left = size.width - rightWidth) {
+                    drawRect(
+                        brush = rightBrush,
+                        topLeft = Offset.Zero,
+                        size = Size(rightWidth, size.height),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            }
+        }
+    }
 private val QueueColumnArrangement = Arrangement.spacedBy(4.dp)
 private val PrimaryActionIconSwapSpec: AnimatedContentTransitionScope<Boolean>.() -> ContentTransform = {
     SuixingMotion.IconSwapTransition

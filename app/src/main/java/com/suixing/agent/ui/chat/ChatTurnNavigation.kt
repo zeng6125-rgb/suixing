@@ -234,7 +234,10 @@ internal suspend fun navigateTranscriptToLatest(
                     if (refreshedCount <= 0 || refreshedCount == count && count == lastMissingCount) break
                     lastMissingCount = count
                 }
-                NavigationMotionResult.ScrollClamped,
+                NavigationMotionResult.ScrollClamped -> {
+                    val updatedCount = listState.layoutInfo.totalItemsCount
+                    if (!listState.canScrollForward || updatedCount <= count) break
+                }
                 NavigationMotionResult.TimedOut -> break
             }
         }

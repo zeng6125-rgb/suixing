@@ -595,8 +595,9 @@ internal fun UserBubble(message: StoredMessage, onEdit: (StoredMessage) -> Unit)
                 if (message.imagesBase64.isEmpty()) {
                     message.imageBase64?.let { ImageBlock(it) }
                 } else {
-                    for (i in message.imagesBase64.indices) {
-                        ImageBlock(message.imagesBase64[i])
+                    ImageBlocksGrid(message.imagesBase64)
+                    if (message.imagesBase64.size > 1 && message.text.isNotBlank()) {
+                        Spacer(SteerBadgeGapModifier)
                     }
                 }
             }

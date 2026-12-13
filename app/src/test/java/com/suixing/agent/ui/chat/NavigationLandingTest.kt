@@ -230,6 +230,60 @@ class NavigationLandingTest {
         assertEquals(0, scope.snapCalls)
     }
 
+    @Test fun `trackListEnd follows newly appended items mid-glide without clamping or restarting`() {
+        var totalItems = 10
+        var remainingToTail = 700f
+        var canForward = true
+        val scope = object : LazyLayoutScrollScope {
+            override val firstVisibleItemIndex: Int get() = (totalItems - 4).coerceAtLeast(0)
+            override val lastVisibleItemIndex: Int
+                get() = if (remainingToTail <= 400f) totalItems - 1 else (totalItems - 3).coerceAtLeast(0)
+            override val firstVisibleItemScrollOffset: Int = 0
+            override val itemCount: Int get() = totalItems
+            override fun calculateDistanceTo(targetIndex: Int, targetOffset: Int): Int = remainingToTail.roundToInt()
+            override fun snapToItem(index: Int, offset: Int) = Unit
+            override fun scrollBy(pixels: Float): Float {
+                val applied = minOf(pixels, remainingToTail)
+                remainingToTail -= applied
+                if (remainingToTail <= 0.5f) {
+                    remainingToTail = 0f
+                    canForward = false
+                }
+                return applied
+            }
+        }
+        val controller = NavigationLandingController(
+            targetIndex = 9,
+            targetOffset = 0,
+            canScrollForward = { canForward },
+            trackListEnd = true,
+            measuredDistanceForIndex = { _, liveIndex ->
+                assertEquals("trackListEnd must always measure the live tail", totalItems - 1, liveIndex)
+                remainingToTail.roundToInt()
+            },
+        )
+
+        // Frame 1 starts moving toward the old tail (index 9).
+        assertEquals(NavigationFrameResult.Continue, controller.scrollFrame(scope, FRAME_60_HZ, 1_000))
+        val afterFirstFrame = remainingToTail
+        assertTrue(afterFirstFrame < 700f)
+
+        // Simulate send appending a user message + live assistant card mid-glide.
+        totalItems = 12
+        remainingToTail += 500f
+        canForward = true
+
+        var result = NavigationFrameResult.Continue
+        var frames = 0
+        while (result == NavigationFrameResult.Continue && frames < 60 * 3) {
+            result = controller.scrollFrame(scope, FRAME_60_HZ, 1_000)
+            frames++
+        }
+        assertEquals(NavigationFrameResult.Arrived, result)
+        assertEquals(0f, remainingToTail, 0.01f)
+        assertTrue("must complete smoothly across multiple frames", frames > 2)
+    }
+
     private fun settleAt(framesPerSecond: Int): SettleResult {
         val target = 10
         val scope = FakeNavigationScope(targetIndex = target, targetVisible = true, exactDistance = 600)

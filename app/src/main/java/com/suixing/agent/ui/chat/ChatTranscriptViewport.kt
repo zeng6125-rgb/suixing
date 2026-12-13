@@ -424,11 +424,13 @@ internal class TranscriptImeMotionState {
     var lastAppliedShiftUpPx: Int = 0
         private set
     private var latchedLatestGeneration: Long = 0L
+    private var expandStartedAtBottom: Boolean = false
 
     fun onAnimationIdle() {
         mode = TranscriptImeShiftMode.Idle
         expandShiftCapPx = 0
         lastAppliedShiftUpPx = 0
+        expandStartedAtBottom = false
     }
 
     fun computeTranslationY(
@@ -455,7 +457,10 @@ internal class TranscriptImeMotionState {
                 isLastItemVisible = isLastItemVisible,
             )
             mode = if (eligible) TranscriptImeShiftMode.PushFromBottom else TranscriptImeShiftMode.StayPinned
-        } else if (stickToBottom && latestRequestGeneration != latchedLatestGeneration) {
+        } else if (mode == TranscriptImeShiftMode.StayPinned &&
+            stickToBottom &&
+            latestRequestGeneration != latchedLatestGeneration
+        ) {
             latchedLatestGeneration = latestRequestGeneration
             if (!canScrollForward) {
                 mode = TranscriptImeShiftMode.PushFromBottom
@@ -490,9 +495,15 @@ internal class TranscriptImeMotionState {
                         contentBottomPx.coerceIn(0, viewportHeightPx)
                     }
                     val overlap = (effectiveBottom - (viewportHeightPx - maxShiftPx)).coerceIn(0, maxShiftPx)
-                    // When following at the very bottom (e.g. send + dismissKeyboard or streaming during close),
+                    // When following from the very bottom (e.g. send + dismissKeyboard or streaming during close),
                     // allow full overlap so newly appended rows stay right above the descending composer.
-                    val cap = if (stickToBottom && !canScrollForward) maxShiftPx else expandShiftCapPx
+                    // When close started mid-history and a glide-to-bottom arrives mid-close, keep expandShiftCapPx
+                    // so translationY never teleports upward in one frame.
+                    val cap = if (expandStartedAtBottom && stickToBottom && !canScrollForward) {
+                        maxShiftPx
+                    } else {
+                        expandShiftCapPx
+                    }
                     minOf(cap, overlap).coerceAtLeast(0).toFloat()
                 }
             }
@@ -559,6 +570,7 @@ internal class TranscriptImeMotionState {
         mode = TranscriptImeShiftMode.Idle
         expandShiftCapPx = 0
         lastAppliedShiftUpPx = 0
+        expandStartedAtBottom = false
         return commit
     }
 
@@ -566,9 +578,11 @@ internal class TranscriptImeMotionState {
         nextPadPx: Int,
         shiftBackPx: Int,
         latestRequestGeneration: Long = 0L,
+        startedAtBottom: Boolean = true,
     ) {
         lastLayoutPadPx = nextPadPx
         latchedLatestGeneration = latestRequestGeneration
+        expandStartedAtBottom = startedAtBottom
         mode = TranscriptImeShiftMode.CompensateExpand
         expandShiftCapPx = shiftBackPx.coerceAtLeast(0)
         lastAppliedShiftUpPx = expandShiftCapPx
@@ -669,6 +683,7 @@ private fun Modifier.transcriptImePadAndHandoff(
 
         nextPadPx < prevPadPx -> {
             val preLayout = listState.layoutInfo
+            val preCanScrollForward = listState.canScrollForward
 
             val placeable = measurable.measure(constraints.offset(vertical = -nextPadPx))
             val height = constraints.constrainHeight(
@@ -681,6 +696,7 @@ private fun Modifier.transcriptImePadAndHandoff(
                 nextPadPx = nextPadPx,
                 shiftBackPx = shiftBackPx,
                 latestRequestGeneration = scroll.latestRequestGeneration,
+                startedAtBottom = !preCanScrollForward,
             )
             if (shiftBackPx > 0 && !scroll.stickToBottom) {
                 transcriptPosition.rebaseAfterNavigation()

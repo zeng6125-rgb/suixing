@@ -17,9 +17,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -89,6 +92,12 @@ internal enum class AttachKind { IMAGE, FILE }
 private val AttachmentChipShape = RoundedCornerShape(16.dp)
 private val AttachmentPreviewClipShape = RoundedCornerShape(12.dp)
 private val AttachmentThumbShape = RoundedCornerShape(8.dp)
+private val ImageGridTileShape = RoundedCornerShape(10.dp)
+private val ImageGridGap = 6.dp
+private val ImageGridColumnArrangement = Arrangement.spacedBy(ImageGridGap)
+private val ImageGridRowArrangement = Arrangement.spacedBy(ImageGridGap)
+private val ImageGridFillWidthModifier = Modifier.fillMaxWidth()
+private val ImageGridTileClipModifier = Modifier.aspectRatio(1f).clip(ImageGridTileShape)
 private val ImagePreviewScrimColor = Color.Black.copy(alpha = 0.9f)
 private val FullSizeModifier = Modifier.fillMaxSize()
 private val ImagePreviewScrimModifier = FullSizeModifier
@@ -587,5 +596,99 @@ internal fun ImageBlock(base64: String) {
         // 全屏预览仍用手上这份字节，走同一个对话框（Coil 重新解码一次比传 bitmap 更省事，
         // 而全屏只发生在一次点击里，不在滚动路径上）。
         ImagePreviewBytes(bytes, contentDescription = "工具截图", onDismiss = closeFull)
+    }
+}
+
+/** Column count for a bubble image gallery: 1 for single, 2 for 2 or 4, 3 for 3 or 5+. */
+internal fun imageGridColumns(count: Int): Int = when {
+    count <= 1 -> 1
+    count == 2 || count == 4 -> 2
+    else -> 3
+}
+
+/** Multi-image grid for message bubbles and tool outputs; delegates single images to [ImageBlock]. */
+@Composable
+internal fun ImageBlocksGrid(images: List<String>) {
+    if (images.isEmpty()) return
+    if (images.size == 1) {
+        ImageBlock(images[0])
+        return
+    }
+    val columns = imageGridColumns(images.size)
+    val rowCount = (images.size + columns - 1) / columns
+    Spacer(ImageBlockSpacerModifier)
+    Column(
+        modifier = ImageGridFillWidthModifier,
+        verticalArrangement = ImageGridColumnArrangement,
+    ) {
+        for (row in 0 until rowCount) {
+            Row(
+                modifier = ImageGridFillWidthModifier,
+                horizontalArrangement = ImageGridRowArrangement,
+            ) {
+                for (col in 0 until columns) {
+                    val index = row * columns + col
+                    if (index < images.size) {
+                        ImageGridTile(
+                            base64 = images[index],
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageGridTile(
+    base64: String,
+    modifier: Modifier = Modifier,
+) {
+    var full by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val decoded by produceState<Pair<ByteArray, String>?>(null, base64) {
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                bytes to imageCacheKey(bytes)
+            }.getOrNull()
+        }
+    }
+    val bytes = decoded?.first
+    val request = remember(context, decoded) {
+        ImageRequest.Builder(context)
+            .data(bytes?.let { java.nio.ByteBuffer.wrap(it).asReadOnlyBuffer() })
+            .memoryCacheKey(decoded?.second)
+            .crossfade(false)
+            .build()
+    }
+    val openFull = remember { { full = true } }
+    val closeFull = remember { { full = false } }
+    val imageIndication = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
+        LocalIndication.current
+    } else {
+        remember { ripple() }
+    }
+    val surfaceBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val tileStyleModifier = remember(surfaceBg, imageIndication, openFull) {
+        ImageGridTileClipModifier
+            .background(surfaceBg)
+            .clickable(
+                interactionSource = null,
+                indication = imageIndication,
+                onClick = openFull,
+            )
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = "图片缩略图",
+        contentScale = ContentScale.Crop,
+        modifier = modifier.then(tileStyleModifier),
+    )
+    if (full) {
+        ImagePreviewBytes(bytes, contentDescription = "图片", onDismiss = closeFull)
     }
 }
