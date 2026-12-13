@@ -159,15 +159,16 @@ internal fun StorageAnalysisScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var report by remember { mutableStateOf<StorageAnalysisReport?>(null) }
-    var scanning by remember { mutableStateOf(true) }
+    var report by remember { mutableStateOf(StorageAnalyzer.lastReport) }
+    var scanning by remember { mutableStateOf(report == null) }
     var busy by remember { mutableStateOf(false) }
     var scanEpoch by remember { mutableIntStateOf(0) }
     var confirmCategory by remember { mutableStateOf<StorageCategoryReport?>(null) }
     var confirmCleanAll by remember { mutableStateOf(false) }
 
     LaunchedEffect(scanEpoch) {
-        scanning = true
+        val showInitialLoading = report == null
+        if (showInitialLoading || scanEpoch > 0) scanning = true
         try {
             report = StorageAnalyzer.analyze(
                 context = context,
@@ -177,7 +178,9 @@ internal fun StorageAnalysisScreen(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Throwable) {
-            snackbar.showSnackbar("扫描存储失败：${err.message ?: "未知错误"}")
+            if (showInitialLoading || scanEpoch > 0) {
+                snackbar.showSnackbar("扫描存储失败：${err.message ?: "未知错误"}")
+            }
         } finally {
             scanning = false
         }

@@ -98,6 +98,10 @@ internal object StorageAnalyzer {
     private val CHAT_FILES = setOf("usage.json", "conversation-viewports.json", "conversation-reads.json")
     private val TOOL_OUTPUT_SUBDIRS = setOf("toolout", "shots", "jobs")
 
+    @Volatile
+    internal var lastReport: StorageAnalysisReport? = null
+        private set
+
     fun roots(context: Context): StorageRoots = StorageRoots(
         filesDir = context.filesDir,
         cacheDir = context.cacheDir,
@@ -110,7 +114,9 @@ internal object StorageAnalyzer {
         protectedPaths: Set<String> = emptySet(),
         canUseRoot: Boolean = false,
     ): StorageAnalysisReport = withContext(Dispatchers.IO) {
-        analyze(roots(context), protectedPaths = protectedPaths, canUseRoot = canUseRoot)
+        analyze(roots(context), protectedPaths = protectedPaths, canUseRoot = canUseRoot).also {
+            lastReport = it
+        }
     }
 
     internal fun analyze(
