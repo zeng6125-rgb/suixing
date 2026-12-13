@@ -1,5 +1,6 @@
 package com.suixing.agent.data
 
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -25,5 +26,62 @@ class ReleaseUpdatesTest {
         assertTrue(runCatching { parseReleaseInfo(release("https://example.com/download")) }.isFailure)
         assertTrue(runCatching { parseReleaseInfo(release("https://github.com/other/repo/releases/tag/x")) }.isFailure)
         assertTrue(runCatching { parseReleaseInfo(release(extra = ",\"prerelease\":true")) }.isFailure)
+    }
+
+    @Test fun `release assets filter non-official URLs and match device ABI with universal fallback`() {
+        val raw = release(
+            url = "${AppLinks.RELEASES}/tag/v0.9.17",
+            extra = ""","assets":[
+                {"name":"JAgent-0.9.17-arm64-v8a.apk","browser_download_url":"https://github.com/zeng6125-rgb/suixing/releases/download/v0.9.17/JAgent-0.9.17-arm64-v8a.apk","size":9015244},
+                {"name":"JAgent-0.9.17.apk","browser_download_url":"https://github.com/zeng6125-rgb/suixing/releases/download/v0.9.17/JAgent-0.9.17.apk","size":15932404},
+                {"name":"evil.apk","browser_download_url":"https://evil.example.com/JAgent.apk","size":1234},
+                {"name":"checksums.txt","browser_download_url":"https://github.com/zeng6125-rgb/suixing/releases/download/v0.9.17/checksums.txt","size":128}
+            ]""",
+        )
+        val info = parseReleaseInfo(raw)
+        assertEquals(2, info.assets.size)
+        assertEquals("JAgent-0.9.17-arm64-v8a.apk", selectReleaseApk(info.assets, listOf("arm64-v8a", "armeabi-v7a"))?.name)
+        assertEquals("JAgent-0.9.17.apk", selectReleaseApk(info.assets, listOf("armeabi-v7a"))?.name)
+        assertEquals("JAgent-0.9.17.apk", selectReleaseApk(info.assets, listOf("x86_64"))?.name)
+        assertTrue(isOfficialDownloadRedirectHost("objects.githubusercontent.com"))
+        assertTrue(isOfficialDownloadRedirectHost("release-assets.githubusercontent.com"))
+        assertFalse(isOfficialDownloadRedirectHost("evilgithubusercontent.com"))
+    }
+
+    @Test fun `redirect fallback parses official release tag and rejects foreign hosts`() {
+        val parsed = parseReleaseTagFromRedirectLocation("https://github.com/zeng6125-rgb/suixing/releases/tag/v0.9.17")
+        assertNotNull(parsed)
+        assertEquals("v0.9.17", parsed?.version)
+        assertEquals("${AppLinks.RELEASES}/tag/v0.9.17", parsed?.url)
+        assertNull(parseReleaseTagFromRedirectLocation("https://github.com/other/repo/releases/tag/v0.9.17"))
+        assertNull(parseReleaseTagFromRedirectLocation("https://evil.com/zeng6125-rgb/suixing/releases/tag/v0.9.17"))
+    }
+
+    @Test fun `auto check cooldown and ignored version gating behave predictably`() {
+        assertTrue(shouldRunAutoUpdateCheck(autoCheckEnabled = true, lastCheckMs = 0L, nowMs = 1_000L))
+        assertFalse(shouldRunAutoUpdateCheck(autoCheckEnabled = false, lastCheckMs = 0L, nowMs = 1_000L))
+        assertFalse(shouldRunAutoUpdateCheck(autoCheckEnabled = true, lastCheckMs = 1_000L, nowMs = 1_000L + 10_000L))
+        assertTrue(shouldRunAutoUpdateCheck(autoCheckEnabled = true, lastCheckMs = 1_000L, nowMs = 1_000L + AUTO_UPDATE_COOLDOWN_MS))
+
+        assertTrue(shouldPromptForUpdate(ReleaseRelation.UPDATE_AVAILABLE, "v0.9.17", ignoredVersion = null))
+        assertFalse(shouldPromptForUpdate(ReleaseRelation.UPDATE_AVAILABLE, "v0.9.17", ignoredVersion = "v0.9.17"))
+        assertTrue(shouldPromptForUpdate(ReleaseRelation.UPDATE_AVAILABLE, "v0.9.18", ignoredVersion = "v0.9.17"))
+        assertFalse(shouldPromptForUpdate(ReleaseRelation.CURRENT, "v0.9.16", ignoredVersion = null))
+    }
+
+    @Test fun `apk file validator checks zip magic header and expected size`() {
+        val temp = File.createTempFile("jagent-apk-test", ".apk")
+        try {
+            temp.writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00))
+            assertTrue(isValidApkFile(temp, expectedSizeBytes = 6L))
+            assertTrue(isValidApkFile(temp, expectedSizeBytes = 0L))
+            assertFalse(isValidApkFile(temp, expectedSizeBytes = 10L))
+            temp.writeBytes("not-a-zip".toByteArray())
+            assertFalse(isValidApkFile(temp, expectedSizeBytes = 0L))
+        } finally {
+            temp.delete()
+        }
+        assertEquals("9.0 MB", formatUpdateBytes(9L * 1024L * 1024L))
+        assertEquals("512 KB", formatUpdateBytes(512L * 1024L))
     }
 }

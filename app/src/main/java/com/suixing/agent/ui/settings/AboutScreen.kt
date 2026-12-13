@@ -1,15 +1,11 @@
 package com.suixing.agent.ui.settings
 
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,37 +15,32 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.R
 import com.suixing.agent.data.AppLinks
-import com.suixing.agent.data.ReleaseChecker
-import com.suixing.agent.data.ReleaseInfo
-import com.suixing.agent.data.ReleaseRelation
-import com.suixing.agent.data.releaseRelation
+import com.suixing.agent.data.AppUpdateCoordinator
+import com.suixing.agent.data.AppUpdateDownloadState
 import com.suixing.agent.ui.components.PageBackdropScaffold
 import com.suixing.agent.ui.components.RowChevron
 import com.suixing.agent.ui.components.SettingRow
 import com.suixing.agent.ui.components.SettingsStyle
+import com.suixing.agent.ui.components.SettingsSwitch
+import com.suixing.agent.ui.components.StatusPill
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
-import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
-import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.settingsPagePadding
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.suixing.agent.ui.theme.Tone
+import kotlin.math.roundToInt
 
 /**
  * 关于：版本、这个应用是什么、密钥放在哪、以及用到的开源件与参考项目。
@@ -61,52 +52,12 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    // getPackageInfo 是 binder 调用：放在组合期（主线程）读会在冷启动那一帧上排队，所以先给
-    // 占位的 "?"，版本号从 IO 回来再填。读一次就够：版本号在进程活着的时候不会变。
-    val version by produceState(initialValue = "?") {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull().orEmpty().ifBlank { "?" }
-        }
-    }
-
-    val scope = rememberCoroutineScope()
-    val checker = remember { ReleaseChecker() }
-    var checking by remember { mutableStateOf(false) }
-    var showUpdate by remember { mutableStateOf(false) }
-    var updateInfo by remember { mutableStateOf<ReleaseInfo?>(null) }
-    var updateMessage by remember { mutableStateOf("") }
-    var updateAvailable by remember { mutableStateOf(false) }
-    fun checkUpdates() {
-        if (checking || version == "?") return
-        checking = true
-        scope.launch {
-            try {
-                val info = checker.latest()
-                updateInfo = info
-                if (info == null) {
-                    updateAvailable = false
-                    updateMessage = "暂时没有可供检查的正式版本。"
-                } else {
-                    val relation = releaseRelation(version, info.version)
-                    updateAvailable = relation == ReleaseRelation.UPDATE_AVAILABLE
-                    updateMessage = when (relation) {
-                        ReleaseRelation.UPDATE_AVAILABLE -> "当前版本 v$version，可更新至 ${info.version}。"
-                        ReleaseRelation.CURRENT -> "当前已是最新正式版本 v$version。"
-                        ReleaseRelation.LOCAL_AHEAD -> "当前 v$version，已领先最新正式版 ${info.version}。"
-                    }
-                }
-                showUpdate = true
-            } catch (failure: Exception) {
-                if (failure is kotlinx.coroutines.CancellationException) throw failure
-                updateInfo = null
-                updateAvailable = false
-                updateMessage = "检查更新失败：${failure.message ?: "请检查网络后重试"}"
-                showUpdate = true
-            } finally { checking = false }
-        }
-    }
+    LaunchedEffect(Unit) { AppUpdateCoordinator.ensureInitialized(context) }
+    val updateState by AppUpdateCoordinator.state.collectAsStateWithLifecycle()
+    val version = updateState.currentVersion.ifBlank { "?" }
+    val checking = updateState.checking
+    val download = updateState.download
+    val availableUpdate = updateState.availableUpdate
 
     val scrollState = rememberScrollState()
     val isScrolledProvider = remember(scrollState) { { scrollState.canScrollBackward } }
@@ -146,14 +97,62 @@ fun AboutScreen(onBack: () -> Unit) {
 
             // 横向内边距从卡片挪到行里：涟漪可铺满卡片宽度，文字仍在 16dp 缩进处。
             SuixingCard(contentPadding = AboutLinksCardPadding) {
-                val onCheckUpdates = remember { { checkUpdates() } }
+                val onCheckUpdates = remember(context) {
+                    {
+                        val current = AppUpdateCoordinator.state.value
+                        if (current.download is AppUpdateDownloadState.Downloading ||
+                            current.download is AppUpdateDownloadState.ReadyToInstall
+                        ) {
+                            AppUpdateCoordinator.openDialogIfUpdateAvailable()
+                        } else {
+                            AppUpdateCoordinator.checkNow(context)
+                        }
+                    }
+                }
+                val updateSubtitle = when {
+                    checking -> "正在查询最新正式版本…"
+                    download is AppUpdateDownloadState.Downloading -> {
+                        val pct = download.fraction?.let { "（${(it * 100f).roundToInt()}%）" }.orEmpty()
+                        "正在下载新版本$pct，点击查看进度"
+                    }
+                    download is AppUpdateDownloadState.ReadyToInstall ->
+                        "新版本 ${download.version} 已下载完成，点击安装"
+                    availableUpdate != null ->
+                        "发现新版本 ${availableUpdate.version}，点击查看与更新"
+                    else -> "查看最新正式版本与更新说明"
+                }
+                val updateControl = when {
+                    checking || download is AppUpdateDownloadState.Downloading -> AboutCheckControl
+                    availableUpdate != null || download is AppUpdateDownloadState.ReadyToInstall -> AboutUpdateBadgeControl
+                    else -> AboutChevronControl
+                }
                 SettingRow(
                     title = "检查更新",
-                    subtitle = if (checking) "正在查询最新正式版本…" else "查看最新正式版本与更新说明",
+                    subtitle = updateSubtitle,
                     onClick = onCheckUpdates,
                     shape = MaterialTheme.shapes.large,
                     contentPadding = AboutRowHorizontalPadding,
-                    control = if (checking) AboutCheckControl else AboutChevronControl,
+                    control = updateControl,
+                )
+                SuixingHorizontalDivider(modifier = AboutDividerModifier)
+                val onToggleAutoCheck = remember(context) {
+                    { enabled: Boolean -> AppUpdateCoordinator.setAutoCheckEnabled(context, enabled) }
+                }
+                val autoCheckSubtitle = updateState.ignoredVersion?.let { ignored ->
+                    "已忽略 $ignored，下次新版本将自动提醒"
+                } ?: "启动应用时自动检查 GitHub 正式版本"
+                SettingRow(
+                    title = "自动检查更新",
+                    subtitle = autoCheckSubtitle,
+                    onClick = { onToggleAutoCheck(!updateState.autoCheckEnabled) },
+                    shape = MaterialTheme.shapes.large,
+                    contentPadding = AboutRowHorizontalPadding,
+                    control = {
+                        SettingsSwitch(
+                            checked = updateState.autoCheckEnabled,
+                            onCheckedChange = onToggleAutoCheck,
+                        )
+                    },
                 )
                 SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink("问题反馈", "填写复现步骤，提交前可自行检查内容", AppLinks.feedback(version))
@@ -269,34 +268,6 @@ fun AboutScreen(onBack: () -> Unit) {
 
         }
     }
-    if (showUpdate) SuixingDialog(
-        onDismissRequest = { showUpdate = false },
-        title = { Text(if (updateAvailable) "发现新版本" else "检查更新") },
-        text = {
-            Column(
-                AboutUpdateDialogModifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = AboutUpdateDialogSpacing,
-            ) {
-                Text(updateMessage, style = SettingsStyle.body)
-                val info = updateInfo
-                if (updateAvailable && info != null && info.notes.isNotBlank()) {
-                    Text(info.notes.take(2000), style = SettingsStyle.description,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        },
-        confirmButton = { dialog ->
-            val info = updateInfo
-            SuixingTextButton(onClick = { dialog.closeThen {
-                showUpdate = false
-                if (info != null) openAboutUrl(context, info.url)
-            } }) { Text(if (info == null) "知道了" else if (updateAvailable) "前往下载" else "查看发布页") }
-        },
-        dismissButton = { dialog ->
-            if (updateInfo != null) SuixingTextButton(onClick = { dialog.closeThen { showUpdate = false } }) { Text("关闭") }
-        },
-    )
-
 }
 
 private val AboutScrollModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
@@ -306,8 +277,6 @@ private val AboutSectionGap = Modifier.height(12.dp)
 private val AboutParagraphGap = Modifier.height(8.dp)
 private val AboutSectionFooterGap = Modifier.height(10.dp)
 private val AboutBadgeGap = Modifier.width(8.dp)
-private val AboutUpdateDialogModifier = Modifier.heightIn(max = 360.dp).preferredFrameRate(FrameRateCategory.High)
-private val AboutUpdateDialogSpacing = Arrangement.spacedBy(10.dp)
 private val AboutLinksCardPadding = PaddingValues(vertical = 4.dp)
 private val AboutCardVerticalPadding = PaddingValues(top = SettingsStyle.CardPadding, bottom = 4.dp)
 private val AboutRowHorizontalPadding = PaddingValues(horizontal = SettingsStyle.CardPadding)
@@ -317,13 +286,16 @@ private val AboutBadgeIconModifier = Modifier.size(15.dp)
 private val AboutCheckControl: @Composable () -> Unit = {
     SuixingCircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
 }
+private val AboutUpdateBadgeControl: @Composable () -> Unit = {
+    StatusPill(text = "有更新", tone = Tone.INFO)
+}
 private val AboutChevronControl: @Composable () -> Unit = { RowChevron() }
 
 /** 一行外链：点开交给系统浏览器，打不开就明说。 */
 @Composable
 private fun AboutLink(title: String, subtitle: String, url: String) {
     val context = LocalContext.current
-    val onOpen = remember(context, url) { { openAboutUrl(context, url) } }
+    val onOpen = remember(context, url) { { openExternalReleaseUrl(context, url) } }
     // 行本身只有一份实现（Common.SettingRow）：几何、字号、行高都在那里。
     SettingRow(
         title = title,
@@ -333,9 +305,4 @@ private fun AboutLink(title: String, subtitle: String, url: String) {
         contentPadding = AboutRowHorizontalPadding,
         control = AboutChevronControl,
     )
-}
-
-private fun openAboutUrl(context: android.content.Context, url: String) {
-    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-        .onFailure { Toast.makeText(context, "打不开链接：设备上没有可用的浏览器", Toast.LENGTH_SHORT).show() }
 }

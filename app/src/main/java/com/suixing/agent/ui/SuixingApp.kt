@@ -969,6 +969,7 @@ fun SuixingApp() {
         // Rendered outside the navigation host so a prompt cannot be missed while the
         // user is on another screen — the agent is blocked until it is answered.
         PendingApprovals(chat.conversations)
+        com.suixing.agent.ui.settings.AppUpdateHost(onboardingVisible = showOnboarding)
 
         // 首次启动引导：覆盖在主应用 Surface 之上，「开始使用」触发中心星环汇聚 + 虹膜揭开动效。
         val onCloseOnboarding = remember {

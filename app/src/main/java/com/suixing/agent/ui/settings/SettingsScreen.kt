@@ -270,7 +270,12 @@ internal fun SettingsRoot(
             },
         )
     }
-    val dataRows = remember {
+    val availableUpdateVersion by remember {
+        com.suixing.agent.data.AppUpdateCoordinator.state
+            .map { it.availableUpdate?.version }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val dataRows = remember(availableUpdateVersion) {
         listOf(
             SettingsGroupRow("数据", "记忆、助手与会话文件") {
                 openNow.value(SettingsPage.DATA.route)
@@ -288,7 +293,14 @@ internal fun SettingsRoot(
             SettingsGroupRow("新手引导", "再走一遍：供应商 · 模型 · 权限") {
                 onboardingNow.value()
             },
-            SettingsGroupRow("关于", "版本、隐私与开源许可") {
+            SettingsGroupRow(
+                "关于",
+                if (availableUpdateVersion != null) {
+                    "发现新版本 $availableUpdateVersion · 版本与更新"
+                } else {
+                    "版本、更新与开源许可"
+                },
+            ) {
                 openNow.value("about")
             },
         )
