@@ -2,7 +2,6 @@ package com.suixing.agent.agent
 
 import com.suixing.agent.data.StoredMessage
 import java.lang.ref.WeakReference
-import com.suixing.agent.core.NativeCore
 
 /**
  * 逐条 token 估算的有界缓存（issue #71 A3）。
@@ -120,7 +119,7 @@ internal fun estimateTokens(message: StoredMessage): Int {
  */
 internal fun tokensFor(text: String): Int {
     if (text.isEmpty()) return 0
-    NativeCore.tokens(text)?.let { return it }
+    NativeToolsExtra.estimateTokens(text)?.let { return it }
     var cjk = 0
     var other = 0
     for (ch in text) {

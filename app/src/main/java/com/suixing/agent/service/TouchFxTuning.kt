@@ -179,13 +179,15 @@ internal val FX_UI_EPISODE_TOOLS = setOf(
     "open_app", "app_action",
 )
 
-/** Shell commands only drive the UI when they actually contain a screen operation. */
-internal val FX_SHELL_UI_RE = Regex(
-    """\binput(?:\s+-d\s+(-?\d+))?\s+(?:tap|swipe|text|keyevent|longpress|draganddrop|drag|roll)\b|\bam\s+start\b([^;&|\n]*)|\bmonkey\b([^;&|\n]*)""",
-)
-private val FX_AM_DISPLAY_RE = Regex("""(?:^|\s)--display\s+(-?\d+)\b""")
-private val FX_MONKEY_DISPLAY_RE = Regex("""(?:^|\s)--display-id\s+(-?\d+)\b""")
-private val FX_MONKEY_PACKAGE_RE = Regex("""(?:^|\s)-p\s+\S+""")
+/** Shell commands only drive the UI when they actually contain a screen operation (lazy fallback when native is unavailable). */
+internal val FX_SHELL_UI_RE by lazy {
+    Regex(
+        """\binput(?:\s+-d\s+(-?\d+))?\s+(?:tap|swipe|text|keyevent|longpress|draganddrop|drag|roll)\b|\bam\s+start\b([^;&|\n]*)|\bmonkey\b([^;&|\n]*)""",
+    )
+}
+private val FX_AM_DISPLAY_RE by lazy { Regex("""(?:^|\s)--display\s+(-?\d+)\b""") }
+private val FX_MONKEY_DISPLAY_RE by lazy { Regex("""(?:^|\s)--display-id\s+(-?\d+)\b""") }
+private val FX_MONKEY_PACKAGE_RE by lazy { Regex("""(?:^|\s)-p\s+\S+""") }
 
 internal fun shellToolDrivesUi(tool: String, detail: String?): Boolean {
     if ((tool != "run_shell" && tool != "bash") || detail == null) return false

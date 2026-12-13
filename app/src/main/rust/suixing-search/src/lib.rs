@@ -961,6 +961,7 @@ mod terminal;
 mod terminal_output;
 mod text_read;
 mod tool_preview;
+mod tools_extra_wire;
 mod transcript_plan;
 mod ui_dump;
 mod usage_aggregation;

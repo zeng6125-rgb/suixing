@@ -1,5 +1,6 @@
 package com.suixing.agent.plugins
 
+import com.suixing.agent.agent.NativeToolsExtra
 import com.suixing.agent.core.decodeCoreValue
 import kotlinx.serialization.json.JsonObject
 
@@ -66,8 +67,8 @@ object ManifestValidator {
         NativePluginOps.isAllowedHttpExecUrl(url)
             ?: (url.startsWith("https://") || url.startsWith("{{") || url.startsWith("http://127.0.0.1"))
 
-    /** `{{x}}` 与 `{{env.NAME}}`：变量名允许点号，`env.` 前缀由调用方区分。 */
-    private val TEMPLATE_VAR = Regex("""\{\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\}\}""")
+    /** `{{x}}` 与 `{{env.NAME}}`：变量名允许点号，`env.` 前缀由调用方区分（仅无 native 时惰性编译）。 */
+    private val TEMPLATE_VAR by lazy { Regex("""\{\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\}\}""") }
 
     /** context 模板变量白名单（开放问题#4 拍板：先用文档那 5 个）。 */
     val CONTEXT_VARS = setOf(
@@ -81,18 +82,29 @@ object ManifestValidator {
 
     private const val MAX_CONTEXT_CHARS = 2000
 
-    /** `rm -rf <目标>`：目标以这些前缀开头才算安全（其余一律危险）。 */
-    private val RM_FORCE = Regex("""\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+([^\s;&|]+)""")
+    /** `rm -rf <目标>`：目标以这些前缀开头才算安全（其余一律危险；仅无 native 时惰性编译）。 */
+    private val RM_FORCE by lazy { Regex("""\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+([^\s;&|]+)""") }
     private val SAFE_RM_PREFIXES = listOf("/sdcard", "/storage", "/data/local/tmp")
 
-    private val SHELL_BLACKLIST: List<Pair<Regex, String>> = listOf(
-        Regex("""\bmkfs(\.[a-z0-9]+)?\b""") to "mkfs（格式化）",
-        Regex("""\bdd\b[^\n]*\bof=/dev/""") to "dd 直接写块设备",
-        Regex("""\|\s*(sh|bash)\b""") to "把内容管道给 shell",
-        Regex("""\bchmod\s+777\s+/""") to "chmod 777 /",
-        Regex("""\$\([^)]*\$\([^)]*\)""") to "未加引号的嵌套 $()",
-        Regex("""\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+/(\s|$)""") to "rm -rf /",
+    private val SHELL_BLACKLIST_LABELS: List<String> = listOf(
+        "mkfs（格式化）",
+        "dd 直接写块设备",
+        "把内容管道给 shell",
+        "chmod 777 /",
+        "未加引号的嵌套 $()",
+        "rm -rf /",
     )
+
+    private val SHELL_BLACKLIST: List<Pair<Regex, String>> by lazy {
+        listOf(
+            Regex("""\bmkfs(\.[a-z0-9]+)?\b""") to SHELL_BLACKLIST_LABELS[0],
+            Regex("""\bdd\b[^\n]*\bof=/dev/""") to SHELL_BLACKLIST_LABELS[1],
+            Regex("""\|\s*(sh|bash)\b""") to SHELL_BLACKLIST_LABELS[2],
+            Regex("""\bchmod\s+777\s+/""") to SHELL_BLACKLIST_LABELS[3],
+            Regex("""\$\([^)]*\$\([^)]*\)""") to SHELL_BLACKLIST_LABELS[4],
+            Regex("""\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+/(\s|$)""") to SHELL_BLACKLIST_LABELS[5],
+        )
+    }
 
     /**
      * 校验一份 manifest。
@@ -115,21 +127,22 @@ object ManifestValidator {
         val issues = mutableListOf<PluginIssue>()
 
         // 1. JSON 可解析 + schema_version + api_version
-        val spec = runCatching { PluginJson.decodeCoreValue<PluginSpec>(manifestJson) }
-            .getOrElse { error ->
-                return InstallResult(
-                    spec = null,
-                    level = null,
-                    summary = null,
-                    execTemplates = emptyList(),
-                    issues = listOf(
-                        issue(
-                            ReasonCode.SCHEMA_INVALID, Severity.ERROR,
-                            "manifest.json 解析失败：${error.message ?: error::class.java.simpleName}",
+        val spec = NativeToolsExtra.decodePluginManifest(manifestJson)
+            ?: runCatching { PluginJson.decodeCoreValue<PluginSpec>(manifestJson) }
+                .getOrElse { error ->
+                    return InstallResult(
+                        spec = null,
+                        level = null,
+                        summary = null,
+                        execTemplates = emptyList(),
+                        issues = listOf(
+                            issue(
+                                ReasonCode.SCHEMA_INVALID, Severity.ERROR,
+                                "manifest.json 解析失败：${error.message ?: error::class.java.simpleName}",
+                            ),
                         ),
-                    ),
-                )
-            }
+                    )
+                }
         if (spec.schemaVersion != SUPPORTED_SCHEMA) {
             issues += issue(
                 ReasonCode.SCHEMA_INVALID, Severity.ERROR,
@@ -384,7 +397,7 @@ object ManifestValidator {
                         "工具「$toolName」的命令里有 rm -rf「${hit.target}」（只有 /sdcard、/storage、/data/local/tmp 前缀可豁免）",
                     )
                     is NativePluginOps.DangerHit.Blacklist -> {
-                        val label = SHELL_BLACKLIST.getOrNull(hit.index)?.second ?: continue
+                        val label = SHELL_BLACKLIST_LABELS.getOrNull(hit.index) ?: continue
                         found += issue(ReasonCode.DANGEROUS_PATTERN, Severity.ERROR, "工具「$toolName」的命令命中黑名单：$label")
                     }
                 }

@@ -1,5 +1,6 @@
 package com.suixing.agent.plugins
 
+import com.suixing.agent.agent.NativeToolsExtra
 import com.suixing.agent.core.parseCoreValue
 import com.suixing.agent.capability.Shell
 import com.suixing.agent.core.Core
@@ -274,6 +275,16 @@ object PluginRuntime {
         HookVerdict(deny = true, message = "插件规则检查未完成，本次调用未执行。")
     }
 
+    internal fun hookToolMatches(conditionTool: String, toolName: String): Boolean {
+        val len = conditionTool.length
+        if (len != toolName.length) return false
+        for (i in 0 until len) {
+            val ch = conditionTool[i]
+            if ((if (ch == '.') '_' else ch) != toolName[i]) return false
+        }
+        return true
+    }
+
     private fun preExecuteUnsafe(
         hooks: List<Pair<PluginSpec, HookDecl>>,
         toolName: String,
@@ -281,14 +292,15 @@ object PluginRuntime {
         risk: String?,
     ): HookVerdict {
         var requireConfirm = false
-        val boundedArguments = HookMatchBudget().wrap(args)
+        var boundedArguments: CharSequence? = null
         for ((spec, hook) in hooks) {
             if (hook.on != HOOK_EVENT) continue
             val condition = hook.`when`
             // when.tool 归一化（FEEDBACK-v0.8.97 #1 连带）：存量 manifest 里的 hook 引用是点号形式
             // （`apk-forensics.strings_hunt`），注册名 0.8.107 起是下划线形式 —— 把引用里的点号
             // 转成下划线再比，两边写法都认。
-            if (condition.tool != null && condition.tool.replace('.', '_') != toolName) continue
+            val conditionTool = condition.tool
+            if (conditionTool != null && !hookToolMatches(conditionTool, toolName)) continue
             val minRisk = condition.minRisk
             if (minRisk != null && (risk == null || riskRank(risk) < riskRank(minRisk))) continue
             val pattern = condition.regex
@@ -296,16 +308,22 @@ object PluginRuntime {
                 if (pattern.length > 1024 || args.length > 1_048_576) {
                     return HookVerdict(deny = true, message = "插件规则或参数超过检查上限，本次调用未执行。")
                 }
-                // 每条 pattern 只编译一次（仓库规矩：不在循环里 `Regex(...)`）。编译失败的
-                // pattern 装不进缓存，所以拿不到就再试一次、失败就跳过这条 hook 并说出来 ——
-                // 校验器在安装时已经拦过一遍（REGEX_INVALID），走到这里说明目录是手拷进去的。
-                val regex = HOOK_REGEX[pattern]
-                    ?: runCatching { Regex(pattern) }.getOrNull()?.also { HOOK_REGEX[pattern] = it }
-                if (regex == null) {
-                    PluginLog.skip("${spec.id} hook", "regex 编译失败：$pattern")
-                    return HookVerdict(deny = true, message = "插件规则无效，本次调用未执行。")
+                val simpleMatch = NativeToolsExtra.matchSimpleHookRegex(pattern, args)
+                if (simpleMatch != null) {
+                    if (!simpleMatch) continue
+                } else {
+                    // 每条 pattern 只编译一次（仓库规矩：不在循环里 `Regex(...)`）。编译失败的
+                    // pattern 装不进缓存，所以拿不到就再试一次、失败就跳过这条 hook 并说出来 ——
+                    // 校验器在安装时已经拦过一遍（REGEX_INVALID），走到这里说明目录是手拷进去的。
+                    val regex = HOOK_REGEX[pattern]
+                        ?: runCatching { Regex(pattern) }.getOrNull()?.also { HOOK_REGEX[pattern] = it }
+                    if (regex == null) {
+                        PluginLog.skip("${spec.id} hook", "regex 编译失败：$pattern")
+                        return HookVerdict(deny = true, message = "插件规则无效，本次调用未执行。")
+                    }
+                    val target = boundedArguments ?: HookMatchBudget().wrap(args).also { boundedArguments = it }
+                    if (!regex.containsMatchIn(target)) continue
                 }
-                if (!regex.containsMatchIn(boundedArguments)) continue
             }
             when (hook.action) {
                 "deny" -> return HookVerdict(

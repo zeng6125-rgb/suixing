@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.browser
 
 import android.webkit.WebView
+import com.suixing.agent.agent.NativeToolsExtra
 import com.suixing.agent.tools.ToolResult
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -37,10 +38,11 @@ internal class BrowserOpenRequest(val target: BrowserTarget) {
 }
 
 internal fun browserPageResult(address: String, title: String, response: String?): ToolResult {
-    val text = response?.let {
-        (runCatching { Json.parseToJsonElement(it) }.getOrNull() as? JsonPrimitive)
-            ?.takeIf { value -> value.isString }?.content
-    } ?: return ToolResult.failure("网页正文无法读取")
+    if (response == null) return ToolResult.failure("网页正文无法读取")
+    NativeToolsExtra.browserPageResult(address, title, response)?.let { return it }
+    val text = (runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonPrimitive)
+        ?.takeIf { value -> value.isString }?.content
+        ?: return ToolResult.failure("网页正文无法读取")
     return ToolResult.success(buildJsonObject {
         put("url", address)
         put("title", title.take(512))
