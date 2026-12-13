@@ -30,7 +30,8 @@ internal class BrowserOpenRequest(val target: BrowserTarget) {
             "(function(){return (document.body ? document.body.innerText || '' : '').slice(0,${PAGE_TEXT_LIMIT + 1})})()",
         ) { response ->
             if (result.isActive) {
-                if (view.url != url) fail("网页在读取期间已切换")
+                val currentUrl = runCatching { view.url }.getOrNull()
+                if (currentUrl != url) fail("网页在读取期间已切换")
                 else result.complete(browserPageResult(address, title, response))
             }
         }

@@ -329,6 +329,66 @@ class BrowserNavigationTest {
         assertFalse(shouldSnapBrowserProgress(targetProgress = 1f, currentProgress = 0.8f, alphaValue = 1f, alphaTarget = 0f))
     }
 
+    @Test fun `external deep links failing with IllegalArgumentException or SecurityException never crash and honor intent fallback`() {
+        val navigated = mutableListOf<BrowserTarget>()
+        val errors = mutableListOf<String>()
+        val throwingIae = object : UriHandler {
+            override fun openUri(uri: String) {
+                throw IllegalArgumentException("Can't open $uri.")
+            }
+        }
+        openExternalBrowserUri(throwingIae, "baiduboxapp://v1/easybrowse/open", navigated::add, errors::add)
+        assertEquals(emptyList<BrowserTarget>(), navigated)
+        assertEquals(listOf("没有可打开此链接的应用"), errors)
+
+        errors.clear()
+        val intentWithFallback = "intent://search#Intent;scheme=baiduboxapp;S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fsearch%3Fq%3Dhi;end"
+        openExternalBrowserUri(throwingIae, intentWithFallback, navigated::add, errors::add)
+        assertEquals(listOf(BrowserTarget.Web("https://example.com/search?q=hi")), navigated)
+        assertEquals(emptyList<String>(), errors)
+
+        navigated.clear()
+        val throwingSecurity = object : UriHandler {
+            override fun openUri(uri: String) {
+                throw SecurityException("Permission Denial")
+            }
+        }
+        openExternalBrowserUri(throwingSecurity, "zhihu://questions/123", navigated::add, errors::add)
+        assertEquals(emptyList<BrowserTarget>(), navigated)
+        assertEquals(listOf("没有可打开此链接的应用"), errors)
+    }
+
+    @Test fun `renderProcessGone recovers session safely and increments generation without killing process`() {
+        val web = mockk<WebView>(relaxed = true)
+        val request = BrowserOpenRequest(BrowserTarget.Web(pageUrl))
+        val session = BrowserSession().apply {
+            view = web
+            loadedPage = BrowserPage(pageUrl, request)
+            canBack = true
+            canForward = true
+        }
+        assertTrue(session.renderProcessGone(web, didCrash = true))
+        assertTrue(session.rendererGone)
+        assertNull(session.view)
+        assertNull(session.loadedPage)
+        assertEquals(1, session.webViewGeneration)
+        assertFalse(session.canBack)
+        assertFalse(session.canForward)
+        assertTrue(session.error.orEmpty().contains("刷新重试"))
+        assertFalse(session.reload())
+        assertTrue(request.result.isCompleted)
+
+        session.prepareFreshNavigation()
+        assertFalse(session.rendererGone)
+        assertNull(session.error)
+    }
+
+    @Test fun `opaque URI containing local host suffix does not throw NPE`() {
+        val files = BrowserLocalFiles()
+        assertNull(files.response("javascript:alert('a.jagent.invalid')"))
+        assertEquals("mailto:test@a.jagent.invalid", files.displayUrl("mailto:test@a.jagent.invalid"))
+    }
+
     private fun arguments(route: String): Map<String, String> = route.substringAfter('?').split('&').associate {
         it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8")
     }

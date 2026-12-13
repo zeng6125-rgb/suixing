@@ -47,7 +47,8 @@ internal class BrowserLocalFiles(restoredRoots: List<String> = emptyList()) {
 
     private fun fileForUri(uri: URI): File? {
         val directory = root(uri) ?: return null
-        val file = File(directory, uri.path.removePrefix("/")).canonicalFile
+        val path = uri.path ?: return null
+        val file = File(directory, path.removePrefix("/")).canonicalFile
         return file.takeIf { it.toPath().startsWith(directory.toPath()) && it.isFile }
     }
 
@@ -55,8 +56,9 @@ internal class BrowserLocalFiles(restoredRoots: List<String> = emptyList()) {
         if (LOCAL_HOST_SUFFIX !in url) return url
         val uri = runCatching { URI(url) }.getOrNull() ?: return url
         val directory = root(uri) ?: return url
+        val path = uri.path ?: return url
         return buildString {
-            append(File(directory, uri.path.removePrefix("/")).path)
+            append(File(directory, path.removePrefix("/")).path)
             uri.rawQuery?.let { append('?').append(it) }
             uri.rawFragment?.let { append('#').append(it) }
         }
