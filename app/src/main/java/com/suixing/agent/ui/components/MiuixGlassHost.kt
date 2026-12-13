@@ -84,12 +84,15 @@ private class GlassScene(val backdrop: LayerBackdrop) {
 private val LocalGlassScene = staticCompositionLocalOf<GlassScene?> { null }
 private val LocalPrewarmedGlassBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 
-private const val GLASS_POPUP_EXIT_MS = 420L
+private const val GLASS_POPUP_EXIT_MS = 360L
 private val GlassOverlayHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val GlassOverlayFillSizeModifier = Modifier.fillMaxSize()
 private val GlassOverlayFillSizeHighFpsModifier = Modifier
     .fillMaxSize()
     .preferredFrameRate(FrameRateCategory.High)
+private val ZeroWindowInsets = WindowInsets(0, 0, 0, 0)
+private val ZeroPaddingValues = PaddingValues(0.dp)
+private val GlassActionMenuContentPadding = PaddingValues(vertical = GlassPopupDefaults.ContentPaddingVertical)
 internal val LocalGlassPopupContentMaxHeight = compositionLocalOf { Dp.Infinity }
 
 /**
@@ -108,11 +111,11 @@ internal fun MiuixOverlayHost(
         MiuixGlassHost { sharedContent(content) }
     } else {
         Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            modifier = GlassOverlayFillSizeModifier,
+            contentWindowInsets = ZeroWindowInsets,
             containerColor = Color.Transparent,
         ) {
-            Box(Modifier.fillMaxSize()) {
+            Box(GlassOverlayFillSizeModifier) {
                 sharedContent(content)
             }
         }
@@ -126,13 +129,14 @@ internal fun MiuixGlassHost(content: @Composable () -> Unit) {
     val backdrop = rememberLayerBackdrop(backgroundColor = MaterialTheme.colorScheme.background)
     val scene = remember(backdrop) { GlassScene(backdrop) }
     val hasConsumers by remember(scene) { derivedStateOf { scene.consumers > 0 } }
+    val backdropModifier = remember(backdrop) { GlassOverlayFillSizeModifier.layerBackdrop(backdrop) }
     CompositionLocalProvider(LocalGlassScene provides scene) {
         Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            modifier = GlassOverlayFillSizeModifier,
+            contentWindowInsets = ZeroWindowInsets,
             containerColor = Color.Transparent,
         ) {
-            Box(Modifier.fillMaxSize().then(if (hasConsumers) Modifier.layerBackdrop(backdrop) else Modifier)) {
+            Box(if (hasConsumers) backdropModifier else GlassOverlayFillSizeModifier) {
                 content()
             }
         }
@@ -178,14 +182,27 @@ private fun MiuixGlassAnchoredPopupShell(
     val latestOnDismiss by rememberUpdatedState(onDismissRequest)
     val onDismissCallback = remember { { latestOnDismiss() } }
     if (anchorProvider == null) {
-        Spacer(Modifier.onGloballyPositioned { coordinates ->
-            val parent = coordinates.parentLayoutCoordinates
-            anchorCoords[0] = parent
-            if (latestVisible && parent != null && parent.isAttached) {
-                val current = parent.boundsInWindow()
-                if (current.width > 0f && current != observedTriggerRect) observedTriggerRect = current
+        // Use onPlaced while closed so dozens of idle menu anchors do not register global window-position
+        // observers that fire at 120Hz during list scrolls and IME animations; promote to
+        // onGloballyPositioned only while this popup is actually open.
+        val closedAnchorModifier = remember(anchorCoords) {
+            Modifier.onPlaced { coordinates ->
+                anchorCoords[0] = coordinates.parentLayoutCoordinates
             }
-        })
+        }
+        val anchorModifier = if (visible) {
+            Modifier.onGloballyPositioned { coordinates ->
+                val parent = coordinates.parentLayoutCoordinates
+                anchorCoords[0] = parent
+                if (parent != null && parent.isAttached) {
+                    val current = parent.boundsInWindow()
+                    if (current.width > 0f && current != observedTriggerRect) observedTriggerRect = current
+                }
+            }
+        } else {
+            closedAnchorModifier
+        }
+        Spacer(anchorModifier)
     }
     val isMounted = visible || keepMounted
     if (!isMounted) return
@@ -389,7 +406,7 @@ internal fun MiuixGlassActionMenu(
         maxWidth = resolvedMaxWidth,
         maxHeight = boundedMaxHeight,
         baseCornerRadius = GlassDropdownDefaults.CornerRadius,
-        contentPadding = PaddingValues(vertical = GlassPopupDefaults.ContentPaddingVertical),
+        contentPadding = GlassActionMenuContentPadding,
         preferAbove = false,
         minAboveSpace = 120.dp,
         minBelowSpace = 120.dp,
@@ -452,9 +469,12 @@ internal fun MiuixGlassFloatingPopup(
 ) {
     val anchorCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val hostCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    Spacer(Modifier.onGloballyPositioned { coordinates ->
-        anchorCoords[0] = coordinates.parentLayoutCoordinates
-    })
+    val anchorModifier = remember(anchorCoords) {
+        Modifier.onPlaced { coordinates ->
+            anchorCoords[0] = coordinates.parentLayoutCoordinates
+        }
+    }
+    Spacer(anchorModifier)
     if (!active) return
     // Pre-acquire the root LayerBackdrop as soon as the floating popup activates so the scene is
     // already recorded when the inner card enters on the following frame.
@@ -518,7 +538,7 @@ internal fun MiuixGlassFloatingCard(
         modifier = modifier.then(GlassOverlayHighFrameRateModifier),
         backdrop = glassOverlayBackdrop(),
         cornerRadius = cornerRadius,
-        outSidePadding = PaddingValues(0.dp),
+        outSidePadding = ZeroPaddingValues,
         material = GlassPopupDefaults.material(),
         fill = GlassPopupDefaults.containerColor(),
         stroke = GlassPopupDefaults.stroke(),

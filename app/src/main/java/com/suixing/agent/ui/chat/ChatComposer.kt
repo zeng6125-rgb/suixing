@@ -459,7 +459,7 @@ private fun ComposerOverlayScrimHost(
                 onClick = overlayState.closeAll,
             )
         }
-        Popup(properties = PopupProperties(focusable = false)) {
+        Popup(properties = ComposerScrimPopupProperties) {
             Box(scrimModifier)
         }
     }
@@ -467,6 +467,8 @@ private fun ComposerOverlayScrimHost(
     // the activity and finishes it.
     BackHandler(enabled = anyCardOpen || keepCardScrim, onBack = overlayState.closeAll)
 }
+
+private val ComposerScrimPopupProperties = PopupProperties(focusable = false)
 
 @Composable
 private fun ComposerSuggestionPopups(

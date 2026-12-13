@@ -390,7 +390,7 @@ internal class ReleaseChecker {
                             output.write(buffer, 0, read)
                             downloaded += read
                             val now = System.currentTimeMillis()
-                            if (now - lastReportMs >= 60L || (contentLength > 0L && downloaded >= contentLength)) {
+                            if (now - lastReportMs >= 120L || (contentLength > 0L && downloaded >= contentLength)) {
                                 lastReportMs = now
                                 onProgress(downloaded, contentLength)
                             }

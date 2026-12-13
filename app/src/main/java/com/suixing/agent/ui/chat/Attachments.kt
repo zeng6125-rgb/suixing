@@ -475,6 +475,8 @@ internal fun ImagePreviewDialog(
     }
 }
 
+private val ImagePreviewPopupProperties = PopupProperties(focusable = false)
+
 @Composable
 internal fun ImagePreviewFrame(
     keepKeyboard: Boolean = false,
@@ -519,7 +521,7 @@ internal fun ImagePreviewFrame(
     if (keepKeyboard) {
         // Focus-less, like the composer's own cards: it cannot see BACK, which is why the scrim
         // above closes on a tap anywhere — the same trade the model sheet makes.
-        Popup(properties = PopupProperties(focusable = false)) { viewer() }
+        Popup(properties = ImagePreviewPopupProperties) { viewer() }
     } else {
         Dialog(onDismissRequest = onDismiss) { viewer() }
     }

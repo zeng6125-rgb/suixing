@@ -18,9 +18,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -44,19 +47,58 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.data.AppUpdateCoordinator
 import com.suixing.agent.data.AppUpdateDownloadState
 import com.suixing.agent.data.AppUpdateState
+import com.suixing.agent.data.ReleaseAsset
+import com.suixing.agent.data.ReleaseInfo
 import com.suixing.agent.data.formatUpdateBytes
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.components.SuixingLinearProgressIndicator
 import com.suixing.agent.ui.components.SuixingTextButton
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 private const val STARTUP_UPDATE_CHECK_DELAY_MS = 2_500L
 
+private enum class UpdateDownloadPhase { IDLE, DOWNLOADING, READY, FAILED }
+
+@Immutable
+private data class UpdateDialogChrome(
+    val message: String,
+    val availableUpdate: ReleaseInfo?,
+    val latestRelease: ReleaseInfo?,
+    val selectedAsset: ReleaseAsset?,
+    val phase: UpdateDownloadPhase,
+    val readyFilePath: String? = null,
+    val readyFileName: String? = null,
+    val failedMessage: String? = null,
+)
+
+private fun AppUpdateState.toDialogChrome(): UpdateDialogChrome {
+    val dl = download
+    return UpdateDialogChrome(
+        message = message,
+        availableUpdate = availableUpdate,
+        latestRelease = latestRelease,
+        selectedAsset = selectedAsset,
+        phase = when (dl) {
+            AppUpdateDownloadState.Idle -> UpdateDownloadPhase.IDLE
+            is AppUpdateDownloadState.Downloading -> UpdateDownloadPhase.DOWNLOADING
+            is AppUpdateDownloadState.ReadyToInstall -> UpdateDownloadPhase.READY
+            is AppUpdateDownloadState.Failed -> UpdateDownloadPhase.FAILED
+        },
+        readyFilePath = (dl as? AppUpdateDownloadState.ReadyToInstall)?.filePath,
+        readyFileName = (dl as? AppUpdateDownloadState.ReadyToInstall)?.fileName,
+        failedMessage = (dl as? AppUpdateDownloadState.Failed)?.message,
+    )
+}
+
 /**
- * Global host mounted at the app shell level so startup auto-checks and manual checks from
- * [AboutScreen] share one update dialog, download progress bar, and install permission flow.
+ * Global host mounted at the app shell level. Observes ONLY `dialogVisible` so background checks
+ * and background downloads never recompose the shell when the dialog is closed.
  */
 @Composable
 internal fun AppUpdateHost(onboardingVisible: Boolean) {
@@ -84,29 +126,34 @@ internal fun AppUpdateHost(onboardingVisible: Boolean) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    val state by AppUpdateCoordinator.state.collectAsStateWithLifecycle()
-    if (state.dialogVisible) {
-        AppUpdateDialog(state = state)
+    val dialogVisible by remember {
+        AppUpdateCoordinator.state
+            .map { it.dialogVisible }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+    if (dialogVisible) {
+        AppUpdateDialog()
     }
 }
 
 @Composable
-private fun AppUpdateDialog(state: AppUpdateState) {
+private fun AppUpdateDialog() {
     val context = LocalContext.current
+    val chrome by remember {
+        AppUpdateCoordinator.state
+            .map { it.toDialogChrome() }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember { AppUpdateCoordinator.state.value.toDialogChrome() })
+
     var pendingInstallPath by remember { mutableStateOf<String?>(null) }
     var autoLaunchedPath by remember { mutableStateOf<String?>(null) }
+    var permissionTick by remember { mutableIntStateOf(0) }
 
-    fun installOrRequestPermission(filePath: String) {
-        if (AppUpdateCoordinator.canRequestPackageInstalls(context)) {
-            if (!AppUpdateCoordinator.launchApkInstaller(context, filePath)) {
-                Toast.makeText(context, "无法拉起系统安装器，请前往发布页手动安装", Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            pendingInstallPath = filePath
-            try {
-                context.startActivity(AppUpdateCoordinator.unknownSourcesSettingsIntent(context))
-            } catch (_: Throwable) {
-                Toast.makeText(context, "请在系统设置中允许 JAgent 安装应用", Toast.LENGTH_SHORT).show()
+    // Offload PackageManager Binder IPC to IO so opening/recomposing the dialog never blocks Main.
+    val canInstall by produceState(initialValue = true, context, permissionTick, chrome.phase) {
+        if (chrome.phase == UpdateDownloadPhase.READY) {
+            value = withContext(Dispatchers.IO) {
+                AppUpdateCoordinator.canRequestPackageInstalls(context)
             }
         }
     }
@@ -114,6 +161,7 @@ private fun AppUpdateDialog(state: AppUpdateState) {
     val installPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
+        permissionTick++
         val path = pendingInstallPath
         pendingInstallPath = null
         if (path != null && AppUpdateCoordinator.canRequestPackageInstalls(context)) {
@@ -123,106 +171,104 @@ private fun AppUpdateDialog(state: AppUpdateState) {
         }
     }
 
-    fun requestInstallWithLauncher(filePath: String) {
-        if (AppUpdateCoordinator.canRequestPackageInstalls(context)) {
-            if (!AppUpdateCoordinator.launchApkInstaller(context, filePath)) {
-                Toast.makeText(context, "无法拉起系统安装器，请前往发布页手动安装", Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            pendingInstallPath = filePath
-            try {
-                installPermissionLauncher.launch(AppUpdateCoordinator.unknownSourcesSettingsIntent(context))
-            } catch (_: Throwable) {
-                installOrRequestPermission(filePath)
-            }
-        }
-    }
-
-    val download = state.download
-    LaunchedEffect(download) {
-        if (download is AppUpdateDownloadState.ReadyToInstall && autoLaunchedPath != download.filePath) {
-            autoLaunchedPath = download.filePath
+    val requestInstall = remember(context, installPermissionLauncher) {
+        { filePath: String ->
             if (AppUpdateCoordinator.canRequestPackageInstalls(context)) {
-                AppUpdateCoordinator.launchApkInstaller(context, download.filePath)
+                if (!AppUpdateCoordinator.launchApkInstaller(context, filePath)) {
+                    Toast.makeText(context, "无法拉起系统安装器，请前往发布页手动安装", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                pendingInstallPath = filePath
+                try {
+                    installPermissionLauncher.launch(AppUpdateCoordinator.unknownSourcesSettingsIntent(context))
+                } catch (_: Throwable) {
+                    try {
+                        context.startActivity(AppUpdateCoordinator.unknownSourcesSettingsIntent(context))
+                    } catch (_: Throwable) {
+                        Toast.makeText(context, "请在系统设置中允许 JAgent 安装应用", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
 
-    val update = state.availableUpdate
-    val latest = state.latestRelease
-    val selectedAsset = state.selectedAsset
-    val titleText = when (download) {
-        is AppUpdateDownloadState.Downloading -> "正在下载更新"
-        is AppUpdateDownloadState.ReadyToInstall -> "安装包已就绪"
+    val readyPath = chrome.readyFilePath
+    LaunchedEffect(chrome.phase, readyPath) {
+        if (chrome.phase == UpdateDownloadPhase.READY && readyPath != null && autoLaunchedPath != readyPath) {
+            autoLaunchedPath = readyPath
+            val allowed = withContext(Dispatchers.IO) {
+                AppUpdateCoordinator.canRequestPackageInstalls(context)
+            }
+            if (allowed) {
+                AppUpdateCoordinator.launchApkInstaller(context, readyPath)
+            }
+        }
+    }
+
+    val update = chrome.availableUpdate
+    val latest = chrome.latestRelease
+    val selectedAsset = chrome.selectedAsset
+    val titleText = when (chrome.phase) {
+        UpdateDownloadPhase.DOWNLOADING -> "正在下载更新"
+        UpdateDownloadPhase.READY -> "安装包已就绪"
         else -> if (update != null) "发现新版本 ${update.version}" else "检查更新"
     }
+    val onDismissDialog = remember { { AppUpdateCoordinator.dismissDialog() } }
+    val onIgnoreUpdate = remember(context) { { AppUpdateCoordinator.ignoreCurrentUpdate(context) } }
+    val onStartDownload = remember(context) { { AppUpdateCoordinator.startDownload(context) } }
 
     SuixingDialog(
-        onDismissRequest = { AppUpdateCoordinator.dismissDialog() },
+        onDismissRequest = onDismissDialog,
         title = { Text(titleText) },
         text = {
             Column(
                 modifier = UpdateDialogScrollModifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = UpdateDialogSpacing,
             ) {
-                if (state.message.isNotBlank()) {
-                    Text(state.message, style = SettingsStyle.body)
+                if (chrome.message.isNotBlank()) {
+                    Text(chrome.message, style = SettingsStyle.body)
                 }
                 if (update != null && selectedAsset != null) {
-                    val sizeLabel = if (selectedAsset.sizeBytes > 0L) {
-                        " · ${formatUpdateBytes(selectedAsset.sizeBytes)}"
-                    } else {
-                        ""
+                    val assetLabel = remember(selectedAsset) {
+                        val sizeLabel = if (selectedAsset.sizeBytes > 0L) {
+                            " · ${formatUpdateBytes(selectedAsset.sizeBytes)}"
+                        } else {
+                            ""
+                        }
+                        "适配安装包：${selectedAsset.name}$sizeLabel"
                     }
                     Text(
-                        text = "适配安装包：${selectedAsset.name}$sizeLabel",
+                        text = assetLabel,
                         style = SettingsStyle.description,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                when (download) {
-                    is AppUpdateDownloadState.Downloading -> {
-                        val fraction = download.fraction
-                        val progressLabel = if (fraction != null) {
-                            val pct = (fraction * 100f).roundToInt()
-                            "${formatUpdateBytes(download.downloadedBytes)} / ${formatUpdateBytes(download.totalBytes)}（$pct%）"
-                        } else {
-                            "已下载 ${formatUpdateBytes(download.downloadedBytes)}"
-                        }
-                        SuixingLinearProgressIndicator(
-                            progress = fraction?.let { value -> { value } },
-                            modifier = UpdateProgressBarModifier,
-                        )
-                        Text(
-                            text = progressLabel,
-                            style = SettingsStyle.description,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                when (chrome.phase) {
+                    UpdateDownloadPhase.DOWNLOADING -> AppUpdateDownloadProgress()
 
-                    is AppUpdateDownloadState.ReadyToInstall -> {
-                        val canInstall = AppUpdateCoordinator.canRequestPackageInstalls(context)
+                    UpdateDownloadPhase.READY -> {
+                        val fileName = chrome.readyFileName.orEmpty()
                         Text(
                             text = if (canInstall) {
-                                "已下载 ${download.fileName}，点击下方按钮立即拉起系统安装器。"
+                                "已下载 $fileName，点击下方按钮立即拉起系统安装器。"
                             } else {
-                                "已下载 ${download.fileName}。首次应用内更新需要先授予「安装未知应用」权限，授权后将自动继续安装。"
+                                "已下载 $fileName。首次应用内更新需要先授予「安装未知应用」权限，授权后将自动继续安装。"
                             },
                             style = SettingsStyle.description,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
-                    is AppUpdateDownloadState.Failed -> {
+                    UpdateDownloadPhase.FAILED -> {
                         Text(
-                            text = "下载失败：${download.message}",
+                            text = "下载失败：${chrome.failedMessage.orEmpty()}",
                             style = SettingsStyle.description,
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
 
-                    AppUpdateDownloadState.Idle -> Unit
+                    UpdateDownloadPhase.IDLE -> Unit
                 }
 
                 if (update != null && update.notes.isNotBlank()) {
@@ -239,17 +285,20 @@ private fun AppUpdateDialog(state: AppUpdateState) {
                     )
                 }
 
-                if (update != null && download !is AppUpdateDownloadState.Downloading) {
+                if (update != null && chrome.phase != UpdateDownloadPhase.DOWNLOADING) {
+                    val onOpenRelease = remember(context, update.url) {
+                        { openExternalReleaseUrl(context, update.url) }
+                    }
                     Row(
                         modifier = UpdateSecondaryRowModifier,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SuixingTextButton(onClick = { AppUpdateCoordinator.ignoreCurrentUpdate(context) }) {
+                        SuixingTextButton(onClick = onIgnoreUpdate) {
                             Text("忽略此版本")
                         }
                         Spacer(Modifier.weight(1f))
                         if (selectedAsset != null) {
-                            SuixingTextButton(onClick = { openExternalReleaseUrl(context, update.url) }) {
+                            SuixingTextButton(onClick = onOpenRelease) {
                                 Text("发布页")
                             }
                         }
@@ -258,16 +307,15 @@ private fun AppUpdateDialog(state: AppUpdateState) {
             }
         },
         confirmButton = { dialog ->
-            when (download) {
-                is AppUpdateDownloadState.Downloading -> {
-                    SuixingTextButton(onClick = { dialog.closeThen { AppUpdateCoordinator.dismissDialog() } }) {
+            when (chrome.phase) {
+                UpdateDownloadPhase.DOWNLOADING -> {
+                    SuixingTextButton(onClick = { dialog.closeThen(onDismissDialog) }) {
                         Text("后台下载")
                     }
                 }
 
-                is AppUpdateDownloadState.ReadyToInstall -> {
-                    val canInstall = AppUpdateCoordinator.canRequestPackageInstalls(context)
-                    SuixingTextButton(onClick = { requestInstallWithLauncher(download.filePath) }) {
+                UpdateDownloadPhase.READY -> {
+                    SuixingTextButton(onClick = { readyPath?.let(requestInstall) }) {
                         Text(if (canInstall) "立即安装" else "授权并安装")
                     }
                 }
@@ -275,8 +323,8 @@ private fun AppUpdateDialog(state: AppUpdateState) {
                 else -> {
                     when {
                         update != null && selectedAsset != null -> {
-                            SuixingTextButton(onClick = { AppUpdateCoordinator.startDownload(context) }) {
-                                Text(if (download is AppUpdateDownloadState.Failed) "重试下载" else "立即更新")
+                            SuixingTextButton(onClick = onStartDownload) {
+                                Text(if (chrome.phase == UpdateDownloadPhase.FAILED) "重试下载" else "立即更新")
                             }
                         }
 
@@ -303,7 +351,7 @@ private fun AppUpdateDialog(state: AppUpdateState) {
                         }
 
                         else -> {
-                            SuixingTextButton(onClick = { dialog.closeThen { AppUpdateCoordinator.dismissDialog() } }) {
+                            SuixingTextButton(onClick = { dialog.closeThen(onDismissDialog) }) {
                                 Text("知道了")
                             }
                         }
@@ -312,8 +360,8 @@ private fun AppUpdateDialog(state: AppUpdateState) {
             }
         },
         dismissButton = { dialog ->
-            when (download) {
-                is AppUpdateDownloadState.Downloading -> {
+            when (chrome.phase) {
+                UpdateDownloadPhase.DOWNLOADING -> {
                     SuixingTextButton(onClick = {
                         dialog.closeThen {
                             AppUpdateCoordinator.cancelDownload()
@@ -324,21 +372,49 @@ private fun AppUpdateDialog(state: AppUpdateState) {
                     }
                 }
 
-                is AppUpdateDownloadState.ReadyToInstall -> {
-                    SuixingTextButton(onClick = { dialog.closeThen { AppUpdateCoordinator.dismissDialog() } }) {
+                UpdateDownloadPhase.READY -> {
+                    SuixingTextButton(onClick = { dialog.closeThen(onDismissDialog) }) {
                         Text("稍后")
                     }
                 }
 
                 else -> {
                     if (latest != null) {
-                        SuixingTextButton(onClick = { dialog.closeThen { AppUpdateCoordinator.dismissDialog() } }) {
+                        SuixingTextButton(onClick = { dialog.closeThen(onDismissDialog) }) {
                             Text(if (update != null) "稍后" else "关闭")
                         }
                     }
                 }
             }
         },
+    )
+}
+
+/** Leaf subscriber for live APK download bytes so progress ticks never recompose the dialog shell. */
+@Composable
+private fun AppUpdateDownloadProgress() {
+    val downloadState = remember {
+        AppUpdateCoordinator.state
+            .map { it.download as? AppUpdateDownloadState.Downloading }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = AppUpdateCoordinator.state.value.download as? AppUpdateDownloadState.Downloading)
+    val dl = downloadState.value ?: return
+    val fraction = dl.fraction
+    val progressProvider = remember(downloadState) { { downloadState.value?.fraction ?: 0f } }
+    val progressLabel = if (fraction != null) {
+        val pct = (fraction * 100f).roundToInt()
+        "${formatUpdateBytes(dl.downloadedBytes)} / ${formatUpdateBytes(dl.totalBytes)}（$pct%）"
+    } else {
+        "已下载 ${formatUpdateBytes(dl.downloadedBytes)}"
+    }
+    SuixingLinearProgressIndicator(
+        progress = if (fraction != null) progressProvider else null,
+        modifier = UpdateProgressBarModifier,
+    )
+    Text(
+        text = progressLabel,
+        style = SettingsStyle.description,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 

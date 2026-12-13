@@ -121,7 +121,7 @@ class SlashSuggestionTransitionTest {
         }
     }
 
-    @Test fun `slash popup transition defers cold open by one frame and reverses immediately on reopen`() = runBlocking {
+    @Test fun `slash popup transition defers cold open by two frames and reverses immediately on reopen`() = runBlocking {
         withTimeout(5000) {
             var visible by mutableStateOf(false)
             var state: MutableTransitionState<Boolean>? = null
@@ -153,14 +153,19 @@ class SlashSuggestionTransitionTest {
                 assertFalse("closed popup must not mount", active)
                 assertFalse(requireNotNull(state).targetState)
 
-                // Cold open: Frame 1 mounts popup immediately, while targetState stays false until Frame 2.
+                // Cold open: Frame 1 mounts popup, Frame 2 finishes initial measure/backdrop record,
+                // and Frame 3 flips targetState to true.
                 visible = true
                 step(1)
                 assertTrue("popup must mount immediately on open", active)
-                assertFalse("cold open must wait one frame before flipping targetState", requireNotNull(state).targetState)
+                assertFalse("cold open must wait during mount frame", requireNotNull(state).targetState)
 
                 step(1)
-                assertTrue("targetState flips to true after setup frame", requireNotNull(state).targetState)
+                assertTrue(active)
+                assertFalse("cold open must wait during initial measure/backdrop frame", requireNotNull(state).targetState)
+
+                step(1)
+                assertTrue("targetState flips to true after two setup frames", requireNotNull(state).targetState)
                 assertTrue(active)
 
                 // Hiding while mounted flips targetState immediately and unmounts once idle.

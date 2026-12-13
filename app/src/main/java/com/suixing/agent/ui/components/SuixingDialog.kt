@@ -79,12 +79,14 @@ internal fun SuixingDialog(
         motion.show()
     }
 
+    val surfaceModifier = remember(motion) { DialogHighFrameRateModifier.popupMotion(motion) }
+
     BasicAlertDialog(
         onDismissRequest = dismissRequest,
         properties = properties,
     ) {
         Surface(
-            modifier = DialogHighFrameRateModifier.popupMotion(motion),
+            modifier = surfaceModifier,
             shape = AlertDialogDefaults.shape,
             color = AlertDialogDefaults.containerColor,
             tonalElevation = AlertDialogDefaults.TonalElevation,

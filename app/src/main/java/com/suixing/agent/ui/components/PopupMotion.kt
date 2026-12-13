@@ -18,11 +18,15 @@ import kotlinx.coroutines.launch
 internal class PopupMotionState(private val compact: Boolean = false) {
     val progress = Animatable(0f)
     val opacity = Animatable(0f)
+    private val defaultExitDurationMs = if (compact) 90 else POPUP_ANIM_MS
+    private val maxExitOpacityMs = if (compact) 90 else 100
     private val enterOpacity = tween<Float>(if (compact) 90 else 100)
     private val enterProgress = spring<Float>(
         dampingRatio = if (compact) 1f else 0.9f,
         stiffness = if (compact) 1000f else 850f,
     )
+    private val defaultExitOpacity = tween<Float>(defaultExitDurationMs.coerceAtMost(maxExitOpacityMs))
+    private val defaultExitProgress = tween<Float>(defaultExitDurationMs, easing = FastOutLinearInEasing)
 
     suspend fun show() = coroutineScope {
         // Make text readable first, then settle with a short, restrained spatial tail.
@@ -30,9 +34,19 @@ internal class PopupMotionState(private val compact: Boolean = false) {
         progress.animateTo(1f, enterProgress)
     }
 
-    suspend fun hide(durationMs: Int = if (compact) 90 else POPUP_ANIM_MS) = coroutineScope {
-        launch { opacity.animateTo(0f, tween(durationMs.coerceAtMost(if (compact) 90 else 100))) }
-        progress.animateTo(0f, tween(durationMs, easing = FastOutLinearInEasing))
+    suspend fun hide(durationMs: Int = defaultExitDurationMs) = coroutineScope {
+        val opacitySpec = if (durationMs == defaultExitDurationMs) {
+            defaultExitOpacity
+        } else {
+            tween(durationMs.coerceAtMost(maxExitOpacityMs))
+        }
+        val progressSpec = if (durationMs == defaultExitDurationMs) {
+            defaultExitProgress
+        } else {
+            tween(durationMs, easing = FastOutLinearInEasing)
+        }
+        launch { opacity.animateTo(0f, opacitySpec) }
+        progress.animateTo(0f, progressSpec)
     }
 }
 

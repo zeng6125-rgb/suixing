@@ -103,7 +103,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -199,10 +198,10 @@ private val DefaultSlashLabel: (String) -> String = { "/$it" }
 
 /**
  * Manages the popup window lifetime and cold-open frame deferral:
- * - On cold open, mounts the popup window first and waits one frame before flipping
- *   [MutableTransitionState.targetState] to `true`, so `WindowManager.addView` / first
- *   measurement (and root `LayerBackdrop` capture in Glass mode) does not collide with
- *   the first frames of the enter animation.
+ * - On cold open, mounts the popup window first and waits two frames before flipping
+ *   [MutableTransitionState.targetState] to `true`, so `WindowManager.addView` / root
+ *   `LayerBackdrop` attach (Frame 1) and initial measure/upload/scene-record (Frame 2)
+ *   do not collide with the first frames of the enter animation.
  * - On rapid reopen during an active exit, reverses immediately without waiting.
  */
 @Composable
@@ -213,7 +212,12 @@ internal fun rememberSlashPopupTransition(visible: Boolean): Pair<MutableTransit
         if (visible) {
             val cold = !keepMounted && !visibility.currentState && !visibility.targetState
             keepMounted = true
-            if (cold) withFrameNanos { }
+            if (cold) {
+                // Frame 1 mounts the popup window / attaches LayerBackdropNode; Frame 2 finishes
+                // initial measure/upload (or backdrop scene record) before the enter curve starts.
+                withFrameNanos { }
+                withFrameNanos { }
+            }
             visibility.targetState = true
         } else {
             visibility.targetState = false

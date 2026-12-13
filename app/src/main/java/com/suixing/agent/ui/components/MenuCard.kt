@@ -187,29 +187,32 @@ internal fun MenuCard(
         }
     }
     val columnPaddingModifier = remember(contentPadding) { Modifier.padding(contentPadding) }
+    val outerInteraction = remember { MutableInteractionSource() }
+    val innerInteraction = remember { MutableInteractionSource() }
+    val outerBoxModifier = remember(motion, originReader, outerInteraction, onDismissCallback, shadowMarginDp) {
+        MenuPopupHighFrameRateModifier
+            .popupMotion(motion, originReader)
+            // **点阴影余量也要能关闭**（用户：「点到阴影区域好像关不了浮层」）。
+            //
+            // 卡片窗口是「卡片 + 一圈 PopupShadowMargin（24dp）」，那一圈给阴影留空间、
+            // 属于**这个窗口**。而窗口内的触摸不会穿透到下面那层遮罩 ⇒ 余量是一圈死区：
+            // 点在卡片边上 24dp 以内什么都不会发生。0.8.554 之前窗口等于卡片本身，所以
+            // 那时没有这个问题 —— 是给阴影扩窗口时引入的。
+            //
+            // `clickable` 必须写在 `padding` **之前**：写在后面只覆盖内容区，正好漏掉余量。
+            // 卡片本身（下面的 Column）有自己的 clickable，子节点先消费 ⇒ 点卡片不会误关。
+            .clickable(
+                interactionSource = outerInteraction,
+                indication = null,
+                onClick = onDismissCallback,
+            )
+            .padding(shadowMarginDp)
+    }
     val cardBody: @Composable () -> Unit = {
         // The motion layer owns the shadow margin, not just the card: group opacity composites
         // into a buffer sized to this node, and a card-sized buffer sliced the shadow off for
         // the first frames of every fade.
-        Box(
-            MenuPopupHighFrameRateModifier
-                .popupMotion(motion, originReader)
-                // **点阴影余量也要能关闭**（用户：「点到阴影区域好像关不了浮层」）。
-                //
-                // 卡片窗口是「卡片 + 一圈 PopupShadowMargin（24dp）」，那一圈给阴影留空间、
-                // 属于**这个窗口**。而窗口内的触摸不会穿透到下面那层遮罩 ⇒ 余量是一圈死区：
-                // 点在卡片边上 24dp 以内什么都不会发生。0.8.554 之前窗口等于卡片本身，所以
-                // 那时没有这个问题 —— 是给阴影扩窗口时引入的。
-                //
-                // `clickable` 必须写在 `padding` **之前**：写在后面只覆盖内容区，正好漏掉余量。
-                // 卡片本身（下面的 Column）有自己的 clickable，子节点先消费 ⇒ 点卡片不会误关。
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismissCallback,
-                )
-                .padding(shadowMarginDp),
-        ) {
+        Box(outerBoxModifier) {
         val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
         val useGlass = com.suixing.agent.ui.theme.LocalMiuixGlass.current
         val cornerScale = com.suixing.agent.ui.theme.LocalMiuixCornerScale.current
@@ -230,14 +233,17 @@ internal fun MenuCard(
         } else {
             borderColor
         }
-        Box(
-            modifier = modifier
+        val surfaceBoxModifier = remember(modifier, containerColor, resolvedBorder, cardShape, innerInteraction) {
+            modifier
                 .popupCardSurface(containerColor, resolvedBorder, cardShape)
                 .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
+                    interactionSource = innerInteraction,
                     indication = null,
                     onClick = MenuNoOpClick,
-                ),
+                )
+        }
+        Box(
+            modifier = surfaceBoxModifier,
             propagateMinConstraints = true,
         ) {
             MenuRippleHost {
