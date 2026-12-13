@@ -9,6 +9,8 @@ extern "C" {
 int sx_shell_drives_ui(const std::uint16_t* cmd, std::size_t len);
 int sx_shell_inspect_input_fx(
         const std::uint16_t* cmd, std::size_t len, std::uint32_t* out_words);
+int sx_shell_pre_inspect(
+        const std::uint16_t* cmd, std::size_t len, std::uint32_t* out_words);
 int sx_shell_parse_setting_write(
         const std::uint16_t* cmd, std::size_t len, std::uint32_t* out_fields);
 }
@@ -82,6 +84,43 @@ Java_com_suixing_agent_tools_NativeShellInspectJni_nativeInspectInputFx(
                 input.data(), static_cast<std::size_t>(len), words.data());
         if (status == kCompatStatus || status != 0) return nullptr;
         const jsize count = words[0] == 0 ? 1 : 9;
+        jintArray out = env->NewIntArray(count);
+        if (out == nullptr || env->ExceptionCheck()) return nullptr;
+        env->SetIntArrayRegion(out, 0, count, reinterpret_cast<const jint*>(words.data()));
+        if (env->ExceptionCheck()) {
+            env->DeleteLocalRef(out);
+            return nullptr;
+        }
+        return out;
+    } catch (const std::exception&) {
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_suixing_agent_tools_NativeShellInspectJni_nativePreInspect(
+        JNIEnv* env, jobject, jstring command) {
+    if (command == nullptr) return nullptr;
+    try {
+        const jsize len = env->GetStringLength(command);
+        if (env->ExceptionCheck() || len < 0 || len > kMaxCommandUnits) return nullptr;
+        if (len == 0) {
+            jintArray empty = env->NewIntArray(1);
+            if (empty == nullptr || env->ExceptionCheck()) return nullptr;
+            const jint zero = 0;
+            env->SetIntArrayRegion(empty, 0, 1, &zero);
+            return env->ExceptionCheck() ? nullptr : empty;
+        }
+        Utf16Command input(env, command, len);
+        if (!input.valid(len)) return nullptr;
+        std::array<std::uint32_t, 9> words{};
+        const int status = sx_shell_pre_inspect(
+                input.data(), static_cast<std::size_t>(len), words.data());
+        if (status == kCompatStatus || status != 0) return nullptr;
+        const bool hasFxCoords = (words[0] & 0x3Fu) != 0u;
+        const jsize count = hasFxCoords ? 9 : 1;
         jintArray out = env->NewIntArray(count);
         if (out == nullptr || env->ExceptionCheck()) return nullptr;
         env->SetIntArrayRegion(out, 0, count, reinterpret_cast<const jint*>(words.data()));

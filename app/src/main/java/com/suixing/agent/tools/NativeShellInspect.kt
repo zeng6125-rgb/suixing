@@ -5,6 +5,7 @@ import com.suixing.agent.core.NativeCore
 internal object NativeShellInspectJni {
     external fun nativeDrivesUi(command: String): Int
     external fun nativeInspectInputFx(command: String): IntArray?
+    external fun nativePreInspect(command: String): IntArray?
     external fun nativeParseSettingWrite(command: String): IntArray?
 }
 
@@ -16,6 +17,9 @@ internal object NativeShellInspect {
     internal const val FX_SWIPE = 1 shl 3
     internal const val FX_HANDOFF = 1 shl 4
     internal const val FX_TEXT_OR_KEY = 1 shl 5
+    internal const val PRE_DRIVES_UI = 1 shl 6
+    internal const val PRE_READ_ONLY = 1 shl 7
+    internal const val PRE_NEEDS_BASH = 1 shl 8
 
     internal val available: Boolean get() = NativeCore.available
 
@@ -37,6 +41,16 @@ internal object NativeShellInspect {
         if (!available || command.length > 1024 * 1024) return null
         return try {
             NativeShellInspectJni.nativeInspectInputFx(command)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    /** Fused single-JNI scan returning `[flags, (optional 8 FX coord words)]` or `null` to fall back. */
+    fun preInspect(command: String): IntArray? {
+        if (!available || command.length > 1024 * 1024) return null
+        return try {
+            NativeShellInspectJni.nativePreInspect(command)
         } catch (_: UnsatisfiedLinkError) {
             null
         }

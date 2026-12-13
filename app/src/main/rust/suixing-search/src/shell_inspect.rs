@@ -18,6 +18,9 @@ const FX_FLAG_SWIPE_HOLD: u32 = 1 << 2;
 const FX_FLAG_SWIPE: u32 = 1 << 3;
 const FX_FLAG_HANDOFF: u32 = 1 << 4;
 const FX_FLAG_TEXT_OR_KEY: u32 = 1 << 5;
+const PRE_FLAG_DRIVES_UI: u32 = 1 << 6;
+const PRE_FLAG_READ_ONLY: u32 = 1 << 7;
+const PRE_FLAG_NEEDS_BASH: u32 = 1 << 8;
 
 const SETTING_NS_SYSTEM: u32 = 0;
 const SETTING_NS_SECURE: u32 = 1;
@@ -71,6 +74,45 @@ pub unsafe extern "C" fn sx_shell_inspect_input_fx(
         let words = unsafe { slice::from_raw_parts_mut(out_words, 9) };
         words.fill(0);
         inspect_input_fx(units, words);
+    }));
+    match result {
+        Ok(()) => STATUS_OK,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
+/// Fused single-JNI pre-execution scanner for `run_shell` / `bash`.
+///
+/// Writes 9 `u32` words: `words[0]` combines the 6 FX flags (bits 0..5) with
+/// `PRE_FLAG_DRIVES_UI` (bit 6), `PRE_FLAG_READ_ONLY` (bit 7), and `PRE_FLAG_NEEDS_BASH` (bit 8);
+/// `words[1..9]` hold the FX coordinates when `(words[0] & 0x3F) != 0`.
+///
+/// # Safety
+/// `cmd` must be valid for `len` UTF-16 units when `len > 0`, and `out_words` must point to 9
+/// writable `u32` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_shell_pre_inspect(
+    cmd: *const u16,
+    len: usize,
+    out_words: *mut u32,
+) -> i32 {
+    if out_words.is_null() || (len != 0 && cmd.is_null()) {
+        return STATUS_REQUEST_ERROR;
+    }
+    if len > MAX_COMMAND_UNITS {
+        return STATUS_COMPATIBILITY;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let units = if len == 0 {
+            &[]
+        } else {
+            // SAFETY: Caller guarantees `len` readable UTF-16 units for this synchronous call.
+            unsafe { slice::from_raw_parts(cmd, len) }
+        };
+        // SAFETY: Caller provides writable 9-element `[u32; 9]` storage.
+        let words = unsafe { slice::from_raw_parts_mut(out_words, 9) };
+        words.fill(0);
+        pre_inspect_shell(units, words);
     }));
     match result {
         Ok(()) => STATUS_OK,
@@ -698,6 +740,311 @@ fn parse_setting_write(u: &[u16]) -> Option<SettingWriteSpans> {
     })
 }
 
+fn pre_inspect_shell(u: &[u16], words: &mut [u32]) {
+    inspect_input_fx(u, words);
+    if shell_drives_ui(u) {
+        words[0] |= PRE_FLAG_DRIVES_UI;
+    }
+    if is_likely_read_only_shell_command(u) {
+        words[0] |= PRE_FLAG_READ_ONLY;
+    }
+    if shell_needs_bash(u) {
+        words[0] |= PRE_FLAG_NEEDS_BASH;
+    }
+}
+
+#[inline]
+fn eq_ascii(u: &[u16], lit: &[u8]) -> bool {
+    u.len() == lit.len()
+        && u.iter()
+            .zip(lit.iter())
+            .all(|(&unit, &byte)| unit == byte as u16)
+}
+
+#[inline]
+fn ends_with_ascii(u: &[u16], lit: &[u8]) -> bool {
+    u.len() >= lit.len() && eq_ascii(&u[u.len() - lit.len()..], lit)
+}
+
+fn is_env_assignment(token: &[u16]) -> bool {
+    let Some(eq) = token.iter().position(|&c| c == b'=' as u16) else {
+        return false;
+    };
+    if eq == 0 {
+        return false;
+    }
+    let first = token[0];
+    if !matches!(first, 0x5F | 0x41..=0x5A | 0x61..=0x7A) {
+        return false;
+    }
+    token[1..eq].iter().all(|&c| is_ascii_word(c))
+}
+
+fn is_strict_readonly_cmd(cmd: &[u16]) -> bool {
+    const CMDS: &[&[u8]] = &[
+        b"ls", b"ll", b"cat", b"head", b"tail", b"pwd", b"id", b"whoami", b"uname", b"date",
+        b"getprop", b"ps", b"df", b"du", b"free", b"stat", b"wc", b"grep", b"egrep", b"fgrep",
+        b"rg", b"which", b"type", b"echo", b"printf", b"env", b"printenv", b"dumpsys", b"wm",
+        b"logcat", b"uptime", b"hostname", b"realpath", b"readlink", b"dirname", b"basename",
+        b"file", b"md5sum", b"sha256sum", b"sha1sum", b"cksum", b"tr", b"cut", b"sort", b"uniq",
+        b"nl", b"rev", b"fold", b"diff", b"cmp", b"comm", b"input", b"am", b"monkey", b"ip",
+        b"ifconfig", b"ss", b"netstat", b"ping", b"true", b"false", b"test", b"[", b"[[", b"expr",
+        b"seq", b"lsmod", b"lscpu",
+    ];
+    CMDS.iter().any(|&lit| eq_ascii(cmd, lit))
+}
+
+fn is_find_mutation_flag(arg: &[u16]) -> bool {
+    const FLAGS: &[&[u8]] = &[
+        b"-delete", b"-exec", b"-execdir", b"-ok", b"-okdir", b"-fprint", b"-fprint0",
+        b"-fprintf", b"-fls",
+    ];
+    FLAGS.iter().any(|&lit| eq_ascii(arg, lit))
+}
+
+fn is_git_readonly_subcmd(sub: &[u16]) -> bool {
+    const SUBS: &[&[u8]] = &[
+        b"status", b"log", b"diff", b"show", b"rev-parse", b"ls-files", b"describe", b"remote",
+    ];
+    SUBS.iter().any(|&lit| eq_ascii(sub, lit))
+}
+
+fn tokenize_simple_segment(seg: &[u16]) -> Option<Vec<Vec<u16>>> {
+    let mut out: Vec<Vec<u16>> = Vec::with_capacity(8);
+    let mut cur: Vec<u16> = Vec::with_capacity(16);
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut has_token = false;
+    for &c in seg {
+        if escaped {
+            cur.push(c);
+            escaped = false;
+            has_token = true;
+            continue;
+        }
+        if c == b'\\' as u16 && !in_single {
+            escaped = true;
+            has_token = true;
+            continue;
+        }
+        if c == b'\'' as u16 && !in_double {
+            in_single = !in_single;
+            has_token = true;
+            continue;
+        }
+        if c == b'"' as u16 && !in_single {
+            in_double = !in_double;
+            has_token = true;
+            continue;
+        }
+        if !in_single && !in_double && is_ascii_ws(c) {
+            if has_token {
+                out.push(std::mem::take(&mut cur));
+                has_token = false;
+            }
+        } else {
+            cur.push(c);
+            has_token = true;
+        }
+    }
+    if in_single || in_double {
+        return None;
+    }
+    if has_token {
+        out.push(cur);
+    }
+    Some(out)
+}
+
+fn is_likely_read_only_shell_command(raw: &[u16]) -> bool {
+    let mut start = 0;
+    let mut end = raw.len();
+    while start < end && is_ascii_ws(raw[start]) {
+        start += 1;
+    }
+    while end > start && is_ascii_ws(raw[end - 1]) {
+        end -= 1;
+    }
+    let u = &raw[start..end];
+    if u.is_empty() || u.len() > 4_096 {
+        return false;
+    }
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut seg_ranges: Vec<(usize, usize)> = Vec::with_capacity(4);
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    while i < u.len() {
+        let c = u[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if c == b'\\' as u16 && !in_single {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if c == b'\'' as u16 && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if c == b'"' as u16 && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && (c == b'`' as u16 || (c == b'$' as u16 && i + 1 < u.len() && u[i + 1] == b'(' as u16)) {
+            return false;
+        }
+        if !in_single && !in_double {
+            match c {
+                0x3E | 0x28 | 0x29 | 0x7B | 0x7D => return false, // > ( ) { }
+                0x7C | 0x3B | 0x0A => {
+                    seg_ranges.push((seg_start, i));
+                    if c == 0x7C && i + 1 < u.len() && u[i + 1] == 0x7C {
+                        i += 1;
+                    }
+                    seg_start = i + 1;
+                }
+                0x26 => {
+                    if i + 1 < u.len() && u[i + 1] == 0x26 {
+                        seg_ranges.push((seg_start, i));
+                        i += 1;
+                        seg_start = i + 1;
+                    } else {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if in_single || in_double {
+        return false;
+    }
+    seg_ranges.push((seg_start, u.len()));
+    let mut saw_any = false;
+    for (s, e) in seg_ranges {
+        let Some(tokens) = tokenize_simple_segment(&u[s..e]) else {
+            return false;
+        };
+        if tokens.is_empty() {
+            continue;
+        }
+        saw_any = true;
+        let mut idx = 0usize;
+        while idx < tokens.len() && is_env_assignment(&tokens[idx]) {
+            idx += 1;
+        }
+        if idx >= tokens.len() {
+            return false;
+        }
+        let mut cmd = tokens[idx].as_slice();
+        if (eq_ascii(cmd, b"$BB") || ends_with_ascii(cmd, b"/libbusybox.so") || eq_ascii(cmd, b"busybox"))
+            && idx + 1 < tokens.len()
+        {
+            idx += 1;
+            cmd = tokens[idx].as_slice();
+        }
+        let base = match cmd.iter().rposition(|&c| c == b'/' as u16) {
+            Some(slash) => &cmd[slash + 1..],
+            None => cmd,
+        };
+        let arg1 = tokens.get(idx + 1).map(|v| v.as_slice());
+        let ok = if is_strict_readonly_cmd(base) {
+            true
+        } else if eq_ascii(base, b"pm") {
+            matches!(arg1, Some(a) if eq_ascii(a, b"list") || eq_ascii(a, b"path") || eq_ascii(a, b"dump"))
+        } else if eq_ascii(base, b"settings") {
+            matches!(arg1, Some(a) if eq_ascii(a, b"get") || eq_ascii(a, b"list"))
+        } else if eq_ascii(base, b"find") {
+            !tokens[idx + 1..].iter().any(|a| is_find_mutation_flag(a))
+        } else if eq_ascii(base, b"git") {
+            let mut git_idx = idx + 1;
+            while git_idx < tokens.len() {
+                let t = tokens[git_idx].as_slice();
+                if eq_ascii(t, b"-C") || eq_ascii(t, b"--git-dir") || eq_ascii(t, b"--work-tree") {
+                    git_idx += 2;
+                } else {
+                    break;
+                }
+            }
+            tokens
+                .get(git_idx)
+                .map(|sub| is_git_readonly_subcmd(sub))
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if !ok {
+            return false;
+        }
+    }
+    saw_any
+}
+
+/// Conservative detector for commands that rely on GNU Bash extensions or the bundled `$BB`
+/// BusyBox variable. When false under `shell="auto"`, Android's lightweight `/system/bin/sh`
+/// runs the POSIX command directly with ~2-3x lower startup overhead.
+fn shell_needs_bash(u: &[u16]) -> bool {
+    if u.is_empty() {
+        return false;
+    }
+    let n = u.len();
+    let mut i = 0usize;
+    while i < n {
+        let c = u[i];
+        // $BB or ${...} (bash parameter expansions / arrays) or $'...' (ANSI-C quoting)
+        if c == b'$' as u16 && i + 1 < n {
+            let next = u[i + 1];
+            if next == b'{' as u16 || next == b'\'' as u16 {
+                return true;
+            }
+            if starts_with_ascii(u, i, b"$BB") && (i + 3 == n || !is_ascii_word(u[i + 3])) {
+                return true;
+            }
+        }
+        // [[, ((, <<<, <(, >( , =~, +=, &>
+        if i + 1 < n {
+            let next = u[i + 1];
+            if (c == b'[' as u16 && next == b'[' as u16)
+                || (c == b'(' as u16 && next == b'(' as u16)
+                || (c == b'<' as u16 && next == b'(' as u16)
+                || (c == b'>' as u16 && next == b'(' as u16)
+                || (c == b'=' as u16 && next == b'~' as u16)
+                || (c == b'+' as u16 && next == b'=' as u16)
+                || (c == b'&' as u16 && next == b'>' as u16)
+                || (c == b'.' as u16 && next == b'.' as u16)
+            {
+                return true;
+            }
+        }
+        if c == b'<' as u16 && i + 2 < n && u[i + 1] == b'<' as u16 && u[i + 2] == b'<' as u16 {
+            return true;
+        }
+        // Bash-specific keywords on word boundaries.
+        if is_word_boundary(u, i) {
+            const BASH_WORDS: &[&[u8]] = &[
+                b"declare", b"typeset", b"local", b"source", b"function", b"shopt", b"mapfile",
+                b"readarray", b"pushd", b"popd", b"select", b"bash",
+            ];
+            for &kw in BASH_WORDS {
+                if starts_with_ascii(u, i, kw) && is_word_boundary(u, i + kw.len()) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -817,6 +1164,37 @@ mod tests {
     }
 
     #[test]
+    fn pre_inspect_combines_readonly_bash_and_ui_flags() {
+        let mut out = [0u32; 9];
+        pre_inspect_shell(&u16s("ls -la /sdcard/Download | head -n 10"), &mut out);
+        assert_ne!(out[0] & PRE_FLAG_READ_ONLY, 0);
+        assert_eq!(out[0] & PRE_FLAG_DRIVES_UI, 0);
+        assert_eq!(out[0] & PRE_FLAG_NEEDS_BASH, 0);
+
+        out.fill(0);
+        pre_inspect_shell(&u16s("\"$BB\" grep -rn foo ."), &mut out);
+        assert_ne!(out[0] & PRE_FLAG_READ_ONLY, 0);
+        assert_ne!(out[0] & PRE_FLAG_NEEDS_BASH, 0);
+
+        out.fill(0);
+        pre_inspect_shell(&u16s("echo hi > out.txt"), &mut out);
+        assert_eq!(out[0] & PRE_FLAG_READ_ONLY, 0);
+        assert_eq!(out[0] & PRE_FLAG_NEEDS_BASH, 0);
+
+        out.fill(0);
+        pre_inspect_shell(&u16s("[[ -f foo ]] && echo ok"), &mut out);
+        assert_ne!(out[0] & PRE_FLAG_NEEDS_BASH, 0);
+
+        out.fill(0);
+        pre_inspect_shell(&u16s("input tap 120 340"), &mut out);
+        assert_ne!(out[0] & PRE_FLAG_READ_ONLY, 0);
+        assert_ne!(out[0] & PRE_FLAG_DRIVES_UI, 0);
+        assert_ne!(out[0] & FX_FLAG_TAP, 0);
+        assert_eq!(f32::from_bits(out[1]), 120.0);
+        assert_eq!(f32::from_bits(out[2]), 340.0);
+    }
+
+    #[test]
     fn ffi_rejects_bad_pointers_cleanly() {
         assert_eq!(
             unsafe { sx_shell_drives_ui(std::ptr::null(), 1) },
@@ -824,6 +1202,10 @@ mod tests {
         );
         assert_eq!(
             unsafe { sx_shell_inspect_input_fx(std::ptr::null(), 0, std::ptr::null_mut()) },
+            STATUS_REQUEST_ERROR
+        );
+        assert_eq!(
+            unsafe { sx_shell_pre_inspect(std::ptr::null(), 0, std::ptr::null_mut()) },
             STATUS_REQUEST_ERROR
         );
         assert_eq!(

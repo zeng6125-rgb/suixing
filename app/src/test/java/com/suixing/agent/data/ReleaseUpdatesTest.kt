@@ -84,4 +84,23 @@ class ReleaseUpdatesTest {
         assertEquals("9.0 MB", formatUpdateBytes(9L * 1024L * 1024L))
         assertEquals("512 KB", formatUpdateBytes(512L * 1024L))
     }
+
+    @Test fun `release notes formatter strips markdown headings bold and backticks cleanly`() {
+        val raw = """
+            ## 更新内容
+            ### 问题修复
+            - **自动更新弹窗**：修复 `ETag` 与前台恢复检查
+            - 查看 [说明](https://example.com)
+            ---
+            普通行
+        """.trimIndent()
+        val formatted = com.suixing.agent.ui.settings.formatReleaseNotesPlain(raw)
+        assertFalse(formatted.contains("##"))
+        assertFalse(formatted.contains("**"))
+        assertFalse(formatted.contains("`"))
+        assertTrue(formatted.contains("更新内容"))
+        assertTrue(formatted.contains("• 自动更新弹窗：修复 ETag 与前台恢复检查"))
+        assertTrue(formatted.contains("• 查看 说明"))
+        assertTrue(formatted.contains("普通行"))
+    }
 }

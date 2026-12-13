@@ -27,8 +27,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.preferredFrameRate
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -219,10 +226,16 @@ private fun AppUpdateDialog(state: AppUpdateState) {
                 }
 
                 if (update != null && update.notes.isNotBlank()) {
+                    val headingColor = MaterialTheme.colorScheme.onSurface
+                    val bodyColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
+                    val formattedNotes = remember(update.notes, headingColor, bodyColor, codeBg) {
+                        formatReleaseNotesAnnotated(update.notes.take(3000), headingColor, bodyColor, codeBg)
+                    }
                     Text(
-                        text = update.notes.take(3000),
+                        text = formattedNotes,
                         style = SettingsStyle.description,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = bodyColor,
                     )
                 }
 
@@ -334,6 +347,165 @@ internal fun openExternalReleaseUrl(context: Context, url: String) {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (_: Throwable) {
         Toast.makeText(context, "打不开链接：设备上没有可用的浏览器", Toast.LENGTH_SHORT).show()
+    }
+}
+
+internal fun formatReleaseNotesPlain(raw: String): String =
+    parseReleaseNoteLines(raw).joinToString("\n") { line ->
+        val body = stripInlineMarkdown(line.content)
+        if (line.bullet) "• $body" else body
+    }
+
+internal data class ReleaseNoteLine(
+    val content: String,
+    val isHeading: Boolean = false,
+    val bullet: Boolean = false,
+    val blank: Boolean = false,
+)
+
+internal fun parseReleaseNoteLines(raw: String): List<ReleaseNoteLine> {
+    val result = ArrayList<ReleaseNoteLine>()
+    var previousBlank = true
+    for (rawLine in raw.replace("\r\n", "\n").split('\n')) {
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty() || trimmed == "---" || trimmed == "***" || trimmed == "___") {
+            if (!previousBlank) {
+                result += ReleaseNoteLine("", blank = true)
+                previousBlank = true
+            }
+            continue
+        }
+        previousBlank = false
+        var hashCount = 0
+        while (hashCount < trimmed.length && trimmed[hashCount] == '#') hashCount++
+        if (hashCount in 1..6 && (hashCount == trimmed.length || trimmed[hashCount] == ' ')) {
+            val title = trimmed.substring(hashCount).trim()
+            if (title.isNotEmpty()) {
+                result += ReleaseNoteLine(title, isHeading = true)
+            }
+            continue
+        }
+        if ((trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")) && trimmed.length > 2) {
+            result += ReleaseNoteLine(trimmed.substring(2).trim(), bullet = true)
+            continue
+        }
+        result += ReleaseNoteLine(trimmed)
+    }
+    while (result.isNotEmpty() && result.last().blank) result.removeAt(result.lastIndex)
+    return result
+}
+
+private fun stripInlineMarkdown(text: String): String {
+    val out = StringBuilder(text.length)
+    var i = 0
+    val n = text.length
+    while (i < n) {
+        when {
+            text.startsWith("**", i) -> {
+                val close = text.indexOf("**", i + 2)
+                if (close > i + 2) {
+                    out.append(text, i + 2, close)
+                    i = close + 2
+                } else {
+                    i += 2
+                }
+            }
+            text[i] == '`' -> {
+                val close = text.indexOf('`', i + 1)
+                if (close > i + 1) {
+                    out.append(text, i + 1, close)
+                    i = close + 1
+                } else {
+                    i++
+                }
+            }
+            text[i] == '[' -> {
+                val mid = text.indexOf("](", i + 1)
+                val end = if (mid > i + 1) text.indexOf(')', mid + 2) else -1
+                if (end > mid + 2) {
+                    out.append(text, i + 1, mid)
+                    i = end + 1
+                } else {
+                    out.append('[')
+                    i++
+                }
+            }
+            else -> {
+                out.append(text[i])
+                i++
+            }
+        }
+    }
+    return out.toString()
+}
+
+private fun formatReleaseNotesAnnotated(
+    raw: String,
+    headingColor: Color,
+    bodyColor: Color,
+    codeBg: Color,
+): AnnotatedString = buildAnnotatedString {
+    val lines = parseReleaseNoteLines(raw)
+    val headingStyle = SpanStyle(fontWeight = FontWeight.SemiBold, color = headingColor)
+    val boldStyle = SpanStyle(fontWeight = FontWeight.SemiBold, color = headingColor)
+    val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg, color = headingColor)
+    lines.forEachIndexed { index, line ->
+        if (index > 0) append('\n')
+        if (line.blank) return@forEachIndexed
+        if (line.isHeading) {
+            withStyle(headingStyle) { append(stripInlineMarkdown(line.content)) }
+        } else {
+            if (line.bullet) {
+                withStyle(SpanStyle(color = bodyColor)) { append("• ") }
+            }
+            appendInlineMarkdown(line.content, boldStyle, codeStyle)
+        }
+    }
+}
+
+private fun AnnotatedString.Builder.appendInlineMarkdown(
+    text: String,
+    boldStyle: SpanStyle,
+    codeStyle: SpanStyle,
+) {
+    var i = 0
+    val n = text.length
+    while (i < n) {
+        when {
+            text.startsWith("**", i) -> {
+                val close = text.indexOf("**", i + 2)
+                if (close > i + 2) {
+                    withStyle(boldStyle) { append(text.substring(i + 2, close)) }
+                    i = close + 2
+                } else {
+                    i += 2
+                }
+            }
+            text[i] == '`' -> {
+                val close = text.indexOf('`', i + 1)
+                if (close > i + 1) {
+                    withStyle(codeStyle) { append(text.substring(i + 1, close)) }
+                    i = close + 1
+                } else {
+                    i++
+                }
+            }
+            text[i] == '[' -> {
+                val mid = text.indexOf("](", i + 1)
+                val end = if (mid > i + 1) text.indexOf(')', mid + 2) else -1
+                if (end > mid + 2) {
+                    append(text.substring(i + 1, mid))
+                    i = end + 1
+                } else {
+                    append('[')
+                    i++
+                }
+            }
+            else -> {
+                append(text[i])
+                i++
+            }
+        }
     }
 }
 

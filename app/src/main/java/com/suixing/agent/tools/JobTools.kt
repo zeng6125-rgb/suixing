@@ -31,7 +31,7 @@ class JobTools(private val jobs: JobStore) : ToolGroup() {
             "job_start",
             "Start a long-running command in the background and return its job_id at once, without " +
                 "waiting for it to finish. Use it for downloads, builds, screen recordings and long " +
-                "scans; use run_shell for short commands. The job keeps running after this turn ends.",
+                "scans; use bash for short commands. The job keeps running after this turn ends.",
             Schema.objectOf(
                 properties = listOf(
                     "command" to Schema.string("Command to run, e.g. `curl -o /sdcard/a.zip https://…`"),

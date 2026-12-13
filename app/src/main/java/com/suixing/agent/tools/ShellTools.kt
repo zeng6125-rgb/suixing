@@ -88,10 +88,10 @@ class ShellTools(
     override val specs: List<ToolSpec> = listOf(
         ToolSpec(
             "run_shell",
-            "Run a shell command and return its output. mode=auto picks the highest privilege available " +
-                "(root > shizuku > app). The app tier runs the bundled GNU bash, not Android's toybox sh — " +
-                "[[ ]], arrays and process substitution work; the bundled BusyBox is \$BB " +
-                "(e.g. \"\$BB\" grep -rn foo .).",
+            "Run a shell command with explicit privilege mode (auto|local|shizuku|root) or shell override " +
+                "(auto|bash|sh). Prefer built-in file tools (read_file, list_dir, find_files, grep_files, " +
+                "edit_file) for files and `bash` for standard shell commands; use run_shell when you need " +
+                "to pick a specific mode or sh.",
             Schema.objectOf(
                 properties = listOf(
                     "command" to Schema.string("Command to run, e.g. ls -l /sdcard/Download"),
@@ -186,8 +186,9 @@ class ShellTools(
         val chosen = shellChannel(mode, capabilities.shellTier())
         val explicit = (args["observe_paths"] as? kotlinx.serialization.json.JsonArray).orEmpty()
             .mapNotNull { (it as? JsonPrimitive)?.content?.takeIf { value -> java.io.File(value).isAbsolute }?.let { value -> java.io.File(value) } }
-        return@withContext TouchFx.withUiOperation(context, if (shellToolDrivesUi(toolName, command)) "正在操作屏幕" else null) {
-            drawInputFx(command, tool = toolName)
+        val pre = preInspectShellCommand(command)
+        return@withContext TouchFx.withUiOperation(context, if (pre.drivesUi) "正在操作屏幕" else null) {
+            drawInputFx(command, tool = toolName, precomputed = pre.fx)
             val executeBlock: suspend () -> ToolResult = {
                 val strictBash = toolName == "bash"
                 val result: ShellResult = when (chosen) {
@@ -197,14 +198,9 @@ class ShellTools(
                 }
                 val bundled = Shell.bundledBash() != null
                 val label = when (chosen) {
-                    // root 档现在也走随包 bash（见 Shell.root），前缀照实标出来：没接上时仍写 root。
                     "root" -> if (bundled) "root+bash" else "root"
                     "shizuku" -> if (strictBash && bundled) "shizuku(shell)+bash" else "shizuku(shell)"
-                    else -> if (chosen == "local" && bundled && shell != "sh") {
-                        "local(app)+bash"
-                    } else {
-                        "local(app)"
-                    }
+                    else -> if (chosen == "local" && bundled && shell != "sh") "local(app)+bash" else "local(app)"
                 }
                 val prefix = "[$label] exit=${result.exitCode}\n"
                 if (result.ok) {
@@ -217,7 +213,7 @@ class ShellTools(
                     ToolResult.failure(prefix + result.render())
                 }
             }
-            if (explicit.isEmpty() && isLikelyReadOnlyShellCommand(command)) {
+            if (explicit.isEmpty() && pre.readOnly) {
                 executeBlock()
             } else {
                 observeFileChanges(
@@ -267,8 +263,8 @@ class ShellTools(
      * Every command is traced with what it matched, so a user report of "nothing appeared" can be
      * answered from the file: no match at all, or a match that drew nothing.
      */
-    private fun drawInputFx(command: String, tool: String) {
-        val fx = inspectInputFx(command)
+    private fun drawInputFx(command: String, tool: String, precomputed: InputFxInspection? = null) {
+        val fx = precomputed ?: inspectInputFx(command)
         if (!fx.hasAny) {
             TouchFx.traceCall(context, tool = tool, detail = command, matched = emptyList())
             return
@@ -511,6 +507,105 @@ internal data class InputFxInspection(
     val hasAny: Boolean
         get() = hasTap || hasLongPress || hasSwipeHold || hasSwipe || hasHandoff || hasTextOrKey
 }
+
+internal data class ShellPreInspection(
+    val fx: InputFxInspection,
+    val drivesUi: Boolean,
+    val readOnly: Boolean,
+    val needsBash: Boolean,
+)
+
+private val EMPTY_INPUT_FX = InputFxInspection()
+
+internal fun preInspectShellCommand(command: String): ShellPreInspection {
+    val words = NativeShellInspect.preInspect(command)
+    if (words != null && words.isNotEmpty()) {
+        val flags = words[0]
+        val fxFlags = flags and 0x3F
+        val fx = if (fxFlags == 0 || words.size < 9) {
+            EMPTY_INPUT_FX
+        } else {
+            InputFxInspection(
+                tapX = java.lang.Float.intBitsToFloat(words[1]),
+                tapY = java.lang.Float.intBitsToFloat(words[2]),
+                hasTap = (fxFlags and NativeShellInspect.FX_TAP) != 0,
+                longPressX = java.lang.Float.intBitsToFloat(words[3]),
+                longPressY = java.lang.Float.intBitsToFloat(words[4]),
+                hasLongPress = (fxFlags and NativeShellInspect.FX_LONG_PRESS) != 0,
+                swipeHoldX = java.lang.Float.intBitsToFloat(words[5]),
+                swipeHoldY = java.lang.Float.intBitsToFloat(words[6]),
+                hasSwipeHold = (fxFlags and NativeShellInspect.FX_SWIPE_HOLD) != 0,
+                swipeX1 = java.lang.Float.intBitsToFloat(words[5]),
+                swipeY1 = java.lang.Float.intBitsToFloat(words[6]),
+                swipeX2 = java.lang.Float.intBitsToFloat(words[7]),
+                swipeY2 = java.lang.Float.intBitsToFloat(words[8]),
+                hasSwipe = (fxFlags and NativeShellInspect.FX_SWIPE) != 0,
+                hasHandoff = (fxFlags and NativeShellInspect.FX_HANDOFF) != 0,
+                hasTextOrKey = (fxFlags and NativeShellInspect.FX_TEXT_OR_KEY) != 0,
+            )
+        }
+        return ShellPreInspection(
+            fx = fx,
+            drivesUi = (flags and NativeShellInspect.PRE_DRIVES_UI) != 0,
+            readOnly = (flags and NativeShellInspect.PRE_READ_ONLY) != 0,
+            needsBash = (flags and NativeShellInspect.PRE_NEEDS_BASH) != 0,
+        )
+    }
+    return ShellPreInspection(
+        fx = inspectInputFxKotlin(command),
+        drivesUi = shellToolDrivesUi("run_shell", command),
+        readOnly = isLikelyReadOnlyShellCommand(command),
+        needsBash = shellNeedsBashKotlin(command),
+    )
+}
+
+internal fun shellNeedsBash(command: String): Boolean {
+    val words = NativeShellInspect.preInspect(command)
+    if (words != null && words.isNotEmpty()) {
+        return (words[0] and NativeShellInspect.PRE_NEEDS_BASH) != 0
+    }
+    return shellNeedsBashKotlin(command)
+}
+
+internal fun shellNeedsBashKotlin(command: String): Boolean {
+    if (command.isEmpty()) return false
+    val n = command.length
+    var i = 0
+    while (i < n) {
+        val c = command[i]
+        if (c == '$' && i + 1 < n) {
+            val next = command[i + 1]
+            if (next == '{' || next == '\'') return true
+            if (command.startsWith("\$BB", i) && (i + 3 == n || !isAsciiWordChar(command[i + 3]))) return true
+        }
+        if (i + 1 < n) {
+            val next = command[i + 1]
+            if ((c == '[' && next == '[') || (c == '(' && next == '(') ||
+                (c == '<' && next == '(') || (c == '>' && next == '(') ||
+                (c == '=' && next == '~') || (c == '+' && next == '=') ||
+                (c == '&' && next == '>') || (c == '.' && next == '.')
+            ) return true
+        }
+        if (c == '<' && i + 2 < n && command[i + 1] == '<' && command[i + 2] == '<') return true
+        if ((i == 0 || !isAsciiWordChar(command[i - 1])) && isAsciiWordChar(c)) {
+            for (kw in BASH_ONLY_KEYWORDS) {
+                if (command.startsWith(kw, i) && (i + kw.length == n || !isAsciiWordChar(command[i + kw.length]))) {
+                    return true
+                }
+            }
+        }
+        i++
+    }
+    return false
+}
+
+private val BASH_ONLY_KEYWORDS = arrayOf(
+    "declare", "typeset", "local", "source", "function", "shopt",
+    "mapfile", "readarray", "pushd", "popd", "select", "bash",
+)
+
+private fun isAsciiWordChar(c: Char): Boolean =
+    c in '0'..'9' || c in 'A'..'Z' || c in 'a'..'z' || c == '_'
 
 internal fun inspectInputFx(command: String): InputFxInspection {
     val words = NativeShellInspect.inspectInputFx(command)

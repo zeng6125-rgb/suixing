@@ -189,14 +189,6 @@ object Shell {
          */
         cwd: java.io.File? = null,
     ): ShellResult {
-        // 自带 bash 时优先用它：Android 只有 toybox 的 sh，连 `[[ ]]`、数组、`$(<file)` 都没有。
-        //
-        // 三个档位（插件清单的 `shell` 字段与 run_shell 的 `shell` 参数都走这里）：
-        //   auto（缺省）＝先试 bash，被 seccomp 拦下再退回 sh —— 双接口；
-        //   sh          ＝直接用系统 sh，不试探（纯 POSIX 命令省掉一次进程创建）；
-        //   bash        ＝**只用 bash**：bash 不可用或被 seccomp 杀掉就明确失败，不偷偷换 sh。
-        //                 写 `[[ ]]`、数组的插件必须用这一档 —— 一旦静默回退，sh 会以
-        //                 看不懂的语法错误收场，比直接报错更难查。
         val bash = bundledBash()
         val wantBash = shell == "bash"
         if (bash == null) {
@@ -206,7 +198,9 @@ object Shell {
                 run(arrayOf("sh", "-c", command), cwd = cwd)
             }
         }
-        if (shell == "sh") return run(arrayOf("sh", "-c", command), cwd = cwd)
+        if (shell == "sh" || (shell == "auto" && !com.suixing.agent.tools.shellNeedsBash(command))) {
+            return run(arrayOf("sh", "-c", command), cachedLocalEnv, cwd = cwd)
+        }
         val env = cachedLocalEnv
         val result = run(arrayOf(bash, "--noprofile", "--norc", "-c", command), env, cwd = cwd)
         // 自带 bash 在本进程里可能被系统的 seccomp 过滤器杀掉（exit 159 = 128+SIGSYS）：app 派生的
@@ -250,17 +244,14 @@ object Shell {
     }
 
     suspend fun root(command: String, shell: String = "auto"): ShellResult = runCatching {
-        // root 档也走随包 bash（用户要求）：su 起来后由自带 bash 解释命令，环境与 local 档对齐
-        // （PATH 带 binDir、BusyBox 以 $BB 暴露）。没有自带 bash（未打包或不可执行）时退回原形态：
-        // su -c 直接交给系统 sh。命令与路径都过 [quote]，避免二次分词。
         val bash = bundledBash()
         if (bash == null && shell == "bash") {
             return@runCatching ShellResult(false, "", "这个构建没有可执行的随包 Bash", -1)
         }
-        val line = if (bash == null) {
-            command
-        } else {
+        val line = if (bash != null && (shell == "bash" || (shell == "auto" && com.suixing.agent.tools.shellNeedsBash(command)))) {
             bashCommand(bash, command)
+        } else {
+            command
         }
         collect(ProcessBuilder("su", "-c", line).start())
     }.getOrElse { error ->

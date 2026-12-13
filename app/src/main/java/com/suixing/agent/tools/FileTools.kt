@@ -87,7 +87,7 @@ class FileTools(private val context: Context) : ToolGroup() {
         ToolSpec(
             "deliver_file",
             "Deliver an existing readable file to the user as a file card. Use after generating a file with " +
-                "run_shell or another tool. Verifies the local path and size; does not modify or upload the file.",
+                "bash or another tool. Verifies the local path and size; does not modify or upload the file.",
             Schema.objectOf(
                 properties = listOf(
                     "path" to Schema.string("Existing file path"),
@@ -195,11 +195,11 @@ class FileTools(private val context: Context) : ToolGroup() {
         try {
             val file = resolve(args.str("path"))
             if (!file.exists()) return@withContext ToolResult.failure("文件不存在：${file.absolutePath}")
-            if (file.isDirectory) return@withContext ToolResult.failure("${file.absolutePath} 是目录，请改用 run_shell 的 ls")
+            if (file.isDirectory) return@withContext ToolResult.failure("${file.absolutePath} 是目录，请改用 list_dir")
             if (file.length() > MAX_TEXT_BYTES) {
                 return@withContext ToolResult.failure(
                     "文件过大（${humanSize(file.length())}），超过 ${humanSize(MAX_TEXT_BYTES)} 上限；" +
-                        "可以用 run_shell 配合 head/tail 分段读取",
+                        "可以用 bash 配合 head/tail 分段读取",
                 )
             }
             val raw = file.inputStream()

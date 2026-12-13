@@ -158,4 +158,20 @@ class ShellInspectTest {
             assertFalse("expected observed/mutating: $cmd", isLikelyReadOnlyShellCommand(cmd))
         }
     }
+
+    @Test fun shellNeedsBashDetectsBashExtensionsAndBusyBoxWhileKeepingPosixFast() {
+        for (posix in listOf("ls -la", "cat a.txt | head -n 10", "pm list packages -3", "dumpsys activity", "git status", "input tap 100 200")) {
+            assertFalse("expected POSIX sh fast path: $posix", shellNeedsBashKotlin(posix))
+        }
+        for (bashOnly in listOf("[[ -f a ]] && echo ok", "\"\$BB\" grep -rn foo .", "echo \${HOME}", "diff <(ls a) <(ls b)", "local x=1", "echo {1..5}", "((i++))")) {
+            assertTrue("expected GNU Bash: $bashOnly", shellNeedsBashKotlin(bashOnly))
+        }
+        val pre = preInspectShellCommand("input tap 120 340")
+        assertTrue(pre.drivesUi)
+        assertTrue(pre.readOnly)
+        assertFalse(pre.needsBash)
+        assertTrue(pre.fx.hasTap)
+        assertEquals(120f, pre.fx.tapX)
+        assertEquals(340f, pre.fx.tapY)
+    }
 }
