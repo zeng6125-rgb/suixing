@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
             Core.terminals.openRequested.value = true
         }
         ChatCompletionNotifications.consumeIntent(intent)
+        com.suixing.agent.service.AppUpdateNotifications.consumeIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

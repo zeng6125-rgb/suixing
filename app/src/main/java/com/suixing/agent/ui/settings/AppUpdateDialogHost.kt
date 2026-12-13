@@ -50,6 +50,7 @@ import com.suixing.agent.data.AppUpdateState
 import com.suixing.agent.data.ReleaseAsset
 import com.suixing.agent.data.ReleaseInfo
 import com.suixing.agent.data.formatUpdateBytes
+import com.suixing.agent.data.formatUpdateSpeed
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.components.SuixingLinearProgressIndicator
@@ -401,11 +402,24 @@ private fun AppUpdateDownloadProgress() {
     val dl = downloadState.value ?: return
     val fraction = dl.fraction
     val progressProvider = remember(downloadState) { { downloadState.value?.fraction ?: 0f } }
-    val progressLabel = if (fraction != null) {
-        val pct = (fraction * 100f).roundToInt()
-        "${formatUpdateBytes(dl.downloadedBytes)} / ${formatUpdateBytes(dl.totalBytes)}（$pct%）"
-    } else {
-        "已下载 ${formatUpdateBytes(dl.downloadedBytes)}"
+    val speedText = formatUpdateSpeed(dl.speedBytesPerSec)
+    val routeText = dl.routeLabel
+    val progressLabel = when {
+        dl.downloadedBytes <= 0L -> if (routeText.isNotBlank()) "正在连接（$routeText）…" else "正在连接下载源…"
+        fraction != null -> buildString {
+            val pct = (fraction * 100f).roundToInt()
+            append(formatUpdateBytes(dl.downloadedBytes))
+            append(" / ")
+            append(formatUpdateBytes(dl.totalBytes))
+            append("（").append(pct).append("%）")
+            if (speedText.isNotEmpty()) append(" · ").append(speedText)
+            if (routeText.isNotBlank()) append(" · ").append(routeText)
+        }
+        else -> buildString {
+            append("已下载 ").append(formatUpdateBytes(dl.downloadedBytes))
+            if (speedText.isNotEmpty()) append(" · ").append(speedText)
+            if (routeText.isNotBlank()) append(" · ").append(routeText)
+        }
     }
     SuixingLinearProgressIndicator(
         progress = if (fraction != null) progressProvider else null,

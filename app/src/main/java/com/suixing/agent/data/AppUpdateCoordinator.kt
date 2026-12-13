@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
+import com.suixing.agent.service.AppUpdateNotifications
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -43,9 +44,15 @@ internal sealed interface AppUpdateDownloadState {
         val fileName: String,
         val downloadedBytes: Long,
         val totalBytes: Long,
+        val speedBytesPerSec: Long = 0L,
+        val routeLabel: String = "",
     ) : AppUpdateDownloadState {
         val fraction: Float?
-            get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+            get() = if (downloadedBytes > 0L && totalBytes > 0L) {
+                (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else {
+                null
+            }
     }
 
     @Immutable
@@ -199,8 +206,12 @@ internal object AppUpdateCoordinator {
         }
     }
 
+    @Volatile
+    private var lastContext: Context? = null
+
     fun startDownload(context: Context) {
         val appContext = context.applicationContext
+        lastContext = appContext
         val snapshot = _state.value
         val release = snapshot.availableUpdate ?: return
         val asset = snapshot.selectedAsset ?: return
@@ -213,12 +224,27 @@ internal object AppUpdateCoordinator {
                         fileName = asset.name,
                         downloadedBytes = 0L,
                         totalBytes = asset.sizeBytes,
+                        speedBytesPerSec = 0L,
+                        routeLabel = "直连",
                     ),
                 )
             }
+            AppUpdateNotifications.showProgress(
+                context = appContext,
+                version = release.version,
+                downloadedBytes = 0L,
+                totalBytes = asset.sizeBytes,
+                speedBytesPerSec = 0L,
+                routeLabel = "直连",
+                force = true,
+            )
             try {
                 val dir = File(appContext.cacheDir, UPDATE_CACHE_SUBDIR)
-                val apkFile = checker.downloadApk(asset, dir) { downloaded, total ->
+                val apkFile = checker.downloadApk(
+                    asset = asset,
+                    destinationDir = dir,
+                    verifySignature = { file -> verifyApkMatchesInstalledApp(appContext, file) },
+                ) { downloaded, total, speed, routeLabel ->
                     _state.update { current ->
                         if (current.download is AppUpdateDownloadState.Downloading) {
                             current.copy(
@@ -226,12 +252,22 @@ internal object AppUpdateCoordinator {
                                     fileName = asset.name,
                                     downloadedBytes = downloaded,
                                     totalBytes = total,
+                                    speedBytesPerSec = speed,
+                                    routeLabel = routeLabel,
                                 ),
                             )
                         } else {
                             current
                         }
                     }
+                    AppUpdateNotifications.showProgress(
+                        context = appContext,
+                        version = release.version,
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                        speedBytesPerSec = speed,
+                        routeLabel = routeLabel,
+                    )
                 }
                 _state.update {
                     it.copy(
@@ -242,17 +278,19 @@ internal object AppUpdateCoordinator {
                         ),
                     )
                 }
+                AppUpdateNotifications.showReady(appContext, release.version, apkFile.name)
             } catch (cancelled: CancellationException) {
                 _state.update { it.copy(download = AppUpdateDownloadState.Idle) }
+                AppUpdateNotifications.cancel(appContext)
                 throw cancelled
             } catch (error: Exception) {
+                val reason = error.message ?: "下载安装包失败，请检查网络或前往发布页下载"
                 _state.update {
                     it.copy(
-                        download = AppUpdateDownloadState.Failed(
-                            error.message ?: "下载安装包失败，请检查网络或前往发布页下载",
-                        ),
+                        download = AppUpdateDownloadState.Failed(reason),
                     )
                 }
+                AppUpdateNotifications.showFailed(appContext, release.version, reason)
             }
         }
     }
@@ -261,6 +299,7 @@ internal object AppUpdateCoordinator {
         downloadJob?.cancel()
         downloadJob = null
         _state.update { it.copy(download = AppUpdateDownloadState.Idle) }
+        lastContext?.let { AppUpdateNotifications.cancel(it) }
     }
 
     fun canRequestPackageInstalls(context: Context): Boolean =
@@ -290,6 +329,7 @@ internal object AppUpdateCoordinator {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+            AppUpdateNotifications.cancel(context)
             true
         } catch (_: Throwable) {
             false

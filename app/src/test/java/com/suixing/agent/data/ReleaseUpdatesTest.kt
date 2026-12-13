@@ -103,4 +103,28 @@ class ReleaseUpdatesTest {
         assertTrue(formatted.contains("• 查看 说明"))
         assertTrue(formatted.contains("普通行"))
     }
+
+    @Test fun `downloadCandidateRoutes orders direct and mirrors with preferred route promotion`() {
+        val official = "https://github.com/zeng6125-rgb/suixing/releases/download/v0.9.19/JAgent-0.9.19-arm64-v8a.apk"
+        val defaultRoutes = downloadCandidateRoutes(official)
+        assertTrue(defaultRoutes.size >= 3)
+        assertTrue(defaultRoutes[0].isDirect)
+        assertEquals(official, defaultRoutes[0].url)
+        assertFalse(defaultRoutes[1].isDirect)
+        assertTrue(defaultRoutes[1].url.endsWith(official))
+
+        val promoted = downloadCandidateRoutes(official, preferredRouteIndex = 1)
+        assertEquals(defaultRoutes[1], promoted[0])
+        assertEquals(defaultRoutes[0], promoted[1])
+
+        // Mirror-wrapped redirect Location still parses cleanly to the official GitHub tag URL.
+        val mirroredTag = parseReleaseTagFromRedirectLocation(
+            "https://gh-proxy.com/https://github.com/zeng6125-rgb/suixing/releases/tag/v0.9.19",
+        )
+        assertEquals("v0.9.19", mirroredTag?.version)
+        assertEquals("${AppLinks.RELEASES}/tag/v0.9.19", mirroredTag?.url)
+
+        assertEquals("", formatUpdateSpeed(0L))
+        assertEquals("2.0 MB/s", formatUpdateSpeed(2L * 1024L * 1024L))
+    }
 }
