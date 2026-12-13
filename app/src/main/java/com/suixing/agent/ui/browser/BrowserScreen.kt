@@ -4,14 +4,18 @@ import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.http.SslError
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -134,6 +138,7 @@ internal class BrowserSession(private var saved: Bundle? = null) {
     var progress by mutableIntStateOf(100)
     private var pageCommitted by mutableStateOf(false)
     private var pendingOpeningFrame: OpeningFrame? = null
+    private var pendingRevealFallback: Runnable? = null
     private var replacedUrl: String? = null
     private var openingFailed = false
     val showOpening: Boolean get() = !pageCommitted && error == null
@@ -188,6 +193,7 @@ internal class BrowserSession(private var saved: Bundle? = null) {
     fun pageStarted(view: WebView, url: String?) {
         if (this.view !== view) return
         resetOpeningFrame()
+        if (url != null && url == replacedUrl) replacedUrl = null
         error = null
         title = BROWSER_TITLE
         if (!editing) address = files.displayUrl(url.orEmpty())
@@ -209,7 +215,14 @@ internal class BrowserSession(private var saved: Bundle? = null) {
         this.view === view && url != replacedUrl && view.url == url
 
     fun pageFinished(view: WebView, url: String?) {
-        if (url == null || !matchesPage(view, url)) return
+        if (url == null || this.view !== view) return
+        if (!matchesPage(view, url)) {
+            val liveUrl = try { view.url } catch (_: Throwable) { null }
+            if (liveUrl != null && liveUrl != replacedUrl && isWebUrl(liveUrl)) {
+                showPageWhenReady(view, liveUrl)
+            }
+            return
+        }
         if (title == BROWSER_TITLE) titleChanged(view, view.title)
         showPageWhenReady(view, url)
         val request = loadedPage?.toolRequest?.takeIf { !openingFailed && isWebUrl(url) }
@@ -221,12 +234,22 @@ internal class BrowserSession(private var saved: Bundle? = null) {
         }
     }
 
-    fun pageFailed(view: WebView, message: String) {
+    fun pageFailed(view: WebView, message: String, failedUrl: String? = null) {
         if (this.view !== view) return
+        val liveUrl = try { view.url } catch (_: Throwable) { null }
+        if (failedUrl != null && failedUrl == replacedUrl && liveUrl != failedUrl) return
+        cancelRevealFallback(view)
         pendingOpeningFrame = null
         openingFailed = true
         error = message
         loadedPage?.toolRequest?.fail(message)
+    }
+
+    fun sslFailed(view: WebView, failedUrl: String?) {
+        if (this.view !== view || pageCommitted) return
+        val liveUrl = try { view.url } catch (_: Throwable) { null }
+        if (!isMainFrameSslError(liveUrl, page?.url, failedUrl)) return
+        pageFailed(view, "网页安全证书无效，无法打开", failedUrl)
     }
 
     fun renderProcessGone(view: WebView, didCrash: Boolean): Boolean {
@@ -237,8 +260,10 @@ internal class BrowserSession(private var saved: Bundle? = null) {
             "系统内存不足导致网页重置，请点击刷新重试"
         }
         val activeRequest = loadedPage?.toolRequest
+        cancelRevealFallback(view)
         pendingOpeningFrame = null
         replacedUrl = null
+        saved = null
         openingFailed = true
         pageCommitted = false
         rendererGone = true
@@ -263,26 +288,53 @@ internal class BrowserSession(private var saved: Bundle? = null) {
     }
 
     fun showPageWhenReady(view: WebView, url: String?) {
-        if (url == null || pageCommitted || openingFailed || pendingOpeningFrame?.url == url ||
-            !matchesPage(view, url)
-        ) return
-        val callback = OpeningFrame(view, url)
+        if (url == null || pageCommitted || openingFailed || this.view !== view || url == replacedUrl) return
+        val liveUrl = try { view.url } catch (_: Throwable) { null } ?: return
+        if (liveUrl == replacedUrl) return
+        if (liveUrl != url && !isWebUrl(liveUrl)) return
+        if (pendingOpeningFrame?.url == liveUrl) return
+        cancelRevealFallback(view)
+        val callback = OpeningFrame(view, liveUrl)
         pendingOpeningFrame = callback
         view.postVisualStateCallback(0, callback)
+        // On some Android/HyperOS WebView builds, an INVISIBLE WebView may throttle or never
+        // deliver postVisualStateCallback; reveal after a short grace window so pages never stay blank.
+        val fallback = Runnable {
+            if (pendingOpeningFrame === callback) callback.revealIfCurrent()
+        }
+        pendingRevealFallback = fallback
+        view.postDelayed(fallback, VISUAL_STATE_FALLBACK_MS)
     }
 
     private inner class OpeningFrame(val web: WebView, val url: String) : WebView.VisualStateCallback() {
         override fun onComplete(requestId: Long) {
+            revealIfCurrent()
+        }
+
+        fun revealIfCurrent() {
             if (pendingOpeningFrame !== this) return
             pendingOpeningFrame = null
-            if (matchesPage(web, url)) {
+            cancelRevealFallback(web)
+            val liveUrl = try { web.url } catch (_: Throwable) { null }
+            // Allow reveal if still on this WebView and either exact URL matches or an in-flight
+            // SPA/redirect moved to another committed URL (not the stale replacedUrl).
+            if (this@BrowserSession.view === web && !openingFailed &&
+                liveUrl != null && liveUrl != replacedUrl && (liveUrl == url || isWebUrl(liveUrl))
+            ) {
                 web.visibility = View.VISIBLE
                 pageCommitted = true
             }
         }
     }
 
+    private fun cancelRevealFallback(web: WebView?) {
+        val fallback = pendingRevealFallback ?: return
+        pendingRevealFallback = null
+        if (web != null) try { web.removeCallbacks(fallback) } catch (_: Throwable) {}
+    }
+
     private fun resetOpeningFrame() {
+        cancelRevealFallback(view)
         pendingOpeningFrame = null
         openingFailed = false
     }
@@ -650,16 +702,32 @@ private fun BrowserWebView(
         modifier = modifier,
         factory = { context ->
             WebView(context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
                 visibility = View.INVISIBLE
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.javaScriptCanOpenWindowsAutomatically = true
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
+                try {
+                    val cookies = CookieManager.getInstance()
+                    cookies.setAcceptCookie(true)
+                    cookies.setAcceptThirdPartyCookies(this, true)
+                } catch (_: Throwable) {}
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView, newProgress: Int) {
-                        if (session.view === view) session.progress = newProgress
+                        if (session.view === view) {
+                            session.progress = newProgress
+                            if (newProgress >= 80 && session.showOpening) {
+                                session.showPageWhenReady(view, view.url)
+                            }
+                        }
                     }
                     override fun onReceivedTitle(view: WebView, title: String?) {
                         session.titleChanged(view, title)
@@ -676,7 +744,12 @@ private fun BrowserWebView(
                         val url = request.url.toString()
                         val scheme = request.url.scheme
                         if (isWebUrl(url) || scheme == "about" || scheme == "data" || scheme == "blob") return false
-                        if (!request.isForMainFrame || !request.hasGesture()) return true
+                        if (!request.isForMainFrame) return true
+                        if (!request.hasGesture()) {
+                            val fallback = browserIntentFallbackUrl(url)
+                            if (fallback != null) navigate(BrowserTarget.Web(fallback))
+                            return true
+                        }
                         val document = browserTargetFromUri(url)
                         if (document != null) {
                             navigate(document)
@@ -705,9 +778,14 @@ private fun BrowserWebView(
                     }
 
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                        if (request.isForMainFrame) {
-                            session.pageFailed(view, "网页加载失败：${error.description}")
+                        if (request.isForMainFrame && !isBenignNavigationAbort(error.description?.toString())) {
+                            session.pageFailed(view, "网页加载失败：${error.description}", request.url?.toString())
                         }
+                    }
+
+                    override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                        handler.cancel()
+                        session.sslFailed(view, error.url)
                     }
 
                     override fun onReceivedHttpError(
@@ -733,6 +811,22 @@ private fun BrowserWebView(
         onRelease = { session.release(it) },
     )
     }
+}
+
+private const val VISUAL_STATE_FALLBACK_MS = 350L
+
+internal fun isBenignNavigationAbort(description: String?): Boolean =
+    description != null && description.contains("ERR_ABORTED", ignoreCase = true)
+
+internal fun isMainFrameSslError(liveUrl: String?, requestedUrl: String?, failedUrl: String?): Boolean {
+    if (failedUrl.isNullOrBlank()) return true
+    val target = liveUrl?.takeIf { it.isNotBlank() } ?: requestedUrl?.takeIf { it.isNotBlank() } ?: return true
+    return failedUrl == target ||
+        runCatching {
+            val a = java.net.URI(failedUrl)
+            val b = java.net.URI(target)
+            a.host != null && a.host.equals(b.host, ignoreCase = true)
+        }.getOrDefault(false)
 }
 
 internal fun browserIntentFallbackUrl(url: String): String? {

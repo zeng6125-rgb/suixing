@@ -87,6 +87,8 @@ class BrowserNavigationTest {
         val web = mockk<WebView>(relaxUnitFun = true)
         every { web.url } returns pageUrl
         every { web.postVisualStateCallback(0, capture(callback)) } returns Unit
+        every { web.postDelayed(any(), any()) } returns true
+        every { web.removeCallbacks(any()) } returns true
         val session = BrowserSession().apply { view = web }
         assertTrue(session.showOpening)
         session.progress = 80
@@ -108,6 +110,8 @@ class BrowserNavigationTest {
         val web = mockk<WebView>(relaxUnitFun = true)
         every { web.url } returns pageUrl
         every { web.postVisualStateCallback(0, capture(callback)) } returns Unit
+        every { web.postDelayed(any(), any()) } returns true
+        every { web.removeCallbacks(any()) } returns true
         val session = BrowserSession().apply { view = web }
         session.showPageWhenReady(web, pageUrl)
         session.view = mockk()
@@ -165,6 +169,8 @@ class BrowserNavigationTest {
         every { web.canGoBack() } returns true
         every { web.canGoForward() } returns false
         every { web.postVisualStateCallback(0, capture(callbacks)) } returns Unit
+        every { web.postDelayed(any(), any()) } returns true
+        every { web.removeCallbacks(any()) } returns true
         val session = BrowserSession().apply { view = web }
         session.load(web, BrowserPage(pageUrl, null))
         currentUrl = pageUrl
@@ -199,6 +205,8 @@ class BrowserNavigationTest {
         val web = mockk<WebView>(relaxed = true)
         every { web.url } returns pageUrl
         every { web.postVisualStateCallback(0, capture(callbacks)) } returns Unit
+        every { web.postDelayed(any(), any()) } returns true
+        every { web.removeCallbacks(any()) } returns true
         val session = BrowserSession().apply { view = web }
         session.showPageWhenReady(web, pageUrl)
         session.pageFailed(web, "加载失败")
@@ -230,6 +238,8 @@ class BrowserNavigationTest {
         every { web.url } answers { currentUrl }
         val callbacks = mutableListOf<WebView.VisualStateCallback>()
         every { web.postVisualStateCallback(0, capture(callbacks)) } returns Unit
+        every { web.postDelayed(any(), any()) } returns true
+        every { web.removeCallbacks(any()) } returns true
         val session = BrowserSession(saved).apply { view = web }
         assertTrue(session.restore(web))
         assertEquals("Restored title", session.title)
@@ -387,6 +397,62 @@ class BrowserNavigationTest {
         val files = BrowserLocalFiles()
         assertNull(files.response("javascript:alert('a.jagent.invalid')"))
         assertEquals("mailto:test@a.jagent.invalid", files.displayUrl("mailto:test@a.jagent.invalid"))
+    }
+
+    @Test fun `SPA redirect before visual callback and stalled callback fallback still reveal WebView`() {
+        var currentUrl = "https://example.com/start"
+        val callbacks = mutableListOf<WebView.VisualStateCallback>()
+        val fallbacks = mutableListOf<Runnable>()
+        val web = mockk<WebView>(relaxed = true)
+        every { web.url } answers { currentUrl }
+        every { web.postVisualStateCallback(0, capture(callbacks)) } returns Unit
+        every { web.postDelayed(any(), any()) } returns true
+        every { web.removeCallbacks(any()) } returns true
+        every { web.postDelayed(capture(fallbacks), any()) } returns true
+
+        val session = BrowserSession().apply { view = web }
+        session.showPageWhenReady(web, currentUrl)
+        // Site redirects via history.replaceState before visual callback arrives.
+        currentUrl = "https://example.com/search?q=1"
+        callbacks[0].onComplete(0)
+        assertFalse(session.showOpening)
+        verify(exactly = 1) { web.visibility = View.VISIBLE }
+
+        // Redirected URL before commit callback still reveals via fallback if visual callback stalls.
+        val session2 = BrowserSession().apply { view = web }
+        currentUrl = "https://m.example.com/home"
+        session2.showPageWhenReady(web, "https://example.com/start")
+        assertTrue(session2.showOpening)
+        fallbacks.last().run()
+        assertFalse(session2.showOpening)
+
+        // Reload same URL clears replacedUrl on pageStarted so showPageWhenReady is unblocked.
+        val session3 = BrowserSession().apply { view = web }
+        currentUrl = "https://example.com/reload"
+        session3.reload()
+        session3.pageStarted(web, currentUrl)
+        session3.showPageWhenReady(web, currentUrl)
+        fallbacks.last().run()
+        assertFalse(session3.showOpening)
+
+        // Stale navigation error from replacedUrl does not block the new page; SSL error on main host fails cleanly.
+        val session4 = BrowserSession().apply {
+            view = web
+            page = BrowserPage("https://secure.example.com/doc", null)
+        }
+        currentUrl = "https://old.example.com/"
+        session4.load(web, BrowserPage("https://secure.example.com/doc", null))
+        currentUrl = "https://secure.example.com/doc"
+        session4.pageFailed(web, "stale", failedUrl = "https://old.example.com/")
+        assertNull(session4.error)
+        session4.sslFailed(web, "https://ad-tracker.other.com/pixel.js")
+        assertNull(session4.error)
+        session4.sslFailed(web, "https://secure.example.com/doc")
+        assertEquals("网页安全证书无效，无法打开", session4.error)
+        assertFalse(session4.showOpening)
+
+        assertTrue(isBenignNavigationAbort("net::ERR_ABORTED"))
+        assertFalse(isBenignNavigationAbort("net::ERR_NAME_NOT_RESOLVED"))
     }
 
     private fun arguments(route: String): Map<String, String> = route.substringAfter('?').split('&').associate {
