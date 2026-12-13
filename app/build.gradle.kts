@@ -20,8 +20,8 @@ android {
         targetSdk = 37
         rustAbi?.let { ndk.abiFilters.add(it) }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 747
-        versionName = "0.9.19"
+        versionCode = 748
+        versionName = "0.9.20"
         resourceConfigurations += listOf("zh", "en")
     }
 
