@@ -12,6 +12,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
 
 private const val LOCAL_HOST_SUFFIX = ".jagent.invalid"
+private const val HEX_CHARS = "0123456789abcdef"
+private val NOT_FOUND_BYTES = "文件不存在或不在当前网页目录中".toByteArray(Charsets.UTF_8)
 
 /** Each opened directory has one HTTPS origin, including its relative assets and history. */
 internal class BrowserLocalFiles(restoredRoots: List<String> = emptyList()) {
@@ -75,21 +77,29 @@ internal class BrowserLocalFiles(restoredRoots: List<String> = emptyList()) {
         catch (_: SecurityException) { notFound() }
     }
 
-    private fun notFound() = WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(),
-        ByteArrayInputStream("文件不存在或不在当前网页目录中".toByteArray(Charsets.UTF_8)))
+    private fun notFound() = WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        404,
+        "Not Found",
+        emptyMap(),
+        ByteArrayInputStream(NOT_FOUND_BYTES),
+    )
 }
 
 /** Stable directory origins preserve web storage without a separate persisted ID registry. */
 private fun localHost(directory: File): String {
     val digest = NativeCore.sha256Digest(directory.path.toByteArray(Charsets.UTF_8))
-    val hex = buildString(64) {
-        for (byte in digest) {
-            val value = byte.toInt() and 0xff
-            append("0123456789abcdef"[value ushr 4])
-            append("0123456789abcdef"[value and 15])
+    return buildString(6 + digest.size * 2 + 1 + LOCAL_HOST_SUFFIX.length) {
+        append("local-")
+        for (i in digest.indices) {
+            if (i == 16) append('.')
+            val value = digest[i].toInt() and 0xff
+            append(HEX_CHARS[value ushr 4])
+            append(HEX_CHARS[value and 15])
         }
+        append(LOCAL_HOST_SUFFIX)
     }
-    return "local-${hex.take(32)}.${hex.drop(32)}$LOCAL_HOST_SUFFIX"
 }
 
 private val TEXT_MIMES = setOf("application/javascript", "application/json", "application/xhtml+xml", "image/svg+xml")

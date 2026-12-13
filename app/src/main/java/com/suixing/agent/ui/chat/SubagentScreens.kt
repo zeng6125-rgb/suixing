@@ -4,16 +4,13 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -23,18 +20,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -44,7 +43,6 @@ import com.suixing.agent.agent.ChildRunSummary
 import com.suixing.agent.agent.SubagentRecords
 import com.suixing.agent.agent.SubagentStatus
 import com.suixing.agent.core.Core
-import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.ChildRunConfig
 import com.suixing.agent.data.SubagentLaunchOptions
 import com.suixing.agent.data.SubagentProfile
@@ -83,6 +81,15 @@ private val SubagentCardDetailsArrangement = Arrangement.spacedBy(6.dp)
 private val SubagentCardDetailsModifier = Modifier.padding(16.dp)
 private val SubagentCardModifier = Modifier.fillMaxWidth()
 private val SubagentHeaderArrangement = Arrangement.spacedBy(8.dp)
+private val CreateDialogColumnArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap)
+private val CreateDialogColumnBaseModifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)
+private val CreateDialogProperties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)
+
+@Immutable
+private data class DeletingSubagent(val id: String, val name: String)
+
+@Immutable
+private data class SubagentHeading(val name: String, val status: SubagentStatus)
 
 @Composable
 internal fun SubagentListScreen(chatId: String, onBack: () -> Unit, onOpenChild: (String) -> Unit) {
@@ -98,14 +105,10 @@ internal fun SubagentListScreen(chatId: String, onBack: () -> Unit, onOpenChild:
         Core.gate.pending.map { it.keys }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = remember { Core.gate.pending.value.keys })
     val continuingIds by Core.engine.continuingIdsFlow.collectAsStateWithLifecycle()
-    val canAttachToParent by remember(chatId) {
-        Core.engine.subagentAvailabilityFlow.map { chatId in it }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = remember(chatId) { Core.engine.canCreateSubagent(chatId) })
-    val settings by Core.settings.flow.collectAsStateWithLifecycle(initialValue = remember { Core.settings.peekOrDefault() })
 
     var creating by remember(chatId) { mutableStateOf(false) }
     var confirmClear by remember(chatId) { mutableStateOf(false) }
-    var deletingChild by remember(chatId) { mutableStateOf<ChildRunSummary?>(null) }
+    var deletingChild by remember(chatId) { mutableStateOf<DeletingSubagent?>(null) }
 
     val hasFinished = remember(tasks) { tasks.any { !it.status.isActive() } }
     val bottomPadding = navBarContentPadding(16.dp).calculateBottomPadding()
@@ -129,9 +132,12 @@ internal fun SubagentListScreen(chatId: String, onBack: () -> Unit, onOpenChild:
         val listPadding = remember(topPadding, bottomPadding) {
             PaddingValues(start = 16.dp, top = topPadding + 16.dp, end = 16.dp, bottom = bottomPadding)
         }
+        val listModifier = remember(contentModifier) {
+            contentModifier.preferredFrameRate(FrameRateCategory.High)
+        }
         LazyColumn(
             state = listState,
-            modifier = contentModifier,
+            modifier = listModifier,
             contentPadding = listPadding,
             verticalArrangement = SubagentListArrangement,
             cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
@@ -150,7 +156,9 @@ internal fun SubagentListScreen(chatId: String, onBack: () -> Unit, onOpenChild:
                 val continuing = child.id in continuingIds
                 val openChild = remember(onOpenChild, child.id) { { onOpenChild(child.id) } }
                 val stopChild = remember(chatId, child.id) { { Core.engine.cancelSubagent(chatId, child.id); Unit } }
-                val requestDelete = remember(child) { { deletingChild = child } }
+                val requestDelete = remember(child.id, child.name) {
+                    { deletingChild = DeletingSubagent(child.id, child.name) }
+                }
                 val retryChild = remember(chatId, child.id, context, onOpenChild) {
                     {
                         if (!Core.engine.isSubagentContinuing(child.id)) {
@@ -198,8 +206,6 @@ internal fun SubagentListScreen(chatId: String, onBack: () -> Unit, onOpenChild:
     if (creating) {
         CreateSubagentDialog(
             chatId = chatId,
-            settings = settings,
-            canAttachToParent = canAttachToParent,
             onDismiss = { creating = false },
             onCreated = { id ->
                 creating = false
@@ -311,16 +317,24 @@ private fun SubagentSummaryCardContent(
     onRetry: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val (statusText, tone) = when {
-        waitingApproval -> "待审批" to Tone.WARN
-        child.status == SubagentStatus.RUNNING -> "执行中" to Tone.INFO
-        child.status == SubagentStatus.QUEUED -> "排队中" to Tone.OFF
-        child.status == SubagentStatus.COMPLETED -> "已完成" to Tone.OK
-        child.status == SubagentStatus.FAILED -> "失败" to Tone.WARN
-        else -> "已取消" to Tone.OFF
+    val statusText = when {
+        waitingApproval -> "待审批"
+        child.status == SubagentStatus.RUNNING -> "执行中"
+        child.status == SubagentStatus.QUEUED -> "排队中"
+        child.status == SubagentStatus.COMPLETED -> "已完成"
+        child.status == SubagentStatus.FAILED -> "失败"
+        else -> "已取消"
+    }
+    val tone = when {
+        waitingApproval -> Tone.WARN
+        child.status == SubagentStatus.RUNNING -> Tone.INFO
+        child.status == SubagentStatus.QUEUED -> Tone.OFF
+        child.status == SubagentStatus.COMPLETED -> Tone.OK
+        child.status == SubagentStatus.FAILED -> Tone.WARN
+        else -> Tone.OFF
     }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = SubagentCardModifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = SubagentHeaderArrangement,
     ) {
@@ -385,11 +399,15 @@ private fun SubagentSummaryCardContent(
 @Composable
 private fun CreateSubagentDialog(
     chatId: String,
-    settings: AppSettings,
-    canAttachToParent: Boolean,
     onDismiss: () -> Unit,
     onCreated: (String) -> Unit,
 ) {
+    val canAttachToParent by remember(chatId) {
+        Core.engine.subagentAvailabilityFlow.map { chatId in it }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember(chatId) { Core.engine.canCreateSubagent(chatId) })
+    val settings by Core.settings.flow.collectAsStateWithLifecycle(
+        initialValue = remember { Core.settings.peekOrDefault() },
+    )
     val availableTools = rememberSubagentToolNames()
     var name by remember { mutableStateOf("") }
     var task by remember { mutableStateOf("") }
@@ -408,6 +426,10 @@ private fun CreateSubagentDialog(
     val templateAnchorWidthPx = remember { IntArray(1) }
     val density = LocalDensity.current
     var error by remember { mutableStateOf("") }
+    val dialogScroll = rememberScrollState()
+    val dialogColumnModifier = remember(dialogScroll) {
+        CreateDialogColumnBaseModifier.verticalScroll(dialogScroll)
+    }
 
     val selectedProfile = remember(selectedProfileId, settings.subagentProfiles) {
         selectedProfileId?.let { id -> settings.subagentProfiles.firstOrNull { it.id == id } }
@@ -430,12 +452,12 @@ private fun CreateSubagentDialog(
 
     SuixingDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
+        properties = CreateDialogProperties,
         title = { Text("新建子任务") },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(SettingsStyle.FieldGap),
+                modifier = dialogColumnModifier,
+                verticalArrangement = CreateDialogColumnArrangement,
             ) {
                 Text(
                     if (canAttachToParent) {
@@ -623,9 +645,9 @@ internal fun SubagentConversationScreen(
     LaunchedEffect(chatId) { SubagentRecords.load(chatId) }
     val recordFlow = remember(id) { SubagentRecords.record(id) }
     val heading by remember(recordFlow) {
-        recordFlow.map { child -> child?.let { it.name to it.status } }.distinctUntilChanged()
+        recordFlow.map { child -> child?.let { SubagentHeading(it.name, it.status) } }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(
-        initialValue = remember(recordFlow) { recordFlow.value?.let { it.name to it.status } },
+        initialValue = remember(recordFlow) { recordFlow.value?.let { SubagentHeading(it.name, it.status) } },
     )
     var details by remember(id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -633,10 +655,10 @@ internal fun SubagentConversationScreen(
     val onOpenDetails = remember(id) { { details = true } }
     val onDismissDetails = remember(id) { { details = false } }
     PageBackdropScaffold(
-        title = heading?.first ?: "子智能体",
+        title = heading?.name ?: "子智能体",
         onBack = onBack,
         isContentScrolledProvider = isContentScrolled,
-        subtitle = heading?.second?.let { "子智能体 · ${subagentStatusLabel(it)}" },
+        subtitle = heading?.status?.let { "子智能体 · ${subagentStatusLabel(it)}" },
         actions = { if (heading != null) PageTopBarTextAction(label = "详情", onClick = onOpenDetails) },
     ) { contentModifier, topPadding ->
         readingState.SaveableStateProvider("child:$id") {

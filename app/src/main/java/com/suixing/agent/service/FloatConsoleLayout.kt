@@ -77,21 +77,32 @@ internal fun FloatConsoleService.contentMinHeight(): Int = dp(PANEL_MIN_HEIGHT_D
 internal fun FloatConsoleService.contentMaxHeight(): Int =
     minOf(dp(PANEL_MAX_HEIGHT_DP), windowHeightPx() - dp(24)).coerceAtLeast(contentMinHeight())
 
-/** The height of the window the console floats in, in px — see [windowWidthPx]. */
+private fun packWindowSize(width: Int, height: Int): Long =
+    (width.toLong() shl 32) or (height.toLong() and 0xFFFFFFFFL)
+
+private fun unpackWindowWidth(packed: Long): Int = (packed ushr 32).toInt()
+
+private fun unpackWindowHeight(packed: Long): Int = (packed and 0xFFFFFFFFL).toInt()
+
 @Suppress("DEPRECATION")
-internal fun FloatConsoleService.windowHeightPx(): Int {
+private fun FloatConsoleService.windowSizePx(): Long {
     val manager = getSystemService(WindowManager::class.java)
-        ?: return resources.displayMetrics.heightPixels
+        ?: return packWindowSize(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        val height = runCatching { manager.currentWindowMetrics.bounds.height() }.getOrDefault(0)
-        if (height > 0) return height
+        val bounds = runCatching { manager.currentWindowMetrics.bounds }.getOrNull()
+        if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+            return packWindowSize(bounds.width(), bounds.height())
+        }
     }
-    // 与 [windowWidthPx] 保持同一套回退（issue #56 R16）：分屏下 `displayMetrics` 给的是
-    // 应用窗口尺寸而不是真实屏高，少一级回退会让夹位算在错误的坐标系里。
     val point = Point()
     manager.defaultDisplay?.getRealSize(point)
-    return point.y.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+    val width = point.x.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+    val height = point.y.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+    return packWindowSize(width, height)
 }
+
+/** The height of the window the console floats in, in px — see [windowWidthPx]. */
+internal fun FloatConsoleService.windowHeightPx(): Int = unpackWindowHeight(windowSizePx())
 
 /**
  * The width of the window the console floats in, in px — not the display's own.
@@ -101,18 +112,7 @@ internal fun FloatConsoleService.windowHeightPx(): Int {
  * what a width cap has to be measured against; below R that call does not exist and the
  * display's real size is the best answer available.
  */
-@Suppress("DEPRECATION")
-internal fun FloatConsoleService.windowWidthPx(): Int {
-    val manager = getSystemService(WindowManager::class.java)
-        ?: return resources.displayMetrics.widthPixels
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        val width = runCatching { manager.currentWindowMetrics.bounds.width() }.getOrDefault(0)
-        if (width > 0) return width
-    }
-    val point = Point()
-    manager.defaultDisplay?.getRealSize(point)
-    return point.x.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-}
+internal fun FloatConsoleService.windowWidthPx(): Int = unpackWindowWidth(windowSizePx())
 
 /**
  * Keeps the window inside the window's own width.
@@ -123,19 +123,25 @@ internal fun FloatConsoleService.windowWidthPx(): Int {
  * the moment it becomes visible, when this window has not been measured with it yet.
  */
 internal fun FloatConsoleService.clampX(extraWidth: Int = 0) {
-    val width = maxOf(root.width, extraWidth, dp(TOUCH_TARGET_DP))
-    params.x = boundedOverlayOffset(params.x, windowWidthPx(), width)
-    clampY()
+    val touchTargetPx = dp(TOUCH_TARGET_DP)
+    val size = windowSizePx()
+    val width = maxOf(root.width, extraWidth, touchTargetPx)
+    params.x = boundedOverlayOffset(params.x, unpackWindowWidth(size), width)
+    clampYWithWindowHeight(unpackWindowHeight(size), touchTargetPx)
 }
 
 internal fun FloatConsoleService.clampY() {
+    clampYWithWindowHeight(windowHeightPx(), dp(TOUCH_TARGET_DP))
+}
+
+private fun FloatConsoleService.clampYWithWindowHeight(windowHeight: Int, touchTargetPx: Int) {
     // Keep the ball and the expanded panel reachable after a drag or configuration change.
     val height = if (panel.visibility == View.VISIBLE) {
-        maxOf(root.height, dp(TOUCH_TARGET_DP))
+        maxOf(root.height, touchTargetPx)
     } else {
-        dp(TOUCH_TARGET_DP)
+        touchTargetPx
     }
-    params.y = boundedOverlayOffset(params.y, windowHeightPx(), height)
+    params.y = boundedOverlayOffset(params.y, windowHeight, height)
 }
 
 /**
@@ -185,15 +191,19 @@ internal fun FloatConsoleService.onResizeTouch(event: MotionEvent): Boolean = wh
         val width = (resizeStartWidth + (event.rawX - resizeStartX)).toInt()
             .coerceIn(resizeMinWidth, resizeMaxWidth)
         (panel.layoutParams as? LinearLayout.LayoutParams)?.let { layout ->
-            layout.width = width
-            panel.layoutParams = layout
+            if (layout.width != width) {
+                layout.width = width
+                panel.layoutParams = layout
+            }
         }
         // 纵向：手柄在底部，手指往下拖＝要看更多内容＝内容区变高。夹在 [min,max] 内。
         val height = (resizeStartHeight + (event.rawY - resizeStartY)).toInt()
             .coerceIn(resizeMinHeight, resizeMaxHeight)
         (contentScroll.layoutParams as? LinearLayout.LayoutParams)?.let { layout ->
-            layout.height = height
-            contentScroll.layoutParams = layout
+            if (layout.height != height) {
+                layout.height = height
+                contentScroll.layoutParams = layout
+            }
         }
         true
     }
@@ -233,20 +243,27 @@ internal fun FloatConsoleService.setExpanded(expanded: Boolean) {
     if (expanded) {
         // Also the moment to re-measure: a rotation or a split-screen resize changes the window
         // the card has to fit in, and this width was decided when the panel was built.
+        val targetWidth = panelWidth()
         (panel.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-            lp.width = panelWidth()
-            panel.layoutParams = lp
+            if (lp.width != targetWidth) {
+                lp.width = targetWidth
+                panel.layoutParams = lp
+            }
         }
         // **夹位要等布局跑完**（issue #56 R9）：刚把 panel 置 VISIBLE、宽度刚改，
         // `clampY` 读到的 `root.height` 还是收起态的 44dp ⇒ 靠近底部展开时按过期高度
         // 算出的 Y 会把面板吊在屏幕外。放到 post 里，等新测量结果出来再夹一次。
-        clampX(panelWidth())
+        clampX(targetWidth)
         root.post {
-            if (attached) {
+            if (attached && panel.visibility == View.VISIBLE) {
+                val beforeX = params.x
+                val beforeY = params.y
                 clampX(panelWidth())
-                try {
-                    windowManager.updateViewLayout(root, params)
-                } catch (_: Throwable) {
+                if (params.x != beforeX || params.y != beforeY) {
+                    try {
+                        windowManager.updateViewLayout(root, params)
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }

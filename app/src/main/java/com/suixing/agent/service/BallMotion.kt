@@ -2,6 +2,7 @@ package com.suixing.agent.service
 
 import android.content.Context
 import android.database.ContentObserver
+import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
 import android.os.PowerManager
@@ -22,10 +23,14 @@ internal class BallMotion(
     private val target: ImageView,
     private val handler: Handler,
     private val scope: CoroutineScope,
+    private val drawableFactory: (Bitmap) -> BitmapDrawable = { BitmapDrawable(context.resources, it) },
 ) {
     private var ambient = RoundIconMotion.Blink
     private var mode = ambient
     private var clip: RoundIconClip? = null
+    private var cachedClip: RoundIconClip? = null
+    private var frameDrawables: Array<BitmapDrawable?> = emptyArray()
+    private var showingStaticFallback = false
     private var attached = false
     private var interactive = true
     private var generation = 0L
@@ -36,17 +41,33 @@ internal class BallMotion(
     private val scaleObserver = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
             durationScale = readDurationScale()
-            if (!attached) return
+            if (!attached || !interactive) return
             handler.removeCallbacks(tick)
             if (clip != null) handler.post(tick) else setMode(mode, restart = true)
         }
+    }
+
+    private fun showStaticFallback() {
+        if (!showingStaticFallback) {
+            showingStaticFallback = true
+            target.setImageResource(R.drawable.brand_mark_round)
+        }
+    }
+
+    private fun drawableForFrame(current: RoundIconClip, index: Int): BitmapDrawable {
+        if (cachedClip !== current || frameDrawables.size != current.frames.size) {
+            cachedClip = current
+            frameDrawables = arrayOfNulls(current.frames.size)
+        }
+        return frameDrawables[index]
+            ?: drawableFactory(current.frames[index].bitmap).also { frameDrawables[index] = it }
     }
 
     private val tick: Runnable = object : Runnable {
         override fun run() {
             if (!attached || !interactive) return
             if (durationScale == 0f) {
-                target.setImageResource(R.drawable.brand_mark_round)
+                showStaticFallback()
                 return
             }
             val current = clip ?: return
@@ -57,10 +78,11 @@ internal class BallMotion(
                 return
             }
             val index = current.frameAt(elapsed)
-            val bitmap = current.frames[index].bitmap
-            // A scale notification or an early millisecond boundary can repeat the same frame.
-            if ((target.drawable as? BitmapDrawable)?.bitmap !== bitmap) {
-                target.setImageBitmap(bitmap)
+            // Reuse one BitmapDrawable per frame instead of allocating a new wrapper via setImageBitmap on every tick.
+            val drawable = drawableForFrame(current, index)
+            showingStaticFallback = false
+            if (target.drawable !== drawable) {
+                target.setImageDrawable(drawable)
             }
             // Use the original timeline rather than accumulating a late callback every frame.
             handler.postDelayed(this,
@@ -106,7 +128,7 @@ internal class BallMotion(
         clip = null
         if (!attached || !interactive) return
         if (durationScale == 0f) {
-            target.setImageResource(R.drawable.brand_mark_round)
+            showStaticFallback()
             return
         }
         val cached = RoundIconFrames.peek(next)
@@ -146,6 +168,9 @@ internal class BallMotion(
         loadJob?.cancel()
         loadJob = null
         clip = null
+        cachedClip = null
+        frameDrawables = emptyArray()
+        showingStaticFallback = false
         handler.removeCallbacks(tick)
         if (observingScale) {
             context.contentResolver.unregisterContentObserver(scaleObserver)

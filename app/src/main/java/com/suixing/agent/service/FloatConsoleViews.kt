@@ -247,6 +247,9 @@ internal fun FloatConsoleService.actionButton(label: String, accent: Boolean = f
         setOnClickListener { onClick() }
     }
 
+private fun Int.withConsoleAlpha(alpha: Float): Int =
+    (this and 0x00FFFFFF) or ((alpha * 255).toInt() shl 24)
+
 /**
  * 悬浮面板的颜色整份取自当前配色，不再写死一套墨绿：会话行、完成/运行标记和悬浮球
  * 跟的是同一个 primary，切到 JAgent 配色（陶土橙）或 MIUIX 默认时一起变。
@@ -256,16 +259,15 @@ internal fun FloatConsoleService.paletteFor(uiTheme: Int, themeMode: Int, palett
         Configuration.UI_MODE_NIGHT_YES
     val dark = themeMode == THEME_DARK || (themeMode == THEME_SYSTEM && night)
     val scheme = resolvedScheme(uiTheme, paletteMode, dark)
-    fun Int.withAlpha(alpha: Float): Int =
-        (this and 0x00FFFFFF) or ((alpha * 255).toInt() shl 24)
+    val onSurfaceArgb = scheme.onSurface.toArgb()
     return Palette(
-        surface = scheme.background.toArgb().withAlpha(0.95f),
+        surface = scheme.background.toArgb().withConsoleAlpha(0.95f),
         field = scheme.surfaceContainer.toArgb(),
-        ink = scheme.onSurface.toArgb(),
-        muted = scheme.onSurface.toArgb().withAlpha(0.55f),
+        ink = onSurfaceArgb,
+        muted = onSurfaceArgb.withConsoleAlpha(0.55f),
         accent = scheme.primary.toArgb(),
         onAccent = scheme.onPrimary.toArgb(),
-        stroke = scheme.outline.toArgb().withAlpha(0.2f),
+        stroke = scheme.outline.toArgb().withConsoleAlpha(0.2f),
     )
 }
 

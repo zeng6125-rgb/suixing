@@ -30,8 +30,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -44,7 +42,6 @@ import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,7 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.geometry.CornerRadius
@@ -88,9 +85,12 @@ import androidx.webkit.WebViewStartupException
 import com.suixing.agent.R
 import com.suixing.agent.tools.resolveUserPath
 import com.suixing.agent.ui.components.CompactOutlinedTextField
+import com.suixing.agent.ui.components.LocalHeldImePx
 import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.PageTopBarAction
 import com.suixing.agent.ui.components.PageTopBarTextAction
+import com.suixing.agent.ui.components.imePaddingBottom
+import com.suixing.agent.ui.components.navBarPaddingExcludingIme
 import com.suixing.agent.ui.components.rememberGlassTopBarBackdrop
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -360,6 +360,7 @@ internal fun BrowserScreen(
 
     val pageColor = MaterialTheme.colorScheme.background
     val backdrop = rememberGlassTopBarBackdrop(pageColor)
+    val heldImePx = LocalHeldImePx.current
     val onReload = remember(session) {
         {
             latestToolRequest?.fail("用户重新加载了网页")
@@ -368,19 +369,26 @@ internal fun BrowserScreen(
         }
     }
     val onNavigate: (BrowserTarget) -> Unit = remember(session) { { next -> navigate(next) } }
-    Column(
-        modifier.fillMaxSize().background(pageColor)
-            .navigationBarsPadding().imePadding(),
-    ) {
+    val rootModifier = remember(modifier, pageColor, heldImePx) {
+        modifier
+            .fillMaxSize()
+            .background(pageColor)
+            .preferredFrameRate(FrameRateCategory.High)
+            .imePaddingBottom(heldImePx)
+    }
+    Column(rootModifier.navBarPaddingExcludingIme(heldImePx)) {
         BrowserToolbar(session, onBack, backdrop, onReload = onReload, onNavigate = onNavigate)
+        val contentModifier = remember(backdrop) {
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
+        }
         BrowserContent(
             session,
             uriHandler,
             onNavigate,
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+            contentModifier,
         )
     }
 }
@@ -402,7 +410,10 @@ private fun BrowserLifecycleObserver(session: BrowserSession) {
     }
 }
 
-private val BrowserToolbarBaseModifier = Modifier.fillMaxWidth().zIndex(1f)
+private val BrowserToolbarBaseModifier = Modifier
+    .fillMaxWidth()
+    .zIndex(1f)
+    .preferredFrameRate(FrameRateCategory.High)
 
 @Composable
 private fun BrowserToolbar(
@@ -449,22 +460,37 @@ private fun BrowserTopBar(
         }
     }
     PageTopBar(title = session.title, onBack = onBack, backdrop = backdrop) {
-        PageTopBarAction(
-            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_left),
-            "后退",
-            onGoBack,
-            enabled = session.canBack,
-            glyphSize = 22.dp,
+        BrowserTopBarActions(
+            session = session,
+            onGoBack = onGoBack,
+            onGoForward = onGoForward,
+            onReload = onReload,
         )
-        PageTopBarAction(
-            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_right),
-            "前进",
-            onGoForward,
-            enabled = session.canForward,
-            glyphSize = 22.dp,
-        )
-        PageTopBarTextAction(label = "刷新", onClick = onReload)
     }
+}
+
+@Composable
+private fun BrowserTopBarActions(
+    session: BrowserSession,
+    onGoBack: () -> Unit,
+    onGoForward: () -> Unit,
+    onReload: () -> Unit,
+) {
+    PageTopBarAction(
+        com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_left),
+        "后退",
+        onGoBack,
+        enabled = session.canBack,
+        glyphSize = 22.dp,
+    )
+    PageTopBarAction(
+        com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_right),
+        "前进",
+        onGoForward,
+        enabled = session.canForward,
+        glyphSize = 22.dp,
+    )
+    PageTopBarTextAction(label = "刷新", onClick = onReload)
 }
 
 private val BrowserUrlKeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go)
@@ -472,6 +498,7 @@ private val BrowserAddressRowPadding = Modifier.padding(start = 16.dp, end = 4.d
 private val BrowserAddressRowPlainModifier = Modifier.fillMaxWidth().then(BrowserAddressRowPadding)
 private val BrowserErrorOuterModifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
 private val BrowserErrorInnerModifier = Modifier.fillMaxWidth().padding(12.dp)
+private val BrowserWebViewFillModifier = Modifier.fillMaxSize()
 private val BrowserOpeningFadeIn = fadeIn(tween(140))
 private val BrowserOpeningFadeOut = fadeOut(tween(180))
 private val BrowserProgressTween = tween<Float>(durationMillis = 160, easing = FastOutSlowInEasing)
@@ -492,22 +519,29 @@ private fun BrowserAddressBar(
     val onAddressChange = remember(session) { { value: String -> session.address = value } }
     val onAddressFocus = remember(session) { { state: FocusState -> session.editing = state.isFocused } }
     val keyboardActions = remember(onSubmit) { KeyboardActions(onGo = { onSubmit() }) }
-    val rowModifier = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
-        Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-            .then(BrowserAddressRowPadding)
-    } else {
-        BrowserAddressRowPlainModifier
+    val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
+    val cutoutInsets = if (useMiuix) WindowInsets.displayCutout else null
+    val rowModifier = remember(useMiuix, cutoutInsets) {
+        if (cutoutInsets != null) {
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(cutoutInsets.only(WindowInsetsSides.Horizontal))
+                .then(BrowserAddressRowPadding)
+        } else {
+            BrowserAddressRowPlainModifier
+        }
     }
     Row(
         rowModifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val fieldModifier = remember(onAddressFocus) {
+            Modifier.weight(1f).onFocusChanged(onAddressFocus)
+        }
         CompactOutlinedTextField(
             value = session.address,
             onValueChange = onAddressChange,
-            modifier = Modifier.weight(1f).onFocusChanged(onAddressFocus),
+            modifier = fieldModifier,
             placeholder = { Text("输入网址或 HTML 文件路径") },
             singleLine = true,
             keyboardOptions = BrowserUrlKeyboardOptions,
@@ -517,7 +551,24 @@ private fun BrowserAddressBar(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun BrowserErrorBanner(session: BrowserSession) {
+    session.error?.let { message ->
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = BrowserErrorOuterModifier,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = BrowserErrorInnerModifier,
+            )
+        }
+    }
+}
+
 @Composable
 private fun BrowserContent(
     session: BrowserSession,
@@ -526,106 +577,109 @@ private fun BrowserContent(
     modifier: Modifier,
 ) {
     Column(modifier.clipToBounds()) {
-        session.error?.let {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = BrowserErrorOuterModifier,
-            ) {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = BrowserErrorInnerModifier,
-                )
-            }
-        }
+        BrowserErrorBanner(session)
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val page = session.page
-            if (page != null) AndroidView(
-                modifier = Modifier.matchParentSize(),
-                factory = { context ->
-                    WebView(context).apply {
-                        visibility = View.INVISIBLE
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView, newProgress: Int) {
-                                if (session.view === view) session.progress = newProgress
-                            }
-                            override fun onReceivedTitle(view: WebView, title: String?) {
-                                session.titleChanged(view, title)
-                            }
-                        }
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                                session.files.response(request.url.toString())
-
-                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                if (request.isForMainFrame && request.hasGesture()) {
-                                    session.loadedPage?.toolRequest?.fail("用户切换了网页")
-                                }
-                                val url = request.url.toString()
-                                val scheme = request.url.scheme
-                                if (isWebUrl(url) || scheme == "about" || scheme == "data" || scheme == "blob") return false
-                                if (!request.isForMainFrame || !request.hasGesture()) return true
-                                val document = browserTargetFromUri(url)
-                                if (document != null) navigate(document) else {
-                                    try { uriHandler.openUri(url) }
-                                    catch (_: ActivityNotFoundException) { session.error = "没有可打开此链接的应用" }
-                                }
-                                return true
-                            }
-
-                            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                                session.pageStarted(view, url)
-                            }
-
-                            override fun onPageCommitVisible(view: WebView, url: String?) {
-                                session.showPageWhenReady(view, url)
-                            }
-
-                            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                                session.historyUpdated(view, url)
-                            }
-
-                            override fun onPageFinished(view: WebView, url: String?) {
-                                session.pageFinished(view, url)
-                            }
-
-                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                                if (request.isForMainFrame) {
-                                    session.pageFailed(view, "网页加载失败：${error.description}")
-                                }
-                            }
-
-                            override fun onReceivedHttpError(
-                                view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse,
-                            ) {
-                                if (request.isForMainFrame) {
-                                    session.loadedPage?.toolRequest?.fail("网页请求失败（HTTP ${errorResponse.statusCode}）")
-                                }
-                            }
-                        }
-                        session.view = this
-                        if (page.toolRequest == null && session.restore(this)) session.loadedPage = page
-                    }
-                },
-                update = { web ->
-                    if (session.loadedPage !== page) {
-                        session.load(web, page)
-                    }
-                },
-                onRelease = { session.release(it) },
+            BrowserWebView(
+                session = session,
+                uriHandler = uriHandler,
+                navigate = navigate,
+                modifier = BrowserWebViewFillModifier,
             )
             BrowserOpeningIndicator(session = session, modifier = Modifier.align(Alignment.Center))
             BrowserLoadingProgressBar(session = session, modifier = Modifier.align(Alignment.TopCenter))
         }
     }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun BrowserWebView(
+    session: BrowserSession,
+    uriHandler: UriHandler,
+    navigate: (BrowserTarget) -> Unit,
+    modifier: Modifier,
+) {
+    val page = session.page ?: return
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            WebView(context).apply {
+                visibility = View.INVISIBLE
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView, newProgress: Int) {
+                        if (session.view === view) session.progress = newProgress
+                    }
+                    override fun onReceivedTitle(view: WebView, title: String?) {
+                        session.titleChanged(view, title)
+                    }
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                        session.files.response(request.url.toString())
+
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (request.isForMainFrame && request.hasGesture()) {
+                            session.loadedPage?.toolRequest?.fail("用户切换了网页")
+                        }
+                        val url = request.url.toString()
+                        val scheme = request.url.scheme
+                        if (isWebUrl(url) || scheme == "about" || scheme == "data" || scheme == "blob") return false
+                        if (!request.isForMainFrame || !request.hasGesture()) return true
+                        val document = browserTargetFromUri(url)
+                        if (document != null) navigate(document) else {
+                            try { uriHandler.openUri(url) }
+                            catch (_: ActivityNotFoundException) { session.error = "没有可打开此链接的应用" }
+                        }
+                        return true
+                    }
+
+                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                        session.pageStarted(view, url)
+                    }
+
+                    override fun onPageCommitVisible(view: WebView, url: String?) {
+                        session.showPageWhenReady(view, url)
+                    }
+
+                    override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                        session.historyUpdated(view, url)
+                    }
+
+                    override fun onPageFinished(view: WebView, url: String?) {
+                        session.pageFinished(view, url)
+                    }
+
+                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                        if (request.isForMainFrame) {
+                            session.pageFailed(view, "网页加载失败：${error.description}")
+                        }
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse,
+                    ) {
+                        if (request.isForMainFrame) {
+                            session.loadedPage?.toolRequest?.fail("网页请求失败（HTTP ${errorResponse.statusCode}）")
+                        }
+                    }
+                }
+                session.view = this
+                if (page.toolRequest == null && session.restore(this)) session.loadedPage = page
+            }
+        },
+        update = { web ->
+            if (session.loadedPage !== page) {
+                session.load(web, page)
+            }
+        },
+        onRelease = { session.release(it) },
+    )
 }
 
 @Composable
@@ -637,7 +691,7 @@ private fun BrowserOpeningIndicator(
         visible = session.showOpening,
         enter = BrowserOpeningFadeIn,
         exit = BrowserOpeningFadeOut,
-        modifier = modifier,
+        modifier = modifier.preferredFrameRate(FrameRateCategory.High),
     ) {
         Text(
             "正在打开网页…",
@@ -646,6 +700,19 @@ private fun BrowserOpeningIndicator(
         )
     }
 }
+
+internal fun browserProgressTarget(progress: Int, hasError: Boolean): Float = when {
+    hasError -> 0f
+    progress < 100 -> progress.coerceIn(0, 100) / 100f
+    else -> 1f
+}
+
+internal fun shouldSnapBrowserProgress(
+    targetProgress: Float,
+    currentProgress: Float,
+    alphaValue: Float,
+    alphaTarget: Float,
+): Boolean = targetProgress < currentProgress || (alphaValue <= 0.001f && alphaTarget <= 0.001f)
 
 @Composable
 private fun BrowserLoadingProgressBar(
@@ -664,13 +731,9 @@ private fun BrowserLoadingProgressBar(
                 }
         }
         snapshotFlow {
-            when {
-                session.error != null -> 0f
-                session.progress < 100 -> session.progress.coerceIn(0, 100) / 100f
-                else -> 1f
-            }
+            browserProgressTarget(session.progress, session.error != null)
         }.distinctUntilChanged().collectLatest { targetProgress ->
-            if (targetProgress < progressAnim.value) {
+            if (shouldSnapBrowserProgress(targetProgress, progressAnim.value, alphaAnim.value, alphaAnim.targetValue)) {
                 progressAnim.snapTo(targetProgress)
             } else {
                 progressAnim.animateTo(targetProgress, BrowserProgressTween)
@@ -684,23 +747,28 @@ private fun BrowserLoadingProgressBar(
     } else {
         MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
     }
-    Spacer(
+    val barModifier = remember(modifier, progressAnim, alphaAnim, indicatorColor, trackColor) {
         modifier
             .fillMaxWidth()
             .height(BrowserProgressTrackHeight)
             .preferredFrameRate(FrameRateCategory.High)
-            .drawBehind {
-                val alpha = alphaAnim.value
-                if (alpha <= 0.001f) return@drawBehind
-                val fraction = progressAnim.value.coerceIn(0f, 1f)
-                drawRect(color = trackColor.copy(alpha = trackColor.alpha * alpha))
-                if (fraction > 0f) {
-                    drawRoundRect(
-                        color = indicatorColor.copy(alpha = alpha),
-                        size = Size(width = size.width * fraction, height = size.height),
-                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
-                    )
+            .drawWithCache {
+                val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                onDrawBehind {
+                    val alpha = alphaAnim.value
+                    if (alpha <= 0.001f) return@onDrawBehind
+                    val fraction = progressAnim.value.coerceIn(0f, 1f)
+                    drawRect(color = trackColor, alpha = alpha)
+                    if (fraction > 0f) {
+                        drawRoundRect(
+                            color = indicatorColor,
+                            alpha = alpha,
+                            size = Size(width = size.width * fraction, height = size.height),
+                            cornerRadius = radius,
+                        )
+                    }
                 }
-            },
-    )
+            }
+    }
+    Spacer(barModifier)
 }

@@ -318,6 +318,17 @@ class BrowserNavigationTest {
             arguments(browserRoute(target, "agent-request")))
     }
 
+    @Test fun `hidden progress bar snaps instead of running an invisible animation`() {
+        assertEquals(1f, browserProgressTarget(100, hasError = false), 0.0001f)
+        assertEquals(0.45f, browserProgressTarget(45, hasError = false), 0.0001f)
+        assertEquals(0f, browserProgressTarget(45, hasError = true), 0.0001f)
+
+        assertTrue(shouldSnapBrowserProgress(targetProgress = 1f, currentProgress = 0f, alphaValue = 0f, alphaTarget = 0f))
+        assertTrue(shouldSnapBrowserProgress(targetProgress = 0.2f, currentProgress = 0.5f, alphaValue = 1f, alphaTarget = 1f))
+        assertFalse(shouldSnapBrowserProgress(targetProgress = 0.6f, currentProgress = 0.2f, alphaValue = 0f, alphaTarget = 1f))
+        assertFalse(shouldSnapBrowserProgress(targetProgress = 1f, currentProgress = 0.8f, alphaValue = 1f, alphaTarget = 0f))
+    }
+
     private fun arguments(route: String): Map<String, String> = route.substringAfter('?').split('&').associate {
         it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8")
     }

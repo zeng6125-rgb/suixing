@@ -1,12 +1,16 @@
 package com.suixing.agent.ui.theme
 
+import android.content.Context
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -34,6 +38,61 @@ val LocalUserBubbleColor = staticCompositionLocalOf<Color?> { null }
 val LocalDrawerSurfaceColor = staticCompositionLocalOf<Color?> { null }
 internal val LocalMiuixGlass = staticCompositionLocalOf { false }
 
+@Immutable
+internal data class WallpaperPaletteKey(
+    val darkTheme: Boolean,
+    val accent1: Int,
+    val accent2: Int,
+    val accent3: Int,
+    val neutral1: Int,
+    val neutral2: Int,
+)
+
+private object WallpaperSchemeCache {
+    const val LIMIT = 4
+    val lock = Any()
+    val entries = ArrayList<Pair<WallpaperPaletteKey, ColorScheme>>(LIMIT)
+}
+
+internal fun resolveCachedWallpaperScheme(
+    key: WallpaperPaletteKey,
+    build: () -> ColorScheme,
+): ColorScheme {
+    synchronized(WallpaperSchemeCache.lock) {
+        for (i in WallpaperSchemeCache.entries.indices) {
+            val entry = WallpaperSchemeCache.entries[i]
+            if (entry.first == key) return entry.second
+        }
+    }
+    val built = build()
+    synchronized(WallpaperSchemeCache.lock) {
+        for (i in WallpaperSchemeCache.entries.indices) {
+            val entry = WallpaperSchemeCache.entries[i]
+            if (entry.first == key) return entry.second
+        }
+        if (WallpaperSchemeCache.entries.size >= WallpaperSchemeCache.LIMIT) {
+            WallpaperSchemeCache.entries.removeAt(0)
+        }
+        WallpaperSchemeCache.entries.add(key to built)
+    }
+    return built
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun readWallpaperPaletteKey(context: Context, darkTheme: Boolean): WallpaperPaletteKey? =
+    runCatching {
+        val res = context.resources
+        val theme = context.theme
+        WallpaperPaletteKey(
+            darkTheme = darkTheme,
+            accent1 = res.getColor(android.R.color.system_accent1_500, theme),
+            accent2 = res.getColor(android.R.color.system_accent2_500, theme),
+            accent3 = res.getColor(android.R.color.system_accent3_500, theme),
+            neutral1 = res.getColor(android.R.color.system_neutral1_500, theme),
+            neutral2 = res.getColor(android.R.color.system_neutral2_500, theme),
+        )
+    }.getOrNull()
+
 @Composable
 fun SuixingTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -55,9 +114,28 @@ fun SuixingTheme(
     val palette = AppearancePalette.fromId(paletteMode)
     val useWallpaperScheme = palette == AppearancePalette.WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val wallpaperConfig = if (useWallpaperScheme) LocalConfiguration.current else null
-    val scheme = remember(if (useWallpaperScheme) context else null, darkTheme, palette, wallpaperConfig) {
+    val wallpaperKey = if (useWallpaperScheme) {
+        remember(context, darkTheme, wallpaperConfig) {
+            readWallpaperPaletteKey(context, darkTheme)
+        }
+    } else {
+        null
+    }
+    val scheme = remember(
+        if (useWallpaperScheme && wallpaperKey == null) context else null,
+        if (useWallpaperScheme && wallpaperKey == null) wallpaperConfig else null,
+        wallpaperKey,
+        darkTheme,
+        palette,
+    ) {
         if (useWallpaperScheme) {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (wallpaperKey != null) {
+                resolveCachedWallpaperScheme(wallpaperKey) {
+                    if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+                }
+            } else {
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }
         } else {
             resolvedScheme(uiTheme, palette.id, darkTheme)
         }

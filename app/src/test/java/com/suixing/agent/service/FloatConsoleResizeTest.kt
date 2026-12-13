@@ -35,8 +35,14 @@ class FloatConsoleResizeTest {
         }
         val resources = mockk<Resources>()
         every { resources.displayMetrics } returns metrics
-        var panelLayout = LinearLayout.LayoutParams(260, 400)
-        var contentLayout = LinearLayout.LayoutParams(260, 200)
+        var panelLayout = LinearLayout.LayoutParams(260, 400).apply {
+            width = 260
+            height = 400
+        }
+        var contentLayout = LinearLayout.LayoutParams(260, 200).apply {
+            width = 260
+            height = 200
+        }
         val service = spyk(FloatConsoleService()).apply {
             panel = mockk<LinearLayout>(relaxed = true)
             contentScroll = mockk<ScrollView>(relaxed = true)
@@ -90,6 +96,62 @@ class FloatConsoleResizeTest {
             service.scope.cancel()
             unmockkStatic(TypedValue::class)
             unmockkObject(Core)
+        }
+    }
+
+    @Test fun `unchanged resize axis skips redundant layoutParams reassignments`() {
+        val metrics = DisplayMetrics().apply {
+            density = 1f
+            widthPixels = 1000
+            heightPixels = 1000
+        }
+        val resources = mockk<Resources>()
+        every { resources.displayMetrics } returns metrics
+        var panelLayout = LinearLayout.LayoutParams(260, 400).apply {
+            width = 260
+            height = 400
+        }
+        var contentLayout = LinearLayout.LayoutParams(260, 200).apply {
+            width = 260
+            height = 200
+        }
+        var panelSets = 0
+        var contentSets = 0
+        val service = spyk(FloatConsoleService()).apply {
+            panel = mockk<LinearLayout>(relaxed = true)
+            contentScroll = mockk<ScrollView>(relaxed = true)
+            root = mockk<LinearLayout>(relaxed = true)
+            params = WindowManager.LayoutParams()
+        }
+        every { service.resources } returns resources
+        every { service.getSystemService(WindowManager::class.java) } returns null
+        every { service.panel.width } returns 260
+        every { service.panel.layoutParams } answers { panelLayout }
+        every { service.panel.layoutParams = any() } answers {
+            panelSets++
+            panelLayout = firstArg()
+        }
+        every { service.contentScroll.height } returns 200
+        every { service.contentScroll.layoutParams } answers { contentLayout }
+        every { service.contentScroll.layoutParams = any() } answers {
+            contentSets++
+            contentLayout = firstArg()
+        }
+        mockkStatic(TypedValue::class)
+        try {
+            every { TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, any(), metrics) } answers { secondArg() }
+            service.onResizeTouch(event(MotionEvent.ACTION_DOWN, 0f, 0f))
+            // Pure vertical drag: width stays 260, only height changes.
+            service.onResizeTouch(event(MotionEvent.ACTION_MOVE, 0f, 30f))
+            assertEquals(0, panelSets)
+            assertEquals(1, contentSets)
+            // Repeated identical MOVE (e.g. clamped or sub-pixel): neither view relayouts.
+            service.onResizeTouch(event(MotionEvent.ACTION_MOVE, 0f, 30f))
+            assertEquals(0, panelSets)
+            assertEquals(1, contentSets)
+        } finally {
+            service.scope.cancel()
+            unmockkStatic(TypedValue::class)
         }
     }
 

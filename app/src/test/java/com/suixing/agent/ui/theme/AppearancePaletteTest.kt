@@ -135,4 +135,36 @@ class AppearancePaletteTest {
         assertSame(suixingTypography(1, serif = true), suixingTypography(99, serif = true))
         assertSame(suixingTypography(3, serif = true), suixingTypography(3, serif = true))
     }
+
+    @Test
+    fun `resolveCachedWallpaperScheme reuses identical ColorScheme across config changes and rebuilds when palette shifts`() {
+        val keyA = WallpaperPaletteKey(
+            darkTheme = false,
+            accent1 = 0xFF112233.toInt(),
+            accent2 = 0xFF223344.toInt(),
+            accent3 = 0xFF334455.toInt(),
+            neutral1 = 0xFF445566.toInt(),
+            neutral2 = 0xFF556677.toInt(),
+        )
+        val keyB = keyA.copy(accent1 = 0xFF667788.toInt())
+        var builds = 0
+        val first = resolveCachedWallpaperScheme(keyA) {
+            builds++
+            AppearancePalette.CLAUDE.scheme(dark = false).copy(primary = Color(0xFF112233))
+        }
+        val second = resolveCachedWallpaperScheme(keyA.copy()) {
+            builds++
+            AppearancePalette.CLAUDE.scheme(dark = false).copy(primary = Color(0xFF112233))
+        }
+        assertSame("same wallpaper fingerprint must reuse the exact ColorScheme instance", first, second)
+        assertEquals(1, builds)
+
+        val shifted = resolveCachedWallpaperScheme(keyB) {
+            builds++
+            AppearancePalette.CLAUDE.scheme(dark = false).copy(primary = Color(0xFF667788))
+        }
+        assertEquals(2, builds)
+        assertEquals(Color(0xFF667788), shifted.primary)
+        assertSame(first, resolveCachedWallpaperScheme(keyA) { error("cached wallpaper scheme must still hit") })
+    }
 }

@@ -22,6 +22,7 @@ import top.yukonga.miuix.kmp.theme.ThemeController
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.defaultTextStyles
 import top.yukonga.miuix.kmp.theme.lightColorScheme
+import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.abs
 
 /**
@@ -43,9 +44,12 @@ internal fun miuixScaledCorner(base: Dp, cornerScale: Int): Dp =
 private object MiuixBridgeCache {
     const val LIMIT = 8
     val lock = Any()
+    @Volatile
     var defaultTextStyles: TextStyles? = null
-    val scaledTextStyles = arrayOfNulls<TextStyles>(FONT_SCALES.size * 2)
+    val scaledTextStyles = AtomicReferenceArray<TextStyles?>(FONT_SCALES.size * 2)
+    @Volatile
     var defaultLightColors: Colors? = null
+    @Volatile
     var defaultDarkColors: Colors? = null
 
     class ColorsEntry(
@@ -87,9 +91,9 @@ private fun defaultMiuixColors(dark: Boolean): Colors =
 internal fun scaleMiuixTextStyles(fontScale: Int, serif: Boolean = false): TextStyles {
     val tier = if (fontScale in FONT_SCALES.indices) fontScale else 1
     val cacheIdx = (tier shl 1) or if (serif) 1 else 0
-    MiuixBridgeCache.scaledTextStyles[cacheIdx]?.let { return it }
+    MiuixBridgeCache.scaledTextStyles.get(cacheIdx)?.let { return it }
     return synchronized(MiuixBridgeCache.lock) {
-        MiuixBridgeCache.scaledTextStyles[cacheIdx] ?: run {
+        MiuixBridgeCache.scaledTextStyles.get(cacheIdx) ?: run {
             val factor = FONT_SCALES[tier]
             val base = defaultMiuixTextStyles()
             val resolved = if (factor == 1f && !serif) {
@@ -127,7 +131,7 @@ internal fun scaleMiuixTextStyles(fontScale: Int, serif: Boolean = false): TextS
                     title4 = base.title4.applied(),
                 )
             }
-            MiuixBridgeCache.scaledTextStyles[cacheIdx] = resolved
+            MiuixBridgeCache.scaledTextStyles.set(cacheIdx, resolved)
             resolved
         }
     }

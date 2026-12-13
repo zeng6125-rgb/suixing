@@ -1,42 +1,17 @@
 package com.suixing.agent.service
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.SweepGradient
-import android.hardware.display.DisplayManager
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
-import android.view.Display
-import android.view.RoundedCorner
 import android.view.View
-import android.view.WindowManager
-import androidx.compose.ui.graphics.toArgb
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.ProcessLifecycleOwner
-import com.suixing.agent.MainActivity
-import com.suixing.agent.core.Core
-import com.suixing.agent.ui.theme.AppearancePalette
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import java.io.File
-import java.util.Locale
-import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.pow
 
 /** 承载触摸特效的自绘 View（环、拖尾、边缘光、光环）。从 TouchFx 搬出来。 */
 
@@ -73,9 +48,12 @@ internal class FxView(
      * The panel's own scale. Every size this view draws is written in dp and converted here, so
      * the ring a finger gets is the same ring on a 2x phone and on a 4x one.
      */
-    private val density = resources.displayMetrics.density
-
-    private fun dp(value: Float): Float = value * density
+    private val density = context.resources.displayMetrics.density
+    private val ringHoldRadiusPx = FX_RING_HOLD_RADIUS_DP * density
+    private val ringRadiusSpanPx = (FX_RING_MAX_RADIUS_DP - FX_RING_HOLD_RADIUS_DP) * density
+    private val ringStrokePx = FX_RING_STROKE_DP * density
+    private val trailStrokePx = FX_TRAIL_STROKE_DP * density
+    private val haloMaxWidthPx = FX_HALO_MAX_WIDTH_DP * density
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -132,7 +110,7 @@ internal class FxView(
 
     val hasTransientEffects: Boolean
         get() = rings.isNotEmpty() || trails.isNotEmpty() ||
-            (edgeStart != 0L && SystemClock.uptimeMillis() - edgeStart < FX_EDGE_DURATION_MS)
+            (edgeEnabled && edgeStart != 0L && SystemClock.uptimeMillis() - edgeStart < FX_EDGE_DURATION_MS)
 
     /**
      * What the light is aiming at, 0…1. Set by [TouchFx] (the decision), eased toward by [onDraw]
@@ -146,10 +124,11 @@ internal class FxView(
         if (edgeEnabled == enabled) return
         edgeEnabled = enabled
         if (!enabled) {
+            val hadEdge = targetAlpha != 0f || drawnAlpha != 0f || edgeStart != 0L
             targetAlpha = 0f
             drawnAlpha = 0f
             edgeStart = 0L
-            invalidate()
+            if (hadEdge) invalidate()
         }
     }
 
@@ -171,6 +150,7 @@ internal class FxView(
      * 新实例本来就是干净的，所以这里也负责「窗口被系统收走、我们又拿回同一个实例」的情形。
      */
     fun reset() {
+        val hadState = targetAlpha != 0f || drawnAlpha != 0f || rings.isNotEmpty() || trails.isNotEmpty() || edgeStart != 0L
         targetAlpha = 0f
         drawnAlpha = 0f
         rings.clear()
@@ -178,7 +158,14 @@ internal class FxView(
         // 0 让 edgeElapsed 变成极大值 ⇒ 不再画那圈扩散的边光。
         edgeStart = 0L
         litStart = SystemClock.uptimeMillis()
-        invalidate()
+        if (hadState) invalidate()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE && (targetAlpha > 0f || drawnAlpha > 0f || hasTransientEffects)) {
+            invalidate()
+        }
     }
 
     fun addRing(x: Float, y: Float, holdMs: Long, delayMs: Long) {
@@ -211,21 +198,20 @@ internal class FxView(
         }
     }
 
+    internal fun drawFrame(canvas: Canvas) = onDraw(canvas)
+
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
         val edgeElapsed = now - edgeStart
+        val hasEdgeFlash = edgeEnabled && edgeStart != 0L && edgeElapsed < FX_EDGE_DURATION_MS
         // 零绘制早退（spec v2 改动四）：目标为 0、已淡尽、也没有手势动画时，一帧都不画。窗口常驻着空转，
         // 代价只是一次什么都不画的回调，比反复 addView/removeView 便宜得多。
-        if (targetAlpha <= 0f && drawnAlpha <= 0f && rings.isEmpty() && trails.isEmpty() &&
-            edgeElapsed >= FX_EDGE_DURATION_MS
-        ) {
+        if (targetAlpha <= 0f && drawnAlpha <= 0f && rings.isEmpty() && trails.isEmpty() && !hasEdgeFlash) {
             return
         }
         super.onDraw(canvas)
 
-        // 倒序手工删，不用 `removeAll { … }`（issue #56 R32）：捕获 `now` 的 lambda 每帧各分配
-        // 一个 Function1 并装箱，而这里是 onDraw 热路径；同文件的 drawGlow 早已做过零分配优化，
-        // 这两处漏网。
+        // 倒序手工删 + 索引遍历，零闭包/零 Iterator 分配（onDraw 热路径）。
         var ringIndex = rings.size - 1
         while (ringIndex >= 0) {
             val ring = rings[ringIndex]
@@ -234,7 +220,7 @@ internal class FxView(
             }
             ringIndex--
         }
-        for (ring in rings) drawRing(canvas, ring, now)
+        for (i in 0 until rings.size) drawRing(canvas, rings[i], now)
 
         var trailIndex = trails.size - 1
         while (trailIndex >= 0) {
@@ -242,28 +228,33 @@ internal class FxView(
             if (now - trail.startAt > FX_SWIPE_DURATION_MS) trails.removeAt(trailIndex)
             trailIndex--
         }
-        for (trail in trails) drawTrail(canvas, trail, now)
+        for (i in 0 until trails.size) drawTrail(canvas, trails[i], now)
 
         // 浅呼吸只调节当前亮度；目标归零时随之淡出，不在回合中途熄灭。
-        val phase = ((now - litStart) % FX_BREATH_PERIOD_MS).toFloat() / FX_BREATH_PERIOD_MS
-        val wave = (1f - cos(phase * 2f * PI.toFloat())) / 2f
-        val aim = targetAlpha * (1f - FX_BREATH_DEPTH * wave)
-        drawnAlpha = if (aim > drawnAlpha) {
-            (drawnAlpha + FX_FADE_STEP).coerceAtMost(aim)
-        } else {
-            (drawnAlpha - FX_FADE_STEP).coerceAtLeast(aim)
+        if (edgeEnabled && (targetAlpha > 0f || drawnAlpha > 0f)) {
+            val phase = ((now - litStart) % FX_BREATH_PERIOD_MS).toFloat() / FX_BREATH_PERIOD_MS
+            val wave = (1f - cos(phase * 2f * PI.toFloat())) / 2f
+            val aim = targetAlpha * (1f - FX_BREATH_DEPTH * wave)
+            drawnAlpha = if (aim > drawnAlpha) {
+                (drawnAlpha + FX_FADE_STEP).coerceAtMost(aim)
+            } else {
+                (drawnAlpha - FX_FADE_STEP).coerceAtLeast(aim)
+            }
+            // Under the flash, so an action still reads as brighter than the state it happened in.
+            if (drawnAlpha > 0f) drawGlow(canvas, drawnAlpha, now)
+        } else if (drawnAlpha != 0f) {
+            drawnAlpha = 0f
         }
-        // Under the flash, so an action still reads as brighter than the state it happened in.
-        if (edgeEnabled && drawnAlpha > 0f) drawGlow(canvas, drawnAlpha, now)
-        if (edgeEnabled && edgeElapsed < FX_EDGE_DURATION_MS) drawEdge(canvas, edgeElapsed, now)
+        if (hasEdgeFlash) drawEdge(canvas, edgeElapsed, now)
 
-        val animating = rings.isNotEmpty() || trails.isNotEmpty() || edgeElapsed < FX_EDGE_DURATION_MS
+        if (!isShown) return
+        val animating = rings.isNotEmpty() || trails.isNotEmpty() || hasEdgeFlash
         when {
             // A gesture is a burst of frames; the breath is a slow glow and 25fps is plenty for
             // it, so the two run at their own rates instead of the window spinning at 60fps.
             animating -> postInvalidateOnAnimation()
             // 还有目标、或还没淡尽 ⇒ 继续排帧；淡尽之后这里什么也不排，窗口就安静下来了。
-            targetAlpha > 0f || drawnAlpha > 0f -> postInvalidateDelayed(FX_BREATH_FRAME_MS)
+            edgeEnabled && (targetAlpha > 0f || drawnAlpha > 0f) -> postInvalidateDelayed(FX_BREATH_FRAME_MS)
         }
     }
 
@@ -277,10 +268,9 @@ internal class FxView(
             0f
         }
         val radius = if (growing) {
-            dp(FX_RING_HOLD_RADIUS_DP) +
-                (dp(FX_RING_MAX_RADIUS_DP) - dp(FX_RING_HOLD_RADIUS_DP)) * progress
+            ringHoldRadiusPx + ringRadiusSpanPx * progress
         } else {
-            dp(FX_RING_HOLD_RADIUS_DP)
+            ringHoldRadiusPx
         }
         // Held-down and expanding are different messages, so only the second one fades: a
         // long press that faded while the finger was still down would read as a tap.
@@ -293,7 +283,7 @@ internal class FxView(
         canvas.drawCircle(ring.x, ring.y, radius, paint)
 
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(FX_RING_STROKE_DP)
+        paint.strokeWidth = ringStrokePx
         paint.color = fxBrandColor
         paint.alpha = (alpha * 255).toInt()
         canvas.drawCircle(ring.x, ring.y, radius, paint)
@@ -302,7 +292,7 @@ internal class FxView(
     private fun drawTrail(canvas: Canvas, trail: Trail, now: Long) {
         val progress = ((now - trail.startAt).toFloat() / FX_SWIPE_DURATION_MS).coerceIn(0f, 1f)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(FX_TRAIL_STROKE_DP)
+        paint.strokeWidth = trailStrokePx
         paint.color = fxBrandColor
         paint.alpha = (0.4f * (1f - progress * 0.4f) * 255).toInt()
         canvas.drawLine(
@@ -356,7 +346,7 @@ internal class FxView(
         val edgeBottom = screenBounds.bottom - inset
         val fadeWidth =
             (minOf(edgeRight - edgeLeft, edgeBottom - edgeTop) * FX_HALO_WIDTH_FRACTION)
-                .coerceAtMost(dp(FX_HALO_MAX_WIDTH_DP))
+                .coerceAtMost(haloMaxWidthPx)
         // **band 形状与时间/透明度无关**（只依赖屏幕几何），所以缓存在几何变化前绝不重建。
         // 原来每帧 16 次「复制外轮廓 + 重建内轮廓 + Path.op」是要掉帧的主因（issue #26 原因二）；
         // 现在每帧只剩「设 alpha + drawPath」，画出来的东西逐像素不变。
