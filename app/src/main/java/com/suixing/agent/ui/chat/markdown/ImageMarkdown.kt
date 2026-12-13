@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.chat.markdown
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +20,7 @@ import kotlinx.coroutines.withContext
  * 为什么单独抽出来：解析是纯函数，能在 JVM 单测里逐条钉住；渲染层只管把 [MessageSegment.Text]
  * 交给 MarkdownText、把 [MessageSegment.Image] 交给图片块。混在 Compose 里就没法验证了。
  */
+@Immutable
 internal sealed interface MessageSegment {
     data class Text(val text: String) : MessageSegment
     data class Image(val alt: String, val url: String) : MessageSegment
@@ -28,6 +30,35 @@ internal val LocalPreparedImageSegments = staticCompositionLocalOf<Map<String, L
 
 private data class ImageSegmentsSource(val text: String, val streaming: Boolean, val version: Int, val id: Int)
 private class CompletedImageSegments(val source: ImageSegmentsSource, val segments: List<MessageSegment>)
+
+/**
+ * Tracks the last committed `![` marker scan so monotonically growing streaming messages
+ * inspect only the appended delta (plus one overlap char for a split `!` / `[`) on Main
+ * instead of re-scanning the entire prefix on every token.
+ */
+internal class ImageMarkerScanCache {
+    private var lastText: String = ""
+    private var lastSourceId: Int = 0
+    private var lastVersion: Int = -1
+    private var hasMarker: Boolean = false
+
+    fun hasImageMarker(text: String, sourceVersion: Int, sourceId: Int): Boolean {
+        if (text === lastText) return hasMarker
+        if (sourceId != 0 && sourceId == lastSourceId && sourceVersion >= lastVersion && text.length >= lastText.length) {
+            if (hasMarker) return true
+            val from = (lastText.length - 1).coerceAtLeast(0)
+            return text.indexOf("![", from) >= 0
+        }
+        return text.indexOf("![") >= 0
+    }
+
+    fun record(text: String, sourceVersion: Int, sourceId: Int, foundMarker: Boolean) {
+        lastText = text
+        lastSourceId = sourceId
+        lastVersion = sourceVersion
+        hasMarker = foundMarker
+    }
+}
 
 @Composable
 internal fun rememberImageSegments(
@@ -40,9 +71,12 @@ internal fun rememberImageSegments(
     val complete = remember(sourceId) {
         mutableStateOf(CompletedImageSegments(ImageSegmentsSource("", false, -1, 0), emptyList()), referentialEqualityPolicy())
     }
-    if (!text.contains("![")) {
+    val markerCache = remember(sourceId) { ImageMarkerScanCache() }
+    val hasMarker = markerCache.hasImageMarker(text, sourceVersion, sourceId)
+    if (!hasMarker) {
         val plain = remember(text) { if (text.isEmpty()) emptyList() else listOf(MessageSegment.Text(text)) }
         SideEffect {
+            markerCache.record(text, sourceVersion, sourceId, foundMarker = false)
             val prev = complete.value
             if (prev.segments !== plain || prev.source != source) {
                 complete.value = CompletedImageSegments(source, plain)
@@ -52,6 +86,7 @@ internal fun rememberImageSegments(
     }
     if (!streaming) LocalPreparedImageSegments.current[text]?.let { prepared ->
         SideEffect {
+            markerCache.record(text, sourceVersion, sourceId, foundMarker = true)
             val prev = complete.value
             if (prev.segments !== prepared || prev.source != source) {
                 complete.value = CompletedImageSegments(source, prepared)
@@ -60,10 +95,14 @@ internal fun rememberImageSegments(
         return prepared
     }
     val cached = complete.value
-    if (!streaming && cached.source.text == text && !cached.source.streaming) return cached.segments
+    if (!streaming && cached.source.text == text && !cached.source.streaming) {
+        SideEffect { markerCache.record(text, sourceVersion, sourceId, foundMarker = true) }
+        return cached.segments
+    }
     if (!streaming) {
         val settled = remember(text) { splitImageSegments(text, streaming = false) }
         SideEffect {
+            markerCache.record(text, sourceVersion, sourceId, foundMarker = true)
             val prev = complete.value
             if (prev.segments !== settled || prev.source != source) {
                 complete.value = CompletedImageSegments(source, settled)
@@ -71,6 +110,7 @@ internal fun rememberImageSegments(
         }
         return settled
     }
+    SideEffect { markerCache.record(text, sourceVersion, sourceId, foundMarker = true) }
     val current = rememberUpdatedState(source)
     LaunchedEffect(complete) {
         snapshotFlow { current.value }.conflate().collect { requested ->

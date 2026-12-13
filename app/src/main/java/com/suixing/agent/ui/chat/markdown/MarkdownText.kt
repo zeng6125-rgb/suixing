@@ -1,5 +1,6 @@
 package com.suixing.agent.ui.chat.markdown
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,41 +14,41 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import com.suixing.agent.ui.drawer.drawerScrollPriority
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.suixing.agent.ui.chat.IdentityKey
@@ -75,8 +77,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.runtime.mutableFloatStateOf
 
 // ---------------------------------------------------------------------------
 // Block model + parser. Pure Kotlin: no Android or Compose types are involved,
@@ -687,9 +687,20 @@ private fun buildInlineMarkdown(
     searchState: InlineSearchState?,
     appendOnly: Boolean,
     cacheNative: Boolean,
+    prebuiltLinkStyle: SpanStyle? = null,
+    prebuiltPathStyle: SpanStyle? = null,
+    prebuiltCodeStyle: SpanStyle? = null,
 ): AnnotatedString {
+    if (baseWeight == null && literalInlineSource(text)) {
+        searchState?.update(text, appendOnly)
+        return codeBlockAnnotatedText(text, appendCaret)
+    }
     val prepared = NativeMarkdown.inlineRuns(text)
         ?: if (cacheNative) NativeMarkdown.parseInline(text) else NativeMarkdown.parseInlineUnretained(text)
+    if (prepared != null && prepared.size == 1 && baseWeight == null) {
+        val single = prepared[0]
+        if (single.style == 0 && single.link == null) return codeBlockAnnotatedText(single.text, appendCaret)
+    }
     if (prepared == null) searchState?.update(text, appendOnly)
     return InlineScanner(
         text = text,
@@ -701,6 +712,9 @@ private fun buildInlineMarkdown(
         onPathClick = onPathClick,
         codeFontSize = codeFontSize,
         searchState = searchState,
+        prebuiltLinkStyle = prebuiltLinkStyle,
+        prebuiltPathStyle = prebuiltPathStyle,
+        prebuiltCodeStyle = prebuiltCodeStyle,
     ).scan(appendCaret, prepared)
 }
 
@@ -741,22 +755,25 @@ private class InlineScanner(
     // One current streaming tail retains only failure frontiers between adjacent prefixes.
     private val searchState: InlineSearchState? = null,
     private val parseMarkup: Boolean = true,
+    prebuiltLinkStyle: SpanStyle? = null,
+    prebuiltPathStyle: SpanStyle? = null,
+    prebuiltCodeStyle: SpanStyle? = null,
 ) {
-    private val out = AnnotatedString.Builder(text.length + 1)
+    private lateinit var out: AnnotatedString.Builder
     private val delimiters by lazy(LazyThreadSafetyMode.NONE) {
         searchState?.delimiters ?: InlineDelimiterSearch(text)
     }
     private val links by lazy(LazyThreadSafetyMode.NONE) {
         searchState?.links ?: InlineLinkSearch(text)
     }
-    private var _linkStyle: SpanStyle? = null
+    private var _linkStyle: SpanStyle? = prebuiltLinkStyle
     private val linkStyle: SpanStyle
         get() = _linkStyle ?: SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline).also { _linkStyle = it }
     // 文件路径：主色但**无下划线**（LINK-CLICK-SPEC §2.1）——与 URL 区分，符合「链接才带下划线」的直觉。
-    private var _pathStyle: SpanStyle? = null
+    private var _pathStyle: SpanStyle? = prebuiltPathStyle
     private val pathStyle: SpanStyle
         get() = _pathStyle ?: SpanStyle(color = linkColor).also { _pathStyle = it }
-    private var _codeStyle: SpanStyle? = null
+    private var _codeStyle: SpanStyle? = prebuiltCodeStyle
     private val codeStyle: SpanStyle
         get() = _codeStyle ?: SpanStyle(
             background = codeBackground,
@@ -764,15 +781,30 @@ private class InlineScanner(
             fontFamily = FontFamily.Monospace,
             fontSize = codeFontSize,
         ).also { _codeStyle = it }
+    private var _urlListener: LinkInteractionListener? = null
+    private val urlListener: LinkInteractionListener?
+        get() = onUrlClick?.let { cb ->
+            _urlListener ?: LinkInteractionListener { annotation ->
+                (annotation as? LinkAnnotation.Url)?.let { cb(it.url) }
+            }.also { _urlListener = it }
+        }
+    private var _pathListener: LinkInteractionListener? = null
+    private val pathListener: LinkInteractionListener?
+        get() = onPathClick?.let { cb ->
+            _pathListener ?: LinkInteractionListener { annotation ->
+                (annotation as? LinkAnnotation.Clickable)?.let { cb(it.tag.removePrefix("file:")) }
+            }.also { _pathListener = it }
+        }
 
     fun scan(
         appendCaret: Boolean = false,
         prepared: List<NativeInlineRun>? = if (parseMarkup) NativeMarkdown.inlineRuns(text) else null,
     ): AnnotatedString {
-        if (prepared != null && prepared.size == 1 && baseWeight == null && !appendCaret) {
+        if (prepared != null && prepared.size == 1 && baseWeight == null) {
             val single = prepared[0]
-            if (single.style == 0 && single.link == null) return AnnotatedString(single.text)
+            if (single.style == 0 && single.link == null) return codeBlockAnnotatedText(single.text, appendCaret)
         }
+        out = AnnotatedString.Builder(text.length + if (appendCaret) 1 else 0)
         val base = if (baseWeight == null) EMPTY_SPAN else SpanStyle(fontWeight = baseWeight)
         // Only consume exact-text runs prepared by the cold-document worker here.
         // Streaming searchState still updates upstream before a later append resumes it.
@@ -933,11 +965,11 @@ private class InlineScanner(
                     } else {
                         flushSegment(escapedBuffer, literalStart, i, style, link)
                         escapedBuffer = null
-                        val pathClick = onPathClick
-                        if (pathClick == null) {
+                        val listener = pathListener
+                        if (listener == null) {
                             addRun(text, i, end, mergeSpan(style, pathStyle), null)
                         } else {
-                            addPathRun(text.substring(i, end), mergeSpan(style, pathStyle), pathClick)
+                            addPathRun(text.substring(i, end), mergeSpan(style, pathStyle), listener)
                         }
                         i = end
                         literalStart = i
@@ -970,7 +1002,7 @@ private class InlineScanner(
         applyRunAnnotations(outputStart, out.length, style, link)
     }
 
-    private fun addPathRun(path: String, style: SpanStyle, pathClick: (String) -> Unit) {
+    private fun addPathRun(path: String, style: SpanStyle, listener: LinkInteractionListener) {
         if (path.isEmpty()) return
         val outputStart = out.length
         out.append(path)
@@ -979,7 +1011,7 @@ private class InlineScanner(
         out.addLink(
             LinkAnnotation.Clickable(
                 tag = "file:$path",
-                linkInteractionListener = LinkInteractionListener { pathClick(path) },
+                linkInteractionListener = listener,
             ),
             outputStart,
             outputEnd,
@@ -995,13 +1027,12 @@ private class InlineScanner(
             // 文件路径（LINK-CLICK-SPEC §1.3/§3.2）：只在有 onPathClick 回调时才可点 —— 没有回调的
             // Clickable 会「看着能点、点了没反应」，比不加更糟。回调解掉 `file:` 前缀后拿到路径，
             // 调用方分发网页文件或文件菜单。URL 由 onUrlClick / LocalUriHandler 处理。
-            val pathClick = onPathClick
-            if (pathClick != null) {
-                val path = link.removePrefix("file:")
+            val listener = pathListener
+            if (listener != null) {
                 out.addLink(
                     LinkAnnotation.Clickable(
                         tag = link,
-                        linkInteractionListener = LinkInteractionListener { pathClick(path) },
+                        linkInteractionListener = listener,
                     ),
                     outputStart,
                     outputEnd,
@@ -1014,7 +1045,7 @@ private class InlineScanner(
             out.addLink(
                 LinkAnnotation.Url(
                     url = link,
-                    linkInteractionListener = onUrlClick?.let { cb -> LinkInteractionListener { cb(link) } },
+                    linkInteractionListener = urlListener,
                 ),
                 outputStart,
                 outputEnd,
@@ -1136,10 +1167,17 @@ private val HeadingGapAboveModifier = Modifier.padding(top = HeadingGapAbove)
 private val HeadingGapBelowModifier = Modifier.padding(top = HeadingGapBelow)
 private val ListGapModifier = Modifier.padding(top = ListGap)
 private val RuleGapModifier = Modifier.padding(top = RuleGap)
-private val CodeBlockInnerModifier = Modifier.padding(12.dp)
 private val CodeBlockHeaderModifier = Modifier.fillMaxWidth()
-private val CodeBlockSurfaceModifier = Modifier.fillMaxWidth()
+private val FillMaxWidthModifier = Modifier.fillMaxWidth()
+private val CodeCopyButtonBaseModifier = Modifier.size(20.dp).clip(CircleShape)
 private val CodeCopyIconModifier = Modifier.size(16.dp)
+private val QuoteRuleWidth = 3.dp
+private val QuoteRuleGap = 12.dp
+private val QuoteRuleCorner = 2.dp
+private val ListIndentModifiers = Array(MAX_LIST_DEPTH + 1) { depth ->
+    if (depth == 0) FillMaxWidthModifier else Modifier.fillMaxWidth().padding(start = ListIndent * depth)
+}
+private val CACHED_ORDERED_MARKERS = Array(100) { "$it." }
 
 /**
  * The renderer's own body metrics: 15sp on a 24sp leading.
@@ -1155,12 +1193,47 @@ private fun TextStyle.scaled(ratio: Float, weight: FontWeight): TextStyle =
     copy(fontSize = fontSize * ratio, lineHeight = lineHeight * ratio, fontWeight = weight)
 
 // A data class so the inline-scan cache key compares by value, not identity.
+// Theme-derived block colors, typography styles, and inline SpanStyles are resolved once
+// per theme in rememberMarkdownPalette() so individual blocks never re-read MaterialTheme
+// or allocate TextStyle/SpanStyle copies during scrolling and streaming.
+@Immutable
 private data class MarkdownPalette(
     val codeBackground: Color,
     val codeColor: Color,
     val linkColor: Color,
     val codeFontSize: TextUnit,
-)
+    val onSurface: Color,
+    val onSurfaceVariant: Color,
+    val primary: Color,
+    val surfaceContainerHigh: Color,
+    val surfaceContainerHighest: Color,
+    val outlineVariant: Color,
+    val quoteLineColor: Color,
+    val codeStyle: TextStyle,
+    val codeLabelStyle: TextStyle,
+    val tableCellStyle: TextStyle,
+    val tableHeaderStyle: TextStyle,
+    val heading1Style: TextStyle,
+    val heading2Style: TextStyle,
+    val heading3Style: TextStyle,
+    val heading4Style: TextStyle,
+) {
+    val linkStyle: SpanStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+    val pathStyle: SpanStyle = SpanStyle(color = linkColor)
+    val codeSpanStyle: SpanStyle = SpanStyle(
+        background = codeBackground,
+        color = codeColor,
+        fontFamily = FontFamily.Monospace,
+        fontSize = codeFontSize,
+    )
+
+    fun headingStyle(level: Int): TextStyle = when (level) {
+        1 -> heading1Style
+        2 -> heading2Style
+        3 -> heading3Style
+        else -> heading4Style
+    }
+}
 
 /** Keeps a visible prose block's incremental parse across the live-to-stored row handover. */
 internal val LocalRetainedLiveMarkdown = compositionLocalOf<LiveBlocks?> { null }
@@ -1766,14 +1839,44 @@ fun MarkdownBlocks(
 @Composable
 private fun rememberMarkdownPalette(): MarkdownPalette {
     val scheme = MaterialTheme.colorScheme
-    val codeFontSize = MaterialTheme.typography.bodySmall.fontSize
-    return remember(scheme, codeFontSize) {
+    val typography = MaterialTheme.typography
+    return remember(scheme, typography) {
+        val bodySmall = typography.bodySmall
+        val titleLarge = typography.titleLarge
         MarkdownPalette(
             // 60% alpha lets text selection highlight show through inline code spans.
             codeBackground = scheme.surfaceContainerHigh.copy(alpha = 0.6f),
             codeColor = scheme.onSurfaceVariant,
             linkColor = scheme.primary,
-            codeFontSize = codeFontSize,
+            codeFontSize = bodySmall.fontSize,
+            onSurface = scheme.onSurface,
+            onSurfaceVariant = scheme.onSurfaceVariant,
+            primary = scheme.primary,
+            surfaceContainerHigh = scheme.surfaceContainerHigh,
+            surfaceContainerHighest = scheme.surfaceContainerHighest,
+            outlineVariant = scheme.outlineVariant,
+            quoteLineColor = scheme.primary.copy(alpha = 0.4f),
+            // bodySmall is already 13sp monospace-sized; only the leading differs,
+            // and it is scaled off the font size so 字号 still applies.
+            codeStyle = bodySmall.copy(
+                fontFamily = FontFamily.Monospace,
+                lineHeight = bodySmall.fontSize * (20f / 13f),
+            ),
+            codeLabelStyle = typography.labelSmall,
+            tableCellStyle = bodySmall,
+            // 12sp semibold, scaled off bodySmall so the header still follows the 字号 setting.
+            tableHeaderStyle = bodySmall.copy(
+                fontSize = bodySmall.fontSize * (12f / 13f),
+                lineHeight = bodySmall.lineHeight * (12f / 13f),
+                fontWeight = FontWeight.SemiBold,
+            ),
+            // One ramp, scaled off titleLarge: 20 / 18 / 16, with 16 medium for anything deeper.
+            // Leading scales with the size, so a heading keeps the 22/29 ratio it was drawn with
+            // instead of every level inheriting titleLarge's airy 29sp.
+            heading1Style = titleLarge.scaled(20f / 22f, FontWeight.Bold),
+            heading2Style = titleLarge.scaled(18f / 22f, FontWeight.Bold),
+            heading3Style = titleLarge.scaled(16f / 22f, FontWeight.SemiBold),
+            heading4Style = titleLarge.scaled(16f / 22f, FontWeight.Medium),
         )
     }
 }
@@ -1824,7 +1927,7 @@ private fun MarkdownBlock(
             SuixingHorizontalDivider(
                 modifier = modifier,
                 thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
+                color = palette.outlineVariant,
             )
             if (cursor) {
                 InlineText("", style, color, palette, onUrlClick, cursor = true, readingKey = readingKey)
@@ -1929,6 +2032,12 @@ private fun preparedInlineMarkdown(
 ): AnnotatedString? {
     val runs = NativeMarkdown.inlineRuns(source.text)
     if (runs != null) {
+        if (runs.size == 1) {
+            val single = runs[0]
+            if (single.style == 0 && single.link == null) {
+                return codeBlockAnnotatedText(single.text, source.cursor)
+            }
+        }
         return InlineScanner(
             text = source.text,
             codeBackground = source.codeBackground,
@@ -2063,6 +2172,53 @@ internal fun rememberInlineMarkdown(
     return annotated.value ?: AnnotatedString("")
 }
 
+/**
+ * Single remembered holder per [CaretText] implementing both the reading-position layout reader
+ * and `onTextLayout` callback, plus caching the resolved caret geometry per [TextLayoutResult]
+ * so blinking redraws never call `getBoundingBox` or allocate a `Rect`.
+ */
+internal class CaretLayoutHolder : () -> TextLayoutResult? {
+    var layout: TextLayoutResult? = null
+        private set
+    private var caretLayout: TextLayoutResult? = null
+    private var caretValid: Boolean = false
+    var caretX: Float = 0f
+        private set
+    var caretTop: Float = 0f
+        private set
+    var caretHeight: Float = 0f
+        private set
+
+    override fun invoke(): TextLayoutResult? = layout
+
+    val onTextLayout: (TextLayoutResult) -> Unit = { result -> layout = result }
+
+    fun resolveCaret(current: TextLayoutResult): Boolean {
+        if (caretLayout === current) return caretValid
+        caretLayout = current
+        val lineCount = current.lineCount
+        if (lineCount == 0) {
+            caretValid = false
+            return false
+        }
+        val caretOffset = current.getLineEnd(lineCount - 1, false) - 1
+        if (caretOffset < 0) {
+            caretValid = false
+            return false
+        }
+        val lineIndex = current.getLineForOffset(caretOffset)
+        val box = current.getBoundingBox(caretOffset)
+        val top = current.getLineTop(lineIndex)
+        val h = current.getLineBottom(lineIndex) - top
+        val rtl = current.layoutInput.layoutDirection == LayoutDirection.Rtl
+        caretX = if (rtl) box.left - CURSOR_WIDTH_PX else box.left
+        caretTop = top
+        caretHeight = h
+        caretValid = true
+        return true
+    }
+}
+
 @Composable
 private fun CaretText(
     annotated: AnnotatedString,
@@ -2085,30 +2241,20 @@ private fun CaretText(
         )
         return
     }
-    val caret = remember { arrayOfNulls<TextLayoutResult>(1) }
-    val caretReader = remember(caret) { { caret[0] } }
-    val onTextLayout = remember(caret) { { result: TextLayoutResult -> caret[0] = result } }
-    val readingModifier = modifier.readingText(caretReader, readingKey)
+    val holder = remember { CaretLayoutHolder() }
+    val readingModifier = modifier.readingText(holder, readingKey)
     val caretAlpha = if (cursor) blinkingCursorAlphaState() else null
     val textModifier = if (caretAlpha == null) {
         readingModifier
     } else {
-        remember(readingModifier, caretColor, caretAlpha) {
+        remember(readingModifier, caretColor, caretAlpha, holder) {
             readingModifier.drawBehind {
-                val layout = caret[0] ?: return@drawBehind
-                if (layout.lineCount == 0) return@drawBehind
-                val caretOffset = layout.getLineEnd(layout.lineCount - 1, false) - 1
-                if (caretOffset < 0) return@drawBehind
-                val lineIndex = layout.getLineForOffset(caretOffset)
-                val box = layout.getBoundingBox(caretOffset)
-                val top = layout.getLineTop(lineIndex)
-                val h = layout.getLineBottom(lineIndex) - top
-                val rtl = layout.layoutInput.layoutDirection == LayoutDirection.Rtl
-                val x = if (rtl) box.left - CURSOR_WIDTH_PX else box.left
+                val layout = holder.layout ?: return@drawBehind
+                if (!holder.resolveCaret(layout)) return@drawBehind
                 drawRect(
-                    color = caretColor.copy(alpha = caretAlpha.value),
-                    topLeft = Offset(x, top),
-                    size = Size(CURSOR_WIDTH_PX, h),
+                    color = caretColor.copy(alpha = caretAlpha.floatValue),
+                    topLeft = Offset(holder.caretX, holder.caretTop),
+                    size = Size(CURSOR_WIDTH_PX, holder.caretHeight),
                 )
             }
         }
@@ -2118,7 +2264,7 @@ private fun CaretText(
         modifier = textModifier,
         style = style,
         color = color,
-        onTextLayout = onTextLayout,
+        onTextLayout = holder.onTextLayout,
     )
 }
 
@@ -2131,14 +2277,9 @@ private val NL: String = System.lineSeparator()
 /** 零宽占位符：接在文本末尾，让排版器提供绘制光标的坐标。 */
 private const val CARET_PLACEHOLDER = "​"
 
-/** Build the code text and optional zero-width caret in one pass. */
-internal fun codeBlockAnnotatedText(code: String, appendCaret: Boolean): AnnotatedString {
-    if (!appendCaret) return AnnotatedString(code)
-    return AnnotatedString.Builder(code.length + CARET_PLACEHOLDER.length).apply {
-        append(code)
-        append(CARET_PLACEHOLDER)
-    }.toAnnotatedString()
-}
+/** Build the code text and optional zero-width caret in one pass without Builder list allocations. */
+internal fun codeBlockAnnotatedText(code: String, appendCaret: Boolean): AnnotatedString =
+    if (!appendCaret) AnnotatedString(code) else AnnotatedString(code + CARET_PLACEHOLDER)
 
 private fun stripTrailingCaret(annotated: AnnotatedString): AnnotatedString =
     if (annotated.text.endsWith(CARET_PLACEHOLDER)) {
@@ -2151,11 +2292,11 @@ private fun stripTrailingCaret(annotated: AnnotatedString): AnnotatedString =
 private val CHR_NL = System.lineSeparator()
 
 /**
- * 与 [com.suixing.agent.ui.chat.BlinkingCursor] 同一节奏（480ms 往返）的光标透明度，但**返回 `State`**：绘制阶段要读它（`.value`），
- * 不能像以前那样在组合期用 `by` 取出来 —— 那会让整行文本每帧重组并重新排版。
+ * 与 [com.suixing.agent.ui.chat.BlinkingCursor] 同一节奏（480ms 往返）的光标透明度，但**返回 `FloatState`**：
+ * 绘制阶段直接读 `.floatValue`（零装箱），不能在组合期解包 —— 那会让整行文本每帧重组并重新排版。
  */
 @Composable
-private fun blinkingCursorAlphaState(): State<Float> {
+private fun blinkingCursorAlphaState(): FloatState {
     // 与 [com.suixing.agent.ui.chat.BlinkingCursor] 同一节奏，但**步进而非补间**：
     // 无限 tween 会让绘制按屏幕刷新率持续失效（真机实测一轮在跑时 ≈213~256 fps、单核 42%）。
     // 闪烁只需要两档 ⇒ 480ms 切一次，重绘从 ~120 次/秒降到 ~2 次/秒。
@@ -2189,21 +2330,9 @@ private fun HeadingBlock(
     settled: Boolean = !cursor,
     readingKey: String? = LocalReadingTextKey.current,
 ) {
-    // One ramp, scaled off titleLarge: 20 / 18 / 16, with 16 medium for anything deeper.
-    // Leading scales with the size, so a heading keeps the 22/29 ratio it was drawn with
-    // instead of every level inheriting titleLarge's airy 29sp.
-    val large = MaterialTheme.typography.titleLarge
-    val base = remember(block.level, large) {
-        when (block.level) {
-            1 -> large.scaled(20f / 22f, FontWeight.Bold)
-            2 -> large.scaled(18f / 22f, FontWeight.Bold)
-            3 -> large.scaled(16f / 22f, FontWeight.SemiBold)
-            else -> large.scaled(16f / 22f, FontWeight.Medium)
-        }
-    }
     InlineText(
         text = block.text,
-        style = base,
+        style = palette.headingStyle(block.level),
         color = color,
         palette = palette,
         onUrlClick = onUrlClick,
@@ -2214,6 +2343,9 @@ private fun HeadingBlock(
     )
 }
 
+private fun orderedMarkerNumber(number: Int): String =
+    if (number in CACHED_ORDERED_MARKERS.indices) CACHED_ORDERED_MARKERS[number] else "$number."
+
 /**
  * The marker drawn for item [index] of an ordered list: the source's own start plus the item's
  * place in the block.
@@ -2223,7 +2355,8 @@ private fun HeadingBlock(
  * and `${index + 1}` is always 1. Taken from the source, the number is right however the text was
  * cut up, and a list written `3. a` / `4. b` keeps its 3 and 4 rather than being renumbered.
  */
-internal fun orderedMarker(block: MdBlock.Bullet, index: Int): String = "${block.start + index}."
+internal fun orderedMarker(block: MdBlock.Bullet, index: Int): String =
+    orderedMarkerNumber(block.start + index)
 
 @Composable
 private fun BulletBlock(
@@ -2240,83 +2373,127 @@ private fun BulletBlock(
 ) {
     // The marker sits on the first line's centre, not on the row's top: a 4dp dot level
     // with the top edge reads as floating above the text it belongs to.
-    val density = LocalDensity.current
-    val markerOffset = remember(style.lineHeight, density) {
-        with(density) {
-            ((style.lineHeight.takeIf { it.isSp }?.toDp() ?: 20.dp) - BulletDot) / 2
-        }
-    }
-    val markerColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val dotModifier = remember(markerOffset, markerColor) {
+    val markerColor = palette.onSurfaceVariant
+    val dotModifier = if (block.ordered) {
         Modifier
-            .padding(top = markerOffset)
-            .size(BulletDot)
-            .clip(CircleShape)
-            .background(markerColor)
-    }
-    val columnModifier = remember(modifier, block.depth, parentDepth) {
-        modifier
-            .fillMaxWidth()
-            .padding(start = ListIndent * (block.depth - parentDepth).coerceAtLeast(0))
-    }
-    Column(columnModifier) {
-        for (index in block.items.indices) {
-            val item = block.items[index]
-            val children = block.children[index].orEmpty()
-            val itemCursor = cursor && index == block.items.lastIndex
-            Row(
-                modifier = BulletRowPaddingModifier,
-                verticalAlignment = Alignment.Top,
-            ) {
-                Box(
-                    modifier = BulletMarkerColumnModifier,
-                    contentAlignment = Alignment.TopStart,
-                ) {
-                    if (block.ordered) {
-                        // The number is a text line of its own, so it needs no offset: the
-                        // row's top edge already puts it on the item's first-line baseline.
-                        Text(
-                            text = orderedMarker(block, index),
-                            style = style,
-                            color = markerColor,
-                        )
-                    } else {
-                        Box(dotModifier)
-                    }
-                }
-                val itemReadingKey = remember(readingKey, index) {
-                    readingKey?.let { "$it:item:$index" }
-                }
-                InlineText(
-                    text = item,
-                    style = style,
-                    color = color,
-                    palette = palette,
-                    onUrlClick = onUrlClick,
-                    cursor = itemCursor && children.isEmpty(),
-                    modifier = Modifier.weight(1f),
-                    settled = settled || index < block.items.lastIndex,
-                    readingKey = itemReadingKey,
-                )
+    } else {
+        val density = LocalDensity.current
+        remember(style.lineHeight, density, markerColor) {
+            val markerOffset = with(density) {
+                ((style.lineHeight.takeIf { it.isSp }?.toDp() ?: 20.dp) - BulletDot) / 2
             }
-            for (childIndex in children.indices) {
-                val child = children[childIndex]
-                val childReadingKey = remember(readingKey, index, childIndex) {
-                    readingKey?.let { "$it:item:$index:child:$childIndex" }
+            Modifier
+                .padding(top = markerOffset)
+                .size(BulletDot)
+                .clip(CircleShape)
+                .background(markerColor)
+        }
+    }
+    val indentSteps = (block.depth - parentDepth).coerceIn(0, MAX_LIST_DEPTH)
+    val columnModifier = if (modifier === Modifier) {
+        ListIndentModifiers[indentSteps]
+    } else {
+        remember(modifier, indentSteps) {
+            if (indentSteps == 0) modifier.fillMaxWidth()
+            else modifier.fillMaxWidth().padding(start = ListIndent * indentSteps)
+        }
+    }
+    val hasChildren = block.children.isNotEmpty()
+    val lastIndex = block.items.lastIndex
+    Column(columnModifier) {
+        for (index in 0 until block.items.size) {
+            val item = block.items[index]
+            val children = if (hasChildren) block.children[index] else null
+            val itemCursor = cursor && index == lastIndex
+            BulletItemRow(
+                item = item,
+                ordered = block.ordered,
+                start = block.start,
+                index = index,
+                dotModifier = dotModifier,
+                style = style,
+                color = color,
+                markerColor = markerColor,
+                palette = palette,
+                onUrlClick = onUrlClick,
+                cursor = itemCursor && children.isNullOrEmpty(),
+                settled = settled || index < lastIndex,
+                readingKey = readingKey,
+            )
+            if (!children.isNullOrEmpty()) {
+                val lastChild = children.lastIndex
+                for (childIndex in 0 until children.size) {
+                    val child = children[childIndex]
+                    val childReadingKey = remember(readingKey, index, childIndex) {
+                        readingKey?.let { "$it:item:$index:child:$childIndex" }
+                    }
+                    BulletBlock(
+                        block = child,
+                        style = style,
+                        color = color,
+                        palette = palette,
+                        onUrlClick = onUrlClick,
+                        cursor = itemCursor && childIndex == lastChild,
+                        parentDepth = block.depth,
+                        settled = settled || index < lastIndex || childIndex < lastChild,
+                        readingKey = childReadingKey,
+                    )
                 }
-                BulletBlock(
-                    block = child,
-                    style = style,
-                    color = color,
-                    palette = palette,
-                    onUrlClick = onUrlClick,
-                    cursor = itemCursor && childIndex == children.lastIndex,
-                    parentDepth = block.depth,
-                    settled = settled || index < block.items.lastIndex || childIndex < children.lastIndex,
-                    readingKey = childReadingKey,
-                )
             }
         }
+    }
+}
+
+@Composable
+private fun BulletItemRow(
+    item: String,
+    ordered: Boolean,
+    start: Int,
+    index: Int,
+    dotModifier: Modifier,
+    style: TextStyle,
+    color: Color,
+    markerColor: Color,
+    palette: MarkdownPalette,
+    onUrlClick: ((String) -> Unit)?,
+    cursor: Boolean,
+    settled: Boolean,
+    readingKey: String?,
+) {
+    Row(
+        modifier = BulletRowPaddingModifier,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = BulletMarkerColumnModifier,
+            contentAlignment = Alignment.TopStart,
+        ) {
+            if (ordered) {
+                // The number is a text line of its own, so it needs no offset: the
+                // row's top edge already puts it on the item's first-line baseline.
+                Text(
+                    text = orderedMarkerNumber(start + index),
+                    style = style,
+                    color = markerColor,
+                )
+            } else {
+                Box(dotModifier)
+            }
+        }
+        val itemReadingKey = remember(readingKey, index) {
+            readingKey?.let { "$it:item:$index" }
+        }
+        InlineText(
+            text = item,
+            style = style,
+            color = color,
+            palette = palette,
+            onUrlClick = onUrlClick,
+            cursor = cursor,
+            modifier = Modifier.weight(1f),
+            settled = settled,
+            readingKey = itemReadingKey,
+        )
     }
 }
 
@@ -2335,94 +2512,101 @@ private fun CodeBlock(
     readingKey: String? = LocalReadingTextKey.current,
 ) {
     val copyCode = com.suixing.agent.ui.chat.rememberCopyAction()
-    var copied by remember(block.code) { mutableStateOf(false) }
-    val bodySmall = MaterialTheme.typography.bodySmall
-    val codeStyle = remember(bodySmall) {
-        bodySmall.copy(
-            fontFamily = FontFamily.Monospace,
-            lineHeight = bodySmall.fontSize * (20f / 13f),
+    val latestCode = androidx.compose.runtime.rememberUpdatedState(block.code)
+    val readCode = remember(latestCode) { { latestCode.value } }
+    val containerModifier = remember(modifier, palette.surfaceContainerHighest) {
+        (if (modifier === Modifier) FillMaxWidthModifier else modifier.fillMaxWidth())
+            .clip(CodeBlockShape)
+            .background(palette.surfaceContainerHighest)
+            .padding(12.dp)
+    }
+    Column(containerModifier) {
+        CodeBlockHeader(
+            language = block.language,
+            readCode = readCode,
+            copyCode = copyCode,
+            palette = palette,
+        )
+        Spacer(CodeBlockGapModifier)
+        val scroll = rememberScrollState()
+        val canScrollHorizontal = remember(scroll) {
+            { delta: Float ->
+                if (delta < 0f) scroll.canScrollForward else scroll.canScrollBackward
+            }
+        }
+        val horizontalScrollModifier = remember(scroll) {
+            Modifier
+                .horizontalScroll(scroll)
+                .preferredFrameRate(FrameRateCategory.High)
+        }
+        val priorityModifier = Modifier.drawerScrollPriority(canScrollHorizontal)
+        val codeScrollModifier = remember(priorityModifier, horizontalScrollModifier) {
+            priorityModifier.then(horizontalScrollModifier)
+        }
+        CaretText(
+            annotated = remember(block.code, cursor) { codeBlockAnnotatedText(block.code, cursor) },
+            caretColor = palette.linkColor,
+            cursor = cursor,
+            modifier = codeScrollModifier,
+            style = palette.codeStyle,
+            color = palette.onSurface,
+            readingKey = readingKey,
         )
     }
-    val surfaceModifier = remember(modifier) {
-        if (modifier === Modifier) CodeBlockSurfaceModifier else modifier.fillMaxWidth()
+}
+
+@Composable
+private fun CodeBlockHeader(
+    language: String,
+    readCode: () -> String,
+    copyCode: (String) -> Unit,
+    palette: MarkdownPalette,
+) {
+    var copied by remember { mutableStateOf(false) }
+    val indication = LocalIndication.current
+    val copyModifier = remember(copyCode, readCode, indication) {
+        CodeCopyButtonBaseModifier.clickable(
+            interactionSource = null,
+            indication = indication,
+            role = Role.Button,
+            onClick = {
+                copyCode(readCode())
+                copied = true
+            },
+        )
     }
-    Surface(
-        modifier = surfaceModifier,
-        shape = CodeBlockShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-    ) {
-        Column(CodeBlockInnerModifier) {
-            Row(CodeBlockHeaderModifier, verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    // A fenced block with no info string — a plain ``` — has an empty language,
-                    // and the title row is drawn for every block so the copy button always sits
-                    // in the same place. An empty label left that row blank and the whole block
-                    // read as if something had failed to render; the user said so. 「代码」 is
-                    // what a block with no language is, and it keeps the row's height honest.
-                    text = block.language.ifBlank { "Markdown" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                // Copying a code block is the one thing anyone does with one, and the
-                // tick is the only confirmation there is room for.
-                val latestCode = androidx.compose.runtime.rememberUpdatedState(block.code)
-                val copyModifier = remember(copyCode) {
-                    Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            copyCode(latestCode.value)
-                            copied = true
-                        }
-                }
-                Box(
-                    modifier = copyModifier,
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = com.suixing.agent.ui.components.suixingIcon(if (copied) R.drawable.ic_check else R.drawable.ic_copy),
-                        contentDescription = if (copied) "已复制" else "复制代码",
-                        tint = if (copied) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = CodeCopyIconModifier,
-                    )
-                }
-            }
-            if (copied) {
-                LaunchedEffect(block.code) {
-                    delay(1500)
-                    copied = false
-                }
-            }
-            Spacer(CodeBlockGapModifier)
-            val scroll = rememberScrollState()
-            val canScrollHorizontal = remember(scroll) {
-                { delta: Float ->
-                    if (delta < 0f) scroll.canScrollForward else scroll.canScrollBackward
-                }
-            }
-            val horizontalScrollModifier = remember(scroll) { Modifier.horizontalScroll(scroll) }
-            val priorityModifier = Modifier.drawerScrollPriority(canScrollHorizontal)
-            val codeScrollModifier = remember(priorityModifier, horizontalScrollModifier) {
-                priorityModifier.then(horizontalScrollModifier)
-            }
-            CaretText(
-                annotated = remember(block.code, cursor) { codeBlockAnnotatedText(block.code, cursor) },
-                caretColor = palette.linkColor,
-                cursor = cursor,
-                modifier = codeScrollModifier,
-                // bodySmall is already 13sp monospace-sized; only the leading differs,
-                // and it is scaled off the font size so 字号 still applies.
-                style = codeStyle,
-                color = MaterialTheme.colorScheme.onSurface,
-                readingKey = readingKey,
+    Row(CodeBlockHeaderModifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            // A fenced block with no info string — a plain ``` — has an empty language,
+            // and the title row is drawn for every block so the copy button always sits
+            // in the same place. An empty label left that row blank and the whole block
+            // read as if something had failed to render; the user said so. 「代码」 is
+            // what a block with no language is, and it keeps the row's height honest.
+            text = language.ifBlank { "Markdown" },
+            style = palette.codeLabelStyle,
+            color = palette.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        // Copying a code block is the one thing anyone does with one, and the
+        // tick is the only confirmation there is room for.
+        Box(
+            modifier = copyModifier,
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = com.suixing.agent.ui.components.suixingIcon(if (copied) R.drawable.ic_check else R.drawable.ic_copy),
+                contentDescription = if (copied) "已复制" else "复制代码",
+                tint = if (copied) palette.primary else palette.onSurfaceVariant,
+                modifier = CodeCopyIconModifier,
             )
+        }
+    }
+    if (copied) {
+        LaunchedEffect(Unit) {
+            delay(1500)
+            copied = false
         }
     }
 }
@@ -2438,32 +2622,35 @@ private fun QuoteBlock(
     settled: Boolean = !cursor,
     readingKey: String? = LocalReadingTextKey.current,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val lineColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.4f) }
+    val lineColor = palette.quoteLineColor
     val density = LocalDensity.current
-    // Pixel metrics are density-bound constants: resolve once per modifier/color/density triplet.
+    // Pixel metrics and rule geometry are cached in drawWithCache so redraws never reallocate.
     val quoteModifier = remember(modifier, lineColor, density) {
-        val indent = with(density) { (3.dp.roundToPx() + 12.dp.roundToPx()).toDp() }
-        val ruleWidthPx = with(density) { 3.dp.roundToPx().toFloat() }
-        val ruleCornerPx = with(density) { 2.dp.toPx() }
-        modifier
-            .fillMaxWidth()
-            .drawBehind {
+        val indent = with(density) { (QuoteRuleWidth.roundToPx() + QuoteRuleGap.roundToPx()).toDp() }
+        (if (modifier === Modifier) FillMaxWidthModifier else modifier.fillMaxWidth())
+            .drawWithCache {
+                val ruleWidthPx = QuoteRuleWidth.roundToPx().toFloat()
+                val ruleCornerPx = QuoteRuleCorner.toPx()
                 val width = ruleWidthPx.coerceAtMost(size.width)
-                // Use the laid-out text height to draw the start-edge rule.
-                drawRoundRect(
-                    color = lineColor,
-                    topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f, 0f),
-                    size = Size(width, size.height),
-                    cornerRadius = CornerRadius(minOf(ruleCornerPx, width / 2f, size.height / 2f)),
-                )
+                val topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f, 0f)
+                val ruleSize = Size(width, size.height)
+                val radius = CornerRadius(minOf(ruleCornerPx, width / 2f, size.height / 2f))
+                onDrawBehind {
+                    // Use the laid-out text height to draw the start-edge rule.
+                    drawRoundRect(
+                        color = lineColor,
+                        topLeft = topLeft,
+                        size = ruleSize,
+                        cornerRadius = radius,
+                    )
+                }
             }
             .padding(start = indent)
     }
     InlineText(
         text = block.text,
         style = style,
-        color = scheme.onSurfaceVariant,
+        color = palette.onSurfaceVariant,
         palette = palette,
         onUrlClick = onUrlClick,
         cursor = cursor,
@@ -2492,15 +2679,6 @@ private fun TableBlock(
     val rowSnapshot = remember { arrayOfNulls<ReusableTableRows>(1) }
     val reusableRows = reuseTableRows(rowSnapshot[0], block.header, block.rows)
     SideEffect { rowSnapshot[0] = reusableRows }
-    val cellStyle = MaterialTheme.typography.bodySmall
-    // 12sp semibold, scaled off bodySmall so the header still follows the 字号 setting.
-    val headerStyle = remember(cellStyle) {
-        cellStyle.copy(
-            fontSize = cellStyle.fontSize * (12f / 13f),
-            lineHeight = cellStyle.lineHeight * (12f / 13f),
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
     val pathClick = LocalPathClick.current
     // Annotations can contain callbacks. A changed palette or handler gets a fresh local cache.
     val inlineCache = remember(palette, onUrlClick, pathClick) { TableInlineCache() }
@@ -2511,40 +2689,45 @@ private fun TableBlock(
                 if (index == 0) reusableRows.header else reusableRows.rows[index - 1]
         }
     }
-    // Capture only the cursor row, not the changing outer table snapshot. Updating the last
-    // cell can then keep the row-content callback stable for all unchanged row wrappers.
+    // Pass cursorRow/growingRow into MeasuredTable instead of capturing them in rowContent,
+    // so appending a new row keeps rowContent identical and skips all unchanged earlier rows.
     val cursorRow = if (cursor) tableRows.lastIndex else -1
     val growingRow = if (growing && reusableRows.rows.isNotEmpty()) tableRows.lastIndex else -1
-    val scheme = MaterialTheme.colorScheme
-    val dividerColor = scheme.outlineVariant
+    val dividerColor = palette.outlineVariant
     val tableModifier = remember(modifier, dividerColor) {
-        modifier
-            .fillMaxWidth()
+        (if (modifier === Modifier) FillMaxWidthModifier else modifier.fillMaxWidth())
             .clip(TableBlockShape)
             .border(1.dp, dividerColor, TableBlockShape)
+            .preferredFrameRate(FrameRateCategory.High)
+    }
+    val rowContent = remember(readingKey, palette, color, onUrlClick, pathClick, inlineCache) {
+        @Composable { row: Int, cells: List<String>, isCursor: Boolean, isGrowing: Boolean ->
+            val rowReadingKey = remember(readingKey, row) {
+                readingKey?.let { if (row == 0) "$it:header" else "$it:row:${row - 1}" }
+            }
+            TableCells(
+                cells = cells,
+                style = if (row == 0) palette.tableHeaderStyle else palette.tableCellStyle,
+                color = color,
+                palette = palette,
+                onUrlClick = onUrlClick,
+                onPathClick = pathClick,
+                inlineCache = inlineCache,
+                cursor = isCursor,
+                readingKey = rowReadingKey,
+                cacheLastCell = !isGrowing,
+            )
+        }
     }
     MeasuredTable(
         rows = tableRows,
-        headerColor = scheme.surfaceContainerHigh,
+        headerColor = palette.surfaceContainerHigh,
         dividerColor = dividerColor,
         modifier = tableModifier,
-    ) { row, cells ->
-        val rowReadingKey = remember(readingKey, row) {
-            readingKey?.let { if (row == 0) "$it:header" else "$it:row:${row - 1}" }
-        }
-        TableCells(
-            cells = cells,
-            style = if (row == 0) headerStyle else cellStyle,
-            color = color,
-            palette = palette,
-            onUrlClick = onUrlClick,
-            onPathClick = pathClick,
-            inlineCache = inlineCache,
-            cursor = row == cursorRow,
-            readingKey = rowReadingKey,
-            cacheLastCell = row != growingRow,
-        )
-    }
+        cursorRow = cursorRow,
+        growingRow = growingRow,
+        rowContent = rowContent,
+    )
 }
 
 /** The current rendered cell lists and the parser snapshot they came from. */
@@ -2655,6 +2838,9 @@ private fun TableCells(
                         onUrlClick = onUrlClick,
                         onPathClick = onPathClick,
                         codeFontSize = palette.codeFontSize,
+                        prebuiltLinkStyle = palette.linkStyle,
+                        prebuiltPathStyle = palette.pathStyle,
+                        prebuiltCodeStyle = palette.codeSpanStyle,
                     ).scan(appendCaret = false)
                 }
             }
