@@ -553,6 +553,14 @@ internal object StorageAnalyzer {
         protectedPaths: Set<String>,
         canUseRoot: Boolean,
     ): CleanableMeasureStats {
+        NativeStorageScan.measureCleanable(root, protectedPaths, canUseRoot)?.let { stats ->
+            return CleanableMeasureStats(
+                cleanableBytes = stats[0].coerceAtLeast(0L),
+                cleanableFiles = stats[1].coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                unremovableBytes = stats[2].coerceAtLeast(0L),
+                unremovableFiles = stats[3].coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+            )
+        }
         if (!root.exists() || isSymlink(root)) return CleanableMeasureStats.ZERO
         if (root.isFile) {
             val len = root.length().coerceAtLeast(0L)
@@ -615,6 +623,9 @@ internal object StorageAnalyzer {
     }
 
     private fun measurePath(root: File): DirStats {
+        NativeStorageScan.measurePath(root)?.let { (bytes, files) ->
+            return DirStats(bytes, files)
+        }
         if (!root.exists() || isSymlink(root)) return DirStats.ZERO
         if (root.isFile) return DirStats(root.length().coerceAtLeast(0L), 1)
         var bytes = 0L

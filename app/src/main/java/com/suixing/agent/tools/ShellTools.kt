@@ -88,13 +88,12 @@ class ShellTools(
     override val specs: List<ToolSpec> = listOf(
         ToolSpec(
             "run_shell",
-            "Run a shell command with explicit privilege mode (auto|local|shizuku|root) or shell override " +
-                "(auto|bash|sh). Prefer built-in file tools (read_file, list_dir, find_files, grep_files, " +
-                "edit_file) for files and `bash` for standard shell commands; use run_shell when you need " +
-                "to pick a specific mode or sh.",
+            "[Legacy compatibility] Run a shell command with explicit privilege mode (auto|local|shizuku|root) " +
+                "or shell override (auto|bash|sh). Always prefer `bash` for standard shell commands and " +
+                "built-in file tools for file operations.",
             Schema.objectOf(
                 properties = listOf(
-                    "command" to Schema.string("Command to run, e.g. ls -l /sdcard/Download"),
+                    "command" to Schema.string("Command to run"),
                     "observe_paths" to Schema.arrayOf("Optional files/directories to observe for actual file changes; use for destinations outside the app workspace. Bounded scan; unreadable or very large scopes may be incomplete.", Schema.string("Absolute file or directory path")),
                     "shell" to Schema.string(
                         "Shell used by the app tier: auto (bundled bash when present) | bash | sh (system toybox).",
@@ -131,7 +130,7 @@ class ShellTools(
         ),
         ToolSpec(
             "settings_get",
-            "Read one system setting. Cheaper and safer than assembling `settings get` in run_shell: " +
+            "Read one system setting. Cheaper and safer than assembling `settings get` in bash: " +
                 "the namespace is validated here and the value comes back without shell quoting to worry about.",
             Schema.objectOf(
                 properties = listOf(
@@ -173,15 +172,22 @@ class ShellTools(
 
     /** Use the configured privilege tier while requiring real Bash on every channel. */
     internal suspend fun runBash(args: JsonObject): ToolResult = runShell(
-        JsonObject(args + mapOf("mode" to JsonPrimitive("auto"), "shell" to JsonPrimitive("bash"))),
+        args = args,
         toolName = "bash",
+        modeOverride = "auto",
+        shellOverride = "bash",
     )
 
-    private suspend fun runShell(args: JsonObject, toolName: String = "run_shell"): ToolResult = withContext(Dispatchers.IO) {
+    private suspend fun runShell(
+        args: JsonObject,
+        toolName: String = "run_shell",
+        modeOverride: String? = null,
+        shellOverride: String? = null,
+    ): ToolResult = withContext(Dispatchers.IO) {
         val command = args.str("command")?.trim().orEmpty()
         if (command.isEmpty()) return@withContext ToolResult.failure("缺少参数 command")
-        val mode = args.str("mode")?.trim()?.lowercase() ?: "auto"
-        val shell = args.str("shell")?.trim()?.lowercase() ?: "auto"
+        val mode = modeOverride ?: args.str("mode")?.trim()?.lowercase() ?: "auto"
+        val shell = shellOverride ?: args.str("shell")?.trim()?.lowercase() ?: "auto"
         if (mode == "root") capabilities.ensureRootProbed()
         val chosen = shellChannel(mode, capabilities.shellTier())
         val explicit = (args["observe_paths"] as? kotlinx.serialization.json.JsonArray).orEmpty()
@@ -207,7 +213,11 @@ class ShellTools(
                     // **写系统状态要读回核验**（issue #44 第一项）：`exit=0` 不等于生效 ——
                     // SELinux 拒绝、namespace 写错（system/secure/global）、wrong user 都可能静默失败。
                     // 模型看到 success 就继续下一步，要等几轮后才暴露。
-                    val verify = verifySettingWrite(command, chosen, localShell = shell, strictBash = strictBash)
+                    val verify = if (pre.isSettingPut) {
+                        verifySettingWrite(command, chosen, localShell = shell, strictBash = strictBash)
+                    } else {
+                        null
+                    }
                     ToolResult.success(prefix + result.render() + (verify ?: ""))
                 } else {
                     ToolResult.failure(prefix + result.render())
@@ -513,6 +523,7 @@ internal data class ShellPreInspection(
     val drivesUi: Boolean,
     val readOnly: Boolean,
     val needsBash: Boolean,
+    val isSettingPut: Boolean = false,
 )
 
 private val EMPTY_INPUT_FX = InputFxInspection()
@@ -549,6 +560,7 @@ internal fun preInspectShellCommand(command: String): ShellPreInspection {
             drivesUi = (flags and NativeShellInspect.PRE_DRIVES_UI) != 0,
             readOnly = (flags and NativeShellInspect.PRE_READ_ONLY) != 0,
             needsBash = (flags and NativeShellInspect.PRE_NEEDS_BASH) != 0,
+            isSettingPut = (flags and NativeShellInspect.PRE_SETTING_PUT) != 0,
         )
     }
     return ShellPreInspection(
@@ -556,6 +568,7 @@ internal fun preInspectShellCommand(command: String): ShellPreInspection {
         drivesUi = shellToolDrivesUi("run_shell", command),
         readOnly = isLikelyReadOnlyShellCommand(command),
         needsBash = shellNeedsBashKotlin(command),
+        isSettingPut = command.contains("settings") && parseSettingWriteKotlin(command) != null,
     )
 }
 

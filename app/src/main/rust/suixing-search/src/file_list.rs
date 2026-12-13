@@ -16,11 +16,13 @@ use std::slice;
 use std::sync::atomic::AtomicBool;
 
 const MAGIC_LIST: u32 = 0x314C_5853; // "SXL1"
+const MAGIC_TOOL_LIST: u32 = 0x324C_5853; // "SXL2"
 const MAGIC_SUGGEST: u32 = 0x3152_5853; // "SXR1"
 const COMPATIBILITY: i32 = 4;
 const MAX_DIR_PATH_BYTES: usize = 4096;
 const MAX_QUERY_BYTES: usize = 4096;
 const MAX_ENTRIES: usize = 200_000;
+const MAX_TOOL_LIST_LIMIT: usize = 1000;
 const MAX_SUGGEST_LIMIT: usize = 256;
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const POLL_MASK: usize = 63;
@@ -495,6 +497,360 @@ fn suggest_top(
     Ok(out)
 }
 
+/// Exact Java `String.compareTo` (UTF-16 code unit order) with an ASCII fast path.
+fn cmp_java_utf16(a: &str, b: &str) -> Ordering {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let min_len = ab.len().min(bb.len());
+    let mut i = 0usize;
+    while i < min_len {
+        let ca = ab[i];
+        let cb = bb[i];
+        if ca >= 0x80 || cb >= 0x80 {
+            return a[i..].encode_utf16().cmp(b[i..].encode_utf16());
+        }
+        let ord = ca.cmp(&cb);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        i += 1;
+    }
+    ab.len().cmp(&bb.len())
+}
+
+#[inline]
+fn is_simple_tool_glob_pattern(pattern: &str) -> bool {
+    if !all_ascii_or_caseless_non_ascii(pattern) {
+        return false;
+    }
+    !pattern
+        .as_bytes()
+        .iter()
+        .any(|&b| matches!(b, b'\\' | b'{' | b'}' | b'\r' | b'\n'))
+}
+
+#[inline]
+fn is_plain_tool_glob_name(name: &str) -> bool {
+    if !all_ascii_or_caseless_non_ascii(name) {
+        return false;
+    }
+    !name.as_bytes().iter().any(|&b| matches!(b, b'\r' | b'\n'))
+}
+
+/// ASCII case-insensitive `*`/`?` glob matcher over UTF-8 chars (parity with `Glob.nameMatches`
+/// for simple patterns on ASCII + caseless non-ASCII strings).
+fn simple_name_glob_matches(pattern: &str, name: &str) -> bool {
+    if pattern.is_ascii() && name.is_ascii() {
+        let pb = pattern.as_bytes();
+        let sb = name.as_bytes();
+        let (mut pi, mut si) = (0usize, 0usize);
+        let mut star: Option<usize> = None;
+        let mut match_idx = 0usize;
+        while si < sb.len() {
+            if pi < pb.len() && pb[pi] == b'*' {
+                star = Some(pi);
+                pi += 1;
+                match_idx = si;
+            } else if pi < pb.len()
+                && (pb[pi] == b'?' || pb[pi].eq_ignore_ascii_case(&sb[si]))
+            {
+                pi += 1;
+                si += 1;
+            } else if let Some(st) = star {
+                pi = st + 1;
+                match_idx += 1;
+                si = match_idx;
+            } else {
+                return false;
+            }
+        }
+        while pi < pb.len() && pb[pi] == b'*' {
+            pi += 1;
+        }
+        return pi == pb.len();
+    }
+    let pc: Vec<char> = pattern.chars().collect();
+    let sc: Vec<char> = name.chars().collect();
+    let (mut pi, mut si) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut match_idx = 0usize;
+    while si < sc.len() {
+        if pi < pc.len() && pc[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            match_idx = si;
+        } else if pi < pc.len()
+            && (pc[pi] == '?'
+                || pc[pi] == sc[si]
+                || (pc[pi].is_ascii()
+                    && sc[si].is_ascii()
+                    && (pc[pi] as u8).eq_ignore_ascii_case(&(sc[si] as u8))))
+        {
+            pi += 1;
+            si += 1;
+        } else if let Some(st) = star {
+            pi = st + 1;
+            match_idx += 1;
+            si = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < pc.len() && pc[pi] == '*' {
+        pi += 1;
+    }
+    pi == pc.len()
+}
+
+struct ToolListEntry {
+    name: String,
+    is_dir: bool,
+    size: u64,
+}
+
+#[cfg(unix)]
+fn read_tool_dir_entries(
+    dir_path: &str,
+    pattern: Option<&str>,
+    include_hidden: bool,
+    cancelled: &AtomicBool,
+) -> Result<Vec<ToolListEntry>, i32> {
+    use std::ffi::{CStr, CString};
+
+    let c_path = CString::new(dir_path).map_err(|_| COMPATIBILITY)?;
+    // SAFETY: `c_path` is a NUL-terminated path string.
+    let raw_dir = unsafe { libc::opendir(c_path.as_ptr()) };
+    if raw_dir.is_null() {
+        return Err(COMPATIBILITY);
+    }
+    let dir = DirGuard(raw_dir);
+    // SAFETY: `dir.0` is an open directory stream.
+    let dirfd = unsafe { libc::dirfd(dir.0) };
+    if dirfd < 0 {
+        return Err(COMPATIBILITY);
+    }
+
+    let mut entries = Vec::new();
+    let mut seen = 0usize;
+    loop {
+        if seen & POLL_MASK == 0 {
+            check_cancelled(cancelled)?;
+        }
+        // SAFETY: `dir.0` is owned exclusively by this synchronous call.
+        let dent = unsafe { libc::readdir(dir.0) };
+        if dent.is_null() {
+            break;
+        }
+        // SAFETY: `d_name` is NUL-terminated within the valid `dirent`.
+        let name_cstr = unsafe { CStr::from_ptr((*dent).d_name.as_ptr()) };
+        let name_bytes = name_cstr.to_bytes();
+        if name_bytes == b"." || name_bytes == b".." {
+            continue;
+        }
+        if !include_hidden && name_bytes.first() == Some(&b'.') {
+            continue;
+        }
+        let Ok(name) = std::str::from_utf8(name_bytes) else {
+            return Err(COMPATIBILITY);
+        };
+        seen += 1;
+        if seen > MAX_ENTRIES {
+            return Err(COMPATIBILITY);
+        }
+        if let Some(pat) = pattern {
+            if !is_plain_tool_glob_name(name) {
+                return Err(COMPATIBILITY);
+            }
+            if !simple_name_glob_matches(pat, name) {
+                continue;
+            }
+        }
+
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `dirfd` is valid and `d_name` is NUL-terminated. Flag 0 follows symlinks,
+        // matching Java `File.isDirectory()` and `File.length()`.
+        let stat_ok = unsafe { libc::fstatat(dirfd, (*dent).d_name.as_ptr(), &mut st, 0) } == 0;
+        let (is_dir, size) = if stat_ok {
+            let is_dir = ((st.st_mode as u32) & (libc::S_IFMT as u32)) == (libc::S_IFDIR as u32);
+            let size = if is_dir {
+                0
+            } else {
+                (st.st_size as i64).max(0) as u64
+            };
+            (is_dir, size)
+        } else {
+            (false, 0)
+        };
+        entries.push(ToolListEntry {
+            name: name.to_owned(),
+            is_dir,
+            size,
+        });
+    }
+    check_cancelled(cancelled)?;
+    Ok(entries)
+}
+
+#[cfg(not(unix))]
+fn read_tool_dir_entries(
+    dir_path: &str,
+    pattern: Option<&str>,
+    include_hidden: bool,
+    cancelled: &AtomicBool,
+) -> Result<Vec<ToolListEntry>, i32> {
+    use std::fs;
+
+    let read_dir = fs::read_dir(Path::new(dir_path)).map_err(|_| COMPATIBILITY)?;
+    let mut entries = Vec::new();
+    let mut seen = 0usize;
+    for item in read_dir {
+        if seen & POLL_MASK == 0 {
+            check_cancelled(cancelled)?;
+        }
+        let Ok(entry) = item else {
+            return Err(COMPATIBILITY);
+        };
+        let os_name = entry.file_name();
+        let Some(name) = os_name.to_str() else {
+            return Err(COMPATIBILITY);
+        };
+        if !include_hidden && name.starts_with('.') {
+            continue;
+        }
+        seen += 1;
+        if seen > MAX_ENTRIES {
+            return Err(COMPATIBILITY);
+        }
+        if let Some(pat) = pattern {
+            if !is_plain_tool_glob_name(name) {
+                return Err(COMPATIBILITY);
+            }
+            if !simple_name_glob_matches(pat, name) {
+                continue;
+            }
+        }
+        let (is_dir, size) = match fs::metadata(entry.path()) {
+            Ok(meta) => {
+                let is_dir = meta.is_dir();
+                (is_dir, if is_dir { 0 } else { meta.len() })
+            }
+            Err(_) => (false, 0),
+        };
+        entries.push(ToolListEntry {
+            name: name.to_owned(),
+            is_dir,
+            size,
+        });
+    }
+    check_cancelled(cancelled)?;
+    Ok(entries)
+}
+
+fn list_tool_directory(
+    dir_path: &str,
+    pattern: Option<&str>,
+    include_hidden: bool,
+    limit: usize,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, i32> {
+    check_cancelled(cancelled)?;
+    if let Some(pat) = pattern
+        && !is_simple_tool_glob_pattern(pat)
+    {
+        return Err(COMPATIBILITY);
+    }
+    let mut entries = read_tool_dir_entries(dir_path, pattern, include_hidden, cancelled)?;
+    let total_matched = entries.len();
+    if entries.len() > 1 {
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| cmp_java_utf16(&a.name, &b.name))
+        });
+    }
+    check_cancelled(cancelled)?;
+    let shown = total_matched.min(limit);
+    let mut total_bytes = 12usize;
+    for entry in &entries[..shown] {
+        total_bytes = total_bytes
+            .checked_add(1 + 8 + 4 + entry.name.len())
+            .filter(|&n| n <= MAX_RESPONSE_BYTES)
+            .ok_or(COMPATIBILITY)?;
+    }
+    let mut out = Vec::with_capacity(total_bytes);
+    out.extend_from_slice(&MAGIC_TOOL_LIST.to_le_bytes());
+    out.extend_from_slice(&(total_matched as u32).to_le_bytes());
+    out.extend_from_slice(&(shown as u32).to_le_bytes());
+    for entry in &entries[..shown] {
+        out.push(u8::from(entry.is_dir));
+        out.extend_from_slice(&entry.size.to_le_bytes());
+        out.extend_from_slice(&(entry.name.len() as u32).to_le_bytes());
+        out.extend_from_slice(entry.name.as_bytes());
+    }
+    Ok(out)
+}
+
+/// # Safety
+/// `dir_path` (`dir_len` UTF-8 bytes), `pattern` (`pattern_len` UTF-8 bytes when non-empty), and
+/// `output` must remain valid for the duration of this synchronous call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_file_list_tool_dir(
+    id: u64,
+    dir_path: *const u8,
+    dir_len: usize,
+    pattern: *const u8,
+    pattern_len: usize,
+    include_hidden: bool,
+    limit: u32,
+    output: *mut SearchBuffer,
+) -> i32 {
+    if output.is_null() {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(SearchBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    if dir_path.is_null()
+        || dir_len == 0
+        || dir_len > MAX_DIR_PATH_BYTES
+        || (pattern_len != 0 && pattern.is_null())
+        || pattern_len > MAX_QUERY_BYTES
+        || !(1..=MAX_TOOL_LIST_LIMIT as u32).contains(&limit)
+    {
+        return STATUS_REQUEST_ERROR;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let cancelled = task(id).ok_or(STATUS_REQUEST_ERROR)?;
+        check_cancelled(&cancelled)?;
+        let dir_raw = unsafe { slice::from_raw_parts(dir_path, dir_len) };
+        let path = std::str::from_utf8(dir_raw).map_err(|_| COMPATIBILITY)?;
+        if path.contains('\0') {
+            return Err(COMPATIBILITY);
+        }
+        let pat = if pattern_len == 0 {
+            None
+        } else {
+            let pat_raw = unsafe { slice::from_raw_parts(pattern, pattern_len) };
+            let pat_str = std::str::from_utf8(pat_raw).map_err(|_| COMPATIBILITY)?;
+            if pat_str.is_empty() { None } else { Some(pat_str) }
+        };
+        let bytes = list_tool_directory(path, pat, include_hidden, limit as usize, &cancelled)?;
+        let owned = bytes.into_boxed_slice();
+        let len = owned.len();
+        let data = Box::into_raw(owned) as *mut u8;
+        unsafe { output.write(SearchBuffer { data, len }) };
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
 /// # Safety
 /// `dir_path` must point to `dir_len` readable UTF-8 bytes and `output` must be writable.
 #[unsafe(no_mangle)]
@@ -745,6 +1101,57 @@ mod tests {
             suggest_top(dir.to_str().unwrap(), "", 24, &cancelled),
             Err(crate::STATUS_CANCELLED)
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_tool_directory_filters_hidden_and_glob_sorts_dirs_first_and_truncates() {
+        let dir = temp_dir("tool-list");
+        fs::create_dir(dir.join(".hiddenDir")).unwrap();
+        fs::create_dir(dir.join("zDir")).unwrap();
+        fs::create_dir(dir.join("ADir")).unwrap();
+        fs::write(dir.join(".env"), b"secret").unwrap();
+        fs::write(dir.join("Main.kt"), b"12345").unwrap();
+        fs::write(dir.join("app.kt"), b"123").unwrap();
+        fs::write(dir.join("readme.md"), b"doc").unwrap();
+
+        let never = AtomicBool::new(false);
+        let raw = list_tool_directory(dir.to_str().unwrap(), None, false, 3, &never).unwrap();
+        assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), MAGIC_TOOL_LIST);
+        let total = u32::from_le_bytes(raw[4..8].try_into().unwrap());
+        let shown = u32::from_le_bytes(raw[8..12].try_into().unwrap());
+        assert_eq!(total, 5);
+        assert_eq!(shown, 3);
+
+        let mut at = 12usize;
+        let mut items = Vec::new();
+        for _ in 0..shown {
+            let is_dir = raw[at] != 0;
+            at += 1;
+            let size = u64::from_le_bytes(raw[at..at + 8].try_into().unwrap());
+            at += 8;
+            let len = u32::from_le_bytes(raw[at..at + 4].try_into().unwrap()) as usize;
+            at += 4;
+            let name = std::str::from_utf8(&raw[at..at + len]).unwrap().to_owned();
+            at += len;
+            items.push((name, is_dir, size));
+        }
+        assert_eq!(at, raw.len());
+        // Exact UTF-16 case-sensitive order (`ADir` < `zDir`, `Main.kt` < `app.kt`).
+        assert_eq!(
+            items,
+            vec![
+                ("ADir".to_string(), true, 0),
+                ("zDir".to_string(), true, 0),
+                ("Main.kt".to_string(), false, 5),
+            ]
+        );
+
+        let globbed = list_tool_directory(dir.to_str().unwrap(), Some("*.KT"), false, 10, &never).unwrap();
+        let glob_total = u32::from_le_bytes(globbed[4..8].try_into().unwrap());
+        let glob_shown = u32::from_le_bytes(globbed[8..12].try_into().unwrap());
+        assert_eq!((glob_total, glob_shown), (2, 2));
 
         let _ = fs::remove_dir_all(&dir);
     }

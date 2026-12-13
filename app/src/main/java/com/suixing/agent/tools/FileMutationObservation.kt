@@ -214,10 +214,16 @@ internal class FileMutationObservation private constructor(
         private val active = LinkedHashMap<String, FileMutationObservation>()
         /** Native file tools may run in another session while a shell observation is open. */
         fun noteIndependentMutation(file: File) {
+            synchronized(active) {
+                if (active.isEmpty()) return
+            }
             val path = runCatching { file.canonicalPath }.getOrNull() ?: return
-            synchronized(active) { active.values.forEach { observation ->
-                if (observation.roots.any { path == it.path || path.startsWith(it.path + File.separator) }) observation.overlapping = true
-            } }
+            synchronized(active) {
+                if (active.isEmpty()) return
+                active.values.forEach { observation ->
+                    if (observation.roots.any { path == it.path || path.startsWith(it.path + File.separator) }) observation.overlapping = true
+                }
+            }
         }
         fun begin(roots: List<File>, maxEntries: Int = 512): FileMutationObservation {
             val requested = roots.mapNotNull { runCatching { it.canonicalFile }.getOrNull() }.distinctBy { it.path }

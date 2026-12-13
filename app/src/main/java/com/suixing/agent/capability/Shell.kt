@@ -39,25 +39,55 @@ data class ShellResult(
     val exitCode: Int,
 ) {
     fun render(limit: Int = 8000): String {
-        val builder = StringBuilder()
-        if (stdout.isNotBlank()) builder.append(stdout.trim())
-        if (stderr.isNotBlank()) {
-            if (builder.isNotEmpty()) builder.append('\n')
-            builder.append("[stderr] ").append(stderr.trim())
+        val outBounds = trimmedRange(stdout)
+        val errBounds = trimmedRange(stderr)
+        val outLen = outBounds.second - outBounds.first
+        val errLen = errBounds.second - errBounds.first
+        if (outLen == 0 && errLen == 0) {
+            return if (ok) "(无输出)" else "命令失败，退出码 $exitCode"
         }
-        if (builder.isEmpty()) builder.append(if (ok) "(无输出)" else "命令失败，退出码 $exitCode")
-        val text = builder.toString()
+        val errPrefixLen = if (errLen > 0) (if (outLen > 0) 10 else 9) else 0
+        val totalLen = outLen + errPrefixLen + errLen
+        val cap = minOf(totalLen, limit)
+        val builder = StringBuilder(if (totalLen > limit) cap + 48 else totalLen)
+        var remaining = cap
+        if (outLen > 0 && remaining > 0) {
+            val takeOut = minOf(outLen, remaining)
+            builder.append(stdout, outBounds.first, outBounds.first + takeOut)
+            remaining -= takeOut
+        }
+        if (errLen > 0 && remaining > 0) {
+            val prefix = if (outLen > 0) "\n[stderr] " else "[stderr] "
+            val takePrefix = minOf(prefix.length, remaining)
+            builder.append(prefix, 0, takePrefix)
+            remaining -= takePrefix
+            if (remaining > 0) {
+                val takeErr = minOf(errLen, remaining)
+                builder.append(stderr, errBounds.first, errBounds.first + takeErr)
+            }
+        }
         // The length goes in the marker so a cut answer cannot be read as a short one. It is
         // deliberately "本条输出" and not "完整输出": the number here is what the collector kept
         // (at most MAX_OUTPUT_CHARS), not the length of the command's raw output, so calling it
         // the complete output would be a lie. Past 32K the true total is stated by the cap's own
         // tail marker instead — do not "fix" this wording back to 完整输出.
-        return if (text.length > limit) {
-            text.take(limit) + "\n…（输出过长已截断：仅显示前 $limit 字，本条输出共 ${text.length} 字符）"
-        } else {
-            text
+        if (totalLen > limit) {
+            builder.append("\n…（输出过长已截断：仅显示前 ")
+                .append(limit)
+                .append(" 字，本条输出共 ")
+                .append(totalLen)
+                .append(" 字符）")
         }
+        return builder.toString()
     }
+}
+
+private fun trimmedRange(text: String): Pair<Int, Int> {
+    var start = 0
+    var end = text.length
+    while (start < end && text[start].isWhitespace()) start++
+    while (end > start && text[end - 1].isWhitespace()) end--
+    return start to end
 }
 
 /**
@@ -92,7 +122,12 @@ object Shell {
     private var cachedLocalEnv: Map<String, String> = emptyMap()
 
     @Volatile
+    private var cachedBashPrefix: String? = null
+
+    @Volatile
     private var binariesCachedForDir: String? = null
+
+    private val streamReadBuffer = ThreadLocal.withInitial { CharArray(8192) }
 
     private val streamThreadCounter = AtomicInteger(1)
     private val streamExecutor = ThreadPoolExecutor(
@@ -117,6 +152,7 @@ object Shell {
             cachedBashPath = null
             cachedBusyboxPath = null
             cachedLocalEnv = emptyMap()
+            cachedBashPrefix = null
             binariesCachedForDir = dir
             return
         }
@@ -128,6 +164,13 @@ object Shell {
             busybox?.let { put("BB", it) }
             put("PATH", "$dir:/system/bin:/system/xbin")
             put("TERM", "dumb")
+        }
+        cachedBashPrefix = bash?.let { bashPath ->
+            buildString(160) {
+                append("PATH=").append(quote("$dir:/system/bin:/system/xbin")).append(' ')
+                busybox?.let { append("BB=").append(quote(it)).append(' ') }
+                append("TERM=dumb ").append(quote(bashPath)).append(" --noprofile --norc -c ")
+            }
         }
         binariesCachedForDir = dir
     }
@@ -259,10 +302,17 @@ object Shell {
         ShellResult(false, "", "无法获取 root：${error.message ?: error.javaClass.simpleName}", -1)
     }
 
-    private fun bashCommand(bash: String, command: String): String = buildString {
-        append("PATH=").append(quote("$binDir:/system/bin:/system/xbin")).append(' ')
-        bundledBusybox()?.let { append("BB=").append(quote(it)).append(' ') }
-        append("TERM=dumb ").append(quote(bash)).append(" --noprofile --norc -c ").append(quote(command))
+    private fun bashCommand(bash: String, command: String): String {
+        val prefix = cachedBashPrefix?.takeIf { bash == cachedBashPath }
+        if (prefix != null) {
+            val quotedCmd = quote(command)
+            return StringBuilder(prefix.length + quotedCmd.length).append(prefix).append(quotedCmd).toString()
+        }
+        return buildString(160 + command.length) {
+            append("PATH=").append(quote("$binDir:/system/bin:/system/xbin")).append(' ')
+            bundledBusybox()?.let { append("BB=").append(quote(it)).append(' ') }
+            append("TERM=dumb ").append(quote(bash)).append(" --noprofile --norc -c ").append(quote(command))
+        }
     }
 
     suspend fun rootAvailable(): Boolean = runCatching {
@@ -384,7 +434,7 @@ object Shell {
 
     /** Reader threads and timeout snapshots share one lock, including the truncation counter. */
     private class OutputCapture {
-        private val text = StringBuilder()
+        private val text = StringBuilder(512)
         private var total = 0L
 
         @Synchronized fun append(buffer: CharArray, count: Int): Boolean {
@@ -429,7 +479,7 @@ object Shell {
     private fun readInto(reader: BufferedReader, target: OutputCapture) {
         try {
             reader.use { source ->
-                val buffer = CharArray(8192)
+                val buffer = streamReadBuffer.get() ?: CharArray(8192)
                 var capped = false
                 var overflowCount = 0L
                 while (true) {

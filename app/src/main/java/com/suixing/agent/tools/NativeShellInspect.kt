@@ -20,6 +20,7 @@ internal object NativeShellInspect {
     internal const val PRE_DRIVES_UI = 1 shl 6
     internal const val PRE_READ_ONLY = 1 shl 7
     internal const val PRE_NEEDS_BASH = 1 shl 8
+    internal const val PRE_SETTING_PUT = 1 shl 9
 
     internal val available: Boolean get() = NativeCore.available
 

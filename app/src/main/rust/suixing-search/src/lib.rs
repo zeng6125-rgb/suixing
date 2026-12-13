@@ -955,6 +955,7 @@ mod shell_inspect;
 mod skill_catalog;
 mod speech_clean;
 mod sse_stream;
+mod storage_scan;
 mod stored_message_wire;
 mod terminal;
 #[cfg(any(target_os = "android", test))]

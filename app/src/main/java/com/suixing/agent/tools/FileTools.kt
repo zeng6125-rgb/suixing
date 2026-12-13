@@ -292,7 +292,7 @@ class FileTools(private val context: Context) : ToolGroup() {
             val file = resolve(path)
             requireWritableUserPath(context, file)
             if (!file.exists()) return@withContext ToolResult.failure("文件不存在：${file.absolutePath}")
-            if (file.isDirectory) return@withContext ToolResult.failure("${file.absolutePath} 是目录，请改用 run_shell 的 ls")
+            if (file.isDirectory) return@withContext ToolResult.failure("${file.absolutePath} 是目录，请改用 list_dir")
             if (file.length() > MAX_TEXT_BYTES) {
                 return@withContext ToolResult.failure("文件过大（${humanSize(file.length())}），请改用 read_file 分段处理后重写")
             }
@@ -437,6 +437,23 @@ class FileTools(private val context: Context) : ToolGroup() {
             val limit = args.int("limit", 200).coerceIn(1, 1000)
             val all = args.bool("all", false)
             val pattern = args.str("pattern")?.takeIf { it.isNotBlank() }
+            val nativeList = com.suixing.agent.ui.files.NativeFileList.listToolDirectory(dir, pattern, all, limit)
+            if (nativeList != null) {
+                if (nativeList.totalCount == 0) {
+                    return@withContext ToolResult.success(dir.absolutePath + " 是空目录")
+                }
+                val body = buildString(nativeList.entries.size * 32) {
+                    for (i in nativeList.entries.indices) {
+                        if (i > 0) append('\n')
+                        val entry = nativeList.entries[i]
+                        append(if (entry.isDir) "[目录]" else "[文件 ${humanSize(entry.size)}]")
+                        append(' ')
+                        append(entry.name)
+                    }
+                }
+                val suffix = if (nativeList.totalCount > limit) "\n…共 ${nativeList.totalCount} 项，已截断" else ""
+                return@withContext ToolResult.success(dir.absolutePath + "（" + nativeList.totalCount + " 项）：\n" + body + suffix)
+            }
             val listed = dir.listFiles() ?: emptyArray()
             val entries = ArrayList<Pair<File, Boolean>>(listed.size)
             for (child in listed) {

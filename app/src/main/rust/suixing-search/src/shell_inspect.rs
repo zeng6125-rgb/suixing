@@ -21,6 +21,7 @@ const FX_FLAG_TEXT_OR_KEY: u32 = 1 << 5;
 const PRE_FLAG_DRIVES_UI: u32 = 1 << 6;
 const PRE_FLAG_READ_ONLY: u32 = 1 << 7;
 const PRE_FLAG_NEEDS_BASH: u32 = 1 << 8;
+const PRE_FLAG_SETTING_PUT: u32 = 1 << 9;
 
 const SETTING_NS_SYSTEM: u32 = 0;
 const SETTING_NS_SECURE: u32 = 1;
@@ -751,6 +752,9 @@ fn pre_inspect_shell(u: &[u16], words: &mut [u32]) {
     if shell_needs_bash(u) {
         words[0] |= PRE_FLAG_NEEDS_BASH;
     }
+    if parse_setting_write(u).is_some() {
+        words[0] |= PRE_FLAG_SETTING_PUT;
+    }
 }
 
 #[inline]
@@ -1190,8 +1194,14 @@ mod tests {
         assert_ne!(out[0] & PRE_FLAG_READ_ONLY, 0);
         assert_ne!(out[0] & PRE_FLAG_DRIVES_UI, 0);
         assert_ne!(out[0] & FX_FLAG_TAP, 0);
+        assert_eq!(out[0] & PRE_FLAG_SETTING_PUT, 0);
         assert_eq!(f32::from_bits(out[1]), 120.0);
         assert_eq!(f32::from_bits(out[2]), 340.0);
+
+        out.fill(0);
+        pre_inspect_shell(&u16s("settings put global adb_enabled 1"), &mut out);
+        assert_eq!(out[0] & PRE_FLAG_READ_ONLY, 0);
+        assert_ne!(out[0] & PRE_FLAG_SETTING_PUT, 0);
     }
 
     #[test]

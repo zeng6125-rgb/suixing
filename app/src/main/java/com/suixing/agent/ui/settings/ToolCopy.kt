@@ -19,7 +19,7 @@ private val TOOL_COPY_ZH: Map<String, String> = mapOf(
     "find_files" to "按名字找文件（应用内，不起进程）",
     "grep_files" to "在文件内容里搜索（应用内，不起进程）",
     // Shell
-    "run_shell" to "执行 shell 命令（自带 GNU bash）",
+    "run_shell" to "旧版 Shell 命令兼容入口（建议使用 bash）",
     "bash" to "执行原生 Bash 命令（按设置的权限档位执行）",
     "app_action" to "对已装应用做特权操作",
     // 界面操作

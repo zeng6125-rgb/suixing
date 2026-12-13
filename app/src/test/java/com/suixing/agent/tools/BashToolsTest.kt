@@ -69,6 +69,7 @@ class BashToolsTest {
         assertEquals(setOf("command", "observe_paths"), tool.spec.parameters["properties"]!!.jsonObject.keys)
         assertEquals(listOf("command"), tool.spec.parameters["required"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertTrue(registry.promptSummary().contains("- bash:"))
+        assertFalse(registry.promptSummary().contains("- run_shell:"))
         assertTrue(toolCopyZh("bash", "fallback").contains("原生 Bash"))
     }
 
@@ -188,6 +189,7 @@ class BashToolsTest {
         assertNull(restricted.find("bash"))
         assertFalse(restricted.names().contains("bash"))
         assertFalse(restricted.promptSummary().contains("- bash:"))
+        assertTrue(restricted.promptSummary().contains("- run_shell:"))
         assertNotNull(registry.find("bash"))
     }
 

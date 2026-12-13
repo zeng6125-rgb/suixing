@@ -170,8 +170,28 @@ class ShellInspectTest {
         assertTrue(pre.drivesUi)
         assertTrue(pre.readOnly)
         assertFalse(pre.needsBash)
+        assertFalse(pre.isSettingPut)
         assertTrue(pre.fx.hasTap)
         assertEquals(120f, pre.fx.tapX)
         assertEquals(340f, pre.fx.tapY)
+
+        val settingPre = preInspectShellCommand("settings put global adb_enabled 1")
+        assertTrue(settingPre.isSettingPut)
+        assertFalse(settingPre.readOnly)
+    }
+
+    @Test fun shellResultRenderFormatsAndTruncatesWithoutDrift() {
+        assertEquals("(无输出)", com.suixing.agent.capability.ShellResult(true, "  \n ", "", 0).render())
+        assertEquals("命令失败，退出码 2", com.suixing.agent.capability.ShellResult(false, "", "  ", 2).render())
+        assertEquals(
+            "hello\n[stderr] warn",
+            com.suixing.agent.capability.ShellResult(true, "  hello  ", " warn\n", 0).render(),
+        )
+        assertEquals(
+            "[stderr] only err",
+            com.suixing.agent.capability.ShellResult(false, "", " only err ", 1).render(),
+        )
+        val cut = com.suixing.agent.capability.ShellResult(true, "abcdefghij", "", 0).render(limit = 5)
+        assertEquals("abcde\n…（输出过长已截断：仅显示前 5 字，本条输出共 10 字符）", cut)
     }
 }

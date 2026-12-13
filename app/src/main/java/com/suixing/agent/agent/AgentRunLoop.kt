@@ -304,7 +304,14 @@ internal suspend fun AgentRun.runLoop(
             val delegationSpecs = if (delegationAllowed) SUBAGENT_SPECS.filterNot { registry.isHidden(it.name) } else emptyList()
             val virtualSpecs = if (settings.approvalMode == ApprovalMode.DENY) listOf(COMPRESS_CONTEXT_SPEC)
                 else listOf(COMPRESS_CONTEXT_SPEC, ASK_USER_SPEC)
-            val builtinSpecs = registry.all().map { it.spec } +
+            val visibleBuiltin = registry.all()
+            val suppressLegacyRunShell = visibleBuiltin.any { it.spec.name == "bash" } &&
+                (childConfig == null || "bash" in childConfig.allowedTools || "run_shell" !in childConfig.allowedTools)
+            val builtinSpecs = visibleBuiltin
+                .asSequence()
+                .filterNot { suppressLegacyRunShell && it.spec.name == "run_shell" }
+                .map { it.spec }
+                .toList() +
                 virtualSpecs.filterNot { registry.isHidden(it.name) } + delegationSpecs
             val pluginSpecs = PluginRuntime.enabledPlugins()
             val toolSpecs = (builtinSpecs +

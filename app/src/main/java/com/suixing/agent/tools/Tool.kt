@@ -286,9 +286,19 @@ class ToolRegistry private constructor() {
 
     fun names(): List<String> = all().map { it.spec.name }
 
-    /** One-line-per-tool summary injected into the system prompt. */
+    /**
+     * One-line-per-tool summary injected into the system prompt.
+     * Legacy `run_shell` stays registered for replay/compatibility, but is omitted from the model
+     * prompt whenever primary `bash` is visible so LLMs do not oscillate back to `run_shell`.
+     */
     @Synchronized
-    fun promptSummary(): String = summarySnapshot ?: all()
-        .joinToString("\n") { "- ${it.spec.name}: ${it.spec.description}" }
-        .also { summarySnapshot = it }
+    fun promptSummary(): String = summarySnapshot ?: run {
+        val visible = all()
+        val suppressLegacyRunShell = visible.any { it.spec.name == "bash" }
+        visible
+            .asSequence()
+            .filterNot { suppressLegacyRunShell && it.spec.name == "run_shell" }
+            .joinToString("\n") { "- ${it.spec.name}: ${it.spec.description}" }
+            .also { summarySnapshot = it }
+    }
 }
