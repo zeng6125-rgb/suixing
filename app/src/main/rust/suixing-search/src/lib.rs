@@ -509,7 +509,7 @@ pub(crate) fn all_ascii_or_caseless_non_ascii(text: &str) -> bool {
 }
 
 #[inline]
-fn find_ascii_case_fold_at(
+pub(crate) fn find_ascii_case_fold_at(
     window: &[u8],
     needle: &[u8],
     first_lo: u8,
@@ -652,6 +652,68 @@ pub(crate) enum FileBytes {
     Bytes(Vec<u8>),
 }
 
+pub(crate) enum FileReadStatus {
+    TooLarge,
+    Skip,
+    Compatibility,
+    Ready,
+}
+
+pub(crate) fn read_file_into(
+    path: &str,
+    known_regular: bool,
+    buf: &mut Vec<u8>,
+    cancelled: &AtomicBool,
+) -> Result<FileReadStatus, i32> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(STATUS_CANCELLED);
+    }
+    buf.clear();
+    if !known_regular {
+        match std::fs::metadata(path) {
+            Ok(metadata) if !metadata.is_file() => return Ok(FileReadStatus::Skip),
+            Ok(metadata) if metadata.len() > MAX_FILE_BYTES as u64 => {
+                return Ok(FileReadStatus::TooLarge);
+            }
+            Ok(_) => {}
+            Err(_) => return Ok(FileReadStatus::Compatibility),
+        }
+    }
+    let mut file = match open_regular(path) {
+        Ok(file) => file,
+        Err(_) => return Ok(FileReadStatus::Skip),
+    };
+    let expected_len = match file.metadata() {
+        Ok(opened) if !opened.is_file() => return Ok(FileReadStatus::Skip),
+        Ok(opened) if opened.len() > MAX_FILE_BYTES as u64 => return Ok(FileReadStatus::TooLarge),
+        Ok(opened) => opened.len() as usize,
+        Err(_) => return Ok(FileReadStatus::Compatibility),
+    };
+    buf.reserve(expected_len);
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(STATUS_CANCELLED);
+        }
+        let remaining = MAX_FILE_BYTES + 1 - buf.len();
+        let count = match file.read(&mut chunk[..remaining.min(READ_CHUNK_BYTES)]) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Ok(FileReadStatus::Compatibility),
+        };
+        let prefix_remaining = BINARY_PROBE_BYTES.saturating_sub(buf.len());
+        if memchr::memchr(0, &chunk[..count.min(prefix_remaining)]).is_some() {
+            return Ok(FileReadStatus::Skip);
+        }
+        buf.extend_from_slice(&chunk[..count]);
+        if buf.len() > MAX_FILE_BYTES {
+            return Ok(FileReadStatus::Compatibility);
+        }
+    }
+    Ok(FileReadStatus::Ready)
+}
+
 pub(crate) fn read_file(path: &str, cancelled: &AtomicBool) -> Result<FileBytes, i32> {
     if cancelled.load(Ordering::Acquire) {
         return Err(STATUS_CANCELLED);
@@ -752,7 +814,7 @@ fn scan(request: &Request<'_>, cancelled: &AtomicBool) -> Result<Vec<u8>, i32> {
     Ok(response.finish(processed, compatibility))
 }
 
-fn find_line_end(bytes: &[u8], from: usize, cancelled: &AtomicBool) -> Result<usize, i32> {
+pub(crate) fn find_line_end(bytes: &[u8], from: usize, cancelled: &AtomicBool) -> Result<usize, i32> {
     let mut scan = from;
     loop {
         let end = (scan + READ_CHUNK_BYTES).min(bytes.len());
@@ -767,7 +829,7 @@ fn find_line_end(bytes: &[u8], from: usize, cancelled: &AtomicBool) -> Result<us
     }
 }
 
-fn count_lines_between(bytes: &[u8], from: usize, to: usize) -> u32 {
+pub(crate) fn count_lines_between(bytes: &[u8], from: usize, to: usize) -> u32 {
     let mut count = 0u32;
     let mut pos = from;
     while let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[pos..to]) {
@@ -920,7 +982,7 @@ pub(crate) fn scan_lines_params(
     }
 }
 
-fn emit(
+pub(crate) fn emit(
     response: &mut Response,
     max_results: usize,
     path: usize,
@@ -954,6 +1016,7 @@ mod file_list;
 mod file_observe;
 mod file_path_ops;
 mod glob_match;
+mod grep_regex;
 mod job_log;
 mod json_document;
 mod json_encode;

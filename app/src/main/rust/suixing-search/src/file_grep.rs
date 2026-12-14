@@ -1,15 +1,18 @@
-//! Single-JNI recursive directory tree grep (`grep_files`) reusing the crate's SIMD scanner.
+//! Single-JNI recursive directory tree grep (`grep_files`) for both literal and regex queries.
 //!
-//! Eliminates Kotlin's per-entry `File.listFiles()` / `isFile` / `length()` allocations and
-//! 16-file JNI batch round-trips while keeping exact fallback compatibility (`STATUS_COMPAT = 4`)
-//! for invalid UTF-8 or cased non-ASCII files during case-insensitive searches.
+//! Uses `entry.file_type()` (`d_type`) to avoid redundant `stat()` syscalls, reuses a single
+//! scratch buffer across files, runs SIMD `memmem` prefiltering, and executes regexes on a
+//! zero-allocation linear-time Thompson NFA (`grep_regex.rs`). Falls back cleanly via
+//! `STATUS_COMPATIBILITY (4)` whenever JVM Unicode or exotic Java regex semantics are needed.
 
+use crate::grep_regex::{GrepRegex, NfaScratch};
 use crate::{
-    FileBytes, LiteralNeedle, MAX_FILE_BYTES, MAX_QUERY_BYTES, MAX_RESULTS, Response,
+    FileReadStatus, LiteralNeedle, MAX_FILE_BYTES, MAX_QUERY_BYTES, MAX_RESULTS, Response,
     STATUS_CANCELLED, STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer,
-    all_ascii_or_caseless_non_ascii, check_cancelled, is_native_case_fold_query, read_file,
-    scan_lines_params, task,
+    all_ascii_or_caseless_non_ascii, check_cancelled, count_lines_between, emit, find_line_end,
+    is_native_case_fold_query, read_file_into, scan_lines_params, task,
 };
+use std::collections::VecDeque;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -20,6 +23,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAGIC_WALK: u32 = 0x3252_5853; // "SXR2"
 const STATUS_COMPATIBILITY: i32 = 4;
+const FLAG_FILES_ONLY: u32 = 1;
+const FLAG_IGNORE_CASE: u32 = 2;
+const FLAG_REGEX: u32 = 4;
 const MAX_REQUEST_BYTES: usize = 512 * 1024;
 const MAX_ROOT_BYTES: usize = 4096;
 const MAX_EXCLUDE_BYTES: usize = 4096;
@@ -34,6 +40,7 @@ struct WalkRequest<'a> {
     context: usize,
     files_only: bool,
     ignore_ascii_case: bool,
+    regex: bool,
     root: &'a str,
     query: &'a str,
     exclude: &'a str,
@@ -68,7 +75,7 @@ impl<'a> WalkRequest<'a> {
             || !(1..=MAX_FILES_CAP).contains(&max_files)
             || !(1..=MAX_RESULTS).contains(&max_results)
             || context > 5
-            || flags > 3
+            || flags > (FLAG_FILES_ONLY | FLAG_IGNORE_CASE | FLAG_REGEX)
             || max_file_bytes != MAX_FILE_BYTES
         {
             return None;
@@ -79,7 +86,8 @@ impl<'a> WalkRequest<'a> {
         if at != bytes.len() {
             return None;
         }
-        let ignore_ascii_case = flags & 2 != 0;
+        let ignore_ascii_case = flags & FLAG_IGNORE_CASE != 0;
+        let regex = flags & FLAG_REGEX != 0;
         if root.is_empty()
             || root.len() > MAX_ROOT_BYTES
             || root.contains('\0')
@@ -96,8 +104,9 @@ impl<'a> WalkRequest<'a> {
             max_files,
             max_results,
             context,
-            files_only: flags & 1 != 0,
+            files_only: flags & FLAG_FILES_ONLY != 0,
             ignore_ascii_case,
+            regex,
             root,
             query,
             exclude,
@@ -105,12 +114,22 @@ impl<'a> WalkRequest<'a> {
     }
 }
 
+enum Matcher<'a> {
+    Literal(LiteralNeedle<'a>),
+    Regex {
+        compiled: GrepRegex,
+        scratch: NfaScratch,
+    },
+}
+
 struct WalkContext<'a> {
     req: &'a WalkRequest<'a>,
-    needle: LiteralNeedle<'a>,
+    matcher: Matcher<'a>,
     needs_caseless_text: bool,
+    needs_ascii_text: bool,
     cancelled: &'a AtomicBool,
     scanned: usize,
+    file_buf: Vec<u8>,
     hit_paths: Vec<String>,
     rows: Response,
 }
@@ -141,50 +160,90 @@ impl<'a> WalkContext<'a> {
             let Some(path_str) = child_path.to_str() else {
                 return Err(STATUS_COMPATIBILITY);
             };
-            let Ok(meta) = fs::metadata(&child_path) else {
+            // Check exclusion BEFORE file_type/metadata to avoid stat() on ignored subtrees.
+            if !self.req.exclude.is_empty() && path_str.contains(self.req.exclude) {
                 continue;
-            };
-            let excluded = !self.req.exclude.is_empty() && path_str.contains(self.req.exclude);
-            if meta.is_file() {
-                if !excluded && meta.len() <= MAX_FILE_BYTES as u64 {
-                    self.scan_candidate(path_str)?;
+            }
+            match entry.file_type() {
+                Ok(ft) if ft.is_dir() => {
+                    self.walk_dir(&child_path, depth + 1)?;
                 }
-            } else if meta.is_dir() && !excluded {
-                self.walk_dir(&child_path, depth + 1)?;
+                Ok(ft) if ft.is_file() => {
+                    self.scan_candidate(path_str, true)?;
+                }
+                Ok(ft) if !ft.is_symlink() => {
+                    // Skip sockets, FIFOs, and device nodes without stat().
+                }
+                _ => {
+                    let Ok(meta) = fs::metadata(&child_path) else {
+                        continue;
+                    };
+                    if meta.is_file() {
+                        if meta.len() <= MAX_FILE_BYTES as u64 {
+                            self.scan_candidate(path_str, false)?;
+                        }
+                    } else if meta.is_dir() {
+                        self.walk_dir(&child_path, depth + 1)?;
+                    }
+                }
             }
         }
         Ok(())
     }
 
-    fn scan_candidate(&mut self, path_str: &str) -> Result<(), i32> {
+    fn scan_candidate(&mut self, path_str: &str, known_regular: bool) -> Result<(), i32> {
         if self.full() {
             return Ok(());
         }
-        let file_bytes = read_file(path_str, self.cancelled)?;
-        self.scanned += 1;
-        let bytes = match file_bytes {
-            FileBytes::Skip => return Ok(()),
-            FileBytes::Compatibility => return Err(STATUS_COMPATIBILITY),
-            FileBytes::Bytes(b) => b,
-        };
-        let Ok(text) = str::from_utf8(&bytes) else {
+        match read_file_into(path_str, known_regular, &mut self.file_buf, self.cancelled)? {
+            FileReadStatus::TooLarge => return Ok(()),
+            FileReadStatus::Skip => {
+                self.scanned += 1;
+                return Ok(());
+            }
+            FileReadStatus::Compatibility => return Err(STATUS_COMPATIBILITY),
+            FileReadStatus::Ready => {
+                self.scanned += 1;
+            }
+        }
+        let Ok(text) = str::from_utf8(&self.file_buf) else {
             return Err(STATUS_COMPATIBILITY);
         };
+        if self.needs_ascii_text && !text.is_ascii() {
+            return Err(STATUS_COMPATIBILITY);
+        }
         if self.needs_caseless_text && !all_ascii_or_caseless_non_ascii(text) {
             return Err(STATUS_COMPATIBILITY);
         }
         let next_path_index = self.hit_paths.len();
         let before_rows = self.rows.rows;
-        scan_lines_params(
-            self.req.max_results,
-            self.req.context,
-            self.req.files_only,
-            &self.needle,
-            next_path_index,
-            text,
-            self.cancelled,
-            &mut self.rows,
-        )?;
+        match &mut self.matcher {
+            Matcher::Literal(needle) => {
+                scan_lines_params(
+                    self.req.max_results,
+                    self.req.context,
+                    self.req.files_only,
+                    needle,
+                    next_path_index,
+                    text,
+                    self.cancelled,
+                    &mut self.rows,
+                )?;
+            }
+            Matcher::Regex { compiled, scratch } => {
+                scan_regex_lines(
+                    self.req.max_results,
+                    self.req.context,
+                    self.req.files_only,
+                    compiled,
+                    scratch,
+                    next_path_index,
+                    text,
+                    self.cancelled,
+                    &mut self.rows,
+                )?;
+            }
+        }
         if self.rows.rows > before_rows {
             self.hit_paths.push(path_str.to_owned());
         }
@@ -192,15 +251,176 @@ impl<'a> WalkContext<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn scan_regex_lines(
+    max_results: usize,
+    context: usize,
+    files_only: bool,
+    regex: &GrepRegex,
+    scratch: &mut NfaScratch,
+    path: usize,
+    text: &str,
+    cancelled: &AtomicBool,
+    response: &mut Response,
+) -> Result<(), i32> {
+    let bytes = text.as_bytes();
+    if regex.has_prefilter() {
+        let Some(first_hit) = regex.prefilter_find_from(bytes, 0, cancelled)? else {
+            return Ok(());
+        };
+        if files_only {
+            let mut cursor = 0usize;
+            let mut pending_hit = Some(first_hit);
+            while let Some(hit) = match pending_hit.take() {
+                Some(h) => Some(h),
+                None => regex.prefilter_find_from(bytes, cursor, cancelled)?,
+            } {
+                let line_start = memchr::memrchr2(b'\n', b'\r', &bytes[cursor..hit])
+                    .map_or(cursor, |rel| cursor + rel + 1);
+                let line_end = find_line_end(bytes, hit, cancelled)?;
+                let line = &text[line_start..line_end];
+                if regex.is_match(line, scratch) {
+                    response.row(path, 0, 2, "", cancelled)?;
+                    return Ok(());
+                }
+                if line_end == bytes.len() {
+                    return Ok(());
+                }
+                let mut next = line_end + 1;
+                if bytes[line_end] == b'\r' && next < bytes.len() && bytes[next] == b'\n' {
+                    next += 1;
+                }
+                cursor = next;
+            }
+            return Ok(());
+        }
+        if context == 0 {
+            let mut cursor = 0usize;
+            let mut number = 1u32;
+            let mut pending_hit = Some(first_hit);
+            while response.rows < max_results {
+                let hit_opt = match pending_hit.take() {
+                    Some(h) => Some(h),
+                    None => regex.prefilter_find_from(bytes, cursor, cancelled)?,
+                };
+                let Some(hit) = hit_opt else {
+                    return Ok(());
+                };
+                let line_start = memchr::memrchr2(b'\n', b'\r', &bytes[cursor..hit])
+                    .map_or(cursor, |rel| cursor + rel + 1);
+                number += count_lines_between(bytes, cursor, line_start);
+                let line_end = find_line_end(bytes, hit, cancelled)?;
+                let line = &text[line_start..line_end];
+                if regex.is_match(line, scratch) {
+                    response.row(path, number, 0, line, cancelled)?;
+                }
+                if line_end == bytes.len() {
+                    return Ok(());
+                }
+                let mut next = line_end + 1;
+                if bytes[line_end] == b'\r' && next < bytes.len() && bytes[next] == b'\n' {
+                    next += 1;
+                }
+                cursor = next;
+                number += 1;
+            }
+            return Ok(());
+        }
+    }
+
+    let mut previous: VecDeque<(u32, &str)> = VecDeque::with_capacity(context);
+    let mut number = 0u32;
+    let mut after = 0usize;
+    let mut last_emitted = 0u32;
+    let mut start = 0usize;
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(STATUS_CANCELLED);
+        }
+        let mut at = find_line_end(bytes, start, cancelled)?;
+        number += 1;
+        let line = &text[start..at];
+        let matched = regex.is_match(line, scratch);
+        if matched && files_only {
+            response.row(path, 0, 2, "", cancelled)?;
+            return Ok(());
+        }
+        if matched {
+            for &(before_number, before_line) in &previous {
+                emit(
+                    response,
+                    max_results,
+                    path,
+                    before_number,
+                    1,
+                    before_line,
+                    &mut last_emitted,
+                    cancelled,
+                )?;
+            }
+            emit(
+                response,
+                max_results,
+                path,
+                number,
+                0,
+                line,
+                &mut last_emitted,
+                cancelled,
+            )?;
+            after = context;
+        } else if after > 0 {
+            emit(
+                response,
+                max_results,
+                path,
+                number,
+                1,
+                line,
+                &mut last_emitted,
+                cancelled,
+            )?;
+            after -= 1;
+        }
+        if response.rows >= max_results || at == bytes.len() {
+            return Ok(());
+        }
+        if context > 0 {
+            previous.push_back((number, line));
+            if previous.len() > context {
+                previous.pop_front();
+            }
+        }
+        let delimiter = bytes[at];
+        at += 1;
+        if delimiter == b'\r' && at < bytes.len() && bytes[at] == b'\n' {
+            at += 1;
+        }
+        start = at;
+    }
+}
+
 fn walk_and_scan(req: &WalkRequest<'_>, cancelled: &AtomicBool) -> Result<Vec<u8>, i32> {
-    let needle = LiteralNeedle::new(req.query, req.ignore_ascii_case, cancelled)?;
-    let needs_caseless_text = matches!(needle, LiteralNeedle::AsciiCaseFold { .. });
+    let (matcher, needs_caseless_text, needs_ascii_text) = if req.regex {
+        let compiled =
+            GrepRegex::compile(req.query, req.ignore_ascii_case).map_err(|_| STATUS_COMPATIBILITY)?;
+        let caseless = compiled.needs_caseless_text();
+        let ascii_only = compiled.needs_ascii_text();
+        let scratch = NfaScratch::new(compiled.num_states());
+        (Matcher::Regex { compiled, scratch }, caseless, ascii_only)
+    } else {
+        let needle = LiteralNeedle::new(req.query, req.ignore_ascii_case, cancelled)?;
+        let caseless = matches!(needle, LiteralNeedle::AsciiCaseFold { .. });
+        (Matcher::Literal(needle), caseless, false)
+    };
     let mut ctx = WalkContext {
         req,
-        needle,
+        matcher,
         needs_caseless_text,
+        needs_ascii_text,
         cancelled,
         scanned: 0,
+        file_buf: Vec::with_capacity(32 * 1024),
         hit_paths: Vec::new(),
         rows: Response::new(),
     };
@@ -311,6 +531,37 @@ mod tests {
         out
     }
 
+    fn decode_rows(res: &[u8]) -> (u32, Vec<String>, Vec<(u32, u32, u32, String)>) {
+        assert_eq!(u32::from_le_bytes(res[0..4].try_into().unwrap()), MAGIC_WALK);
+        let scanned = u32::from_le_bytes(res[4..8].try_into().unwrap());
+        let path_count = u32::from_le_bytes(res[8..12].try_into().unwrap()) as usize;
+        let row_count = u32::from_le_bytes(res[12..16].try_into().unwrap()) as usize;
+        let mut off = 16usize;
+        let mut paths = Vec::with_capacity(path_count);
+        for _ in 0..path_count {
+            let len = u32::from_le_bytes(res[off..off + 4].try_into().unwrap()) as usize;
+            off += 4;
+            paths.push(String::from_utf8(res[off..off + len].to_vec()).unwrap());
+            off += len;
+        }
+        let mut rows = Vec::with_capacity(row_count);
+        for _ in 0..row_count {
+            let file_idx = u32::from_le_bytes(res[off..off + 4].try_into().unwrap());
+            let number = u32::from_le_bytes(res[off + 4..off + 8].try_into().unwrap());
+            let marker = u32::from_le_bytes(res[off + 8..off + 12].try_into().unwrap());
+            let len = u32::from_le_bytes(res[off + 12..off + 16].try_into().unwrap()) as usize;
+            off += 16;
+            let mut u16s = Vec::with_capacity(len);
+            for _ in 0..len {
+                u16s.push(u16::from_le_bytes(res[off..off + 2].try_into().unwrap()));
+                off += 2;
+            }
+            rows.push((file_idx, number, marker, String::from_utf16(&u16s).unwrap()));
+        }
+        assert_eq!(off, res.len());
+        (scanned, paths, rows)
+    }
+
     #[test]
     fn walk_and_scan_skips_excluded_dirs_binary_files_and_emits_only_hit_paths() {
         let dir = temp_dir("walk");
@@ -321,17 +572,86 @@ mod tests {
         fs::write(dir.join("src/miss.txt"), "nothing here\n").unwrap();
         fs::write(dir.join("src/hit.kt"), "line1\nval NEEDLE = 1\nline3\n").unwrap();
 
-        let req_bytes = build_walk_req(&dir, "needle", ".git", 1, 2, 400, 60);
+        let req_bytes = build_walk_req(&dir, "needle", ".git", 1, FLAG_IGNORE_CASE, 400, 60);
         let parsed = WalkRequest::parse(&req_bytes).unwrap();
         let never = AtomicBool::new(false);
         let res = walk_and_scan(&parsed, &never).unwrap();
-        assert_eq!(u32::from_le_bytes(res[0..4].try_into().unwrap()), MAGIC_WALK);
-        let scanned = u32::from_le_bytes(res[4..8].try_into().unwrap());
-        let path_count = u32::from_le_bytes(res[8..12].try_into().unwrap());
-        let row_count = u32::from_le_bytes(res[12..16].try_into().unwrap());
+        let (scanned, paths, rows) = decode_rows(&res);
         assert_eq!(scanned, 3); // bin.dat + miss.txt + hit.kt (skipping .git)
-        assert_eq!(path_count, 1); // only hit.kt emitted in path table
-        assert_eq!(row_count, 3); // context 1: line1 (-), line2 (:), line3 (-)
+        assert_eq!(paths.len(), 1); // only hit.kt emitted in path table
+        assert_eq!(rows.len(), 3); // context 1: line1 (-), line2 (:), line3 (-)
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_and_scan_regex_supports_prefilter_context_files_only_empty_line_and_compat_fallback() {
+        let dir = temp_dir("regex");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("src/code.kt"),
+            "package demo\r\nfunny()\nprivate fun searchInFiles(a: Int)\n// TODO: clean\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/miss.kt"), "val x = 1\nval y = 2\n").unwrap();
+
+        let never = AtomicBool::new(false);
+
+        // 1. Prefiltered regex with false-positive prefilter line ("funny()") + CRLF line numbers.
+        let req_bytes = build_walk_req(&dir, r"fun\s+\w+\(", ".git", 0, FLAG_REGEX, 400, 60);
+        let parsed = WalkRequest::parse(&req_bytes).unwrap();
+        let (scanned, paths, rows) = decode_rows(&walk_and_scan(&parsed, &never).unwrap());
+        assert_eq!(scanned, 2);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, 3); // line 3
+        assert_eq!(rows[0].2, 0); // match marker
+        assert_eq!(rows[0].3, "private fun searchInFiles(a: Int)");
+
+        // 2. Regex with context lines + ignore_case.
+        let req_bytes = build_walk_req(
+            &dir,
+            r"todo:\s+clean",
+            ".git",
+            1,
+            FLAG_REGEX | FLAG_IGNORE_CASE,
+            400,
+            60,
+        );
+        let parsed = WalkRequest::parse(&req_bytes).unwrap();
+        let (_, _, rows) = decode_rows(&walk_and_scan(&parsed, &never).unwrap());
+        assert_eq!(rows.len(), 3);
+        assert_eq!((rows[0].1, rows[0].2), (3, 1));
+        assert_eq!((rows[1].1, rows[1].2), (4, 0));
+        assert_eq!((rows[2].1, rows[2].2), (5, 1)); // trailing empty line context
+
+        // 3. Trailing empty line matching `^$`.
+        let req_bytes = build_walk_req(&dir, "^$", ".git", 0, FLAG_REGEX, 400, 60);
+        let parsed = WalkRequest::parse(&req_bytes).unwrap();
+        let (_, _, rows) = decode_rows(&walk_and_scan(&parsed, &never).unwrap());
+        assert_eq!(rows.len(), 2); // code.kt line 5 + miss.kt line 3
+
+        // 4. files_only with prefilter.
+        let req_bytes = build_walk_req(
+            &dir,
+            r"TODO|FIXME",
+            ".git",
+            0,
+            FLAG_REGEX | FLAG_FILES_ONLY,
+            400,
+            60,
+        );
+        let parsed = WalkRequest::parse(&req_bytes).unwrap();
+        let (_, paths, rows) = decode_rows(&walk_and_scan(&parsed, &never).unwrap());
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].ends_with("code.kt"));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].2, 2);
+
+        // 5. Unsupported lookaround returns STATUS_COMPATIBILITY cleanly.
+        let req_bytes = build_walk_req(&dir, r"(?=fun)fun", ".git", 0, FLAG_REGEX, 400, 60);
+        let parsed = WalkRequest::parse(&req_bytes).unwrap();
+        assert_eq!(walk_and_scan(&parsed, &never), Err(STATUS_COMPATIBILITY));
 
         let _ = fs::remove_dir_all(&dir);
     }

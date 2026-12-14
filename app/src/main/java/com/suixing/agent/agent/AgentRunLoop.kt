@@ -100,7 +100,16 @@ internal suspend fun AgentRun.runLoop(
     // question, and it is the same list the prompt is about to summarise.
     val readable = registry.all().any { it.spec.name == "skill_read" }
     val goalStore = goals
-    var goalText = goalStore?.let { withContext(Dispatchers.IO) { it.read().objectiveFor(chatId) } }.orEmpty()
+    val (initialGoalText, skillHeaders) = if (goalStore != null || readable) {
+        withContext(Dispatchers.IO) {
+            val g = goalStore?.read()?.objectiveFor(chatId).orEmpty()
+            val headers = if (readable) skills.listHeaders() else emptyList()
+            g to headers
+        }
+    } else {
+        "" to emptyList()
+    }
+    var goalText = initialGoalText
     var goalMode = false
     var goalClosing = false
     var subagentSummaryOnly = false
@@ -119,51 +128,23 @@ internal suspend fun AgentRun.runLoop(
         awaitSubagentsBeforeFinish()
         return finish(LoopExit.GoalStopped)
     }
-    val skillCatalog = withContext(Dispatchers.Default) {
-        if (readable) skills.catalog(skills.listHeaders()) else ""
-    }
-    val systemText = withContext(Dispatchers.Default) {
-        buildSystemPrompt(settings, registry, skillCatalog, memory.entries.value, profile.text.value, goalText)
-    }
-    breakSystem = systemText.length / 4
-    wire += ChatMessage.system(systemText)
-
-    // A checkpoint stands in for everything up to its last message. Replaying the whole history
-    // and summarising it again would pay for the same summary on every following turn, and the
-    // prefix would never match the previous request — which is exactly what the endpoint's
-    // prompt cache keys on.
+    // Fuse pure startup prompt/history preparation into one Default hop instead of 5 separate Main↔Default round-trips.
     val window = settings.contextWindowFor(settings.model)
-    // A disk tail carries its verified summary; a complete transcript verifies both endpoints here.
-    val checkpoint = withContext(Dispatchers.Default) {
-        resumeCheckpoint ?: reusableCheckpoint(history, checkpoints)
-    }
-    val resumeAt = checkpoint?.let { saved -> history.indexOfFirst { it.id == saved.toMessageId } }
-    val hasCheckpoint = checkpoint != null && resumeAt != null && resumeAt >= 0
-    // **这段纯计算挪出主线程**（issue #36）：`trim` 要对历史做 O(条数) 的 token 估算与列表切片，
-    // `sanitize`/`ensureQuestionKept` 再各扫一遍 —— 大会话每轮几十万字符。
-    // 而 `runLoop` 的调用上下文是 `viewModelScope`（Main），于是**每一轮**都在主线程上做这件事，
-    // 正撞上用户在别的会话里滑动（用户反馈：「有会话在跑时，切到别的会话滑动会卡」）。
-    // 只搬纯计算：wire 的追加与事件顺序都在块外，线程归属不变。
-    val replayed = withContext(Dispatchers.Default) {
-        if (hasCheckpoint) {
-            // **裁完必须仍有人问的那句话**（issue #37 第一条）：若裁出来的只有一条超大工具结果，
-            // `sanitize` 会把它当孤儿丢掉 ⇒ 请求里没有任何 user，模型答非所问。
+    val skillCatalog = withContext(Dispatchers.Default) {
+        val context = currentCoroutineContext()
+        val catalog = if (readable) skills.catalog(skillHeaders) else ""
+        val systemText = buildSystemPrompt(settings, registry, catalog, memory.entries.value, profile.text.value, goalText)
+        breakSystem = systemText.length / 4
+        wire += ChatMessage.system(systemText)
+        val checkpoint = resumeCheckpoint ?: reusableCheckpoint(history, checkpoints)
+        val resumeAt = checkpoint?.let { saved -> history.indexOfFirst { it.id == saved.toMessageId } }
+        val hasCheckpoint = checkpoint != null && resumeAt != null && resumeAt >= 0
+        val replayed = if (hasCheckpoint) {
             sanitize(ensureQuestionKept(trim(history.drop(resumeAt + 1), window), history))
         } else {
-            // No checkpoint, or one whose message is no longer in the transcript: the transcript is
-            // what decides the prompt, so a checkpoint that no longer lines up is ignored rather
-            // than half-applied.
             sanitize(ensureQuestionKept(trim(history, window), history))
         }
-    }
-    if (hasCheckpoint) wire += ChatMessage.system("[上下文摘要] ${checkpoint.summary}")
-    // The messages themselves are never removed from the conversation — the usage watermark
-    // counts them — which is why the span is found by id and the replay is a slice, not a rewrite.
-    // **消息 → wire 的转换也放后台**（issue #36 同类）：每条都要做字符串拼装
-    // （工具输出最长 8000 字符/条、一轮几十条），而它每轮都在主线程上跑一遍。
-    // This block exclusively owns wire/spans until it returns; no per-message list/Pair.
-    withContext(Dispatchers.Default) {
-        val context = currentCoroutineContext()
+        if (hasCheckpoint) wire += ChatMessage.system("[上下文摘要] ${checkpoint.summary}")
         var from = wire.size
         val counts = appendToWireBatch(wire, replayed, settings) { context.ensureActive() }
         for (index in replayed.indices) {
@@ -171,6 +152,7 @@ internal suspend fun AgentRun.runLoop(
             spans += WireSpan(replayed[index].id, from, end)
             from = end
         }
+        catalog
     }
 
     // A ceiling of 0 (or less) means the user set none: the loop then ends only when

@@ -61,6 +61,13 @@ internal object NativeFileSearch {
                 (caseSensitive || isNativeCaseFoldQuery(query)) } &&
             available
 
+    /** Single-JNI tree walk supports both literal and regex queries (unsupported syntax falls back cleanly). */
+    fun supportsWalk(query: String, caseSensitive: Boolean, regex: Boolean): Boolean =
+        query.isNotEmpty() &&
+            query.toByteArray(Charsets.UTF_8).let { it.size <= MAX_QUERY_BYTES && it.toString(Charsets.UTF_8) == query &&
+                (caseSensitive || isNativeCaseFoldQuery(query)) } &&
+            available
+
     internal fun isNativeCaseFoldQuery(query: String): Boolean = isNativeCaseFoldText(query)
 
     internal fun isNativeCaseFoldText(text: String): Boolean {
@@ -176,7 +183,7 @@ internal object NativeFileSearch {
         return NativeSearchBatch(processed, compatibility, rows)
     }
 
-    /** Single-JNI tree walk + literal SIMD scan; returns null on fallback/compatibility. */
+    /** Single-JNI tree walk + SIMD literal or Thompson NFA regex scan; returns null on fallback. */
     suspend fun walkAndScan(
         root: File,
         query: String,
@@ -186,10 +193,11 @@ internal object NativeFileSearch {
         maxFiles: Int,
         limit: Int,
         caseSensitive: Boolean,
+        regex: Boolean = false,
         maxDepth: Int = 12,
     ): NativeWalkSearchResult? = withContext(Dispatchers.IO) {
         if (!available || root.javaClass != File::class.java) return@withContext null
-        val request = encodeWalk(root, query, exclude, context, filesOnly, maxFiles, limit, caseSensitive, maxDepth)
+        val request = encodeWalk(root, query, exclude, context, filesOnly, maxFiles, limit, caseSensitive, regex, maxDepth)
             ?: return@withContext null
         val bytes = suspendCancellableCoroutine<ByteArray?> { continuation ->
             val handle = NativeFileSearchJni.nativeCreate()
@@ -226,6 +234,7 @@ internal object NativeFileSearch {
         maxFiles: Int,
         limit: Int,
         caseSensitive: Boolean,
+        regex: Boolean,
         maxDepth: Int,
     ): ByteArray? {
         if (context !in 0..5 || maxFiles !in 1..5000 || limit !in 1..500 || maxDepth !in 0..30) return null
@@ -247,7 +256,7 @@ internal object NativeFileSearch {
         integer(maxFiles)
         integer(limit)
         integer(context)
-        integer((if (filesOnly) 1 else 0) or (if (caseSensitive) 0 else 2))
+        integer((if (filesOnly) 1 else 0) or (if (caseSensitive) 0 else 2) or (if (regex) 4 else 0))
         integer(MAX_FILE_BYTES)
         integer(rootBytes.size); output.write(rootBytes)
         integer(queryBytes.size); output.write(queryBytes)

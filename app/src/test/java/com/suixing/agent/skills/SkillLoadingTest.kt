@@ -101,4 +101,23 @@ class SkillLoadingTest {
         val headers = store().listHeaders()
         assertEquals(listOf("_under", "alpha", "Beta", "中文"), headers.map { it.id })
     }
+
+    @Test fun `listHeaders caches unchanged metadata and invalidates on save and delete`() = runBlocking {
+        addSkill("demo", "---\nname: First\ndescription: v1\n---\nbody1")
+        val store = store()
+        val first = store.listHeaders().single()
+        assertEquals("First", first.name)
+        assertEquals("v1", first.description)
+        // Second call hits header cache with identical metadata.
+        assertEquals(first, store.listHeaders().single())
+        // Saving updates the file and invalidates the cached header immediately.
+        store.save("demo", "---\nname: Second\ndescription: v2\n---\nbody2", enabled = true)
+        val updated = store.listHeaders().single()
+        assertEquals("Second", updated.name)
+        assertEquals("v2", updated.description)
+        assertTrue(updated.enabled)
+        // Deleting clears the cache entry cleanly.
+        assertTrue(store.delete("demo"))
+        assertTrue(store.listHeaders().isEmpty())
+    }
 }

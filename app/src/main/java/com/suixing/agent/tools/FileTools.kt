@@ -609,8 +609,7 @@ class FileTools(private val context: Context) : ToolGroup() {
             val hitFiles = LinkedHashSet<String>()
             var scanned = 0
             val searchContext = currentCoroutineContext()
-            val useNative = NativeFileSearch.supports(query, caseSensitive, regex != null)
-            if (useNative) {
+            if (NativeFileSearch.supportsWalk(query, caseSensitive, regex != null)) {
                 val nativeWalk = NativeFileSearch.walkAndScan(
                     root = root,
                     query = query,
@@ -620,6 +619,7 @@ class FileTools(private val context: Context) : ToolGroup() {
                     maxFiles = maxFiles,
                     limit = limit,
                     caseSensitive = caseSensitive,
+                    regex = regex != null,
                 )
                 if (nativeWalk != null) {
                     val found = if (filesOnly) {
@@ -638,6 +638,7 @@ class FileTools(private val context: Context) : ToolGroup() {
                     }
                 }
             }
+            val useNative = NativeFileSearch.supports(query, caseSensitive, regex != null)
             val pending = ArrayList<File>(NativeFileSearch.BATCH_SIZE)
             fun full(): Boolean = hits.size >= limit || hitFiles.size >= limit || scanned >= maxFiles
             fun scanKotlin(file: File) {

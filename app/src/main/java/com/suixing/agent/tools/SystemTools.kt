@@ -320,18 +320,19 @@ class SystemTools(
         if (text.isEmpty()) return ToolResult.failure("缺少参数 text")
         val manager = context.getSystemService(ClipboardManager::class.java)
             ?: return ToolResult.failure("无法访问剪贴板服务")
-        val done = onMainThread {
-            runCatching { manager.setPrimaryClip(ClipData.newPlainText("Suixing", text)) }.isSuccess
+        val (done, readBack) = onMainThread {
+            val ok = runCatching { manager.setPrimaryClip(ClipData.newPlainText("Suixing", text)) }.isSuccess
+            if (!ok) {
+                false to null
+            } else {
+                // **读回核验**（issue #44 第一条）：同一次主线程投递里直接同步读回，省去二次 Handler 往返。
+                val verified = runCatching {
+                    manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                }.getOrNull()
+                true to verified
+            }
         }
         if (!done) return ToolResult.failure("写入剪贴板失败")
-        // **读回核验**（issue #44 第一条）：`setPrimaryClip` 不抛异常不代表写进去了 ——
-        // 部分 ROM（尤其带剪贴板隐私保护的）会静默丢弃，模型看到"成功"就继续下一步，
-        // 用户粘贴出来是旧内容。写完全文读回比对，不一致就如实报出来。
-        val readBack = onMainThread {
-            runCatching {
-                manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-            }.getOrNull()
-        }
         return when {
             readBack == text -> ToolResult.success("已写入剪贴板（${text.length} 字，已读回校验）")
             readBack == null -> ToolResult.failure(

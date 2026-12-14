@@ -195,7 +195,7 @@ internal data class SkillState(
 class SkillStore(private val context: Context) {
     /** Where users drop skill folders; reachable through any file manager. */
     val root: File
-        get() = File(context.getExternalFilesDir(null) ?: context.filesDir, SKILLS_DIR)
+        get() = File(com.suixing.agent.tools.workspaceDir(context), SKILLS_DIR)
 
     /**
      * Internal rather than external on purpose: this is app state, not user
@@ -214,6 +214,8 @@ class SkillStore(private val context: Context) {
         prettyPrint = true
     }
     @Volatile private var lastDisabled: Set<String>? = null
+    private data class CachedSkillHeader(val length: Long, val lastModified: Long, val skill: Skill)
+    private val headerCache = java.util.concurrent.ConcurrentHashMap<String, CachedSkillHeader>()
 
     suspend fun list(): List<Skill> = withContext(Dispatchers.IO) {
         listScanned(includeBody = true)
@@ -225,13 +227,61 @@ class SkillStore(private val context: Context) {
     }
 
     private fun listScanned(includeBody: Boolean): List<Skill> {
-        val found = scanSkills(root, includeBody)
+        val found = if (includeBody) scanSkills(root, includeBody = true) else scanSkillsCachedHeaders(root)
         val stored = readState()
         // Ids whose folder is gone: dropping them here is what keeps a re-imported
         // skill from coming back switched off because of an old entry.
         val state = stored.pruning(found.map { it.id }.toSet())
         if (state != stored) writeState(state)
         return found.map { state.of(it) }
+    }
+
+    /** Reuses parsed skill headers when file size and mtime match, avoiding repeated disk reads per run. */
+    private fun scanSkillsCachedHeaders(dir: File): List<Skill> {
+        if (!dir.isDirectory) {
+            headerCache.clear()
+            return emptyList()
+        }
+        val children = dir.listFiles().orEmpty()
+        if (children.isEmpty()) {
+            headerCache.clear()
+            return emptyList()
+        }
+        children.sortWith { a, b -> compareNameIgnoreCaseAsc(a.name, b.name) }
+        val out = ArrayList<Skill>(children.size)
+        val seenPaths = HashSet<String>(children.size * 2)
+        for (child in children) {
+            val file: File
+            val folder: File
+            when {
+                child.isDirectory -> {
+                    file = findSkillEntryFile(child) ?: continue
+                    folder = child
+                }
+                child.isFile && child.name.endsWith(".md", ignoreCase = true) -> {
+                    file = child
+                    folder = dir
+                }
+                else -> continue
+            }
+            val key = file.absolutePath
+            seenPaths.add(key)
+            val len = file.length()
+            val mtime = file.lastModified()
+            val cached = headerCache[key]
+            val skill = if (cached != null && cached.length == len && cached.lastModified == mtime) {
+                cached.skill
+            } else {
+                parseSkill(folder, file, includeBody = false).also { parsed ->
+                    headerCache[key] = CachedSkillHeader(len, mtime, parsed)
+                }
+            }
+            out.add(skill)
+        }
+        if (headerCache.size > seenPaths.size) {
+            headerCache.keys.retainAll(seenPaths)
+        }
+        return out
     }
 
     /** UI preview may read a disabled skill; only find() admits one to the model. */
@@ -291,6 +341,7 @@ class SkillStore(private val context: Context) {
         }
         val file = File(folder, SKILL_FILE_NAME)
         file.writeText(content)
+        headerCache.remove(file.absolutePath)
         val state = if (enabled) readState().createdByModel(clean) else readState().admitting(clean, source, url)
         writeState(state)
         state.of(parseSkill(folder, file))
@@ -306,7 +357,10 @@ class SkillStore(private val context: Context) {
         }
         // Both tables forget it: a skill saved again under a deleted id must come back as a
         // new one — switched off, and with no stale download URL or timestamp.
-        if (removed) writeState(readState().forgetting(id))
+        if (removed) {
+            headerCache.clear()
+            writeState(readState().forgetting(id))
+        }
         removed
     }
 
@@ -331,6 +385,7 @@ class SkillStore(private val context: Context) {
                 if (copyFile(child, File(root, name))) landed += name.dropLast(3)
             }
         }
+        headerCache.clear()
         admit(landed, SkillSource.USER)
         landed.size
     }
@@ -347,6 +402,7 @@ class SkillStore(private val context: Context) {
         ensureRoot()
         val target = File(root, name)
         if (!copyFile(source, target)) return@withContext null
+        headerCache.remove(target.absolutePath)
         val skill = parseSkill(root, target)
         val state = readState().admitting(skill.id, SkillSource.USER)
         writeState(state)
@@ -407,6 +463,7 @@ class SkillStore(private val context: Context) {
             if (folder.listFiles().orEmpty().isEmpty()) folder.delete()
             throw error
         }
+        headerCache.remove(file.absolutePath)
         val state = readState().admitting(id, SkillSource.DOWNLOADED, url = clean)
         writeState(state)
         state.of(parseSkill(folder, file))

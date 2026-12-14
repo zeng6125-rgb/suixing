@@ -174,6 +174,25 @@ class FileToolsSearchTest {
         )
     }
 
+    @Test
+    fun `grep regex handles code patterns alternation context files_only and lookaround fallback`() = runBlocking {
+        val dir = workspace()
+        File(dir, "Sample.kt").writeText("package demo\nfunny()\nprivate fun searchInFiles(x: Int)\n// TODO: fix\n")
+        val t = tools(dir)
+        val fnHit = t.runForTest("grep_files", args("root" to dir.path, "query" to """fun\s+\w+\(""", "regex" to true))
+        assertTrue(fnHit.output, fnHit.ok && ":3: private fun searchInFiles(x: Int)" in fnHit.output && "funny" !in fnHit.output)
+
+        val altHit = t.runForTest("grep_files", args("root" to dir.path, "query" to "TODO|FIXME", "regex" to true, "context" to 1))
+        assertTrue(altHit.output, altHit.ok && ":4: // TODO: fix" in altHit.output && ":3-" in altHit.output)
+
+        val filesOnlyHit = t.runForTest("grep_files", args("root" to dir.path, "query" to """\bsearchInFiles\b""", "regex" to true, "files_only" to true))
+        assertTrue(filesOnlyHit.output, filesOnlyHit.ok && filesOnlyHit.output.contains("Sample.kt"))
+
+        // Lookaround triggers Kotlin compatibility fallback while keeping identical match output.
+        val lookaround = t.runForTest("grep_files", args("root" to dir.path, "query" to "(?=fun)fun\\s+\\w+", "regex" to true))
+        assertTrue(lookaround.output, lookaround.ok && ":3: private fun searchInFiles(x: Int)" in lookaround.output)
+    }
+
     // --- list_dir ---
 
     @Test
