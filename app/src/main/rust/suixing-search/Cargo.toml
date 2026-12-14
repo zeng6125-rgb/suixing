@@ -13,10 +13,10 @@ crate-type = ["staticlib", "rlib"]
 rust-app = []
 
 [dependencies]
-libc = "=0.2.189"
-memchr = "=2.8.3"
-serde = "=1.0.229"
-serde_json = { version = "=1.0.151", features = ["raw_value", "arbitrary_precision", "preserve_order"] }
+libc = "=0.2.191"
+memchr = "=2.8.4"
+serde = "=1.0.230"
+serde_json = { version = "=1.0.157", features = ["raw_value", "arbitrary_precision", "preserve_order"] }
 
 [profile.release]
 lto = "fat"
