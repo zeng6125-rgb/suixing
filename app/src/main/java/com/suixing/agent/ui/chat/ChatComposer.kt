@@ -2038,8 +2038,16 @@ private fun ApprovalModeIcon(approvalMode: ApprovalMode) {
                 role = Role.Image
             }
             .drawWithCache {
-                val filter = ColorFilter.tint(approvalTint.value)
+                var lastColor = Color.Unspecified
+                var cachedFilter: ColorFilter? = null
                 onDrawBehind {
+                    val tint = approvalTint.value
+                    val filter = if (tint == lastColor && cachedFilter != null) {
+                        cachedFilter
+                    } else {
+                        lastColor = tint
+                        ColorFilter.tint(tint).also { cachedFilter = it }
+                    }
                     with(painter) {
                         draw(
                             size = size,

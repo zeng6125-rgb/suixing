@@ -323,11 +323,11 @@ private suspend fun fetch(args: JsonObject): ToolResult {
         if (bytes.isEmpty()) return ""
         val declared = RE_HEADER_CHARSET.find(response.header("Content-Type").orEmpty())
             ?.groupValues?.get(1)
-        // **只解码前 4KB 去嗅探 charset**（优化清单 tools-P1）：原来把 ≤1MB 的整段正文用
-        // ISO_8859_1 解成一个大 String，只为在开头找一个 meta 标签。
-        val head = String(bytes, 0, minOf(bytes.size, 4096), Charsets.ISO_8859_1)
-        val fromMeta = RE_META_CHARSET.find(head)?.groupValues?.get(1)
-        val name = declared ?: fromMeta ?: "utf-8"
+        // Skip allocating a 4KB ISO-8859-1 sniffing string + regex scan when Content-Type already declares a charset.
+        val name = declared ?: run {
+            val head = String(bytes, 0, minOf(bytes.size, 4096), Charsets.ISO_8859_1)
+            RE_META_CHARSET.find(head)?.groupValues?.get(1)
+        } ?: "utf-8"
         val charset = runCatching { Charset.forName(name) }.getOrDefault(Charsets.UTF_8)
         val text = runCatching { String(bytes, charset) }.getOrElse { String(bytes, Charsets.UTF_8) }
         return if (truncated) {

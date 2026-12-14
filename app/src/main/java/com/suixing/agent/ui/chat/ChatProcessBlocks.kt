@@ -69,7 +69,11 @@ internal fun ProcessCard(
     // （预览曾用 metaStyle()＝labelMedium×12/13，比标题小一档）。
     val headerStyle = MaterialTheme.typography.labelMedium
     // *折叠条切换后视口不动** —— 不在这里做任何事：这一项变高变矮会把上方内容推走，而 ChatScreen
-    val cardModifier = remember(modifier) { modifier.then(ProcessFillWidthModifier) }
+    val cardModifier = if (modifier === Modifier) {
+        ProcessFillWidthModifier
+    } else {
+        remember(modifier) { modifier.then(ProcessFillWidthModifier) }
+    }
     Column(cardModifier) {
         val headerHeight = processHeaderHeight()
         val headerBaseModifier = remember(headerHeight) { ProcessFillWidthModifier.height(headerHeight) }

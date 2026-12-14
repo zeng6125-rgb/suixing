@@ -416,23 +416,24 @@ class SuixingAccessibilityService : AccessibilityService() {
             return "(副屏已关闭或无法读取其尺寸)"
         }
         val (width, height) = size
-        val builder = StringBuilder()
+        val builder = StringBuilder(4096)
         builder.append("屏幕: ").append(width).append('x').append(height)
         if (displayId >= 0) builder.append("（虚拟屏 displayId=").append(displayId).append("，无障碍）")
         else builder.append("（主屏，无障碍）")
         builder.append('\n')
-        val windowBounds = Rect().also { root.getBoundsInScreen(it) }
-        builder.append("活动窗口 bounds=(").append(windowBounds.left).append(',').append(windowBounds.top)
-            .append(',').append(windowBounds.right).append(',').append(windowBounds.bottom).append(")；坐标为屏幕绝对坐标\n")
+        val scratchBounds = Rect()
+        root.getBoundsInScreen(scratchBounds)
+        builder.append("活动窗口 bounds=(").append(scratchBounds.left).append(',').append(scratchBounds.top)
+            .append(',').append(scratchBounds.right).append(',').append(scratchBounds.bottom).append(")；坐标为屏幕绝对坐标\n")
         builder.append("包名: ").append(root.packageName?.toString() ?: "未知").append('\n')
         val counter = intArrayOf(0)
-        // 访问计数与时间预算（issue #57 §2）：`counter` 只在 `describe` 返回非空时递增，
+        // 访问计数与时间预算（issue #57 §2）：`counter` 只在 `appendNodeDescription` 命中时递增，
         // 「有趣的少、总数多」的页面（装饰容器堆叠、WebView）会一路遍历到 maxDepth，
         // 而每个没命中预取缓存的 `getChild` 可能是一次跨进程调用。这里给整棵树加硬闸。
         val visits = intArrayOf(0)
         val startedAt = SystemClock.uptimeMillis()
         val deadline = startedAt + DUMP_TIME_BUDGET_MS
-        try { walk(root, 0, maxDepth, maxNodes, builder, counter, visits, deadline) }
+        try { walk(root, 0, maxDepth, maxNodes, builder, scratchBounds, counter, visits, deadline) }
         finally { root.recycleIfLegacy() }
         if (counter[0] == 0) builder.append("(界面上没有可交互元素)")
         val cost = SystemClock.uptimeMillis() - startedAt
@@ -473,6 +474,7 @@ class SuixingAccessibilityService : AccessibilityService() {
         maxDepth: Int,
         maxNodes: Int,
         builder: StringBuilder,
+        scratchBounds: Rect,
         counter: IntArray,
         visits: IntArray,
         deadline: Long,
@@ -480,49 +482,82 @@ class SuixingAccessibilityService : AccessibilityService() {
         if (depth > maxDepth || counter[0] >= maxNodes) return
         // 每个访问到的节点都计数并查时间预算 —— 这是原来唯一缺的闸（有没有输出都算访问）。
         if (visits[0]++ >= DUMP_MAX_VISITS || SystemClock.uptimeMillis() >= deadline) return
-        val line = describe(node, counter[0])
-        if (line != null) {
-            builder.append(line).append('\n')
+        if (appendNodeDescription(node, counter[0], scratchBounds, builder)) {
+            builder.append('\n')
             counter[0]++
         }
         for (index in 0 until node.childCount) {
             if (counter[0] >= maxNodes || visits[0] >= DUMP_MAX_VISITS) return
             if (SystemClock.uptimeMillis() >= deadline) return
             val child = node.getChild(index) ?: continue
-            try { walk(child, depth + 1, maxDepth, maxNodes, builder, counter, visits, deadline) }
+            try { walk(child, depth + 1, maxDepth, maxNodes, builder, scratchBounds, counter, visits, deadline) }
             finally { child.recycleIfLegacy() }
         }
     }
 
-    private fun describe(node: AccessibilityNodeInfo, index: Int): String? {
+    private fun appendNodeDescription(
+        node: AccessibilityNodeInfo,
+        index: Int,
+        bounds: Rect,
+        builder: StringBuilder,
+    ): Boolean {
         val text = node.text?.toString()?.trim().orEmpty()
         val description = node.contentDescription?.toString()?.trim().orEmpty()
         val editable = node.isEditable
+        val clickable = node.isClickable
+        val scrollable = node.isScrollable
+        val checkable = node.isCheckable
         val interesting = text.isNotEmpty() || description.isNotEmpty() ||
-            node.isClickable || node.isScrollable || editable || node.isCheckable
-        if (!interesting) return null
+            clickable || scrollable || editable || checkable
+        if (!interesting) return false
 
-        val bounds = Rect().also { node.getBoundsInScreen(it) }
-        if (bounds.width() <= 0 || bounds.height() <= 0) return null
+        node.getBoundsInScreen(bounds)
+        if (bounds.width() <= 0 || bounds.height() <= 0) return false
 
-        val builder = StringBuilder()
         builder.append('[').append(index).append("] ")
-        builder.append(node.className?.toString()?.substringAfterLast('.') ?: "View")
-        if (text.isNotEmpty()) builder.append(" text=\"").append(text.take(120)).append('"')
+        val className = node.className?.toString()
+        if (className != null) {
+            val dot = className.lastIndexOf('.')
+            if (dot >= 0 && dot + 1 < className.length) {
+                builder.append(className, dot + 1, className.length)
+            } else {
+                builder.append(className)
+            }
+        } else {
+            builder.append("View")
+        }
+        if (text.isNotEmpty()) {
+            builder.append(" text=\"")
+            builder.append(text, 0, minOf(text.length, 120))
+            builder.append('"')
+        }
         if (description.isNotEmpty() && description != text) {
-            builder.append(" desc=\"").append(description.take(80)).append('"')
+            builder.append(" desc=\"")
+            builder.append(description, 0, minOf(description.length, 80))
+            builder.append('"')
         }
         builder.append(" center=(").append(bounds.centerX()).append(',').append(bounds.centerY()).append(')')
         builder.append(" bounds=(").append(bounds.left).append(',').append(bounds.top)
             .append(',').append(bounds.right).append(',').append(bounds.bottom).append(')')
-        val flags = ArrayList<String>(4)
-        if (node.isClickable) flags.add("clickable")
-        if (node.isScrollable) flags.add("scrollable")
-        if (editable) flags.add("editable")
-        if (node.isCheckable) flags.add(if (node.isChecked) "checked" else "unchecked")
-        if (flags.isNotEmpty()) builder.append(' ').append(flags.joinToString(","))
-        node.viewIdResourceName?.substringAfterLast('/')?.let { if (it.isNotEmpty()) builder.append(" id=").append(it) }
-        return builder.toString()
+        var hasFlag = false
+        fun appendFlag(flag: String) {
+            builder.append(if (hasFlag) ',' else ' ')
+            builder.append(flag)
+            hasFlag = true
+        }
+        if (clickable) appendFlag("clickable")
+        if (scrollable) appendFlag("scrollable")
+        if (editable) appendFlag("editable")
+        if (checkable) appendFlag(if (node.isChecked) "checked" else "unchecked")
+        val resId = node.viewIdResourceName
+        if (resId != null) {
+            val slash = resId.lastIndexOf('/')
+            val idStart = if (slash >= 0) slash + 1 else 0
+            if (idStart < resId.length) {
+                builder.append(" id=").append(resId, idStart, resId.length)
+            }
+        }
+        return true
     }
 
     // -------------------------------------------------------------- screenshots
@@ -608,7 +643,7 @@ class SuixingAccessibilityService : AccessibilityService() {
     }
 
     private fun toJpeg(bitmap: Bitmap, quality: Int): ByteArray {
-        val stream = ByteArrayOutputStream()
+        val stream = ByteArrayOutputStream(64 * 1024)
         check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(0, 100), stream)) { "JPEG compression failed" }
         return stream.toByteArray()
     }

@@ -42,7 +42,12 @@ data class ToolSpec(
     val name: String,
     val description: String,
     val parameters: JsonObject,
-)
+) {
+    /** Cached serialized schema character count so per-run prompt budgeting never re-serializes 45+ JSON trees. */
+    val estimatedSchemaChars: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        name.length + description.length + parameters.toString().length
+    }
+}
 
 data class ToolResult(
     val ok: Boolean,

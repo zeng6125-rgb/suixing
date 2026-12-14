@@ -193,9 +193,15 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
                 )
                 }
                 if (full && preview != null) {
-                    val payload by produceState<ByteArray?>(null, attachment.base64) {
+                    val cachedPayload = remember(attachment.base64) { ImagePayloadCache.peek(attachment.base64) }
+                    val payload by produceState<ByteArray?>(cachedPayload?.bytes, attachment.base64) {
+                        if (value != null) return@produceState
                         value = withContext(Dispatchers.Default) {
-                            runCatching { Base64.decode(attachment.base64, Base64.DEFAULT) }.getOrNull()
+                            runCatching {
+                                val bytes = Base64.decode(attachment.base64, Base64.DEFAULT)
+                                ImagePayloadCache.put(attachment.base64, DecodedImagePayload(bytes, imageCacheKey(bytes)))
+                                bytes
+                            }.getOrNull()
                         }
                     }
                     ImagePreviewBytes(
@@ -545,16 +551,20 @@ internal fun ImageBlock(base64: String) {
     var full by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // 图片是内存里的 base64（不是 URL），解码成字节交给 Coil 当 data：
-    // 它按内容做内存缓存键，滚出视口再滚回来直接命中，不必重新解码。
-    val decoded by produceState<Pair<ByteArray, String>?>(null, base64) {
+    // 先查 O(1) 进程级字节缓存，滚动复入视口首帧即命中，不重解 Base64 也不闪灰框。
+    val cached = remember(base64) { ImagePayloadCache.peek(base64) }
+    val decoded by produceState<DecodedImagePayload?>(cached, base64) {
+        if (value != null) return@produceState
         value = withContext(Dispatchers.Default) {
             runCatching {
                 val bytes = Base64.decode(base64, Base64.DEFAULT)
-                bytes to imageCacheKey(bytes)
+                DecodedImagePayload(bytes, imageCacheKey(bytes)).also {
+                    ImagePayloadCache.put(base64, it)
+                }
             }.getOrNull()
         }
     }
-    val bytes = decoded?.first
+    val bytes = decoded?.bytes
     // **必须包成 ByteBuffer**：Coil 3 的 fetcher 里没有 `ByteArray` 这一种 data 类型
     // （只有 ByteBuffer / File / Uri / String 等）。直接传 ByteArray 编译不报错、
     // 运行时静默不出图 —— 这个坑换成 ByteBuffer 才绕过去。
@@ -562,7 +572,7 @@ internal fun ImageBlock(base64: String) {
     val request = remember(context, decoded) {
         ImageRequest.Builder(context)
             .data(bytes?.let { java.nio.ByteBuffer.wrap(it).asReadOnlyBuffer() })
-            .memoryCacheKey(decoded?.second)
+            .memoryCacheKey(decoded?.cacheKey)
             .crossfade(false)
             .build()
     }
@@ -649,19 +659,23 @@ private fun ImageGridTile(
 ) {
     var full by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val decoded by produceState<Pair<ByteArray, String>?>(null, base64) {
+    val cached = remember(base64) { ImagePayloadCache.peek(base64) }
+    val decoded by produceState<DecodedImagePayload?>(cached, base64) {
+        if (value != null) return@produceState
         value = withContext(Dispatchers.Default) {
             runCatching {
                 val bytes = Base64.decode(base64, Base64.DEFAULT)
-                bytes to imageCacheKey(bytes)
+                DecodedImagePayload(bytes, imageCacheKey(bytes)).also {
+                    ImagePayloadCache.put(base64, it)
+                }
             }.getOrNull()
         }
     }
-    val bytes = decoded?.first
+    val bytes = decoded?.bytes
     val request = remember(context, decoded) {
         ImageRequest.Builder(context)
             .data(bytes?.let { java.nio.ByteBuffer.wrap(it).asReadOnlyBuffer() })
-            .memoryCacheKey(decoded?.second)
+            .memoryCacheKey(decoded?.cacheKey)
             .crossfade(false)
             .build()
     }

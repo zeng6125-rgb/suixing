@@ -378,12 +378,17 @@ class UiTools(
     /** Reads the main-screen tree through `uiautomator dump`; callers must reject virtual displays. */
     private suspend fun dumpNodes(): List<UiNode>? {
         val file = scratch("ui.xml")
-        withContext(Dispatchers.IO) { runCatching { file.delete() } }
+        withContext(Dispatchers.IO) { try { file.delete() } catch (_: Throwable) {} }
         shell("uiautomator dump ${file.absolutePath}") ?: return null
         val xml = withContext(Dispatchers.IO) {
-            runCatching { if (file.exists()) file.readText() else "" }.getOrDefault("")
+            try {
+                if (file.exists()) file.readText() else ""
+            } catch (_: Throwable) {
+                ""
+            } finally {
+                try { file.delete() } catch (_: Throwable) {}
+            }
         }
-        withContext(Dispatchers.IO) { runCatching { file.delete() } }
         if (xml.isBlank()) return null
         return parseUiDump(xml)
     }
@@ -477,14 +482,16 @@ class UiTools(
             return ToolResult.failure("${shellName()} 截图没有产出内容：${result.render(300)}")
         }
 
-        val bytes = withContext(Dispatchers.IO) { encodeJpeg(png, maxWidth, quality) }
-            ?: return ToolResult.failure("截图拿到了，但解码失败。")
-        val kept = withContext(Dispatchers.IO) { saveShot(bytes) }
+        val encoded = withContext(Dispatchers.IO) {
+            val bytes = encodeJpeg(png, maxWidth, quality) ?: return@withContext null
+            val kept = saveShot(bytes)
+            Triple(bytes.size, kept, encodeScreenshotBase64(bytes))
+        } ?: return ToolResult.failure("截图拿到了，但解码失败。")
         return ToolResult.image(
-            "已通过 ${shellName()} 截图（${bytes.size / 1024} KB）" +
-                (kept?.let { "，原图：${it.absolutePath}（重看用 ui_screenshot path=$it）" } ?: "") +
+            "已通过 ${shellName()} 截图（${encoded.first / 1024} KB）" +
+                (encoded.second?.let { "，原图：${it.absolutePath}（重看用 ui_screenshot path=$it）" } ?: "") +
                 "，图片随下一条消息一起提供。",
-            encodeScreenshotBase64(bytes),
+            encoded.third,
         )
     }
 
@@ -505,20 +512,47 @@ class UiTools(
         file
     }.getOrNull()
 
+    private fun pngHeaderWidth(png: ByteArray): Int {
+        if (png.size < 24) return 0
+        if (png[0] != 0x89.toByte() || png[1] != 0x50.toByte() || png[2] != 0x4E.toByte() || png[3] != 0x47.toByte()) {
+            return 0
+        }
+        if (png[12] != 'I'.code.toByte() || png[13] != 'H'.code.toByte() || png[14] != 'D'.code.toByte() || png[15] != 'R'.code.toByte()) {
+            return 0
+        }
+        return ((png[16].toInt() and 0xFF) shl 24) or
+            ((png[17].toInt() and 0xFF) shl 16) or
+            ((png[18].toInt() and 0xFF) shl 8) or
+            (png[19].toInt() and 0xFF)
+    }
+
     private fun encodeJpeg(png: ByteArray, maxWidth: Int, quality: Int): ByteArray? = runCatching {
-        val decoded = BitmapFactory.decodeByteArray(png, 0, png.size)
-            ?: throw IllegalStateException("decode failed")
+        val headerWidth = pngHeaderWidth(png)
+        var sample = 1
+        if (headerWidth > maxWidth) {
+            while (headerWidth / (sample * 2) >= maxWidth) sample *= 2
+        }
+        val decoded = if (sample > 1) {
+            BitmapFactory.decodeByteArray(
+                png,
+                0,
+                png.size,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+        } else {
+            BitmapFactory.decodeByteArray(png, 0, png.size)
+        } ?: throw IllegalStateException("decode failed")
         var scaled: Bitmap? = null
         try {
-        scaled = if (decoded.width > maxWidth) {
-            val height = (decoded.height.toLong() * maxWidth / decoded.width).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(decoded, maxWidth, height, true)
-        } else {
-            decoded
-        }
-        val out = ByteArrayOutputStream(64 * 1024)
-        check(scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) { "JPEG compression failed" }
-        out.toByteArray()
+            scaled = if (decoded.width > maxWidth) {
+                val height = (decoded.height.toLong() * maxWidth / decoded.width).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, maxWidth, height, true)
+            } else {
+                decoded
+            }
+            val out = ByteArrayOutputStream(64 * 1024)
+            check(scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) { "JPEG compression failed" }
+            out.toByteArray()
         } finally {
             if (scaled !== decoded) scaled?.recycle()
             decoded.recycle()

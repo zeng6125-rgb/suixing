@@ -320,9 +320,7 @@ internal suspend fun AgentRun.runLoop(
             ToolTable(
                 pluginSpecs,
                 toolSpecs,
-                toolSpecs.sumOf {
-                    it.name.length + it.description.length + it.parameters.toString().length
-                } / 4,
+                toolSpecs.sumOf { it.estimatedSchemaChars } / 4,
             )
         }
         if (delegationAllowed) {
