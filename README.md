@@ -2,10 +2,10 @@
 
 手机端 AI Agent。接入兼容的 LLM 接口后，可在本地完成多轮对话、屏幕理解与 UI 自动化、文件读写、Shell / 交互式终端操作、内置浏览器检索以及定时任务执行。
 
-- **技术栈**：Kotlin + Jetpack Compose（Material 3，Compose BOM `2026.12.00` / Kotlin `2.5.0` / AGP `9.5.3` / Gradle `9.8.2`），可选 **MIUIX** (`0.9.5-rc05`) 主题，并通过 NDK/JNI 接入 **Rust `1.100.0`**（`suixing-search`）原生加速与终端仿真内核，图片加载基于 Coil `3.6.3`。
+- **技术栈**：Kotlin + Jetpack Compose（Material 3，Compose BOM `2026.12.00` / Kotlin `2.5.0` / AGP `9.5.3` / Gradle `9.9.4`），可选 **MIUIX** (`0.9.5-rc06`) 主题，并通过 NDK/JNI 接入 **Rust `1.100.0`**（`suixing-search`）原生加速与终端仿真内核，图片加载基于 Coil `3.7.0`。
 - **目标平台**：Android `8.0`（`minSdk 26`）及以上，`compileSdk 37.2`、`targetSdk 37`；包名沿用 `com.suixing.agent`。
 - **隐私与本地存储**：纯本地运行，无云同步与遥测；API Key 等凭据经 Android Keystore（AES/GCM）加密落盘（见 [SECURITY.md](SECURITY.md)）。会话采用 `chats/store/<id>.meta`（元数据与统计）与 `<id>.<gen>.jsonl`（增量追加日志），抽屉仅加载元数据、正文按需读取。
-- **当前版本**：**0.9.20**（`versionCode 748`），支持启动/前台自动检测 GitHub 正式版并应用内下载安装，打包产物与更新说明见 [Releases](https://github.com/zeng6125-rgb/suixing/releases)。
+- **当前版本**：**0.9.21**（`versionCode 749`），支持启动/前台自动检测 GitHub 正式版并应用内下载安装，打包产物与更新说明见 [Releases](https://github.com/zeng6125-rgb/suixing/releases)。
 
 ## 首次使用
 
@@ -91,7 +91,7 @@ app/src/main/java/com/suixing/agent/
    rustup target add --toolchain 1.100.0 aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
    cargo +1.100.0 fetch --locked --manifest-path app/src/main/rust/suixing-search/Cargo.toml
    ```
-2. **测试与出包**（使用仓库 Gradle Wrapper `9.8.2`；仅构建和测试 **Release** 变体，Debug 会追加 `.debug` 包名后缀且不代表 R8 真实性能）：
+2. **测试与出包**（使用仓库 Gradle Wrapper `9.9.4`；仅构建和测试 **Release** 变体，Debug 会追加 `.debug` 包名后缀且不代表 R8 真实性能）：
    ```bash
    # Rust 终端仿真单元测试
    cargo +1.100.0 test --release --locked --offline --manifest-path app/src/main/rust/suixing-search/Cargo.toml terminal::tests
