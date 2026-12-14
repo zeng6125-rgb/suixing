@@ -1,6 +1,7 @@
 package com.suixing.agent.tools
 
 import com.suixing.agent.core.NativeCore
+import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -8,12 +9,27 @@ import java.nio.ByteOrder
 internal object NativeUiDumpJni {
     external fun nativeParse(xml: String): ByteArray?
     external fun nativeFocusedPackage(dump: String): ByteArray?
+    external fun nativeParseFile(pathBytes: ByteArray, outStatus: IntArray): ByteArray?
+    external fun nativeRenderFile(pathBytes: ByteArray, maxNodes: Int, outStatus: IntArray): String?
 }
 
 internal object NativeUiDump {
     private const val MAGIC = 0x31555853
+    private const val STATUS_OK = 0
+    private const val STATUS_EMPTY = 1
     private const val MAX_UNITS = 4 * 1024 * 1024
+    private const val MAX_PATH_BYTES = 16 * 1024
     private const val MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+    sealed interface FileNodesOutcome {
+        data class Parsed(val nodes: List<UiNode>) : FileNodesOutcome
+        data object Empty : FileNodesOutcome
+    }
+
+    sealed interface FileRenderOutcome {
+        data class Rendered(val text: String) : FileRenderOutcome
+        data object Empty : FileRenderOutcome
+    }
 
     fun parse(xml: String): List<UiNode>? {
         if (!NativeCore.available || xml.length > MAX_UNITS) return null
@@ -23,6 +39,40 @@ internal object NativeUiDump {
             return null
         } ?: return null
         return decodeNodes(bytes)
+    }
+
+    fun parseFile(file: File): FileNodesOutcome? {
+        if (!NativeCore.available) return null
+        val pathBytes = file.absolutePath.toByteArray(Charsets.UTF_8)
+        if (pathBytes.isEmpty() || pathBytes.size > MAX_PATH_BYTES) return null
+        val status = intArrayOf(4)
+        val bytes = try {
+            NativeUiDumpJni.nativeParseFile(pathBytes, status)
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        return when (status[0]) {
+            STATUS_OK -> bytes?.let { FileNodesOutcome.Parsed(decodeNodes(it)) }
+            STATUS_EMPTY -> FileNodesOutcome.Empty
+            else -> null
+        }
+    }
+
+    fun renderFile(file: File, maxNodes: Int): FileRenderOutcome? {
+        if (!NativeCore.available || maxNodes <= 0) return null
+        val pathBytes = file.absolutePath.toByteArray(Charsets.UTF_8)
+        if (pathBytes.isEmpty() || pathBytes.size > MAX_PATH_BYTES) return null
+        val status = intArrayOf(4)
+        val rendered = try {
+            NativeUiDumpJni.nativeRenderFile(pathBytes, maxNodes, status)
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        return when (status[0]) {
+            STATUS_OK -> rendered?.let(FileRenderOutcome::Rendered)
+            STATUS_EMPTY -> FileRenderOutcome.Empty
+            else -> null
+        }
     }
 
     internal fun decodeNodes(bytes: ByteArray): List<UiNode> {

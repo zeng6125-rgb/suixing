@@ -18,6 +18,16 @@ int sx_web_html_to_text_u16(const std::uint16_t* input, std::size_t len, Utf16Bu
 int sx_web_decode_entities_u16(const std::uint16_t* input, std::size_t len, Utf16Buffer* output);
 int sx_web_parse_ddg(const std::uint16_t* input, std::size_t len, std::int32_t count,
                      SearchBuffer* output);
+int sx_web_fetch_bytes_u16(const std::uint8_t* bytes, std::size_t bytes_len,
+                           const std::uint16_t* content_type, std::size_t ct_len,
+                           const std::uint16_t* truncated_notice, std::size_t notice_len,
+                           std::int32_t raw, std::int32_t max_chars, Utf16Buffer* output);
+int sx_web_parse_ddg_bytes(const std::uint8_t* bytes, std::size_t bytes_len,
+                           const std::uint16_t* content_type, std::size_t ct_len,
+                           const std::uint16_t* truncated_notice, std::size_t notice_len,
+                           std::int32_t count, SearchBuffer* output);
+int sx_web_format_tavily_bytes_u16(const std::uint8_t* bytes, std::size_t bytes_len,
+                                   std::int32_t count, Utf16Buffer* output);
 void sx_search_free(std::uint8_t* data, std::size_t len);
 void sx_utf16_free(std::uint16_t* data, std::size_t len);
 }
@@ -166,6 +176,134 @@ Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeParseDuckDuckGo(
                                     reinterpret_cast<const jbyte*>(response.value.data));
         }
         return env->ExceptionCheck() ? nullptr : result;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeFetchBytesToText(
+        JNIEnv* env, jobject, jbyteArray bytes, jint bytesLen, jstring contentType,
+        jstring truncatedNotice, jboolean raw, jint maxChars) {
+    if (bytes == nullptr || bytesLen < 0 || maxChars <= 0 || env->ExceptionCheck()) return nullptr;
+    const jsize arrLen = env->GetArrayLength(bytes);
+    if (env->ExceptionCheck() || bytesLen > arrLen || bytesLen > kMaxInputUnits) return nullptr;
+    if (bytesLen == 0) {
+        static const jchar kEmpty = 0;
+        return env->NewString(&kEmpty, 0);
+    }
+    const jsize ctLen = contentType != nullptr ? env->GetStringLength(contentType) : 0;
+    const jsize noticeLen = truncatedNotice != nullptr ? env->GetStringLength(truncatedNotice) : 0;
+    if (env->ExceptionCheck() || ctLen < 0 || ctLen > 8192 || noticeLen < 0 || noticeLen > 4096) {
+        return nullptr;
+    }
+    try {
+        HybridUtf16Input<256> ctUnits(env, contentType, ctLen);
+        HybridUtf16Input<128> noticeUnits(env, truncatedNotice, noticeLen);
+        if (env->ExceptionCheck()) return nullptr;
+        jbyte* rawPtr = env->GetByteArrayElements(bytes, nullptr);
+        if (rawPtr == nullptr || env->ExceptionCheck()) return nullptr;
+        RustUtf16Response response;
+        const int status = sx_web_fetch_bytes_u16(
+                reinterpret_cast<const std::uint8_t*>(rawPtr),
+                static_cast<std::size_t>(bytesLen),
+                reinterpret_cast<const std::uint16_t*>(ctUnits.dataPtr),
+                ctUnits.count,
+                reinterpret_cast<const std::uint16_t*>(noticeUnits.dataPtr),
+                noticeUnits.count,
+                raw == JNI_TRUE ? 1 : 0,
+                maxChars,
+                &response.value);
+        env->ReleaseByteArrayElements(bytes, rawPtr, JNI_ABORT);
+        if (status != 0 || response.value.len > kMaxOutputUnits ||
+            (response.value.len > 0 && response.value.data == nullptr)) {
+            return nullptr;
+        }
+        if (response.value.len == 0) {
+            static const jchar kEmpty = 0;
+            return env->NewString(&kEmpty, 0);
+        }
+        return env->NewString(
+                reinterpret_cast<const jchar*>(response.value.data),
+                static_cast<jsize>(response.value.len));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeParseDuckDuckGoBytes(
+        JNIEnv* env, jobject, jbyteArray bytes, jint bytesLen, jstring contentType,
+        jstring truncatedNotice, jint count) {
+    if (bytes == nullptr || bytesLen < 0 || count < 0 || env->ExceptionCheck()) return nullptr;
+    const jsize arrLen = env->GetArrayLength(bytes);
+    if (env->ExceptionCheck() || bytesLen > arrLen || bytesLen > kMaxInputUnits) return nullptr;
+    const jsize ctLen = contentType != nullptr ? env->GetStringLength(contentType) : 0;
+    const jsize noticeLen = truncatedNotice != nullptr ? env->GetStringLength(truncatedNotice) : 0;
+    if (env->ExceptionCheck() || ctLen < 0 || ctLen > 8192 || noticeLen < 0 || noticeLen > 4096) {
+        return nullptr;
+    }
+    try {
+        HybridUtf16Input<256> ctUnits(env, contentType, ctLen);
+        HybridUtf16Input<128> noticeUnits(env, truncatedNotice, noticeLen);
+        if (env->ExceptionCheck()) return nullptr;
+        jbyte* rawPtr = bytesLen > 0 ? env->GetByteArrayElements(bytes, nullptr) : nullptr;
+        if (bytesLen > 0 && (rawPtr == nullptr || env->ExceptionCheck())) return nullptr;
+        RustResponse response;
+        const int status = sx_web_parse_ddg_bytes(
+                reinterpret_cast<const std::uint8_t*>(rawPtr),
+                static_cast<std::size_t>(bytesLen),
+                reinterpret_cast<const std::uint16_t*>(ctUnits.dataPtr),
+                ctUnits.count,
+                reinterpret_cast<const std::uint16_t*>(noticeUnits.dataPtr),
+                noticeUnits.count,
+                count,
+                &response.value);
+        if (rawPtr != nullptr) env->ReleaseByteArrayElements(bytes, rawPtr, JNI_ABORT);
+        if (status != 0 || response.value.len > kMaxOutputBytes ||
+            (response.value.len > 0 && response.value.data == nullptr)) {
+            return nullptr;
+        }
+        const auto resultSize = static_cast<jsize>(response.value.len);
+        jbyteArray result = env->NewByteArray(resultSize);
+        if (result == nullptr || env->ExceptionCheck()) return nullptr;
+        if (resultSize > 0) {
+            env->SetByteArrayRegion(result, 0, resultSize,
+                                    reinterpret_cast<const jbyte*>(response.value.data));
+        }
+        return env->ExceptionCheck() ? nullptr : result;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeFormatTavilyBytes(
+        JNIEnv* env, jobject, jbyteArray bytes, jint bytesLen, jint count) {
+    if (bytes == nullptr || bytesLen < 0 || count < 0 || env->ExceptionCheck()) return nullptr;
+    const jsize arrLen = env->GetArrayLength(bytes);
+    if (env->ExceptionCheck() || bytesLen > arrLen || bytesLen > kMaxInputUnits) return nullptr;
+    try {
+        jbyte* rawPtr = bytesLen > 0 ? env->GetByteArrayElements(bytes, nullptr) : nullptr;
+        if (bytesLen > 0 && (rawPtr == nullptr || env->ExceptionCheck())) return nullptr;
+        RustUtf16Response response;
+        const int status = sx_web_format_tavily_bytes_u16(
+                reinterpret_cast<const std::uint8_t*>(rawPtr),
+                static_cast<std::size_t>(bytesLen),
+                count,
+                &response.value);
+        if (rawPtr != nullptr) env->ReleaseByteArrayElements(bytes, rawPtr, JNI_ABORT);
+        if (status != 0 || response.value.len > kMaxOutputUnits ||
+            (response.value.len > 0 && response.value.data == nullptr)) {
+            return nullptr;
+        }
+        if (response.value.len == 0) {
+            static const jchar kEmpty = 0;
+            return env->NewString(&kEmpty, 0);
+        }
+        return env->NewString(
+                reinterpret_cast<const jchar*>(response.value.data),
+                static_cast<jsize>(response.value.len));
     } catch (...) {
         return nullptr;
     }

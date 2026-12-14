@@ -18,4 +18,14 @@ class NativeWebHtmlTest {
         assertEquals(" X", decodeEntities("&NbSp;X"))
         assertEquals("<>plain<\ntail", htmlToText("<>plain<<br>tail</p>"))
     }
+
+    @Test
+    fun `native byte wrappers guard invalid ranges cleanly`() {
+        val sample = "<p>Hello</p>".toByteArray(Charsets.UTF_8)
+        assertEquals(null, NativeWebHtml.fetchBytesToText(sample, -1, "text/html", null, false, 100))
+        assertEquals(null, NativeWebHtml.fetchBytesToText(sample, sample.size + 1, "text/html", null, false, 100))
+        assertEquals(null, NativeWebHtml.fetchBytesToText(sample, sample.size, "text/html", null, false, 0))
+        assertEquals(null, NativeWebHtml.parseDuckDuckGoBytes(sample, -1, "text/html", null, 5))
+        assertEquals(null, NativeWebHtml.formatTavilyBytes(sample, sample.size + 1, 5))
+    }
 }

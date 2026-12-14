@@ -96,6 +96,9 @@ class WebTools(
 
     override val tier: String = TIER_NONE
 
+    @Volatile
+    private var lastPartSweepMs: Long = 0L
+
     override suspend fun execute(name: String, args: JsonObject): ToolResult = when (name) {
         "web_fetch" -> fetch(args)
         "web_download" -> download(args)
@@ -120,7 +123,20 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                     if (!response.isSuccessful) {
                         return@readCancellable ToolResult.failure("Request failed: HTTP ${response.code} ${response.message}")
                     }
-                    val body = readText(response)
+                    val capped = readCapped(response)
+                    val notice = truncatedResponseNotice(capped.truncated)
+                    val nativeFormatted = NativeWebHtml.fetchBytesToText(
+                        bytes = capped.bytes,
+                        bytesLen = capped.size,
+                        contentType = response.header("Content-Type"),
+                        truncatedNotice = notice,
+                        raw = raw,
+                        maxChars = limit,
+                    )
+                    if (nativeFormatted != null) {
+                        return@readCancellable ToolResult.success("$url\n\n$nativeFormatted")
+                    }
+                    val body = decodeCappedText(capped, response)
                     val text = if (raw) body else htmlToText(body)
                     val head = text.take(limit)
                     val suffix = if (text.length > limit) {
@@ -148,7 +164,11 @@ private suspend fun fetch(args: JsonObject): ToolResult {
             runCatching {
                 // Leftovers from a download that was killed mid-write: the part file under this
                 // very target is deleted below, and this clears the ones nobody will retry.
-                sweepStaleParts(workspaceDir(context))
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastPartSweepMs >= PART_SWEEP_COOLDOWN_MS) {
+                    lastPartSweepMs = nowMs
+                    sweepStaleParts(workspaceDir(context), now = nowMs)
+                }
                 val target = resolveUserPath(context, rawPath)
                 requireWritableUserPath(context, target)
                 target.parentFile?.mkdirs()
@@ -231,10 +251,17 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                     .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
                 if (apiKey.isNotEmpty()) builder.header("Authorization", "Bearer $apiKey")
                 client.newCall(builder.build()).readCancellable { response ->
-                    val body = response.body.string()
+                    val capped = readCapped(response)
                     if (!response.isSuccessful) {
-                        return@readCancellable ToolResult.failure("Search failed: HTTP ${response.code} ${body.take(200)}")
+                        val errBody = String(capped.bytes, 0, capped.size, Charsets.UTF_8)
+                        return@readCancellable ToolResult.failure("Search failed: HTTP ${response.code} ${errBody.take(200)}")
                     }
+                    if (!capped.truncated) {
+                        NativeWebHtml.formatTavilyBytes(capped.bytes, capped.size, count)?.let { formatted ->
+                            return@readCancellable ToolResult.success(formatted)
+                        }
+                    }
+                    val body = String(capped.bytes, 0, capped.size, Charsets.UTF_8)
                     val results = runCatching {
                         Json.parseCoreValue(body).jsonObject["results"]?.jsonArray.orEmpty()
                     }.getOrElse { emptyList() }
@@ -269,8 +296,14 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                             "Tavily-compatible endpoint under 「设置 → 搜索接口」.",
                     )
                 }
-                val html = readText(response)
-                val hits = parseDuckDuckGo(html, count)
+                val capped = readCapped(response)
+                val hits = NativeWebHtml.parseDuckDuckGoBytes(
+                    rawBytes = capped.bytes,
+                    bytesLen = capped.size,
+                    contentType = response.header("Content-Type"),
+                    truncatedNotice = truncatedResponseNotice(capped.truncated),
+                    count = count,
+                ) ?: parseDuckDuckGo(decodeCappedText(capped, response), count)
                 if (hits.isEmpty()) {
                     return@readCancellable ToolResult.failure(
                         "Built-in search parsed no results (it may be rate-limited). You can set a " +
@@ -317,20 +350,26 @@ private suspend fun fetch(args: JsonObject): ToolResult {
         .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
         .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 
+    private class CappedBytes(val bytes: ByteArray, val size: Int, val truncated: Boolean)
+
+    private fun truncatedResponseNotice(truncated: Boolean): String? =
+        if (truncated) "\n… (response too large; only the first ${humanSize(MAX_FETCH_BYTES.toLong())} were read)" else null
+
     /** OkHttp only trusts the charset in Content-Type, so decode the bytes ourselves. */
-    private fun readText(response: Response): String {
-        val (bytes, truncated) = readCapped(response)
-        if (bytes.isEmpty()) return ""
+    private fun decodeCappedText(capped: CappedBytes, response: Response): String {
+        if (capped.size == 0) return ""
+        val bytes = capped.bytes
+        val size = capped.size
         val declared = RE_HEADER_CHARSET.find(response.header("Content-Type").orEmpty())
             ?.groupValues?.get(1)
         // Skip allocating a 4KB ISO-8859-1 sniffing string + regex scan when Content-Type already declares a charset.
         val name = declared ?: run {
-            val head = String(bytes, 0, minOf(bytes.size, 4096), Charsets.ISO_8859_1)
+            val head = String(bytes, 0, minOf(size, 4096), Charsets.ISO_8859_1)
             RE_META_CHARSET.find(head)?.groupValues?.get(1)
         } ?: "utf-8"
         val charset = runCatching { Charset.forName(name) }.getOrDefault(Charsets.UTF_8)
-        val text = runCatching { String(bytes, charset) }.getOrElse { String(bytes, Charsets.UTF_8) }
-        return if (truncated) {
+        val text = runCatching { String(bytes, 0, size, charset) }.getOrElse { String(bytes, 0, size, Charsets.UTF_8) }
+        return if (capped.truncated) {
             "$text\n… (response too large; only the first ${humanSize(MAX_FETCH_BYTES.toLong())} were read)"
         } else {
             text
@@ -342,22 +381,36 @@ private suspend fun fetch(args: JsonObject): ToolResult {
      * only then could anything be truncated, so one web_fetch of a big page — or of a URL that
      * turned out to be a video — can OOM the app; this stops reading at the cap instead.
      */
-    private fun readCapped(response: Response): Pair<ByteArray, Boolean> {
+    private fun readCapped(response: Response): CappedBytes {
         val body = response.body
         val declared = body.contentLength()
         body.byteStream().use { input ->
-            // 预分配（优化清单 tools-P2）：contentLength 已知时按它开，上限仍由 MAX_FETCH_BYTES 夹住。
-            val initial = if (declared in 1..MAX_FETCH_BYTES.toLong()) declared.toInt() else 16 * 1024
-            val out = ByteArrayOutputStream(initial)
-            val buffer = ByteArray(16 * 1024)
-            while (out.size() < MAX_FETCH_BYTES) {
-                val room = (MAX_FETCH_BYTES.toLong() - out.size()).coerceAtMost(buffer.size.toLong()).toInt()
-                val read = input.read(buffer, 0, room)
-                if (read <= 0) break
-                out.write(buffer, 0, read)
+            // When Content-Length is known and within cap, read directly into one exact buffer
+            // instead of allocating both ByteArrayOutputStream and out.toByteArray().
+            if (declared in 1..MAX_FETCH_BYTES.toLong()) {
+                val targetLen = declared.toInt()
+                val direct = ByteArray(targetLen)
+                var offset = 0
+                while (offset < targetLen) {
+                    val read = input.read(direct, offset, targetLen - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+                return CappedBytes(direct, offset, offset >= MAX_FETCH_BYTES)
             }
-            val bytes = out.toByteArray()
-            return bytes to (declared > MAX_FETCH_BYTES || bytes.size >= MAX_FETCH_BYTES)
+            val initial = if (declared > MAX_FETCH_BYTES) MAX_FETCH_BYTES else 16 * 1024
+            var buf = ByteArray(initial)
+            var total = 0
+            while (total < MAX_FETCH_BYTES) {
+                if (total == buf.size) {
+                    val nextCap = minOf(MAX_FETCH_BYTES, buf.size * 2)
+                    buf = buf.copyOf(nextCap)
+                }
+                val read = input.read(buf, total, buf.size - total)
+                if (read <= 0) break
+                total += read
+            }
+            return CappedBytes(buf, total, declared > MAX_FETCH_BYTES || total >= MAX_FETCH_BYTES)
         }
     }
 
@@ -365,6 +418,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
         const val MAX_DOWNLOAD_BYTES = 64L * 1024L * 1024L
+        const val PART_SWEEP_COOLDOWN_MS = 60_000L
 
         /**
          * How much of a fetched response may enter memory. The tool's own output is capped at

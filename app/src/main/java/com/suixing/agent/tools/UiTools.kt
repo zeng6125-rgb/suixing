@@ -351,10 +351,10 @@ class UiTools(
         val metrics = context.resources.displayMetrics
         // uiautomator has no display selector: this tree and its header always describe the main screen.
         val header = screenHeader(metrics.widthPixels, metrics.heightPixels, -1, "uiautomator")
-        val nodes = dumpNodes() ?: return ToolResult.failure(
+        val rendered = dumpRenderedText(maxNodes) ?: return ToolResult.failure(
             "${shellName()} 读界面失败，可以改用 ui_screenshot 看屏幕。",
         )
-        return ToolResult.success(header + renderUiNodes(nodes.take(maxNodes), nodes.size > maxNodes))
+        return ToolResult.success(header + rendered)
     }
 
     /**
@@ -375,22 +375,58 @@ class UiTools(
             ToolResult.failure("虚拟屏已关闭或变更，请重新查询屏幕后再操作。")
         } else null
 
-    /** Reads the main-screen tree through `uiautomator dump`; callers must reject virtual displays. */
-    private suspend fun dumpNodes(): List<UiNode>? {
+    /** Captures `uiautomator dump` into a temporary file; caller must delete the returned file. */
+    private suspend fun captureUiDumpFile(): File? {
         val file = scratch("ui.xml")
         withContext(Dispatchers.IO) { try { file.delete() } catch (_: Throwable) {} }
-        shell("uiautomator dump ${file.absolutePath}") ?: return null
-        val xml = withContext(Dispatchers.IO) {
+        if (shell("uiautomator dump ${file.absolutePath}") == null) {
+            withContext(Dispatchers.IO) { try { file.delete() } catch (_: Throwable) {} }
+            return null
+        }
+        return file
+    }
+
+    /** Direct file-to-text UI dump avoiding Java XML string and `List<UiNode>` allocations. */
+    private suspend fun dumpRenderedText(maxNodes: Int): String? {
+        val file = captureUiDumpFile() ?: return null
+        return withContext(Dispatchers.IO) {
             try {
-                if (file.exists()) file.readText() else ""
-            } catch (_: Throwable) {
-                ""
+                if (!file.exists()) return@withContext null
+                when (val native = NativeUiDump.renderFile(file, maxNodes)) {
+                    is NativeUiDump.FileRenderOutcome.Rendered -> native.text
+                    NativeUiDump.FileRenderOutcome.Empty -> null
+                    null -> {
+                        val xml = try { file.readText() } catch (_: Throwable) { "" }
+                        if (xml.isBlank()) null else {
+                            val nodes = parseUiDump(xml)
+                            renderUiNodes(nodes.take(maxNodes), nodes.size > maxNodes)
+                        }
+                    }
+                }
             } finally {
                 try { file.delete() } catch (_: Throwable) {}
             }
         }
-        if (xml.isBlank()) return null
-        return parseUiDump(xml)
+    }
+
+    /** Reads the main-screen tree through `uiautomator dump`; callers must reject virtual displays. */
+    private suspend fun dumpNodes(): List<UiNode>? {
+        val file = captureUiDumpFile() ?: return null
+        return withContext(Dispatchers.IO) {
+            try {
+                if (!file.exists()) return@withContext null
+                when (val native = NativeUiDump.parseFile(file)) {
+                    is NativeUiDump.FileNodesOutcome.Parsed -> native.nodes
+                    NativeUiDump.FileNodesOutcome.Empty -> null
+                    null -> {
+                        val xml = try { file.readText() } catch (_: Throwable) { "" }
+                        if (xml.isBlank()) null else parseUiDump(xml)
+                    }
+                }
+            } finally {
+                try { file.delete() } catch (_: Throwable) {}
+            }
+        }
     }
 
     private suspend fun screenshot(

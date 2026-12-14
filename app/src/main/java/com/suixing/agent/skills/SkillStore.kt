@@ -1,6 +1,8 @@
 package com.suixing.agent.skills
 
 import com.suixing.agent.core.decodeCoreValue
+import com.suixing.agent.data.ChatStore
+import com.suixing.agent.data.NativeChatMeta
 import com.suixing.agent.data.NativeConfigStores
 import android.content.Context
 import android.net.Uri
@@ -215,7 +217,11 @@ class SkillStore(private val context: Context) {
     }
     @Volatile private var lastDisabled: Set<String>? = null
     private data class CachedSkillHeader(val length: Long, val lastModified: Long, val skill: Skill)
+    private data class CachedDisabledState(val key: ChatStore.MetaKey, val disabled: Set<String>)
+    private data class CachedOriginsState(val key: ChatStore.MetaKey, val origins: Map<String, SkillOrigin>)
     private val headerCache = java.util.concurrent.ConcurrentHashMap<String, CachedSkillHeader>()
+    @Volatile private var cachedDisabledState: CachedDisabledState? = null
+    @Volatile private var cachedOriginsState: CachedOriginsState? = null
 
     suspend fun list(): List<Skill> = withContext(Dispatchers.IO) {
         listScanned(includeBody = true)
@@ -286,8 +292,9 @@ class SkillStore(private val context: Context) {
 
     /** UI preview may read a disabled skill; only find() admits one to the model. */
     suspend fun load(id: String): Skill? = withContext(Dispatchers.IO) {
-        val header = scanSkills(root, includeBody = false).firstOrNull { it.id == id } ?: return@withContext null
-        readState().of(parseSkill(File(header.path).parentFile!!, File(header.path)))
+        val header = scanSkillsCachedHeaders(root).firstOrNull { it.id == id } ?: return@withContext null
+        val file = File(header.path)
+        readState().of(parseSkill(file.parentFile!!, file))
     }
 
     /** The skill the model may actually use: a disabled one is not findable. */
@@ -295,23 +302,21 @@ class SkillStore(private val context: Context) {
         val wanted = query.trim()
         if (wanted.isEmpty()) return@withContext null
         val state = readState()
-        val direct = root.listFiles().orEmpty().sortedWith { a, b ->
-            compareNameIgnoreCaseAsc(a.name, b.name)
-        }.firstNotNullOfOrNull { child ->
-            when {
-                child.isDirectory && child.name.equals(wanted, true) -> SKILL_FILE_NAMES
-                    .map { File(child, it) }.firstOrNull { it.isFile }
-                child.isFile && child.extension.equals("md", true) && child.nameWithoutExtension.equals(wanted, true) -> child
-                else -> null
-            }
-        }
-        val header = direct?.let { parseSkill(it.parentFile!!, it, includeBody = false) }
-            ?: scanSkills(root, includeBody = false).firstOrNull { it.name.equals(wanted, true) }
+        val headers = scanSkillsCachedHeaders(root)
+        val header = headers.firstOrNull { it.id.equals(wanted, ignoreCase = true) }
+            ?: headers.firstOrNull { it.name.equals(wanted, ignoreCase = true) }
         header
             ?.let { state.of(it) }
             ?.takeIf { it.enabled }
-            ?.let { parseSkill(File(it.path).parentFile!!, File(it.path)).copy(
-                enabled = it.enabled, source = it.source, sourceUrl = it.sourceUrl, sourceAt = it.sourceAt) }
+            ?.let {
+                val file = File(it.path)
+                parseSkill(file.parentFile!!, file).copy(
+                    enabled = it.enabled,
+                    source = it.source,
+                    sourceUrl = it.sourceUrl,
+                    sourceAt = it.sourceAt,
+                )
+            }
     }
 
     suspend fun setEnabled(id: String, enabled: Boolean): Unit = withContext(Dispatchers.IO) {
@@ -431,7 +436,7 @@ class SkillStore(private val context: Context) {
             throw IllegalArgumentException("链接必须以 http:// 或 https:// 开头")
         }
         ensureRoot()
-        val existing = scanSkills(root, includeBody = false)
+        val existing = scanSkillsCachedHeaders(root)
         if (existing.size >= MAX_IMPORT_FILES) {
             throw IllegalStateException("技能数量已达上限（$MAX_IMPORT_FILES 个），先删掉一些再导入")
         }
@@ -539,16 +544,38 @@ class SkillStore(private val context: Context) {
     private fun readState(): SkillState = SkillState(disabled = readDisabled(), origins = readOrigins())
 
     private fun readDisabled(): Set<String> {
+        val nativeStat = NativeChatMeta.stat(stateFile)
+        if (nativeStat is NativeChatMeta.StatOutcome.NotFound) {
+            cachedDisabledState = null
+            return emptySet()
+        }
+        val statKey = (nativeStat as? NativeChatMeta.StatOutcome.Found)?.key
+        if (statKey != null) {
+            cachedDisabledState?.takeIf { it.key == statKey }?.let { return it.disabled }
+        }
         when (val native = NativeConfigStores.readStringSet(stateFile)) {
-            is NativeConfigStores.ReadResult.Loaded -> return native.value.also { lastDisabled = it }
-            NativeConfigStores.ReadResult.Missing -> return emptySet()
+            is NativeConfigStores.ReadResult.Loaded -> return native.value.also {
+                lastDisabled = it
+                if (statKey != null) cachedDisabledState = CachedDisabledState(statKey, it)
+            }
+            NativeConfigStores.ReadResult.Missing -> {
+                cachedDisabledState = null
+                return emptySet()
+            }
             NativeConfigStores.ReadResult.Fallback -> Unit
         }
-        if (!stateFile.isFile) return emptySet()
+        if (!stateFile.isFile) {
+            cachedDisabledState = null
+            return emptySet()
+        }
         return try {
-            json.decodeCoreValue(DISABLED_SERIALIZER, stateFile.readText()).also { lastDisabled = it }
+            json.decodeCoreValue(DISABLED_SERIALIZER, stateFile.readText()).also {
+                lastDisabled = it
+                if (statKey != null) cachedDisabledState = CachedDisabledState(statKey, it)
+            }
         } catch (error: Exception) {
-            val safe = lastDisabled ?: scanSkills(root, includeBody = false).map { it.id }.toSet()
+            cachedDisabledState = null
+            val safe = lastDisabled ?: scanSkillsCachedHeaders(root).map { it.id }.toSet()
             lastDisabled = safe
             try {
                 stateFile.copyTo(File(stateFile.parentFile, stateFile.name + ".corrupt"), overwrite = true)
@@ -560,6 +587,9 @@ class SkillStore(private val context: Context) {
                 val bytes = NativeConfigStores.encodeStringSet(safe, pretty = true)
                     ?: json.encodeToString(DISABLED_SERIALIZER, safe).toByteArray(Charsets.UTF_8)
                 writeAtomically(stateFile, bytes)
+                (NativeChatMeta.stat(stateFile) as? NativeChatMeta.StatOutcome.Found)?.let {
+                    cachedDisabledState = CachedDisabledState(it.key, safe)
+                }
             } catch (_: Throwable) {
             }
             safe
@@ -568,15 +598,35 @@ class SkillStore(private val context: Context) {
 
     /** An unreadable origin table only costs the page its headings; nothing else reads it. */
     private fun readOrigins(): Map<String, SkillOrigin> {
+        val nativeStat = NativeChatMeta.stat(originFile)
+        if (nativeStat is NativeChatMeta.StatOutcome.NotFound) {
+            cachedOriginsState = null
+            return emptyMap()
+        }
+        val statKey = (nativeStat as? NativeChatMeta.StatOutcome.Found)?.key
+        if (statKey != null) {
+            cachedOriginsState?.takeIf { it.key == statKey }?.let { return it.origins }
+        }
         when (val native = NativeConfigStores.readSkillOrigins(originFile)) {
-            is NativeConfigStores.ReadResult.Loaded -> return native.value
-            NativeConfigStores.ReadResult.Missing -> return emptyMap()
+            is NativeConfigStores.ReadResult.Loaded -> return native.value.also {
+                if (statKey != null) cachedOriginsState = CachedOriginsState(statKey, it)
+            }
+            NativeConfigStores.ReadResult.Missing -> {
+                cachedOriginsState = null
+                return emptyMap()
+            }
             NativeConfigStores.ReadResult.Fallback -> Unit
         }
-        if (!originFile.isFile) return emptyMap()
+        if (!originFile.isFile) {
+            cachedOriginsState = null
+            return emptyMap()
+        }
         return try {
-            json.decodeCoreValue(ORIGIN_SERIALIZER, originFile.readText())
+            json.decodeCoreValue(ORIGIN_SERIALIZER, originFile.readText()).also {
+                if (statKey != null) cachedOriginsState = CachedOriginsState(statKey, it)
+            }
         } catch (error: Exception) {
+            cachedOriginsState = null
             emptyMap()
         }
     }
@@ -604,12 +654,18 @@ class SkillStore(private val context: Context) {
             ?: json.encodeToString(DISABLED_SERIALIZER, state.disabled).toByteArray(Charsets.UTF_8)
         writeAtomically(stateFile, disabledBytes)
         lastDisabled = state.disabled
+        cachedDisabledState = (NativeChatMeta.stat(stateFile) as? NativeChatMeta.StatOutcome.Found)?.let {
+            CachedDisabledState(it.key, state.disabled)
+        }
         // Written only once there is something to remember: a device that never downloaded a
         // skill should not carry an empty file around for it.
         if (state.origins.isNotEmpty() || originFile.isFile) {
             val originBytes = NativeConfigStores.encodeSkillOrigins(state.origins, pretty = true)
                 ?: json.encodeToString(ORIGIN_SERIALIZER, state.origins).toByteArray(Charsets.UTF_8)
             writeAtomically(originFile, originBytes)
+            cachedOriginsState = (NativeChatMeta.stat(originFile) as? NativeChatMeta.StatOutcome.Found)?.let {
+                CachedOriginsState(it.key, state.origins)
+            }
         }
     }
 

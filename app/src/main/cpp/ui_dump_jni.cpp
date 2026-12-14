@@ -10,9 +10,17 @@ struct SearchBuffer {
     std::uint8_t* data;
     std::size_t len;
 };
+struct Utf16Buffer {
+    std::uint16_t* data;
+    std::size_t len;
+};
 int sx_ui_dump_parse(const std::uint16_t* xml, std::size_t len, SearchBuffer* output);
 int sx_ui_focused_package(const std::uint16_t* dump, std::size_t len, SearchBuffer* output);
+int sx_ui_dump_parse_file(const std::uint8_t* path, std::size_t path_len, SearchBuffer* output);
+int sx_ui_dump_render_file_u16(const std::uint8_t* path, std::size_t path_len,
+                               std::int32_t max_nodes, Utf16Buffer* output);
 void sx_search_free(std::uint8_t* data, std::size_t len);
+void sx_utf16_free(std::uint16_t* data, std::size_t len);
 }
 
 namespace {
@@ -35,6 +43,16 @@ struct RustResponse {
     RustResponse& operator=(const RustResponse&) = delete;
     ~RustResponse() {
         if (value.data != nullptr) sx_search_free(value.data, value.len);
+    }
+};
+
+struct RustUtf16Response {
+    Utf16Buffer value{nullptr, 0};
+    RustUtf16Response() = default;
+    RustUtf16Response(const RustUtf16Response&) = delete;
+    RustUtf16Response& operator=(const RustUtf16Response&) = delete;
+    ~RustUtf16Response() {
+        if (value.data != nullptr) sx_utf16_free(value.data, value.len);
     }
 };
 
@@ -119,4 +137,80 @@ Java_com_suixing_agent_tools_NativeUiDumpJni_nativeParse(JNIEnv* env, jobject, j
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_suixing_agent_tools_NativeUiDumpJni_nativeFocusedPackage(JNIEnv* env, jobject, jstring dump) {
     return runUtf16(env, dump, sx_ui_focused_package, "Invalid native focused package response.");
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_suixing_agent_tools_NativeUiDumpJni_nativeParseFile(
+        JNIEnv* env, jobject, jbyteArray pathBytes, jintArray outStatus) {
+    if (pathBytes == nullptr || outStatus == nullptr || env->ExceptionCheck()) return nullptr;
+    const jsize pathLen = env->GetArrayLength(pathBytes);
+    const jsize statusLen = env->GetArrayLength(outStatus);
+    if (env->ExceptionCheck() || pathLen <= 0 || pathLen > 16384 || statusLen < 1) return nullptr;
+    try {
+        jbyte* pathPtr = env->GetByteArrayElements(pathBytes, nullptr);
+        if (pathPtr == nullptr || env->ExceptionCheck()) return nullptr;
+        RustResponse response;
+        const int status = sx_ui_dump_parse_file(
+                reinterpret_cast<const std::uint8_t*>(pathPtr),
+                static_cast<std::size_t>(pathLen),
+                &response.value);
+        env->ReleaseByteArrayElements(pathBytes, pathPtr, JNI_ABORT);
+        jint statusVal = status;
+        env->SetIntArrayRegion(outStatus, 0, 1, &statusVal);
+        if (env->ExceptionCheck() || status != 0) return nullptr;
+        if (response.value.data == nullptr || response.value.len < 8 ||
+            response.value.len > kMaxResponseBytes) {
+            jint fallback = 4;
+            env->SetIntArrayRegion(outStatus, 0, 1, &fallback);
+            return nullptr;
+        }
+        const auto size = static_cast<jsize>(response.value.len);
+        jbyteArray result = env->NewByteArray(size);
+        if (result == nullptr || env->ExceptionCheck()) return nullptr;
+        env->SetByteArrayRegion(result, 0, size,
+                                reinterpret_cast<const jbyte*>(response.value.data));
+        return env->ExceptionCheck() ? nullptr : result;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_suixing_agent_tools_NativeUiDumpJni_nativeRenderFile(
+        JNIEnv* env, jobject, jbyteArray pathBytes, jint maxNodes, jintArray outStatus) {
+    if (pathBytes == nullptr || outStatus == nullptr || maxNodes <= 0 || env->ExceptionCheck()) {
+        return nullptr;
+    }
+    const jsize pathLen = env->GetArrayLength(pathBytes);
+    const jsize statusLen = env->GetArrayLength(outStatus);
+    if (env->ExceptionCheck() || pathLen <= 0 || pathLen > 16384 || statusLen < 1) return nullptr;
+    try {
+        jbyte* pathPtr = env->GetByteArrayElements(pathBytes, nullptr);
+        if (pathPtr == nullptr || env->ExceptionCheck()) return nullptr;
+        RustUtf16Response response;
+        const int status = sx_ui_dump_render_file_u16(
+                reinterpret_cast<const std::uint8_t*>(pathPtr),
+                static_cast<std::size_t>(pathLen),
+                maxNodes,
+                &response.value);
+        env->ReleaseByteArrayElements(pathBytes, pathPtr, JNI_ABORT);
+        jint statusVal = status;
+        env->SetIntArrayRegion(outStatus, 0, 1, &statusVal);
+        if (env->ExceptionCheck() || status != 0) return nullptr;
+        if (response.value.len > kMaxResponseBytes / 2 ||
+            (response.value.len > 0 && response.value.data == nullptr)) {
+            jint fallback = 4;
+            env->SetIntArrayRegion(outStatus, 0, 1, &fallback);
+            return nullptr;
+        }
+        if (response.value.len == 0) {
+            static const jchar kEmpty = 0;
+            return env->NewString(&kEmpty, 0);
+        }
+        return env->NewString(
+                reinterpret_cast<const jchar*>(response.value.data),
+                static_cast<jsize>(response.value.len));
+    } catch (...) {
+        return nullptr;
+    }
 }

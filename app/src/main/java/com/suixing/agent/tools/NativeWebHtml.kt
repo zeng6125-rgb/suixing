@@ -8,6 +8,26 @@ internal object NativeWebHtmlJni {
     external fun nativeHtmlToText(html: String): String?
     external fun nativeDecodeEntities(text: String): String?
     external fun nativeParseDuckDuckGo(html: String, count: Int): ByteArray?
+    external fun nativeFetchBytesToText(
+        bytes: ByteArray,
+        bytesLen: Int,
+        contentType: String?,
+        truncatedNotice: String?,
+        raw: Boolean,
+        maxChars: Int,
+    ): String?
+    external fun nativeParseDuckDuckGoBytes(
+        bytes: ByteArray,
+        bytesLen: Int,
+        contentType: String?,
+        truncatedNotice: String?,
+        count: Int,
+    ): ByteArray?
+    external fun nativeFormatTavilyBytes(
+        bytes: ByteArray,
+        bytesLen: Int,
+        count: Int,
+    ): String?
 }
 
 internal object NativeWebHtml {
@@ -17,6 +37,33 @@ internal object NativeWebHtml {
         if (!NativeCore.available || html.length > MAX_UNITS) return null
         return try {
             NativeWebHtmlJni.nativeHtmlToText(html)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun fetchBytesToText(
+        bytes: ByteArray,
+        bytesLen: Int = bytes.size,
+        contentType: String?,
+        truncatedNotice: String?,
+        raw: Boolean,
+        maxChars: Int,
+    ): String? {
+        if (!NativeCore.available || bytesLen < 0 || bytesLen > bytes.size ||
+            bytesLen > MAX_UNITS || maxChars <= 0
+        ) {
+            return null
+        }
+        return try {
+            NativeWebHtmlJni.nativeFetchBytesToText(
+                bytes,
+                bytesLen,
+                contentType,
+                truncatedNotice,
+                raw,
+                maxChars,
+            )
         } catch (_: UnsatisfiedLinkError) {
             null
         }
@@ -38,6 +85,53 @@ internal object NativeWebHtml {
         } catch (_: UnsatisfiedLinkError) {
             return null
         } ?: return null
+        return decodeDdgHits(bytes)
+    }
+
+    fun parseDuckDuckGoBytes(
+        rawBytes: ByteArray,
+        bytesLen: Int = rawBytes.size,
+        contentType: String?,
+        truncatedNotice: String?,
+        count: Int,
+    ): List<String>? {
+        if (!NativeCore.available || count < 0 || bytesLen < 0 ||
+            bytesLen > rawBytes.size || bytesLen > MAX_UNITS
+        ) {
+            return null
+        }
+        val bytes = try {
+            NativeWebHtmlJni.nativeParseDuckDuckGoBytes(
+                rawBytes,
+                bytesLen,
+                contentType,
+                truncatedNotice,
+                count,
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        } ?: return null
+        return decodeDdgHits(bytes)
+    }
+
+    fun formatTavilyBytes(
+        rawBytes: ByteArray,
+        bytesLen: Int = rawBytes.size,
+        count: Int,
+    ): String? {
+        if (!NativeCore.available || count < 0 || bytesLen < 0 ||
+            bytesLen > rawBytes.size || bytesLen > MAX_UNITS
+        ) {
+            return null
+        }
+        return try {
+            NativeWebHtmlJni.nativeFormatTavilyBytes(rawBytes, bytesLen, count)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    private fun decodeDdgHits(bytes: ByteArray): List<String>? {
         if (bytes.size < 4) return null
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val hitCount = buf.int

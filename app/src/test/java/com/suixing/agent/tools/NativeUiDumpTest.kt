@@ -88,4 +88,19 @@ class NativeUiDumpTest {
         val rendered = renderUiNodes(nodes)
         assertTrue(rendered.contains("editable"))
     }
+
+    @Test
+    fun `renderUiNodes matches native truncation and empty node format`() {
+        assertEquals("(界面上没有可交互元素)", renderUiNodes(emptyList()))
+        val nodes = listOf(
+            UiNode("Button", "确定", "确定", 10, 20, 110, 80, clickable = true, scrollable = false, editable = false, id = ""),
+            UiNode("EditText", "hello", "输入框", -10, 0, 90, 50, clickable = true, scrollable = true, editable = true, id = "input_box"),
+        )
+        assertEquals(
+            "[0] Button text=\"确定\" center=(60,50) bounds=(10,20,110,80) clickable\n" +
+                "[1] EditText text=\"hello\" desc=\"输入框\" center=(40,25) bounds=(-10,0,90,50) clickable,scrollable,editable id=input_box\n" +
+                "…（节点过多，已截断）",
+            renderUiNodes(nodes, truncated = true),
+        )
+    }
 }

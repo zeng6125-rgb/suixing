@@ -11,6 +11,7 @@ use std::slice;
 
 const COMPATIBILITY: i32 = 4;
 const MAX_INPUT_UNITS: usize = 4 * 1024 * 1024;
+const MAX_FETCH_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 /// # Safety
@@ -991,6 +992,387 @@ pub unsafe extern "C" fn sx_web_parse_ddg(
     }
 }
 
+fn write_utf16_buffer(output: *mut Utf16Buffer, units: Vec<u16>) -> i32 {
+    if units.len() > MAX_OUTPUT_BYTES / 2 {
+        return COMPATIBILITY;
+    }
+    if units.is_empty() {
+        return STATUS_OK;
+    }
+    let owned = units.into_boxed_slice();
+    let len = owned.len();
+    let data = Box::into_raw(owned) as *mut u16;
+    // SAFETY: Caller initialized `output` and releases `data` with `sx_utf16_free`.
+    unsafe { output.write(Utf16Buffer { data, len }) };
+    STATUS_OK
+}
+
+fn is_charset_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn extract_charset_token(haystack: &[u8]) -> Option<&[u8]> {
+    let mut pos = 0usize;
+    while pos + 8 < haystack.len() {
+        let rel = find_ci(&haystack[pos..], b"charset=")?;
+        let at = pos + rel;
+        let mut idx = at + 8;
+        if idx < haystack.len() && (haystack[idx] == b'"' || haystack[idx] == b'\'') {
+            idx += 1;
+        }
+        let start = idx;
+        while idx < haystack.len() && is_charset_token_byte(haystack[idx]) {
+            idx += 1;
+        }
+        if idx > start {
+            return Some(&haystack[start..idx]);
+        }
+        pos = at + 1;
+    }
+    None
+}
+
+fn extract_meta_charset_token(head: &[u8]) -> Option<&[u8]> {
+    let window = &head[..head.len().min(4096)];
+    let mut pos = 0usize;
+    while pos + 14 <= window.len() {
+        let rel = find_ci(&window[pos..], b"<meta")?;
+        let open = pos + rel;
+        let after_meta = open + 5;
+        let end = memchr(b'>', &window[after_meta..])
+            .map(|gt| after_meta + gt)
+            .unwrap_or(window.len());
+        let inner = &window[after_meta..end];
+        // `<meta[^>]+charset=` requires at least 1 non-`>` byte between `<meta` and `charset=`.
+        if inner.len() > 8 {
+            if let Some(tok) = extract_charset_token(&inner[1..]) {
+                return Some(tok);
+            }
+        }
+        pos = after_meta;
+    }
+    None
+}
+
+fn sniff_is_utf8_charset(content_type: &[u8], head: &[u8]) -> bool {
+    let token = extract_charset_token(content_type)
+        .or_else(|| extract_meta_charset_token(head))
+        .unwrap_or(b"utf-8");
+    token.eq_ignore_ascii_case(b"utf-8")
+        || token.eq_ignore_ascii_case(b"utf8")
+        || token.eq_ignore_ascii_case(b"us-ascii")
+        || token.eq_ignore_ascii_case(b"ascii")
+}
+
+pub fn fetch_bytes_to_truncated_u16(
+    bytes: &[u8],
+    content_type: &str,
+    truncated_notice: &str,
+    raw: bool,
+    max_chars: usize,
+) -> Result<Vec<u16>, i32> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() > MAX_FETCH_INPUT_BYTES || !sniff_is_utf8_charset(content_type.as_bytes(), bytes)
+    {
+        return Err(COMPATIBILITY);
+    }
+    let Ok(body_str) = std::str::from_utf8(bytes) else {
+        return Err(COMPATIBILITY);
+    };
+    let full_body: Cow<'_, str> = if truncated_notice.is_empty() {
+        Cow::Borrowed(body_str)
+    } else {
+        let mut combined = String::with_capacity(body_str.len() + truncated_notice.len());
+        combined.push_str(body_str);
+        combined.push_str(truncated_notice);
+        Cow::Owned(combined)
+    };
+    let processed: Cow<'_, str> = if raw {
+        full_body
+    } else {
+        Cow::Owned(html_to_text(&full_body)?)
+    };
+    if processed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if processed.is_ascii() {
+        let total = processed.len();
+        if total <= max_chars {
+            return encode_utf16_units(&processed, MAX_OUTPUT_BYTES / 2);
+        }
+        let suffix = format!("\n\u{2026} ({total} characters in total, truncated)");
+        let suffix_units = suffix.encode_utf16().count();
+        let needed = max_chars
+            .checked_add(suffix_units)
+            .filter(|&n| n <= MAX_OUTPUT_BYTES / 2)
+            .ok_or(COMPATIBILITY)?;
+        let mut out = Vec::with_capacity(needed);
+        out.extend(processed.as_bytes()[..max_chars].iter().map(|&b| u16::from(b)));
+        out.extend(suffix.encode_utf16());
+        return Ok(out);
+    }
+    let mut out = Vec::with_capacity(processed.len().min(max_chars).saturating_add(64));
+    let mut total_units = 0usize;
+    for unit in processed.encode_utf16() {
+        if total_units < max_chars {
+            if out.len() >= MAX_OUTPUT_BYTES / 2 {
+                return Err(COMPATIBILITY);
+            }
+            out.push(unit);
+        }
+        total_units += 1;
+    }
+    if total_units > max_chars {
+        let suffix = format!("\n\u{2026} ({total_units} characters in total, truncated)");
+        for unit in suffix.encode_utf16() {
+            if out.len() >= MAX_OUTPUT_BYTES / 2 {
+                return Err(COMPATIBILITY);
+            }
+            out.push(unit);
+        }
+    }
+    Ok(out)
+}
+
+pub fn format_tavily_bytes_u16(bytes: &[u8], count: usize) -> Result<Vec<u16>, i32> {
+    if bytes.len() > MAX_FETCH_INPUT_BYTES {
+        return Err(COMPATIBILITY);
+    }
+    let Ok(body) = std::str::from_utf8(bytes) else {
+        return Err(COMPATIBILITY);
+    };
+    let results_opt = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| match v {
+            serde_json::Value::Object(mut map) => match map.remove("results") {
+                Some(serde_json::Value::Array(arr)) => Some(arr),
+                Some(serde_json::Value::Null) | None => Some(Vec::new()),
+                _ => None,
+            },
+            _ => None,
+        });
+    let results = results_opt.unwrap_or_default();
+    if results.is_empty() || count == 0 {
+        return Ok("No results found.".encode_utf16().collect());
+    }
+    fn primitive_str(val: Option<&serde_json::Value>) -> Result<Cow<'_, str>, i32> {
+        match val {
+            None => Ok(Cow::Borrowed("")),
+            Some(serde_json::Value::String(s)) => Ok(Cow::Borrowed(s.as_str())),
+            Some(serde_json::Value::Bool(b)) => {
+                Ok(Cow::Borrowed(if *b { "true" } else { "false" }))
+            }
+            Some(serde_json::Value::Number(n)) => Ok(Cow::Owned(n.to_string())),
+            Some(serde_json::Value::Null) => Ok(Cow::Borrowed("null")),
+            Some(serde_json::Value::Array(_) | serde_json::Value::Object(_)) => Err(COMPATIBILITY),
+        }
+    }
+    let mut out: Vec<u16> = Vec::with_capacity(results.len().min(count) * 256);
+    for (idx, item) in results.iter().take(count).enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err(COMPATIBILITY);
+        };
+        if idx > 0 {
+            out.push(u16::from(b'\n'));
+            out.push(u16::from(b'\n'));
+        }
+        let title = primitive_str(obj.get("title"))?;
+        let link = primitive_str(obj.get("url"))?;
+        let snippet = primitive_str(obj.get("content"))?;
+        out.push(u16::from(b'['));
+        out.extend(title.encode_utf16());
+        out.push(u16::from(b']'));
+        out.push(u16::from(b'\n'));
+        out.extend(link.encode_utf16());
+        out.push(u16::from(b'\n'));
+        out.extend(snippet.encode_utf16().take(400));
+        if out.len() > MAX_OUTPUT_BYTES / 2 {
+            return Err(COMPATIBILITY);
+        }
+    }
+    Ok(out)
+}
+
+/// Zero-UTF16-input pipeline for `web_fetch`: sniffs UTF-8 charset on raw HTTP bytes, strips HTML
+/// (or preserves raw text), truncates to `max_chars` UTF-16 code units, and appends truncation note.
+///
+/// # Safety
+/// Input pointers must reference readable buffers of their respective lengths; `output` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_web_fetch_bytes_u16(
+    bytes: *const u8,
+    bytes_len: usize,
+    content_type: *const u16,
+    ct_len: usize,
+    truncated_notice: *const u16,
+    notice_len: usize,
+    raw: i32,
+    max_chars: i32,
+    output: *mut Utf16Buffer,
+) -> i32 {
+    if output.is_null() {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    if max_chars <= 0
+        || bytes_len > MAX_FETCH_INPUT_BYTES
+        || ct_len > 8192
+        || notice_len > 4096
+        || (bytes_len != 0 && bytes.is_null())
+        || (ct_len != 0 && content_type.is_null())
+        || (notice_len != 0 && truncated_notice.is_null())
+    {
+        return COMPATIBILITY;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let raw_bytes = if bytes_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(bytes, bytes_len) }
+        };
+        let ct_str = if ct_len == 0 {
+            String::new()
+        } else {
+            let ct_units = unsafe { slice::from_raw_parts(content_type, ct_len) };
+            String::from_utf16(ct_units).map_err(|_| COMPATIBILITY)?
+        };
+        let notice_str = if notice_len == 0 {
+            String::new()
+        } else {
+            let n_units = unsafe { slice::from_raw_parts(truncated_notice, notice_len) };
+            String::from_utf16(n_units).map_err(|_| COMPATIBILITY)?
+        };
+        fetch_bytes_to_truncated_u16(
+            raw_bytes,
+            &ct_str,
+            &notice_str,
+            raw != 0,
+            max_chars as usize,
+        )
+    })) {
+        Ok(Ok(units)) => write_utf16_buffer(output, units),
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
+/// Zero-UTF16-input DuckDuckGo HTML result parser operating directly on raw HTTP UTF-8 bytes.
+///
+/// # Safety
+/// Input pointers must reference readable buffers of their respective lengths; `output` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_web_parse_ddg_bytes(
+    bytes: *const u8,
+    bytes_len: usize,
+    content_type: *const u16,
+    ct_len: usize,
+    truncated_notice: *const u16,
+    notice_len: usize,
+    count: i32,
+    output: *mut SearchBuffer,
+) -> i32 {
+    if output.is_null() {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(SearchBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    if count < 0
+        || bytes_len > MAX_FETCH_INPUT_BYTES
+        || ct_len > 8192
+        || notice_len > 4096
+        || (bytes_len != 0 && bytes.is_null())
+        || (ct_len != 0 && content_type.is_null())
+        || (notice_len != 0 && truncated_notice.is_null())
+    {
+        return COMPATIBILITY;
+    }
+    if count == 0 || bytes_len == 0 {
+        return match encode_ddg_hits(&[]) {
+            Ok(encoded) => write_search_buffer(output, encoded),
+            Err(status) => status,
+        };
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let raw_bytes = unsafe { slice::from_raw_parts(bytes, bytes_len) };
+        let ct_str = if ct_len == 0 {
+            String::new()
+        } else {
+            let ct_units = unsafe { slice::from_raw_parts(content_type, ct_len) };
+            String::from_utf16(ct_units).map_err(|_| COMPATIBILITY)?
+        };
+        if !sniff_is_utf8_charset(ct_str.as_bytes(), raw_bytes) {
+            return Err(COMPATIBILITY);
+        }
+        let Ok(body_str) = std::str::from_utf8(raw_bytes) else {
+            return Err(COMPATIBILITY);
+        };
+        let html: Cow<'_, str> = if notice_len == 0 {
+            Cow::Borrowed(body_str)
+        } else {
+            let n_units = unsafe { slice::from_raw_parts(truncated_notice, notice_len) };
+            let notice_str = String::from_utf16(n_units).map_err(|_| COMPATIBILITY)?;
+            let mut combined = String::with_capacity(body_str.len() + notice_str.len());
+            combined.push_str(body_str);
+            combined.push_str(&notice_str);
+            Cow::Owned(combined)
+        };
+        let hits = parse_duckduckgo(&html, count as usize)?;
+        encode_ddg_hits(&hits)
+    })) {
+        Ok(Ok(encoded)) => write_search_buffer(output, encoded),
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
+/// Direct UTF-8 JSON formatter for Tavily search results without building a Kotlin JSON DOM.
+///
+/// # Safety
+/// `bytes` must reference `bytes_len` readable bytes when `bytes_len > 0`; `output` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_web_format_tavily_bytes_u16(
+    bytes: *const u8,
+    bytes_len: usize,
+    count: i32,
+    output: *mut Utf16Buffer,
+) -> i32 {
+    if output.is_null() {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    if count < 0 || bytes_len > MAX_FETCH_INPUT_BYTES || (bytes_len != 0 && bytes.is_null()) {
+        return COMPATIBILITY;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let raw_bytes = if bytes_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(bytes, bytes_len) }
+        };
+        format_tavily_bytes_u16(raw_bytes, count as usize)
+    })) {
+        Ok(Ok(units)) => write_utf16_buffer(output, units),
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
 fn write_search_buffer(output: *mut SearchBuffer, bytes: Vec<u8>) -> i32 {
     if bytes.len() > MAX_OUTPUT_BYTES {
         return COMPATIBILITY;
@@ -1451,6 +1833,43 @@ mod tests {
                 .expect("valid utf16");
         assert_eq!(decoded_ent, "a < b & 中");
         unsafe { crate::sx_utf16_free(ent_out.data, ent_out.len) };
+    }
+
+    #[test]
+    fn fetch_bytes_sniffs_charset_strips_html_and_truncates_utf16_units() {
+        let html = "<html><head><meta charset=\"UTF-8\"></head><body><h1>Title</h1><p>中文 😀 body</p></body></html>";
+        let units = fetch_bytes_to_truncated_u16(html.as_bytes(), "text/html", "", false, 100).unwrap();
+        assert_eq!(String::from_utf16(&units).unwrap(), "Title\n中文 😀 body");
+
+        let truncated = fetch_bytes_to_truncated_u16(html.as_bytes(), "", "", false, 8).unwrap();
+        // "Title\n中文 😀 body" has 5 + 1 + 2 + 1 + 2 + 5 = 16 UTF-16 units; first 8 = "Title\n中文"
+        assert_eq!(
+            String::from_utf16(&truncated).unwrap(),
+            "Title\n中文\n… (16 characters in total, truncated)"
+        );
+
+        // Non-UTF-8 declared in Content-Type or <meta charset> returns COMPATIBILITY fallback.
+        assert_eq!(
+            fetch_bytes_to_truncated_u16(html.as_bytes(), "text/html; charset=gbk", "", false, 100),
+            Err(COMPATIBILITY)
+        );
+        let gbk_meta = b"<html><head><meta http-equiv='Content-Type' content='text/html; charset=gb2312'></head></html>";
+        assert_eq!(
+            fetch_bytes_to_truncated_u16(gbk_meta, "text/html", "", false, 100),
+            Err(COMPATIBILITY)
+        );
+    }
+
+    #[test]
+    fn tavily_bytes_formatter_matches_kotlin_output_contract() {
+        let payload = br#"{"results":[{"title":"Rust Lang","url":"https://rust-lang.org","content":"Fast & memory-safe"},{"title":"Kotlin","url":"https://kotlinlang.org"}]}"#;
+        let formatted = String::from_utf16(&format_tavily_bytes_u16(payload, 5).unwrap()).unwrap();
+        assert_eq!(
+            formatted,
+            "[Rust Lang]\nhttps://rust-lang.org\nFast & memory-safe\n\n[Kotlin]\nhttps://kotlinlang.org\n"
+        );
+        let empty = String::from_utf16(&format_tavily_bytes_u16(br#"{"results":[]}"#, 5).unwrap()).unwrap();
+        assert_eq!(empty, "No results found.");
     }
 
     #[test]

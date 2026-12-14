@@ -1,14 +1,18 @@
 //! Bounded single-pass parser for `uiautomator dump` XML and `dumpsys window` focus lines.
 
-use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, java_whitespace};
+use crate::{
+    STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, Utf16Buffer, java_whitespace,
+};
 use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
 
 const MAGIC: u32 = 0x3155_5853; // "SXU1"
+const STATUS_EMPTY: i32 = 1;
 const COMPATIBILITY: i32 = 4;
 const MAX_UNITS: usize = 4 * 1024 * 1024;
+const MAX_PATH_BYTES: usize = 16 * 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -602,6 +606,255 @@ pub fn focused_package_encoded(units: &[u16]) -> Result<Vec<u8>, i32> {
     Ok(out)
 }
 
+fn push_ascii_u16(out: &mut Vec<u16>, text: &[u8]) {
+    out.extend(text.iter().map(|&b| u16::from(b)));
+}
+
+fn push_i32_u16(out: &mut Vec<u16>, value: i32) {
+    let mut buf = [0u8; 16];
+    let neg = value < 0;
+    let mut mag = value.unsigned_abs();
+    let mut idx = buf.len();
+    loop {
+        idx -= 1;
+        buf[idx] = b'0' + (mag % 10) as u8;
+        mag /= 10;
+        if mag == 0 {
+            break;
+        }
+    }
+    if neg {
+        idx -= 1;
+        buf[idx] = b'-';
+    }
+    push_ascii_u16(out, &buf[idx..]);
+}
+
+pub fn render_ui_nodes_u16(nodes: &[UiNode<'_>], max_nodes: usize) -> Result<Vec<u16>, i32> {
+    let take_n = nodes.len().min(max_nodes);
+    let truncated = nodes.len() > max_nodes;
+    if take_n == 0 {
+        return Ok("(界面上没有可交互元素)".encode_utf16().collect());
+    }
+    let mut out: Vec<u16> = Vec::with_capacity(take_n.saturating_mul(96));
+    for (index, node) in nodes[..take_n].iter().enumerate() {
+        out.push(u16::from(b'['));
+        push_i32_u16(&mut out, index as i32);
+        push_ascii_u16(&mut out, b"] ");
+        if node.cls.is_empty() {
+            push_ascii_u16(&mut out, b"View");
+        } else {
+            out.extend_from_slice(node.cls);
+        }
+        if !node.text.is_empty() {
+            push_ascii_u16(&mut out, b" text=\"");
+            out.extend_from_slice(&node.text[..node.text.len().min(120)]);
+            out.push(u16::from(b'"'));
+        }
+        if !node.desc.is_empty() && node.desc.as_ref() != node.text.as_ref() {
+            push_ascii_u16(&mut out, b" desc=\"");
+            out.extend_from_slice(&node.desc[..node.desc.len().min(80)]);
+            out.push(u16::from(b'"'));
+        }
+        let cx = node.left.wrapping_add(node.right) / 2;
+        let cy = node.top.wrapping_add(node.bottom) / 2;
+        push_ascii_u16(&mut out, b" center=(");
+        push_i32_u16(&mut out, cx);
+        out.push(u16::from(b','));
+        push_i32_u16(&mut out, cy);
+        push_ascii_u16(&mut out, b") bounds=(");
+        push_i32_u16(&mut out, node.left);
+        out.push(u16::from(b','));
+        push_i32_u16(&mut out, node.top);
+        out.push(u16::from(b','));
+        push_i32_u16(&mut out, node.right);
+        out.push(u16::from(b','));
+        push_i32_u16(&mut out, node.bottom);
+        out.push(u16::from(b')'));
+        if node.clickable || node.scrollable || node.editable {
+            out.push(u16::from(b' '));
+            let mut wrote = false;
+            if node.clickable {
+                push_ascii_u16(&mut out, b"clickable");
+                wrote = true;
+            }
+            if node.scrollable {
+                if wrote {
+                    out.push(u16::from(b','));
+                }
+                push_ascii_u16(&mut out, b"scrollable");
+                wrote = true;
+            }
+            if node.editable {
+                if wrote {
+                    out.push(u16::from(b','));
+                }
+                push_ascii_u16(&mut out, b"editable");
+            }
+        }
+        if !node.id.is_empty() {
+            push_ascii_u16(&mut out, b" id=");
+            out.extend_from_slice(node.id);
+        }
+        out.push(u16::from(b'\n'));
+        if out.len() > MAX_OUTPUT_BYTES / 2 {
+            return Err(COMPATIBILITY);
+        }
+    }
+    if truncated {
+        out.extend("…（节点过多，已截断）".encode_utf16());
+    }
+    while let Some(&last) = out.last() {
+        if check_trim_end_unit(last)? {
+            out.pop();
+        } else {
+            break;
+        }
+    }
+    if out.len() > MAX_OUTPUT_BYTES / 2 {
+        return Err(COMPATIBILITY);
+    }
+    Ok(out)
+}
+
+fn read_ui_xml_file_units(path_bytes: &[u8]) -> Result<Option<Vec<u16>>, i32> {
+    if path_bytes.is_empty() || path_bytes.len() > MAX_PATH_BYTES {
+        return Err(COMPATIBILITY);
+    }
+    let Ok(path_str) = std::str::from_utf8(path_bytes) else {
+        return Err(COMPATIBILITY);
+    };
+    let Ok(meta) = std::fs::metadata(path_str) else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    if meta.len() == 0 {
+        return Ok(None);
+    }
+    if meta.len() > (MAX_UNITS * 3) as u64 {
+        return Err(COMPATIBILITY);
+    }
+    let Ok(raw) = std::fs::read(path_str) else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if raw.len() > MAX_UNITS * 3 {
+        return Err(COMPATIBILITY);
+    }
+    let Ok(xml) = std::str::from_utf8(&raw) else {
+        return Err(COMPATIBILITY);
+    };
+    if xml
+        .chars()
+        .all(|c| c.is_whitespace() || java_whitespace(c))
+    {
+        return Ok(None);
+    }
+    let units: Vec<u16> = if xml.is_ascii() {
+        xml.as_bytes().iter().map(|&b| u16::from(b)).collect()
+    } else {
+        xml.encode_utf16().collect()
+    };
+    if units.len() > MAX_UNITS {
+        return Err(COMPATIBILITY);
+    }
+    Ok(Some(units))
+}
+
+/// Parse `uiautomator dump` XML directly from file path without allocating a Java `xml: String`.
+/// Returns `STATUS_OK (0)`, `STATUS_EMPTY (1)` when missing/blank, or `COMPATIBILITY (4)`.
+///
+/// # Safety
+/// `path` must reference `path_len` readable UTF-8 bytes and `output` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_ui_dump_parse_file(
+    path: *const u8,
+    path_len: usize,
+    output: *mut SearchBuffer,
+) -> i32 {
+    if output.is_null() {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(SearchBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    if path_len == 0 || path_len > MAX_PATH_BYTES || path.is_null() {
+        return COMPATIBILITY;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let path_bytes = unsafe { slice::from_raw_parts(path, path_len) };
+        let Some(units) = read_ui_xml_file_units(path_bytes)? else {
+            return Err(STATUS_EMPTY);
+        };
+        parse_ui_dump_encoded(&units)
+    })) {
+        Ok(Ok(bytes)) => {
+            let owned = bytes.into_boxed_slice();
+            let out_len = owned.len();
+            let data = Box::into_raw(owned) as *mut u8;
+            unsafe { output.write(SearchBuffer { data, len: out_len }) };
+            STATUS_OK
+        }
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
+/// Parse and render `uiautomator dump` XML directly from file path into the formatted `ui_dump`
+/// lines without allocating intermediate Java XML strings, byte buffers, or `UiNode` lists.
+/// Returns `STATUS_OK (0)`, `STATUS_EMPTY (1)` when missing/blank, or `COMPATIBILITY (4)`.
+///
+/// # Safety
+/// `path` must reference `path_len` readable UTF-8 bytes and `output` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_ui_dump_render_file_u16(
+    path: *const u8,
+    path_len: usize,
+    max_nodes: i32,
+    output: *mut Utf16Buffer,
+) -> i32 {
+    if output.is_null() {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    if max_nodes <= 0 || path_len == 0 || path_len > MAX_PATH_BYTES || path.is_null() {
+        return COMPATIBILITY;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let path_bytes = unsafe { slice::from_raw_parts(path, path_len) };
+        let Some(units) = read_ui_xml_file_units(path_bytes)? else {
+            return Err(STATUS_EMPTY);
+        };
+        let nodes = parse_ui_dump_units(&units)?;
+        render_ui_nodes_u16(&nodes, max_nodes as usize)
+    })) {
+        Ok(Ok(units)) => {
+            if units.is_empty() {
+                return STATUS_OK;
+            }
+            let owned = units.into_boxed_slice();
+            let out_len = owned.len();
+            let data = Box::into_raw(owned) as *mut u16;
+            unsafe { output.write(Utf16Buffer { data, len: out_len }) };
+            STATUS_OK
+        }
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -937,6 +1190,60 @@ mod tests {
         let parsed_mid = parse_ui_dump_units(&with_mid_entity).unwrap();
         assert_eq!(str_from_u16(&parsed_mid[0].text), "&");
         with_mid_entity.clear();
+    }
+
+    #[test]
+    fn render_ui_nodes_and_file_entry_match_kotlin_format() {
+        let xml = r#"<hierarchy rotation="0">
+            <node class="android.widget.Button" text="确定" content-desc="确定" bounds="[10,20][110,80]" clickable="true" />
+            <node class="android.widget.EditText" text="hello" content-desc="输入框" bounds="[-10,0][90,50]" clickable="true" scrollable="true" resource-id="com.x:id/input_box" />
+            <node class="" text="多余" bounds="[0,0][10,10]" clickable="true" />
+        </hierarchy>"#;
+        let dir = std::env::temp_dir().join(format!("suixing_ui_dump_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("ui.xml");
+        std::fs::write(&file, xml.as_bytes()).unwrap();
+        let path_str = file.to_str().unwrap();
+
+        let mut out = Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        let status = unsafe {
+            sx_ui_dump_render_file_u16(path_str.as_ptr(), path_str.len(), 2, &mut out)
+        };
+        assert_eq!(status, STATUS_OK);
+        let rendered =
+            String::from_utf16(unsafe { slice::from_raw_parts(out.data, out.len) }).unwrap();
+        unsafe { crate::sx_utf16_free(out.data, out.len) };
+        assert_eq!(
+            rendered,
+            "[0] Button text=\"确定\" center=(60,50) bounds=(10,20,110,80) clickable\n\
+             [1] EditText text=\"hello\" desc=\"输入框\" center=(40,25) bounds=(-10,0,90,50) clickable,scrollable,editable id=input_box\n\
+             …（节点过多，已截断）"
+        );
+
+        let empty_xml = dir.join("empty_nodes.xml");
+        std::fs::write(&empty_xml, b"<hierarchy />").unwrap();
+        let empty_path = empty_xml.to_str().unwrap();
+        let mut empty_out = Utf16Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(
+            unsafe {
+                sx_ui_dump_render_file_u16(empty_path.as_ptr(), empty_path.len(), 140, &mut empty_out)
+            },
+            STATUS_OK
+        );
+        let rendered_empty = String::from_utf16(unsafe {
+            slice::from_raw_parts(empty_out.data, empty_out.len)
+        })
+        .unwrap();
+        unsafe { crate::sx_utf16_free(empty_out.data, empty_out.len) };
+        assert_eq!(rendered_empty, "(界面上没有可交互元素)");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

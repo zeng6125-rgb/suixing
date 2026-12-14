@@ -120,4 +120,17 @@ class SkillLoadingTest {
         assertTrue(store.delete("demo"))
         assertTrue(store.listHeaders().isEmpty())
     }
+
+    @Test fun `find prioritizes exact id over display name and folder over loose file via cached headers`() = runBlocking {
+        addSkill("alpha", "---\nname: SharedTitle\n---\nfolder alpha body")
+        File(tmp.root, "skills/alpha.md").writeText("---\nname: LooseAlpha\n---\nloose alpha body")
+        addSkill("other", "---\nname: alpha\n---\nother body")
+        val store = store()
+        // Warm header cache, then verify find() resolves id match ("alpha" folder) before display name ("other").
+        assertEquals(3, store.listHeaders().size)
+        val matched = store.find("alpha")!!
+        assertEquals("alpha", matched.id)
+        assertEquals("folder alpha body", matched.body)
+        assertEquals("other body", store.find("other")!!.body)
+    }
 }

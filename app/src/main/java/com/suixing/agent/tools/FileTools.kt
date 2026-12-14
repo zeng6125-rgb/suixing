@@ -919,11 +919,20 @@ internal fun sweepStaleParts(
     olderThanMs: Long = STALE_PART_MS,
 ) {
     try {
-        root.walkTopDown()
-            .maxDepth(STALE_PART_MAX_DEPTH)
-            .filter { it.isFile && it.name.endsWith(PART_SUFFIX) && now - it.lastModified() > olderThanMs }
-            .forEach { it.delete() }
+        walkSweepStaleParts(root, 0, now, olderThanMs)
     } catch (_: Throwable) {}
+}
+
+private fun walkSweepStaleParts(file: File, depth: Int, now: Long, olderThanMs: Long) {
+    if (file.isDirectory) {
+        if (depth >= STALE_PART_MAX_DEPTH) return
+        val children = file.listFiles() ?: return
+        for (child in children) {
+            walkSweepStaleParts(child, depth + 1, now, olderThanMs)
+        }
+    } else if (file.name.endsWith(PART_SUFFIX) && file.isFile && now - file.lastModified() > olderThanMs) {
+        file.delete()
+    }
 }
 
 /**

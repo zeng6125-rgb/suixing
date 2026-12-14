@@ -406,7 +406,12 @@ object PluginRuntime {
 
         val timeoutMs = exec.timeoutSeconds.coerceIn(1, 600) * 1000L
         // 每次调用单独设 callTimeout：`timeout_seconds` 是每个工具自己的（与 MCP 那边同一个办法）。
-        val client = HTTP_CLIENT.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        // 默认 30s 直接复用预建实例，省去每次调用复制 OkHttpClient 与拦截器列表。
+        val client = if (timeoutMs == DEFAULT_HTTP_TIMEOUT_MS) {
+            DEFAULT_CALL_HTTP_CLIENT
+        } else {
+            HTTP_CLIENT.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        }
         val call = client.newCall(builder.build())
         return withContext(Dispatchers.IO) {
             try {
@@ -764,6 +769,7 @@ private const val HOOK_EVENT = "tools/pre-execute"
 private val METHODS_WITH_BODY = setOf("POST", "PUT", "PATCH", "DELETE")
 
 private const val DEFAULT_MAX_CHARS = 8000
+private const val DEFAULT_HTTP_TIMEOUT_MS = 30_000L
 
 private const val MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -793,6 +799,10 @@ private val HTTP_CLIENT by lazy {
         .followRedirects(true)
         .followSslRedirects(false)
         .build()
+}
+
+private val DEFAULT_CALL_HTTP_CLIENT by lazy {
+    HTTP_CLIENT.newBuilder().callTimeout(DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS).build()
 }
 
 /** 读管道里的「跳过」也要说出来（§0.4 失败要显式）—— 落到 fx-trace 同级的日志习惯里。 */

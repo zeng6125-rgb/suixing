@@ -1,5 +1,6 @@
 package com.suixing.agent.mcp
 
+import com.suixing.agent.core.NativeCore
 import com.suixing.agent.llm.readCancellable
 import com.suixing.agent.llm.sseDataValue
 import kotlinx.coroutines.CompletableDeferred
@@ -205,7 +206,7 @@ class StdioTransport(
                     is NativeMcpToolWire.RpcLineDecision.Response -> {
                         val deferred = pending.remove(decision.id) ?: continue
                         val message = try {
-                            McpProtocol.json.parseToJsonElement(line).jsonObject
+                            NativeCore.parseObject(line) ?: McpProtocol.json.parseToJsonElement(line).jsonObject
                         } catch (_: Exception) {
                             val reason = "MCP 服务器返回了无效 JSON：$label"
                             deferred.completeExceptionally(McpException(reason))
@@ -218,7 +219,7 @@ class StdioTransport(
                     null -> Unit
                 }
                 val message = try {
-                    McpProtocol.json.parseToJsonElement(line).jsonObject
+                    NativeCore.parseObject(line) ?: McpProtocol.json.parseToJsonElement(line).jsonObject
                 } catch (_: Exception) {
                     // Preserve the existing tolerance for ordinary stdout startup messages.
                     // A line shaped as a JSON object is a broken protocol response.
@@ -322,6 +323,11 @@ class HttpTransport(
         .readTimeout(180, TimeUnit.SECONDS)
         .build()
 
+    private val defaultCallClient = client.newBuilder()
+        .callTimeout(McpTransport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(McpTransport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .build()
+
     override suspend fun start() {
         if (url.isBlank()) throw McpException("http 传输需要填写服务器地址")
     }
@@ -347,10 +353,14 @@ class HttpTransport(
         // dispatcher and connection pool, so this neither changes the 180s default nor breaks
         // close(); stdio has always honoured timeoutMs, the HTTP path used to ignore it.
         val deadline = timeoutMs.coerceAtLeast(1L)
-        val callClient = client.newBuilder()
-            .callTimeout(deadline, TimeUnit.MILLISECONDS)
-            .readTimeout(deadline, TimeUnit.MILLISECONDS)
-            .build()
+        val callClient = if (deadline == McpTransport.DEFAULT_TIMEOUT_MS) {
+            defaultCallClient
+        } else {
+            client.newBuilder()
+                .callTimeout(deadline, TimeUnit.MILLISECONDS)
+                .readTimeout(deadline, TimeUnit.MILLISECONDS)
+                .build()
+        }
         val request = Request.Builder()
             .url(url)
             .post(message.toString().toRequestBody(JSON_MEDIA))
@@ -415,8 +425,9 @@ class HttpTransport(
     }
 
     private fun parseObject(body: String): JsonObject =
-        runCatching { McpProtocol.json.parseToJsonElement(body).jsonObject }
-            .getOrElse { throw McpException("MCP 服务器返回的不是 JSON：${body.take(300)}") }
+        NativeCore.parseObject(body)
+            ?: runCatching { McpProtocol.json.parseToJsonElement(body).jsonObject }
+                .getOrElse { throw McpException("MCP 服务器返回的不是 JSON：${body.take(300)}") }
 
     private fun isResponseFor(message: JsonObject, id: JsonElement?): Boolean =
         id != null && message["id"] == id && message["method"] == null &&
