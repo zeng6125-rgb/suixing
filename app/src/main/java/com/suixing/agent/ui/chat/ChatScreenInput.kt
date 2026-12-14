@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -81,8 +82,14 @@ internal class ChatInputController(
         val decoded = coroutineScope {
             steer.imagesBase64.map { base64 ->
                 async {
-                    val bitmap = decodeAttachment(base64) ?: return@async null
-                    withContext(Dispatchers.Default) { bitmapAttachment(bitmap, QUEUED_IMAGE_LABEL) }
+                    // Decode only a 160px chip thumbnail and preserve original base64 lossless,
+                    // avoiding 512px downsampling + JPEG recompression + Base64 re-encoding.
+                    val thumb = decodeAttachment(base64, target = 160) ?: return@async null
+                    Attachment(
+                        base64 = base64,
+                        label = QUEUED_IMAGE_LABEL,
+                        preview = thumb.asImageBitmap(),
+                    )
                 }
             }.awaitAll()
         }

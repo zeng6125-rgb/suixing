@@ -270,12 +270,16 @@ private fun isUsableObservedPath(word: String): Boolean =
         !word.startsWith("/sys/") &&
         !word.startsWith("/dev/")
 
+private val cachedProcessCwd: File? by lazy {
+    runCatching { File(".").canonicalFile }.getOrNull()
+}
+
 /** Literals select observation scope only; they never count as evidence that a file changed. */
 internal fun fileObservationRoots(workspace: File?, command: String, explicit: List<File> = emptyList(), cwd: File? = null): List<File> {
     val literalPaths = NativeFilePathOps.extractObservedLiterals(command)
         ?: extractObservedLiteralsKotlin(command)
     val literals = literalPaths.map(::File)
-    val actualCwd = cwd ?: runCatching { File(".").canonicalFile }.getOrNull()
+    val actualCwd = cwd ?: cachedProcessCwd
     val targets = (explicit.take(8) + literals).sortedByDescending { it.path.length }
     return targets + listOfNotNull(workspace, actualCwd?.takeUnless { it.absolutePath == "/" })
 }

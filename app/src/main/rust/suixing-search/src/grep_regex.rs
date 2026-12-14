@@ -1231,7 +1231,7 @@ impl GrepRegex {
                 let matched = match &self.insts[pc] {
                     Inst::Char(c) => c.is_ascii() && (*c as u8) == b,
                     Inst::AsciiFold(lo) => b.to_ascii_lowercase() == *lo,
-                    Inst::Any => true,
+                    Inst::Any => b != b'\n' && b != b'\r',
                     Inst::Class(idx) => self.classes[*idx].matches_ascii(b),
                     _ => false,
                 };
@@ -1321,7 +1321,7 @@ impl GrepRegex {
                     Inst::AsciiFold(lo) => {
                         ch.is_ascii() && (ch as u8).to_ascii_lowercase() == *lo
                     }
-                    Inst::Any => true,
+                    Inst::Any => ch != '\n' && ch != '\r',
                     Inst::Class(idx) => self.classes[*idx].matches_char(ch),
                     _ => false,
                 };

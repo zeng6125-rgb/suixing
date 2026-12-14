@@ -2659,33 +2659,51 @@ pub(crate) fn match_simple_hook_regex_u16(pattern: &[u16], args: &[u16]) -> i32 
     if pattern.len() > MAX_HOOK_PATTERN_UNITS || args.len() > MAX_HOOK_ARGS_UNITS {
         return STATUS_FALLBACK;
     }
-    let Some(branches) = compile_simple_hook_pattern(pattern) else {
+    if let Some(branches) = compile_simple_hook_pattern(pattern) {
+        // Java `Pattern` / Android ICU `\b` treats non-ASCII Unicode letters, digits, and combining
+        // marks as word characters even without UNICODE_CHARACTER_CLASS. Fall back whenever any branch
+        // uses `\b` and `args` contains any non-ASCII code unit.
+        let uses_word_boundary = branches
+            .iter()
+            .any(|b| b.iter().any(|atom| matches!(atom, HookAtom::WordBoundary)));
+        if uses_word_boundary && args.iter().any(|&u| u >= 0x80) {
+            return STATUS_FALLBACK;
+        }
+        // Pure ASCII single-literal fast path via memchr when args is also ASCII.
+        if branches.len() == 1
+            && branches[0].len() == 1
+            && let HookAtom::Literal(ref needle) = branches[0][0]
+            && let Some(&first_b) = needle.first()
+            && needle.len() == 1
+        {
+            return i32::from(args.contains(&u16::from(first_b)));
+        }
+        for branch in &branches {
+            if match_branch(args, branch) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    // General regex fallback via linear-time ReDoS-proof Thompson NFA (`grep_regex`).
+    let Ok(pat_str) = String::from_utf16(pattern) else {
         return STATUS_FALLBACK;
     };
-    // Java `Pattern` / Android ICU `\b` treats non-ASCII Unicode letters, digits, and combining
-    // marks as word characters even without UNICODE_CHARACTER_CLASS. Fall back whenever any branch
-    // uses `\b` and `args` contains any non-ASCII code unit.
-    let uses_word_boundary = branches
-        .iter()
-        .any(|b| b.iter().any(|atom| matches!(atom, HookAtom::WordBoundary)));
-    if uses_word_boundary && args.iter().any(|&u| u >= 0x80) {
+    let Ok(args_str) = String::from_utf16(args) else {
+        return STATUS_FALLBACK;
+    };
+    // Java Pattern without MULTILINE allows `$` before a single trailing `\n`; bail to JVM there.
+    if args_str.ends_with('\n') && pat_str.contains('$') {
         return STATUS_FALLBACK;
     }
-    // Pure ASCII single-literal fast path via memchr when args is also ASCII.
-    if branches.len() == 1
-        && branches[0].len() == 1
-        && let HookAtom::Literal(ref needle) = branches[0][0]
-        && let Some(&first_b) = needle.first()
-        && needle.len() == 1
-    {
-        return i32::from(args.contains(&u16::from(first_b)));
+    let Ok(compiled) = crate::grep_regex::GrepRegex::compile(&pat_str, false) else {
+        return STATUS_FALLBACK;
+    };
+    if compiled.needs_ascii_text() && !args_str.is_ascii() {
+        return STATUS_FALLBACK;
     }
-    for branch in &branches {
-        if match_branch(args, branch) {
-            return 1;
-        }
-    }
-    0
+    let mut scratch = crate::grep_regex::NfaScratch::new(compiled.num_states());
+    i32::from(compiled.is_match(&args_str, &mut scratch))
 }
 
 /// # Safety
@@ -2918,6 +2936,18 @@ mod tests {
                     args.len(),
                 )
             },
+            1
+        );
+        let lookaround = u16s(r"(?=lead)leading");
+        assert_eq!(
+            unsafe {
+                sx_plugin_match_simple_hook_regex_u16(
+                    lookaround.as_ptr(),
+                    lookaround.len(),
+                    args.as_ptr(),
+                    args.len(),
+                )
+            },
             STATUS_FALLBACK
         );
     }
@@ -2952,21 +2982,42 @@ mod tests {
             match_simple_hook_regex_u16(&u16s(""), &u16s("anything")),
             1
         );
-        // Complex or invalid patterns fall back to Java Regex.
+        // General regexes run natively on linear-time Thompson NFA (`grep_regex`), immune to ReDoS.
+        assert_eq!(
+            match_simple_hook_regex_u16(&u16s("(a+)+b"), &u16s("aaaaab")),
+            1
+        );
+        assert_eq!(
+            match_simple_hook_regex_u16(&u16s("(a+)+b"), &u16s("aaaaaaaaaaaaaaaaaaaaaaaaaac")),
+            0
+        );
+        assert_eq!(
+            match_simple_hook_regex_u16(&u16s("secret$"), &u16s("my secret")),
+            1
+        );
+        assert_eq!(
+            match_simple_hook_regex_u16(&u16s("secret$"), &u16s("my secret\n")),
+            STATUS_FALLBACK
+        );
+        assert_eq!(
+            match_simple_hook_regex_u16(&u16s(r"rm\s+ -rf"), &u16s("rm  -rf")),
+            1
+        );
+        assert_eq!(
+            match_simple_hook_regex_u16(&u16s(r"rm\s+-[rf]+"), &u16s("rm -rf /tmp")),
+            1
+        );
+        assert_eq!(
+            match_simple_hook_regex_u16(&u16s(r"(?:curl|wget).*https?://"), &u16s("curl -s https://x")),
+            1
+        );
+        // Invalid or lookaround/backref patterns still fall back to Java Regex cleanly.
         assert_eq!(
             match_simple_hook_regex_u16(&u16s("([unclosed"), &u16s("{}")),
             STATUS_FALLBACK
         );
         assert_eq!(
-            match_simple_hook_regex_u16(&u16s("(a+)+b"), &u16s("aaaaab")),
-            STATUS_FALLBACK
-        );
-        assert_eq!(
-            match_simple_hook_regex_u16(&u16s("secret$"), &u16s("my secret")),
-            STATUS_FALLBACK
-        );
-        assert_eq!(
-            match_simple_hook_regex_u16(&u16s(r"rm\s+ -rf"), &u16s("rm  -rf")),
+            match_simple_hook_regex_u16(&u16s("(?=foo)bar"), &u16s("foobar")),
             STATUS_FALLBACK
         );
         // `\b` with non-ASCII args falls back to Java/Android Unicode word-boundary semantics.

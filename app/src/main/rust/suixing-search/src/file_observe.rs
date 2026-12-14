@@ -3,7 +3,7 @@
 
 use crate::sha256::Sha256;
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer};
-use memchr::memchr2;
+use memchr::{memchr, memchr2};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
@@ -12,7 +12,7 @@ use std::path::Path;
 use std::ptr;
 use std::slice;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAGIC: u32 = 0x314F_5853; // SX O 1
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -71,11 +71,39 @@ fn mtime_stamp(meta: &fs::Metadata) -> MtimeStamp {
     MtimeStamp::System(meta.modified().ok())
 }
 
+const RACILY_CLEAN_GUARD_SECS: i64 = 2;
+
+#[cfg(unix)]
+fn is_strictly_older_than_guard(mtime: MtimeStamp, before_started_unix_sec: i64) -> bool {
+    let MtimeStamp::Unix(sec, _) = mtime;
+    sec <= before_started_unix_sec.saturating_sub(RACILY_CLEAN_GUARD_SECS)
+}
+
+#[cfg(not(unix))]
+fn is_strictly_older_than_guard(mtime: MtimeStamp, before_started_unix_sec: i64) -> bool {
+    let MtimeStamp::System(Some(ts)) = mtime else {
+        return false;
+    };
+    let Ok(dur) = ts.duration_since(UNIX_EPOCH) else {
+        return false;
+    };
+    (dur.as_secs() as i64) <= before_started_unix_sec.saturating_sub(RACILY_CLEAN_GUARD_SECS)
+}
+
+fn now_unix_sec() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
 struct FileState {
     size: u64,
+    mtime: MtimeStamp,
     digest: Option<[u8; 32]>,
     text_utf8: Option<Vec<u8>>,
     identity: Option<FileIdentity>,
+    /// Text budget bytes consumed when capturing `text_utf8` (0 if uncaptured).
+    text_budget_used: usize,
 }
 
 struct Snapshot {
@@ -88,6 +116,7 @@ struct Snapshot {
 struct Observation {
     roots: Vec<String>,
     max_entries: usize,
+    before_started_unix_sec: i64,
     before: Snapshot,
 }
 
@@ -124,7 +153,8 @@ pub unsafe extern "C" fn sx_file_obs_begin(
         // SAFETY: Validated non-null `request` slice of `len` bytes for this call.
         let bytes = unsafe { slice::from_raw_parts(request, len) };
         let roots = decode_roots(bytes)?;
-        let mut before = take_snapshot(&roots, max_entries as usize);
+        let before_started_unix_sec = now_unix_sec();
+        let mut before = take_snapshot(&roots, max_entries as usize, None, 0);
         if force_limited != 0 || roots.is_empty() {
             before.limited = true;
         }
@@ -144,6 +174,7 @@ pub unsafe extern "C" fn sx_file_obs_begin(
             Observation {
                 roots,
                 max_entries: max_entries as usize,
+                before_started_unix_sec,
                 before,
             },
         );
@@ -202,7 +233,12 @@ pub unsafe extern "C" fn sx_file_obs_finish(
         let bytes = if overlapping != 0 {
             encode_changes(&[], 2)?
         } else {
-            let after = take_snapshot(&obs.roots, obs.max_entries);
+            let after = take_snapshot(
+                &obs.roots,
+                obs.max_entries,
+                Some(&obs.before),
+                obs.before_started_unix_sec,
+            );
             let (activities, limited) = compute_changes(&obs.roots, &obs.before, &after);
             let notice = if limited { 1 } else { 0 };
             encode_changes(&activities, notice)?
@@ -261,7 +297,12 @@ fn decode_roots(bytes: &[u8]) -> Result<Vec<String>, i32> {
     Ok(roots)
 }
 
-fn take_snapshot(roots: &[String], max_entries: usize) -> Snapshot {
+fn take_snapshot(
+    roots: &[String],
+    max_entries: usize,
+    previous: Option<&Snapshot>,
+    before_started_unix_sec: i64,
+) -> Snapshot {
     let mut state = SnapshotBuilder {
         order: Vec::new(),
         files: HashMap::new(),
@@ -274,9 +315,11 @@ fn take_snapshot(roots: &[String], max_entries: usize) -> Snapshot {
         limited: false,
         deadline: Instant::now() + Duration::from_millis(DEADLINE_MS),
         scratch: [0u8; 8192],
+        previous,
+        before_started_unix_sec,
     };
     for root in roots {
-        if state.scan(root, 0) {
+        if state.scan(root, 0, None) {
             state.complete_roots.insert(Arc::from(root.as_str()));
         }
     }
@@ -288,7 +331,7 @@ fn take_snapshot(roots: &[String], max_entries: usize) -> Snapshot {
     }
 }
 
-struct SnapshotBuilder {
+struct SnapshotBuilder<'a> {
     order: Vec<Arc<str>>,
     files: HashMap<Arc<str>, FileState>,
     visited: HashMap<Arc<str>, bool>,
@@ -300,10 +343,12 @@ struct SnapshotBuilder {
     limited: bool,
     deadline: Instant,
     scratch: [u8; 8192],
+    previous: Option<&'a Snapshot>,
+    before_started_unix_sec: i64,
 }
 
-impl SnapshotBuilder {
-    fn scan(&mut self, path_str: &str, depth: usize) -> bool {
+impl<'a> SnapshotBuilder<'a> {
+    fn scan(&mut self, path_str: &str, depth: usize, known_type: Option<fs::FileType>) -> bool {
         if let Some(&cached) = self.visited.get(path_str) {
             return cached;
         }
@@ -312,7 +357,7 @@ impl SnapshotBuilder {
             self.limited = true;
             return false;
         }
-        match self.scan_uncached(path_str, depth) {
+        match self.scan_uncached(path_str, depth, known_type) {
             Some((scanned, key)) => {
                 let visited_key = key.unwrap_or_else(|| Arc::from(path_str));
                 self.visited.insert(visited_key, scanned);
@@ -322,10 +367,56 @@ impl SnapshotBuilder {
         }
     }
 
+    fn scan_dir(&mut self, path: &Path, depth: usize) -> Option<(bool, Option<Arc<str>>)> {
+        let Ok(read_dir) = fs::read_dir(path) else {
+            self.limited = true;
+            return Some((false, None));
+        };
+        let mut all = true;
+        for entry in read_dir {
+            if self.entries >= self.max_entries || Instant::now() > self.deadline {
+                self.limited = true;
+                all = false;
+                break;
+            }
+            let Ok(entry) = entry else {
+                self.limited = true;
+                return Some((false, None));
+            };
+            let child_ft = entry.file_type().ok();
+            let child_path = entry.path();
+            let Some(child_str) = child_path.to_str() else {
+                self.limited = true;
+                return Some((false, None));
+            };
+            if !self.scan(child_str, depth + 1, child_ft) {
+                all = false;
+            }
+        }
+        Some((all, None))
+    }
+
     /// Returns `None` for `NotFound` (matching Kotlin's early return before `visited[path]`),
     /// otherwise `Some((scanned, optional_shared_key))`.
-    fn scan_uncached(&mut self, path_str: &str, depth: usize) -> Option<(bool, Option<Arc<str>>)> {
+    fn scan_uncached(
+        &mut self,
+        path_str: &str,
+        depth: usize,
+        known_type: Option<fs::FileType>,
+    ) -> Option<(bool, Option<Arc<str>>)> {
         let path = Path::new(path_str);
+        if let Some(ft) = known_type {
+            if ft.is_symlink() {
+                self.limited = true;
+                return Some((false, None));
+            }
+            if ft.is_dir() {
+                return self.scan_dir(path, depth);
+            }
+            if !ft.is_file() {
+                return Some((true, None));
+            }
+        }
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == ErrorKind::NotFound => return None,
@@ -339,31 +430,7 @@ impl SnapshotBuilder {
             return Some((false, None));
         }
         if meta.is_dir() {
-            let Ok(read_dir) = fs::read_dir(path) else {
-                self.limited = true;
-                return Some((false, None));
-            };
-            let mut all = true;
-            for entry in read_dir {
-                if self.entries >= self.max_entries || Instant::now() > self.deadline {
-                    self.limited = true;
-                    all = false;
-                    break;
-                }
-                let Ok(entry) = entry else {
-                    self.limited = true;
-                    return Some((false, None));
-                };
-                let child_path = entry.path();
-                let Some(child_str) = child_path.to_str() else {
-                    self.limited = true;
-                    return Some((false, None));
-                };
-                if !self.scan(child_str, depth + 1) {
-                    all = false;
-                }
-            }
-            return Some((all, None));
+            return self.scan_dir(path, depth);
         }
         if meta.is_file() {
             let size = meta.len();
@@ -371,8 +438,36 @@ impl SnapshotBuilder {
             let start_id = file_identity(&meta);
             let mut digest: Option<[u8; 32]> = None;
             let mut text_utf8: Option<Vec<u8>> = None;
+            let mut text_budget_used = 0usize;
 
-            if size <= MAX_HASH_FILE && size <= self.remaining_hash {
+            // Racily-clean-safe fast path: on the `after` snapshot, if an untouched file has the
+            // same (size, mtime, dev/ino) and its mtime is strictly older than `begin() - 2s`,
+            // skip reopening, reading, and re-hashing SHA-256.
+            let reused = self.previous.and_then(|prev| {
+                let prior = prev.files.get(path_str)?;
+                if prior.digest.is_some()
+                    && prior.size == size
+                    && prior.mtime == start_mtime
+                    && prior.identity.is_some()
+                    && prior.identity == start_id
+                    && is_strictly_older_than_guard(prior.mtime, self.before_started_unix_sec)
+                    && size <= MAX_HASH_FILE
+                    && size <= self.remaining_hash
+                {
+                    Some(prior)
+                } else {
+                    None
+                }
+            });
+
+            if let Some(prior) = reused {
+                self.remaining_hash -= size;
+                if prior.text_budget_used <= self.remaining_text {
+                    self.remaining_text -= prior.text_budget_used;
+                    text_budget_used = prior.text_budget_used;
+                }
+                digest = prior.digest;
+            } else if size <= MAX_HASH_FILE && size <= self.remaining_hash {
                 let Ok(mut file) = File::open(path) else {
                     self.limited = true;
                     return Some((false, None));
@@ -417,8 +512,9 @@ impl SnapshotBuilder {
                 {
                     digest = Some(hasher.finalize());
                     if let Some(bytes) = capture {
+                        text_budget_used = bytes.len();
                         self.remaining_text -= bytes.len();
-                        if !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok() {
+                        if memchr(0, &bytes).is_none() && std::str::from_utf8(&bytes).is_ok() {
                             text_utf8 = Some(bytes);
                         }
                     }
@@ -431,9 +527,11 @@ impl SnapshotBuilder {
 
             let state = FileState {
                 size,
+                mtime: start_mtime,
                 digest,
                 text_utf8,
                 identity: start_id,
+                text_budget_used,
             };
             if let Some(existing) = self.files.get_mut(path_str) {
                 *existing = state;
@@ -726,11 +824,12 @@ mod tests {
         fs::write(&unchanged, "same\n").unwrap();
 
         let roots = vec![dir.to_str().unwrap().to_owned()];
-        let before = take_snapshot(&roots, 512);
+        let before_sec = now_unix_sec();
+        let before = take_snapshot(&roots, 512, None, 0);
         fs::write(&edited, "after\nextra\n").unwrap();
         fs::remove_file(&deleted).unwrap();
         fs::write(dir.join("copy.txt"), "same\n").unwrap();
-        let after = take_snapshot(&roots, 512);
+        let after = take_snapshot(&roots, 512, Some(&before), before_sec);
         let (activities, limited) = compute_changes(&roots, &before, &after);
         assert!(!limited);
         let edited_act = activities
@@ -751,10 +850,23 @@ mod tests {
                 .any(|a| a.path.ends_with("copy.txt") && a.kind == KIND_CREATED)
         );
 
+        // Same-size rapid edit within racily-clean window must still be detected by SHA-256.
+        let rapid_before_sec = now_unix_sec();
+        let rapid_before = take_snapshot(&roots, 512, None, 0);
+        fs::write(&unchanged, "diff\n").unwrap();
+        let rapid_after = take_snapshot(&roots, 512, Some(&rapid_before), rapid_before_sec);
+        let (rapid_acts, rapid_limited) = compute_changes(&roots, &rapid_before, &rapid_after);
+        assert!(!rapid_limited);
+        assert!(
+            rapid_acts
+                .iter()
+                .any(|a| a.path.ends_with("unchanged.txt") && a.kind == KIND_MODIFIED)
+        );
+
         // Bounded scan limit must not emit false additions/deletions.
-        let before_small = take_snapshot(&roots, 1);
+        let before_small = take_snapshot(&roots, 1, None, 0);
         fs::write(dir.join("new_under_limit.txt"), "hi").unwrap();
-        let after_small = take_snapshot(&roots, 1);
+        let after_small = take_snapshot(&roots, 1, Some(&before_small), now_unix_sec());
         let (bounded_acts, bounded_limited) = compute_changes(&roots, &before_small, &after_small);
         assert!(bounded_limited);
         assert!(bounded_acts.is_empty());
@@ -776,32 +888,42 @@ mod tests {
         let new_dst: Arc<str> = Arc::from("/work/moved.txt");
         let root_arc: Arc<str> = Arc::from("/work");
 
+        #[cfg(unix)]
+        let dummy_mtime = MtimeStamp::Unix(0, 0);
+        #[cfg(not(unix))]
+        let dummy_mtime = MtimeStamp::System(None);
         let mut old_files = HashMap::new();
         old_files.insert(
             Arc::clone(&old_src),
             FileState {
                 size: 10,
+                mtime: dummy_mtime,
                 digest: Some(digest_a),
                 text_utf8: None,
                 identity: Some(id1),
+                text_budget_used: 0,
             },
         );
         old_files.insert(
             Arc::clone(&dup_del_1),
             FileState {
                 size: 5,
+                mtime: dummy_mtime,
                 digest: Some(digest_b),
                 text_utf8: None,
                 identity: Some(id2),
+                text_budget_used: 0,
             },
         );
         old_files.insert(
             Arc::clone(&dup_del_2),
             FileState {
                 size: 5,
+                mtime: dummy_mtime,
                 digest: Some(digest_b),
                 text_utf8: None,
                 identity: Some(id2),
+                text_budget_used: 0,
             },
         );
 
@@ -810,18 +932,22 @@ mod tests {
             Arc::clone(&new_dst),
             FileState {
                 size: 10,
+                mtime: dummy_mtime,
                 digest: Some(digest_a),
                 text_utf8: None,
                 identity: Some(id1),
+                text_budget_used: 0,
             },
         );
         new_files.insert(
             Arc::from("/work/dup_created.txt"),
             FileState {
                 size: 5,
+                mtime: dummy_mtime,
                 digest: Some(digest_b),
                 text_utf8: None,
                 identity: Some(id2),
+                text_budget_used: 0,
             },
         );
 

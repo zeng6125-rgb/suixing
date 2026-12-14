@@ -340,6 +340,7 @@ internal fun bitmapAttachment(bitmap: Bitmap, label: String = "照片"): Attachm
     }
     val bytes = java.io.ByteArrayOutputStream()
     scaled.compress(Bitmap.CompressFormat.JPEG, ATTACHMENT_JPEG_QUALITY, bytes)
+    val jpegBytes = bytes.toByteArray()
     val thumbnailScale = minOf(1f, 160f / maxOf(scaled.width, scaled.height))
     val thumbnail = if (thumbnailScale < 1f) Bitmap.createScaledBitmap(
         scaled,
@@ -350,8 +351,12 @@ internal fun bitmapAttachment(bitmap: Bitmap, label: String = "照片"): Attachm
     if (scaled !== bitmap && scaled !== thumbnail && !scaled.isRecycled) {
         scaled.recycle()
     }
+    val encoded = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+    // Seed the shared byte cache with the already-compressed JPEG so subsequent previews and
+    // chat bubble rendering skip redundant Base64.decode() + SHA-256 hashing on frame 1.
+    ImagePayloadCache.put(encoded, DecodedImagePayload(jpegBytes, imageCacheKey(jpegBytes)))
     return Attachment(
-        base64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP),
+        base64 = encoded,
         label = label,
         preview = thumbnail.asImageBitmap(),
     )
@@ -369,7 +374,9 @@ internal fun bitmapAttachment(bitmap: Bitmap, label: String = "照片"): Attachm
 internal suspend fun decodeAttachment(base64: String, target: Int = 512): Bitmap? =
     withContext(Dispatchers.IO) {
         runCatching {
-            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            val bytes = ImagePayloadCache.peek(base64)?.bytes ?: Base64.decode(base64, Base64.DEFAULT).also { raw ->
+                ImagePayloadCache.put(base64, DecodedImagePayload(raw, imageCacheKey(raw)))
+            }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             if (bounds.outWidth <= 0) return@runCatching null
