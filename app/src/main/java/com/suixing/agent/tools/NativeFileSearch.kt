@@ -18,10 +18,17 @@ internal object NativeFileSearchJni {
     external fun nativeCancel(handle: Long)
     external fun nativeRelease(handle: Long)
     external fun nativeScan(handle: Long, request: ByteArray): ByteArray
+    external fun nativeWalkAndScan(handle: Long, request: ByteArray): ByteArray?
     external fun nativeLineMatches(line: String, query: String, caseSensitive: Boolean): Int
 }
 
 internal data class NativeSearchRow(val fileIndex: Int, val number: Int, val marker: Int, val snippet: String)
+
+internal data class NativeWalkSearchResult(
+    val scannedFiles: Int,
+    val paths: List<String>,
+    val rows: List<NativeSearchRow>,
+)
 
 internal data class NativeSearchBatch(
     val processedCount: Int,
@@ -33,6 +40,7 @@ internal data class NativeSearchBatch(
 internal object NativeFileSearch {
     const val BATCH_SIZE = 16
     private const val MAGIC = 0x31525853
+    private const val MAGIC_WALK = 0x32525853
     private const val MAX_REQUEST_BYTES = 1024 * 1024
     private const val MAX_QUERY_BYTES = 256 * 1024
     private const val MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -166,6 +174,121 @@ internal object NativeFileSearch {
         }
         valid(!input.hasRemaining())
         return NativeSearchBatch(processed, compatibility, rows)
+    }
+
+    /** Single-JNI tree walk + literal SIMD scan; returns null on fallback/compatibility. */
+    suspend fun walkAndScan(
+        root: File,
+        query: String,
+        exclude: String,
+        context: Int,
+        filesOnly: Boolean,
+        maxFiles: Int,
+        limit: Int,
+        caseSensitive: Boolean,
+        maxDepth: Int = 12,
+    ): NativeWalkSearchResult? = withContext(Dispatchers.IO) {
+        if (!available || root.javaClass != File::class.java) return@withContext null
+        val request = encodeWalk(root, query, exclude, context, filesOnly, maxFiles, limit, caseSensitive, maxDepth)
+            ?: return@withContext null
+        val bytes = suspendCancellableCoroutine<ByteArray?> { continuation ->
+            val handle = NativeFileSearchJni.nativeCreate()
+            if (handle <= 0L) {
+                continuation.resume(null)
+                return@suspendCancellableCoroutine
+            }
+            continuation.invokeOnCancellation { NativeFileSearchJni.nativeCancel(handle) }
+            try {
+                if (continuation.isActive) {
+                    continuation.resume(
+                        try {
+                            NativeFileSearchJni.nativeWalkAndScan(handle, request)
+                        } catch (_: UnsatisfiedLinkError) {
+                            null
+                        },
+                    )
+                }
+            } catch (error: Exception) {
+                if (continuation.isActive) continuation.resumeWithException(error)
+            } finally {
+                NativeFileSearchJni.nativeRelease(handle)
+            }
+        } ?: return@withContext null
+        decodeWalk(bytes, filesOnly, limit)
+    }
+
+    private fun encodeWalk(
+        root: File,
+        query: String,
+        exclude: String,
+        context: Int,
+        filesOnly: Boolean,
+        maxFiles: Int,
+        limit: Int,
+        caseSensitive: Boolean,
+        maxDepth: Int,
+    ): ByteArray? {
+        if (context !in 0..5 || maxFiles !in 1..5000 || limit !in 1..500 || maxDepth !in 0..30) return null
+        val rootPath = root.absolutePath
+        val rootBytes = rootPath.toByteArray(Charsets.UTF_8)
+        if (rootBytes.isEmpty() || rootBytes.size > 4096 || rootBytes.toString(Charsets.UTF_8) != rootPath) return null
+        val queryBytes = query.toByteArray(Charsets.UTF_8)
+        if (queryBytes.isEmpty() || queryBytes.size > MAX_QUERY_BYTES || queryBytes.toString(Charsets.UTF_8) != query) return null
+        if (!caseSensitive && !isNativeCaseFoldQuery(query)) return null
+        val excludeBytes = exclude.toByteArray(Charsets.UTF_8)
+        if (excludeBytes.size > 4096 || excludeBytes.toString(Charsets.UTF_8) != exclude) return null
+        val total = 28 + 4 + rootBytes.size + 4 + queryBytes.size + 4 + excludeBytes.size
+        val output = ByteArrayOutputStream(total)
+        fun integer(value: Int) {
+            repeat(4) { output.write(value ushr (it * 8) and 0xff) }
+        }
+        integer(MAGIC_WALK)
+        integer(maxDepth)
+        integer(maxFiles)
+        integer(limit)
+        integer(context)
+        integer((if (filesOnly) 1 else 0) or (if (caseSensitive) 0 else 2))
+        integer(MAX_FILE_BYTES)
+        integer(rootBytes.size); output.write(rootBytes)
+        integer(queryBytes.size); output.write(queryBytes)
+        integer(excludeBytes.size); output.write(excludeBytes)
+        return output.toByteArray()
+    }
+
+    internal fun decodeWalk(bytes: ByteArray, filesOnly: Boolean, limit: Int): NativeWalkSearchResult? {
+        if (bytes.size < 16) return null
+        val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        if (input.int != MAGIC_WALK) return null
+        val scanned = input.int
+        val pathCount = input.int
+        val rowCount = input.int
+        if (scanned < 0 || pathCount < 0 || rowCount !in 0..limit) return null
+        val paths = ArrayList<String>(pathCount)
+        repeat(pathCount) {
+            if (input.remaining() < 4) return null
+            val len = input.int
+            if (len < 0 || len > input.remaining()) return null
+            val start = input.position()
+            paths.add(String(bytes, start, len, Charsets.UTF_8))
+            input.position(start + len)
+        }
+        val rows = ArrayList<NativeSearchRow>(rowCount)
+        repeat(rowCount) {
+            if (input.remaining() < 16) return null
+            val fileIdx = input.int
+            val number = input.int
+            val marker = input.int
+            val len = input.int
+            if (fileIdx !in 0 until pathCount || len !in 0..200 || input.remaining() < len * 2) return null
+            if (filesOnly) {
+                if (marker != 2 || number != 0 || len != 0) return null
+            } else if (marker !in 0..1 || number <= 0) {
+                return null
+            }
+            val snippet = if (len == 0) "" else CharArray(len) { input.short.toInt().and(0xffff).toChar() }.concatToString()
+            rows.add(NativeSearchRow(fileIdx, number, marker, snippet))
+        }
+        return if (input.hasRemaining()) null else NativeWalkSearchResult(scanned, paths, rows)
     }
 
     private const val MAX_LINE_MATCH_UNITS = 4 * 1024 * 1024

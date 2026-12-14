@@ -13,9 +13,49 @@ import kotlin.coroutines.resumeWithException
 
 internal object NativeFileReadJni {
     external fun nativeRead(handle: Long, fd: Int, offset: Int, limit: Int, maxBytes: Int): ByteArray?
+    external fun nativeReadPath(handle: Long, pathUtf8: ByteArray, offset: Int, limit: Int, maxBytes: Int): ByteArray?
+}
+
+internal sealed interface NativeReadPathOutcome {
+    data object Binary : NativeReadPathOutcome
+    data class Text(val window: TextWindow) : NativeReadPathOutcome
 }
 
 internal object NativeFileRead {
+    private const val MAX_PATH_BYTES = 4096
+
+    /** Single-pass native open + 4KB NUL probe + UTF-16 window scan. Returns null on fallback. */
+    suspend fun scanPath(file: java.io.File, offset: Int, limit: Int, maxBytes: Int): NativeReadPathOutcome? {
+        currentCoroutineContext().ensureActive()
+        if (!NativeFileSearch.available || file.javaClass != java.io.File::class.java) return null
+        val pathBytes = file.path.toByteArray(Charsets.UTF_8)
+        if (pathBytes.isEmpty() || pathBytes.size > MAX_PATH_BYTES) return null
+        val bytes = suspendCancellableCoroutine<ByteArray?> { continuation ->
+            val handle = NativeFileSearchJni.nativeCreate()
+            if (handle <= 0) {
+                continuation.resume(null)
+                return@suspendCancellableCoroutine
+            }
+            continuation.invokeOnCancellation { NativeFileSearchJni.nativeCancel(handle) }
+            try {
+                if (continuation.isActive) {
+                    continuation.resume(
+                        try {
+                            NativeFileReadJni.nativeReadPath(handle, pathBytes, offset, limit, maxBytes)
+                        } catch (_: UnsatisfiedLinkError) {
+                            null
+                        },
+                    )
+                }
+            } catch (error: Exception) {
+                if (continuation.isActive) continuation.resumeWithException(error)
+            } finally {
+                NativeFileSearchJni.nativeRelease(handle)
+            }
+        } ?: return null
+        if (bytes.isEmpty()) return NativeReadPathOutcome.Binary
+        return NativeReadPathOutcome.Text(decode(bytes, offset, limit, maxBytes))
+    }
     suspend fun scan(fd: FileDescriptor, offset: Int, limit: Int, maxBytes: Int): TextWindow? {
         currentCoroutineContext().ensureActive()
         if (!NativeFileSearch.available) return null

@@ -202,22 +202,29 @@ class FileTools(private val context: Context) : ToolGroup() {
                         "可以用 bash 配合 head/tail 分段读取",
                 )
             }
-            val raw = file.inputStream()
-            val input = raw.buffered()
-            val window = input.use {
-                it.mark(4096)
-                val prefix = ByteArray(4096)
-                val count = it.read(prefix)
-                if (hasNulByte(prefix, count.coerceAtLeast(0))) {
+            val offset = args.int("offset", 1).coerceAtLeast(1)
+            val limit = args.int("limit", 400).coerceIn(1, 5000)
+            val window = when (val nativePath = NativeFileRead.scanPath(file, offset, limit, MAX_TEXT_BYTES.toInt())) {
+                NativeReadPathOutcome.Binary -> {
                     return@withContext ToolResult.success("二进制文件：${file.absolutePath}（${humanSize(file.length())}），无法按文本读取")
                 }
-                it.reset()
-                val offset = args.int("offset", 1).coerceAtLeast(1)
-                val limit = args.int("limit", 400).coerceIn(1, 5000)
-                NativeFileRead.scan(raw.fd, offset, limit, MAX_TEXT_BYTES.toInt())
-                    ?: scanTextWindow(it.reader(Charsets.UTF_8), offset, limit)
+                is NativeReadPathOutcome.Text -> nativePath.window
+                null -> {
+                    val raw = file.inputStream()
+                    val input = raw.buffered()
+                    input.use {
+                        it.mark(4096)
+                        val prefix = ByteArray(4096)
+                        val count = it.read(prefix)
+                        if (hasNulByte(prefix, count.coerceAtLeast(0))) {
+                            return@withContext ToolResult.success("二进制文件：${file.absolutePath}（${humanSize(file.length())}），无法按文本读取")
+                        }
+                        it.reset()
+                        NativeFileRead.scan(raw.fd, offset, limit, MAX_TEXT_BYTES.toInt())
+                            ?: scanTextWindow(it.reader(Charsets.UTF_8), offset, limit)
+                    }
+                }
             }
-            val offset = args.int("offset", 1).coerceAtLeast(1)
             if (offset > window.totalLines) {
                 return@withContext ToolResult.failure("起始行 $offset 超出文件总行数 ${window.totalLines}")
             }
@@ -603,6 +610,34 @@ class FileTools(private val context: Context) : ToolGroup() {
             var scanned = 0
             val searchContext = currentCoroutineContext()
             val useNative = NativeFileSearch.supports(query, caseSensitive, regex != null)
+            if (useNative) {
+                val nativeWalk = NativeFileSearch.walkAndScan(
+                    root = root,
+                    query = query,
+                    exclude = exclude,
+                    context = context,
+                    filesOnly = filesOnly,
+                    maxFiles = maxFiles,
+                    limit = limit,
+                    caseSensitive = caseSensitive,
+                )
+                if (nativeWalk != null) {
+                    val found = if (filesOnly) {
+                        nativeWalk.paths
+                    } else {
+                        nativeWalk.rows.map { row ->
+                            "${nativeWalk.paths[row.fileIndex]}:${row.number}${if (row.marker == 0) ":" else "-"} ${row.snippet}"
+                        }
+                    }
+                    return@withContext if (found.isEmpty()) {
+                        ToolResult.success("在 " + nativeWalk.scannedFiles + " 个文件里没有找到「" + query + "」")
+                    } else {
+                        ToolResult.success(
+                            "命中 " + found.size + " 条（扫描 " + nativeWalk.scannedFiles + " 个文件）：" + "\n" + found.joinToString("\n"),
+                        )
+                    }
+                }
+            }
             val pending = ArrayList<File>(NativeFileSearch.BATCH_SIZE)
             fun full(): Boolean = hits.size >= limit || hitFiles.size >= limit || scanned >= maxFiles
             fun scanKotlin(file: File) {

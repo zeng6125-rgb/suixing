@@ -260,6 +260,7 @@ private const val LAST_LINE_WINDOW = 8 * 1024
 
 /** 只读日志末尾的一小段，返回最后一行（不含换行）。 */
 internal fun readJobLastLine(file: File, window: Int = LAST_LINE_WINDOW): String {
+    NativeJobLog.readLastLine(file, window, maxUnits = 0)?.let { return it }
     if (!file.exists()) return ""
     val length = file.length()
     if (length <= 0L) return ""
@@ -277,6 +278,9 @@ internal fun readJobLastLine(file: File, window: Int = LAST_LINE_WINDOW): String
 }
 
 internal fun readJobLog(file: File, tail: Int, since: Long): String {
+    if (since <= 0L) {
+        NativeJobLog.readTail(file, tail, MAX_READ_BYTES)?.let { return it }
+    }
     if (!file.exists()) return ""
     val length = file.length()
     if (since > 0L && since >= length) return ""

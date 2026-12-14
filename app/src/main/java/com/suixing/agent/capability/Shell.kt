@@ -125,9 +125,48 @@ object Shell {
     private var cachedBashPrefix: String? = null
 
     @Volatile
+    private var cachedBashInteractiveCmd: String? = null
+
+    @Volatile
     private var binariesCachedForDir: String? = null
 
     private val streamReadBuffer = ThreadLocal.withInitial { CharArray(8192) }
+
+    private val localBashSlot = PersistentBashSlot(
+        name = "local+bash",
+        spawn = {
+            val bash = bundledBash() ?: return@PersistentBashSlot null
+            ProcessBuilder(bash, "--noprofile", "--norc", "-s")
+                .apply { environment().putAll(cachedLocalEnv) }
+                .start()
+        },
+        submitDrain = ::submitStreamDrain,
+    )
+
+    private val shizukuBashSlot = PersistentBashSlot(
+        name = "shizuku+bash",
+        spawn = {
+            val method = newProcess ?: return@PersistentBashSlot null
+            val cmd = cachedBashInteractiveCmd ?: return@PersistentBashSlot null
+            method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? Process
+        },
+        submitDrain = ::submitStreamDrain,
+    )
+
+    private val rootBashSlot = PersistentBashSlot(
+        name = "root+bash",
+        spawn = {
+            val cmd = cachedBashInteractiveCmd ?: return@PersistentBashSlot null
+            ProcessBuilder("su", "-c", cmd).start()
+        },
+        submitDrain = ::submitStreamDrain,
+    )
+
+    fun closeWarmWorkers() {
+        localBashSlot.close()
+        shizukuBashSlot.close()
+        rootBashSlot.close()
+    }
 
     private val streamThreadCounter = AtomicInteger(1)
     private val streamExecutor = ThreadPoolExecutor(
@@ -142,6 +181,7 @@ object Shell {
     )
 
     fun initBinaries(nativeLibraryDir: String) {
+        closeWarmWorkers()
         binDir = nativeLibraryDir
         binariesCachedForDir = null
         refreshBinaryCache(nativeLibraryDir)
@@ -153,6 +193,7 @@ object Shell {
             cachedBusyboxPath = null
             cachedLocalEnv = emptyMap()
             cachedBashPrefix = null
+            cachedBashInteractiveCmd = null
             binariesCachedForDir = dir
             return
         }
@@ -170,6 +211,13 @@ object Shell {
                 append("PATH=").append(quote("$dir:/system/bin:/system/xbin")).append(' ')
                 busybox?.let { append("BB=").append(quote(it)).append(' ') }
                 append("TERM=dumb ").append(quote(bashPath)).append(" --noprofile --norc -c ")
+            }
+        }
+        cachedBashInteractiveCmd = bash?.let { bashPath ->
+            buildString(160) {
+                append("export PATH=").append(quote("$dir:/system/bin:/system/xbin")).append("; ")
+                busybox?.let { append("export BB=").append(quote(it)).append("; ") }
+                append("export TERM=dumb; exec ").append(quote(bashPath)).append(" --noprofile --norc -s")
             }
         }
         binariesCachedForDir = dir
@@ -244,6 +292,7 @@ object Shell {
         if (shell == "sh" || (shell == "auto" && !com.suixing.agent.tools.shellNeedsBash(command))) {
             return run(arrayOf("sh", "-c", command), cachedLocalEnv, cwd = cwd)
         }
+        localBashSlot.tryExecute(command, cwd)?.let { return it }
         val env = cachedLocalEnv
         val result = run(arrayOf(bash, "--noprofile", "--norc", "-c", command), env, cwd = cwd)
         // 自带 bash 在本进程里可能被系统的 seccomp 过滤器杀掉（exit 159 = 128+SIGSYS）：app 派生的
@@ -272,6 +321,7 @@ object Shell {
         val line = if (shell == "bash") {
             val bash = bundledBash()
                 ?: return ShellResult(false, "", "这个构建没有可执行的随包 Bash", -1)
+            shizukuBashSlot.tryExecute(command)?.let { return it }
             bashCommand(bash, command)
         } else command
         return runCatching {
@@ -290,6 +340,9 @@ object Shell {
         val bash = bundledBash()
         if (bash == null && shell == "bash") {
             return@runCatching ShellResult(false, "", "这个构建没有可执行的随包 Bash", -1)
+        }
+        if (bash != null && shell != "sh") {
+            rootBashSlot.tryExecute(command)?.let { return@runCatching it }
         }
         val line = if (bash != null && (shell == "bash" || (shell == "auto" && com.suixing.agent.tools.shellNeedsBash(command)))) {
             bashCommand(bash, command)

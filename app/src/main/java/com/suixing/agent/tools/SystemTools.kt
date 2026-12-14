@@ -28,6 +28,8 @@ import java.util.Locale
  * Things every phone agent needs and that need no extra privilege: what device
  * this is, what is installed, launching apps, the clipboard and long-term notes.
  */
+private const val APPS_CACHE_TTL_MS = 60_000L
+
 /** 主线程 Handler：进程内复用，避免每次调用都 new（见 [SystemTools.onMainThread]）。 */
 private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 private val deviceInfoTimeFormat = ThreadLocal.withInitial {
@@ -183,28 +185,49 @@ class SystemTools(
         ToolResult.failure("读取设备信息失败：${error.message ?: error.javaClass.simpleName}")
     }
 
+    private data class CachedAppEntry(val packageName: String, val label: String)
+    private data class CachedAppsSnapshot(val apps: List<CachedAppEntry>, val loadedAtMs: Long)
+
+    @Volatile
+    private var cachedApps: CachedAppsSnapshot? = null
+
+    private fun loadLaunchableApps(forceRefresh: Boolean = false): List<CachedAppEntry> {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            cachedApps?.takeIf { now - it.loadedAtMs < APPS_CACHE_TTL_MS }?.let { return it.apps }
+        }
+        val manager = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val seen = LinkedHashMap<String, String>()
+        for (info in manager.queryIntentActivities(intent, 0)) {
+            val pkg = info.activityInfo?.packageName ?: continue
+            if (seen.containsKey(pkg)) continue
+            val label = runCatching { info.loadLabel(manager).toString() }.getOrDefault(pkg)
+            seen[pkg] = label
+        }
+        val sorted = seen.entries
+            .map { CachedAppEntry(it.key, it.value) }
+            .sortedBy { it.label }
+        cachedApps = CachedAppsSnapshot(sorted, now)
+        return sorted
+    }
+
     private suspend fun listApps(args: JsonObject): ToolResult = withContext(Dispatchers.IO) {
         try {
             val query = args.str("query")?.trim()?.lowercase()
             val limit = args.int("limit", 80).coerceIn(1, 300)
-            val manager = context.packageManager
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val seen = LinkedHashMap<String, String>()
-            for (info in manager.queryIntentActivities(intent, 0)) {
-                val pkg = info.activityInfo?.packageName ?: continue
-                if (seen.containsKey(pkg)) continue
-                val label = runCatching { info.loadLabel(manager).toString() }.getOrDefault(pkg)
-                seen[pkg] = label
-            }
-            val filtered = seen.entries
-                .filter { (pkg, label) ->
-                    query.isNullOrEmpty() || label.contains(query, ignoreCase = true) || pkg.contains(query, ignoreCase = true)
-                }
-                .sortedBy { it.value }
-            if (filtered.isEmpty()) {
-                ToolResult.success("没有匹配的应用（共扫描到 ${seen.size} 个可启动应用）")
+            val apps = loadLaunchableApps()
+            val filtered = if (query.isNullOrEmpty()) {
+                apps
             } else {
-                val text = filtered.take(limit).joinToString("\n") { (pkg, label) -> "$label  ($pkg)" }
+                apps.filter { entry ->
+                    entry.label.contains(query, ignoreCase = true) || entry.packageName.contains(query, ignoreCase = true)
+                }
+            }
+            if (filtered.isEmpty()) {
+                ToolResult.success("没有匹配的应用（共扫描到 ${apps.size} 个可启动应用）")
+            } else {
+                val text = filtered.take(limit).joinToString("\n") { entry -> "${entry.label}  (${entry.packageName})" }
                 val suffix = if (filtered.size > limit) "\n…共 ${filtered.size} 个，已截断" else ""
                 ToolResult.success("共 ${filtered.size} 个：\n$text$suffix")
             }
@@ -248,15 +271,17 @@ class SystemTools(
     private fun resolveLaunchIntent(target: String): Intent {
         val manager = context.packageManager
         manager.getLaunchIntentForPackage(target)?.let { return it }
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val match = manager.queryIntentActivities(launcher, 0).firstOrNull { info ->
-            val label = runCatching { info.loadLabel(manager).toString() }.getOrDefault("")
-            val pkg = info.activityInfo?.packageName.orEmpty()
-            label.equals(target, ignoreCase = true) || label.contains(target, ignoreCase = true) ||
-                pkg.equals(target, ignoreCase = true)
-        } ?: throw IllegalStateException("找不到应用「$target」，可以先用 list_apps 查包名")
-        return manager.getLaunchIntentForPackage(match.activityInfo?.packageName.orEmpty())
-            ?: throw IllegalStateException("找到应用但没有启动入口：${match.activityInfo?.packageName}")
+        fun findMatch(apps: List<CachedAppEntry>): CachedAppEntry? = apps.firstOrNull { entry ->
+            entry.label.equals(target, ignoreCase = true) ||
+                entry.label.contains(target, ignoreCase = true) ||
+                entry.packageName.equals(target, ignoreCase = true)
+        }
+        val wasCached = cachedApps != null
+        val match = findMatch(loadLaunchableApps(forceRefresh = false))
+            ?: (if (wasCached) findMatch(loadLaunchableApps(forceRefresh = true)) else null)
+            ?: throw IllegalStateException("找不到应用「$target」，可以先用 list_apps 查包名")
+        return manager.getLaunchIntentForPackage(match.packageName)
+            ?: throw IllegalStateException("找到应用但没有启动入口：${match.packageName}")
     }
 
     private suspend fun openUrl(args: JsonObject): ToolResult {

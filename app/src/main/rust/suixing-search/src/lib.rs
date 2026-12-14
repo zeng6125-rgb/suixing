@@ -18,17 +18,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const MAGIC: u32 = 0x3152_5853;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
-const MAX_QUERY_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_QUERY_BYTES: usize = 256 * 1024;
 const MAX_PATHS: usize = 16;
-const MAX_RESULTS: usize = 500;
-const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_RESULTS: usize = 500;
+pub(crate) const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const READ_CHUNK_BYTES: usize = 8192;
 const BINARY_PROBE_BYTES: usize = 2048;
 const MAX_SNIPPET_UNITS: usize = 200;
 const NO_COMPATIBILITY_FILE: u32 = u32::MAX;
 
 const STATUS_OK: i32 = 0;
-const STATUS_CANCELLED: i32 = 1;
+pub(crate) const STATUS_CANCELLED: i32 = 1;
 const STATUS_REQUEST_ERROR: i32 = 2;
 const STATUS_PANIC: i32 = 3;
 
@@ -275,13 +275,13 @@ impl<'a> Input<'a> {
     }
 }
 
-struct Response {
-    bytes: Vec<u8>,
-    rows: usize,
+pub(crate) struct Response {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) rows: usize,
 }
 
 impl Response {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             bytes: vec![0; 16],
             rows: 0,
@@ -646,13 +646,13 @@ fn trim_java_whitespace<'a>(text: &'a str, cancelled: &AtomicBool) -> Result<&'a
     Ok(&text[start..end])
 }
 
-enum FileBytes {
+pub(crate) enum FileBytes {
     Skip,
     Compatibility,
     Bytes(Vec<u8>),
 }
 
-fn read_file(path: &str, cancelled: &AtomicBool) -> Result<FileBytes, i32> {
+pub(crate) fn read_file(path: &str, cancelled: &AtomicBool) -> Result<FileBytes, i32> {
     if cancelled.load(Ordering::Acquire) {
         return Err(STATUS_CANCELLED);
     }
@@ -696,7 +696,7 @@ fn read_file(path: &str, cancelled: &AtomicBool) -> Result<FileBytes, i32> {
     Ok(FileBytes::Bytes(bytes))
 }
 
-fn open_regular(path: &str) -> io::Result<File> {
+pub(crate) fn open_regular(path: &str) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(any(target_os = "android", target_os = "linux"))]
@@ -789,19 +789,42 @@ fn scan_lines(
     cancelled: &AtomicBool,
     response: &mut Response,
 ) -> Result<(), i32> {
+    scan_lines_params(
+        request.max_results,
+        request.context,
+        request.files_only,
+        needle,
+        path,
+        text,
+        cancelled,
+        response,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_lines_params(
+    max_results: usize,
+    context: usize,
+    files_only: bool,
+    needle: &LiteralNeedle<'_>,
+    path: usize,
+    text: &str,
+    cancelled: &AtomicBool,
+    response: &mut Response,
+) -> Result<(), i32> {
     let single_line = !needle.has_line_break();
-    if request.files_only && single_line {
+    if files_only && single_line {
         if needle.find_from(text.as_bytes(), 0, cancelled)?.is_some() {
             response.row(path, 0, 2, "", cancelled)?;
         }
         return Ok(());
     }
     let bytes = text.as_bytes();
-    if request.context == 0 && single_line {
+    if context == 0 && single_line {
         let needle_len = needle.needle_bytes().len();
         let mut cursor = 0usize;
         let mut number = 1u32;
-        while response.rows < request.max_results {
+        while response.rows < max_results {
             let Some(match_at) = needle.find_from(bytes, cursor, cancelled)? else {
                 return Ok(());
             };
@@ -824,7 +847,7 @@ fn scan_lines(
         return Ok(());
     }
 
-    let mut previous: VecDeque<(u32, &str)> = VecDeque::with_capacity(request.context);
+    let mut previous: VecDeque<(u32, &str)> = VecDeque::with_capacity(context);
     let mut number = 0u32;
     let mut after = 0usize;
     let mut last_emitted = 0u32;
@@ -837,7 +860,7 @@ fn scan_lines(
         number += 1;
         let line = &text[start..at];
         let matched = needle.matches(line, cancelled)?;
-        if matched && request.files_only {
+        if matched && files_only {
             response.row(path, 0, 2, "", cancelled)?;
             return Ok(());
         }
@@ -845,7 +868,7 @@ fn scan_lines(
             for &(before_number, before_line) in &previous {
                 emit(
                     response,
-                    request.max_results,
+                    max_results,
                     path,
                     before_number,
                     1,
@@ -856,7 +879,7 @@ fn scan_lines(
             }
             emit(
                 response,
-                request.max_results,
+                max_results,
                 path,
                 number,
                 0,
@@ -864,11 +887,11 @@ fn scan_lines(
                 &mut last_emitted,
                 cancelled,
             )?;
-            after = request.context;
+            after = context;
         } else if after > 0 {
             emit(
                 response,
-                request.max_results,
+                max_results,
                 path,
                 number,
                 1,
@@ -878,12 +901,12 @@ fn scan_lines(
             )?;
             after -= 1;
         }
-        if response.rows >= request.max_results || at == bytes.len() {
+        if response.rows >= max_results || at == bytes.len() {
             return Ok(());
         }
-        if request.context > 0 {
+        if context > 0 {
             previous.push_back((number, line));
-            if previous.len() > request.context {
+            if previous.len() > context {
                 previous.pop_front();
             }
         }
@@ -926,10 +949,12 @@ pub mod drawer_gesture;
 mod drawer_order;
 mod edit_ops;
 mod file_find;
+mod file_grep;
 mod file_list;
 mod file_observe;
 mod file_path_ops;
 mod glob_match;
+mod job_log;
 mod json_document;
 mod json_encode;
 mod live_metrics;

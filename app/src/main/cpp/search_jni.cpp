@@ -20,6 +20,8 @@ void sx_search_cancel(std::uint64_t handle);
 void sx_search_release(std::uint64_t handle);
 int sx_search_scan(std::uint64_t handle, const std::uint8_t* request, std::size_t len,
                    SearchBuffer* output);
+int sx_search_walk_and_scan(std::uint64_t handle, const std::uint8_t* request, std::size_t len,
+                            SearchBuffer* output);
 int sx_search_line_matches(const std::uint16_t* line, std::size_t line_len,
                            const std::uint16_t* query, std::size_t query_len,
                            bool case_sensitive);
@@ -199,4 +201,47 @@ Java_com_suixing_agent_tools_NativeFileSearchJni_nativeLineMatches(
         return -2;
     }
     return static_cast<jint>(status);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_suixing_agent_tools_NativeFileSearchJni_nativeWalkAndScan(
+        JNIEnv* env, jobject, jlong handle, jbyteArray request) {
+    if (!validHandle(env, handle)) return nullptr;
+    if (request == nullptr) return nullptr;
+    try {
+        const jsize length = env->GetArrayLength(request);
+        if (env->ExceptionCheck() || length <= 0 || length > 512 * 1024) return nullptr;
+        std::vector<std::uint8_t> input(static_cast<std::size_t>(length));
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(input.data()));
+        if (env->ExceptionCheck()) return nullptr;
+        RustResponse response;
+        const int status = sx_search_walk_and_scan(
+            static_cast<std::uint64_t>(handle), input.data(), input.size(), &response.value);
+        if (status == 4) return nullptr;
+        if (status != 0) {
+            throwSearchStatus(env, status);
+            return nullptr;
+        }
+        if ((response.value.len > 0 && response.value.data == nullptr) ||
+            response.value.len > 4 * 1024 * 1024) {
+            return nullptr;
+        }
+        const auto size = static_cast<jsize>(response.value.len);
+        jbyteArray result = env->NewByteArray(size);
+        if (result == nullptr || env->ExceptionCheck()) return nullptr;
+        if (size > 0) {
+            env->SetByteArrayRegion(
+                result, 0, size, reinterpret_cast<const jbyte*>(response.value.data));
+            if (env->ExceptionCheck()) {
+                env->DeleteLocalRef(result);
+                return nullptr;
+            }
+        }
+        return result;
+    } catch (const std::bad_alloc&) {
+        throwJava(env, "java/lang/OutOfMemoryError", "Unable to allocate walk search buffer.");
+    } catch (...) {
+        return nullptr;
+    }
+    return nullptr;
 }
