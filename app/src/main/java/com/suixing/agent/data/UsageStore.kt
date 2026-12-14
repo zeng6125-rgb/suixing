@@ -170,15 +170,19 @@ internal data class UsageAggregate(
  * writes to `chats/`. Live usage is cached in `usage.json`; final deleted-source
  * summaries are durable in `deleted-usage/` and remain available after cache rebuilds.
  */
-class UsageStore(private val context: Context) {
+class UsageStore internal constructor(
+    private val context: Context,
+    /** Reads the transcripts in whichever format they are in; never writes to them. */
+    private val store: ChatStore,
+) {
+    constructor(context: Context) : this(context, ChatStore(File(context.filesDir, "chats")))
+
     private val refreshLock = Mutex()
     private val chatsDir: File = File(context.filesDir, "chats")
     private val storeDir: File = File(chatsDir, STORE_DIR)
     private val cacheFile: File = File(context.filesDir, CACHE_FILE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
 
-    /** Reads the transcripts in whichever format they are in; never writes to them. */
-    private val store = ChatStore(chatsDir)
     private val deleted = DeletedUsageStore(File(context.filesDir, "deleted-usage"))
     private val emptySnapshot = UsageSnapshot()
 
@@ -292,9 +296,13 @@ class UsageStore(private val context: Context) {
                         previous.scannedBytes > 0 && previous.scannedBytes <= meta.logBytes && previous.scanned <= meta.messageCount
                     val offset = if (resumable) previous.scannedBytes else 0L
                     val base = if (resumable) previous.scanned else 0
+                    if (resumable && offset == meta.logBytes && base == meta.messageCount) {
+                        if (store.logFileOf(meta) == null) {
+                            throw ConversationLogDamagedException("chat ${meta.id}: no log")
+                        }
+                        return@runCatching
+                    }
                     store.openRead(meta).use { read ->
-                        // The open still checks that the committed log exists.
-                        if (resumable && offset == meta.logBytes && base == meta.messageCount) return@use
                         val projection = read.usageProjection(offset)
                         if (projection != null) {
                             out += UsageSlice(id, emptyList(), base, null, meta.gen, projection = projection)

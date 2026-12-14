@@ -23,4 +23,22 @@ class FileRevisionTest {
         // 同长度不同内容也必须区分：只按长度判等会漏掉"改了一个字"的情况。
         assertNotEquals(revisionOf("abc"), revisionOf("abd"))
     }
+
+    @Test
+    fun `firstLineAndLogicalLineCount matches String lines across line endings`() {
+        val samples = listOf(
+            "",
+            "single",
+            "alpha\n",
+            "alpha\nbeta\ngamma",
+            "alpha\r\nbeta\r\n",
+            "\r\n",
+            "\r\r",
+            "first\rsecond\nthird\r\nfourth",
+        )
+        for (sample in samples) {
+            val expected = sample.lines()
+            assertEquals(expected.first() to expected.size, firstLineAndLogicalLineCount(sample))
+        }
+    }
 }

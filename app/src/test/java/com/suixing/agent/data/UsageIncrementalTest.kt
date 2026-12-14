@@ -224,4 +224,24 @@ class UsageIncrementalTest {
             usage2.days.getValue("2026-03-01").total,
         )
     }
+
+    @Test
+    fun `shared store across more than 16 chats refreshes unchanged transcripts and sparse subagents`() = runBlocking {
+        val dir = tmp.newFolder("many-chats")
+        val chatsDir = File(dir, "chats").apply { mkdirs() }
+        val sharedStore = ChatStore(chatsDir)
+        for (i in 1..24) {
+            val id = "c$i"
+            val messages = listOf(msg("m$i", i))
+            sharedStore.save(sharedStore.newMeta(Conversation(id = id, title = "t$i", messages = messages)), messages)
+        }
+        val usage = UsageStore(contextFor(dir), sharedStore)
+        val first = usage.refresh()
+        assertEquals((1..24).sum().toLong(), first.totals.total)
+        assertTrue(first.issues.isEmpty())
+
+        // Second refresh hits committedMetas for all 24 chats and skips opening unchanged .jsonl logs.
+        val second = usage.refresh()
+        assertSame(first, second)
+    }
 }

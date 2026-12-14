@@ -123,7 +123,7 @@ class ChatRepository(
     private val checkpointStartOffsets = OffsetCache()
 
     /** The new format, keyed under the same `chats` directory but in its own `store/` child. */
-    private val store = ChatStore(chatsDir)
+    internal val store = ChatStore(chatsDir)
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()

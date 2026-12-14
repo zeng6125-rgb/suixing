@@ -577,6 +577,28 @@ class ChatStoreTest {
         assertFalse(store.has(CHAT))
     }
 
+    @Test
+    fun `readMeta reuses committed metadata beyond 16-entry LRU and invalidates on disk update`() {
+        val shared = store
+        val committed = (1..24).map { idx ->
+            val id = "chat-$idx"
+            shared.append(emptyMeta().copy(id = id, title = "会话 $idx"), turns(1))
+        }
+        // Even though metaCache holds only 16 entries, committedMetas holds all 24 committed chats.
+        for ((idx, expected) in committed.withIndex()) {
+            val id = "chat-${idx + 1}"
+            assertSame(expected, shared.readMeta(id))
+        }
+        // External replacement on disk with updated mtime invalidates committedMetas and re-decodes.
+        val firstFile = File(storeDir, "chat-1$META_SUFFIX")
+        val oldModified = firstFile.lastModified()
+        val externalWriter = store
+        val updated = committed.first().copy(title = "外部更新后的标题")
+        externalWriter.writeMeta(updated)
+        assertTrue(firstFile.setLastModified(oldModified + 10_000))
+        assertEquals(updated, shared.readMeta("chat-1"))
+    }
+
     private companion object {
         const val CHAT = "c1"
     }

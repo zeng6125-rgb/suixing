@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 
 internal data class LiveContent(val chatId: String, val runId: String, val parts: List<LivePart>)
 
@@ -147,11 +148,15 @@ internal fun projectLiveContent(
     var hasRenderedParts = false
     source
         .conflate()
+        .flowOn(Dispatchers.Default)
         .collect { live ->
             if (live.chatId == chatId && live.runId == runId) {
                 matchedRun = true
-                // Runs on Dispatchers.Default via outer flowOn: single hop per conflated frame.
-                val parts = projection.project(live.parts, showReasoning)
+                // Materialize the text snapshot on demand off Main: while the collector is busy,
+                // only the single conflated LiveContent revision is buffered (never 64 full strings).
+                val parts = withContext(Dispatchers.Default) {
+                    projection.project(live.parts, showReasoning)
+                }
                 if (parts.isNotEmpty()) hasRenderedParts = true
                 emit(live to parts)
             } else if (!matchedRun || !hasRenderedParts) {
@@ -163,7 +168,7 @@ internal fun projectLiveContent(
             // emissions (liveRunId == "") while LiveTranscriptRow awaits disposal on the next
             // screenState frame so the live bubble never collapses to an empty shell for 1 frame.
         }
-}.flowOn(Dispatchers.Default)
+}
 
 /** The token stream subscribes inside the live item; the stored transcript remains skippable. */
 @Composable

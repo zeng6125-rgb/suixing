@@ -352,13 +352,13 @@ class FileTools(private val context: Context) : ToolGroup() {
             // Retain in-place writes: replacing the directory entry changes symlink/hardlink and
             // executable-mode behavior. Rust owns text computation, not user-file commit policy.
             file.writeBytes(changedBytes)
-            val oldLines = old.lines()
-            val newLines = new.lines()
+            val (oldFirst, oldLineCount) = firstLineAndLogicalLineCount(old)
+            val (newFirst, newLineCount) = firstLineAndLogicalLineCount(new)
             val preview = buildString {
-                appendLine("- ${oldLines.first()}")
-                appendLine("+ ${newLines.first()}")
-                if (oldLines.size > 1 || newLines.size > 1) {
-                    appendLine("（共替换 ${oldLines.size} 行 → ${newLines.size} 行）")
+                appendLine("- $oldFirst")
+                appendLine("+ $newFirst")
+                if (oldLineCount > 1 || newLineCount > 1) {
+                    appendLine("（共替换 $oldLineCount 行 → $newLineCount 行）")
                 }
             }.trim()
             val counts = if (native != null) native.activityCounts else activityLineCounts(text, changed)
@@ -932,12 +932,31 @@ internal fun sweepStaleParts(
  * 不是时间戳：`mtime` 在部分文件系统上只有秒级精度，同一次 run 内的两次写入可能拿到同一个值。
  * 用「长度 + 内容哈希」—— 内容变了它就变，且不需要额外的文件元数据。
  */
-internal fun revisionOf(text: String): String =
-    NativeFilePathOps.revisionOf(text) ?: revisionOfKotlin(text)
+internal fun revisionOf(text: String): String = revisionOfKotlin(text)
 
 internal fun revisionOfKotlin(text: String): String {
     val hash = text.hashCode().toUInt().toString(16)
     return "${text.length.toString(16)}-$hash"
+}
+
+/** First logical line and total logical line count matching [CharSequence.lines] without allocating per-line strings. */
+internal fun firstLineAndLogicalLineCount(text: String): Pair<String, Int> {
+    var firstEnd = -1
+    var lines = 1
+    var i = 0
+    val len = text.length
+    while (i < len) {
+        val c = text[i]
+        if (c == '\n' || c == '\r') {
+            if (firstEnd < 0) firstEnd = i
+            lines++
+            i += if (c == '\r' && i + 1 < len && text[i + 1] == '\n') 2 else 1
+        } else {
+            i++
+        }
+    }
+    val first = if (firstEnd < 0) text else text.substring(0, firstEnd)
+    return first to lines
 }
 
 internal data class TextWindow(val totalLines: Int, val lines: List<String>, val revision: String)

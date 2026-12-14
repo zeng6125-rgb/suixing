@@ -1,6 +1,9 @@
 package com.suixing.agent.ui.chat.markdown
 
 import androidx.compose.ui.text.AnnotatedString
+import io.mockk.every
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -47,5 +50,38 @@ class TableInlineCacheTest {
         var parses = 0
         repeat(2) { assertEquals("large", oversized.getOrParse("large", false) { parses++; AnnotatedString("large") }.text) }
         assertEquals(2, parses)
+    }
+
+    @Test fun `warmInline prewarms formatted table cells and skips literal or cached cells`() {
+        mockkObject(NativeMarkdown)
+        try {
+            val warmed = ArrayList<String>()
+            val cached = HashSet<String>().apply { add("**cached**") }
+            every { NativeMarkdown.runtimeAvailable } returns true
+            every { NativeMarkdown.inlineRuns(any()) } answers {
+                val key = firstArg<String>()
+                if (key in cached) listOf(NativeInlineRun("cached", 1, null)) else null
+            }
+            every { NativeMarkdown.parseInline(any()) } answers {
+                val key = firstArg<String>()
+                warmed += key
+                cached += key
+                listOf(NativeInlineRun(key, 1, null))
+            }
+            val table = MdBlock.Table(
+                header = listOf("PlainHeader", "**BoldHeader**", "**cached**"),
+                rows = listOf(
+                    listOf("123", "`inline_code`", "[doc](https://example.com)"),
+                    listOf("plain", "`inline_code`", "/sdcard/Download/a.txt"),
+                ),
+            )
+            NativeMarkdown.warmInline(listOf(table))
+            assertEquals(
+                listOf("**BoldHeader**", "`inline_code`", "[doc](https://example.com)", "/sdcard/Download/a.txt"),
+                warmed,
+            )
+        } finally {
+            unmockkObject(NativeMarkdown)
+        }
     }
 }

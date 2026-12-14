@@ -198,13 +198,13 @@ object Core {
                 onViewed = { id -> ChatCompletionNotifications.cancel(appContext, id) },
             )
             conversationViewports = ConversationViewports.create(appContext, appScope)
-            usage = UsageStore(appContext)
             chats = ChatRepository(appContext, onDeleted = { id ->
                 conversationReads.forget(id)
                 conversationViewports.forget(id)
                 SubagentRecords.delete(id)
                 usageRefreshPolicy.markDirty()
             }, beforeDeleted = ::beforeConversationDeleted)
+            usage = UsageStore(appContext, chats.store)
             memory = MemoryStore(appContext)
             profile = UserProfileStore(appContext)
             capabilities = CapabilityHub(appContext, settings, beforeInitialProbe = startup::awaitMaintenance)

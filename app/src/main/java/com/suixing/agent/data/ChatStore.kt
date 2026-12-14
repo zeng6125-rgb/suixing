@@ -313,11 +313,14 @@ internal class ChatStore(private val root: File) {
             committedMetas.remove(id)
             return null
         }
-        synchronized(metaCache) { metaCache[key] }?.let {
-            if (committedMetas[id]?.key != key) {
-                committedMetas[id] = CommittedMeta(it, key)
+        if (!bypassNative) {
+            committedMetas[id]?.takeIf { it.key == key }?.let { return it.meta }
+            synchronized(metaCache) { metaCache[key] }?.let {
+                if (committedMetas[id]?.key != key) {
+                    committedMetas[id] = CommittedMeta(it, key)
+                }
+                return it
             }
-            return it
         }
         val bytes = Files.readAllBytes(file.toPath())
         val parsed = (if (!bypassNative) NativeChatMeta.decode(bytes) else null)

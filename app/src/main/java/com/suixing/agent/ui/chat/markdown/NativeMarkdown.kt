@@ -68,7 +68,7 @@ internal object NativeMarkdown {
 
     /** Pre-warms cold long inline runs off the main thread before row mounting. */
     fun warmInline(blocks: List<MdBlock>) {
-        if (!available) return
+        if (!runtimeAvailable) return
         for (block in blocks) {
             warmInlineBlock(block)
         }
@@ -86,7 +86,23 @@ internal object NativeMarkdown {
                 parseInline(block.text)
             }
             is MdBlock.Bullet -> warmBulletInline(block)
-            is MdBlock.Code, is MdBlock.Rule, is MdBlock.Table -> Unit
+            is MdBlock.Table -> warmTableInline(block)
+            is MdBlock.Code, is MdBlock.Rule -> Unit
+        }
+    }
+
+    private fun warmTableInline(table: MdBlock.Table) {
+        for (cell in table.header) {
+            if (!literalInlineSource(cell) && inlineRuns(cell) == null) {
+                parseInline(cell)
+            }
+        }
+        for (row in table.rows) {
+            for (cell in row) {
+                if (!literalInlineSource(cell) && inlineRuns(cell) == null) {
+                    parseInline(cell)
+                }
+            }
         }
     }
 

@@ -115,6 +115,7 @@ internal object SubagentRecords {
     private val deletedRecords = ConcurrentHashMap.newKeySet<String>()
     // Retained for deleted parents too: late writers must meet the same lock and tombstone.
     private val parentFileLocks = ConcurrentHashMap<String, Mutex>()
+    private val parentDirKeys = ConcurrentHashMap<String, String>()
     private val summaryLock = Any()
     private val summaryValues = LinkedHashMap<String, ChildRunSummary>()
     private val summariesByChat = LinkedHashMap<String, LinkedHashMap<String, ChildRunSummary>>()
@@ -532,6 +533,7 @@ internal object SubagentRecords {
             }
             summariesByChat.remove(chatId)
             summaryFlows.remove(chatId)?.value = emptyList()
+            parentDirKeys.remove(chatId)
             matching
         }
         removed.forEach { entry -> synchronized(entry.lock) {
@@ -903,37 +905,47 @@ internal object SubagentRecords {
         withContext(Dispatchers.IO) {
             val sources = LinkedHashMap<String, ChildUsageSource>()
             val issues = mutableListOf<String>()
-            parentIds.forEach { parentId ->
-                val directory = parentDirectory(parentId, filesDir)
-                val files = directory.listFiles { file -> file.extension == "json" }
-                if (files == null && directory.exists()) {
-                    issues += "部分子对话未能刷新，已保留此前统计。"
-                    stamps.filterKeys { it.startsWith("child/$parentId/") }.forEach { (key, stamp) ->
-                        sources[key] = ChildUsageSource(key, stamp, null)
+            val subagentRoot = File(filesDir, "subagent_records")
+            val existingParentDirs: Set<String>? = if (parentIds.isEmpty() || !subagentRoot.exists()) {
+                emptySet()
+            } else {
+                subagentRoot.list()?.toHashSet()
+            }
+            if (existingParentDirs == null || existingParentDirs.isNotEmpty()) {
+                parentIds.forEach { parentId ->
+                    val dirKey = parentDirectoryKey(parentId)
+                    if (existingParentDirs != null && dirKey !in existingParentDirs) return@forEach
+                    val directory = File(subagentRoot, dirKey)
+                    val files = directory.listFiles { file -> file.extension == "json" }
+                    if (files == null && directory.exists()) {
+                        issues += "部分子对话未能刷新，已保留此前统计。"
+                        stamps.filterKeys { it.startsWith("child/$parentId/") }.forEach { (key, stamp) ->
+                            sources[key] = ChildUsageSource(key, stamp, null)
+                        }
                     }
-                }
-                files.orEmpty().forEach { file ->
-                    val id = file.nameWithoutExtension
-                    if (entries.containsKey(id) || parentId in deletedChats) return@forEach
-                    val key = "child/$parentId/$id"
-                    val stamp = "disk:${file.length()}:${file.lastModified()}"
-                    if (stamps[key] == stamp) sources[key] = ChildUsageSource(key, stamp, null)
-                    else {
-                        val projected = parentFileLock(parentId).withLock {
-                            when (val native = NativeMemorySubagent.projectSubagentUsage(file, id, parentId)) {
-                                is NativeMemorySubagent.SubagentUsageResult.Projected -> native.messages
-                                NativeMemorySubagent.SubagentUsageResult.Corrupt -> null
-                                NativeMemorySubagent.SubagentUsageResult.Fallback -> {
-                                    val record = readRecord(file)
-                                    if (record?.id == id && record.parentChatId == parentId) record.messages else null
+                    files.orEmpty().forEach { file ->
+                        val id = file.nameWithoutExtension
+                        if (entries.containsKey(id) || parentId in deletedChats) return@forEach
+                        val key = "child/$parentId/$id"
+                        val stamp = "disk:${file.length()}:${file.lastModified()}"
+                        if (stamps[key] == stamp) sources[key] = ChildUsageSource(key, stamp, null)
+                        else {
+                            val projected = parentFileLock(parentId).withLock {
+                                when (val native = NativeMemorySubagent.projectSubagentUsage(file, id, parentId)) {
+                                    is NativeMemorySubagent.SubagentUsageResult.Projected -> native.messages
+                                    NativeMemorySubagent.SubagentUsageResult.Corrupt -> null
+                                    NativeMemorySubagent.SubagentUsageResult.Fallback -> {
+                                        val record = readRecord(file)
+                                        if (record?.id == id && record.parentChatId == parentId) record.messages else null
+                                    }
                                 }
                             }
-                        }
-                        if (projected != null) {
-                            sources[key] = ChildUsageSource(key, stamp, projected)
-                        } else {
-                            sources[key] = ChildUsageSource(key, stamps[key].orEmpty(), null)
-                            issues += "部分子对话无法读取，统计可能不完整。"
+                            if (projected != null) {
+                                sources[key] = ChildUsageSource(key, stamp, projected)
+                            } else {
+                                sources[key] = ChildUsageSource(key, stamps[key].orEmpty(), null)
+                                issues += "部分子对话无法读取，统计可能不完整。"
+                            }
                         }
                     }
                 }
@@ -952,11 +964,16 @@ internal object SubagentRecords {
 
     private fun defaultFilesDirOrNull(): File? = runCatching { Core.appContext.filesDir }.getOrNull()
 
-    private fun parentDirectory(chatId: String, filesDir: File = Core.appContext.filesDir): File {
-        val key = NativeCore.sha256Digest(chatId.toByteArray(Charsets.UTF_8))
-            .toHexString()
-        return File(filesDir, "subagent_records/$key")
+    private fun parentDirectoryKey(chatId: String): String {
+        parentDirKeys[chatId]?.let { return it }
+        val key = NativeCore.sha256Digest(chatId.toByteArray(Charsets.UTF_8)).toHexString()
+        if (parentDirKeys.size >= 4096) parentDirKeys.clear()
+        parentDirKeys[chatId] = key
+        return key
     }
+
+    private fun parentDirectory(chatId: String, filesDir: File = Core.appContext.filesDir): File =
+        File(filesDir, "subagent_records/${parentDirectoryKey(chatId)}")
 
     private fun parentFileLock(chatId: String): Mutex = parentFileLocks.computeIfAbsent(chatId) { Mutex() }
 

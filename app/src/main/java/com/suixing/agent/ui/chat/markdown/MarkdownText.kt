@@ -1985,7 +1985,7 @@ private fun InlineText(
         remember(text) { AnnotatedString(text) }
     } else if (directSettled && text.length < SettledBlocks.MIN_CHARS) {
         remember(text, palette, onUrlClick, pathClick) {
-            scanInlineMarkdown(
+            buildInlineMarkdown(
                 text = text,
                 codeBackground = palette.codeBackground,
                 codeColor = palette.codeColor,
@@ -1993,6 +1993,13 @@ private fun InlineText(
                 onUrlClick = onUrlClick,
                 onPathClick = pathClick,
                 codeFontSize = palette.codeFontSize,
+                appendCaret = false,
+                searchState = null,
+                appendOnly = false,
+                cacheNative = true,
+                prebuiltLinkStyle = palette.linkStyle,
+                prebuiltPathStyle = palette.pathStyle,
+                prebuiltCodeStyle = palette.codeSpanStyle,
             )
         }
     } else {
@@ -2005,11 +2012,15 @@ private fun InlineText(
             onPathClick = pathClick,
             codeFontSize = palette.codeFontSize,
             cursor = cursor,
+            prebuiltLinkStyle = palette.linkStyle,
+            prebuiltPathStyle = palette.pathStyle,
+            prebuiltCodeStyle = palette.codeSpanStyle,
         ), settled = settled, readingKey = readingKey)
     }
     CaretText(annotated, style, color, palette.linkColor, modifier, cursor, readingKey = readingKey)
 }
 
+@Immutable
 internal data class InlineMarkdownSource(
     val text: String,
     val codeBackground: Color = Color.Unspecified,
@@ -2019,6 +2030,9 @@ internal data class InlineMarkdownSource(
     val onPathClick: ((String) -> Unit)? = null,
     val codeFontSize: TextUnit = TextUnit.Unspecified,
     val cursor: Boolean = false,
+    val prebuiltLinkStyle: SpanStyle? = null,
+    val prebuiltPathStyle: SpanStyle? = null,
+    val prebuiltCodeStyle: SpanStyle? = null,
 ) {
     fun samePresentation(other: InlineMarkdownSource): Boolean =
         codeBackground == other.codeBackground && codeColor == other.codeColor && linkColor == other.linkColor &&
@@ -2047,13 +2061,16 @@ private fun preparedInlineMarkdown(
             onUrlClick = source.onUrlClick,
             onPathClick = source.onPathClick,
             codeFontSize = source.codeFontSize,
+            prebuiltLinkStyle = source.prebuiltLinkStyle,
+            prebuiltPathStyle = source.prebuiltPathStyle,
+            prebuiltCodeStyle = source.prebuiltCodeStyle,
         ).scan(source.cursor, runs)
     }
     if (literalInlineSource(source.text)) {
         return codeBlockAnnotatedText(source.text, source.cursor)
     }
     if (!allowSyncFallback || source.cursor) return null
-    return scanInlineMarkdown(
+    return buildInlineMarkdown(
         text = source.text,
         codeBackground = source.codeBackground,
         codeColor = source.codeColor,
@@ -2061,6 +2078,13 @@ private fun preparedInlineMarkdown(
         onUrlClick = source.onUrlClick,
         onPathClick = source.onPathClick,
         codeFontSize = source.codeFontSize,
+        appendCaret = false,
+        searchState = null,
+        appendOnly = false,
+        cacheNative = true,
+        prebuiltLinkStyle = source.prebuiltLinkStyle,
+        prebuiltPathStyle = source.prebuiltPathStyle,
+        prebuiltCodeStyle = source.prebuiltCodeStyle,
     )
 }
 
@@ -2155,6 +2179,9 @@ internal fun rememberInlineMarkdown(
                         searchState = searchState,
                         appendOnly = appendOnly,
                         cacheNative = isSettled.value,
+                        prebuiltLinkStyle = requested.prebuiltLinkStyle,
+                        prebuiltPathStyle = requested.prebuiltPathStyle,
+                        prebuiltCodeStyle = requested.prebuiltCodeStyle,
                     )
                 }
                 val current = source.value
@@ -2829,19 +2856,22 @@ private fun TableCells(
         } else {
             val annotated = remember(cell, inlineCache) {
                 inlineCache.getOrParse(cell, caret = false, cacheable = true) {
-                    if (literalInlineSource(cell)) codeBlockAnnotatedText(cell, false) else InlineScanner(
+                    buildInlineMarkdown(
                         text = cell,
                         codeBackground = palette.codeBackground,
                         codeColor = palette.codeColor,
                         linkColor = palette.linkColor,
-                        baseWeight = null,
                         onUrlClick = onUrlClick,
                         onPathClick = onPathClick,
                         codeFontSize = palette.codeFontSize,
+                        appendCaret = false,
+                        searchState = null,
+                        appendOnly = false,
+                        cacheNative = true,
                         prebuiltLinkStyle = palette.linkStyle,
                         prebuiltPathStyle = palette.pathStyle,
                         prebuiltCodeStyle = palette.codeSpanStyle,
-                    ).scan(appendCaret = false)
+                    )
                 }
             }
             CaretText(annotated, style, color, palette.linkColor, TableCellModifier, false, readingKey = cellReadingKey)
