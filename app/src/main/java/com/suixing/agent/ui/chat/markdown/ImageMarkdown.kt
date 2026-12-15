@@ -130,17 +130,10 @@ internal fun rememberImageSegments(
 private fun isImageRegexSpace(c: Char): Boolean =
     c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
 
-/** Match `![alt](url)` anchored at [start] without Regex, MatchResult, or StringBuilder allocation. */
-private fun appendRenderableImageAt(
-    text: String,
-    start: Int,
-    plainStart: Int,
-    out: MutableList<MessageSegment>,
-): Int {
+/** Find the closing parenthesis of a renderable image, or return -1. */
+private fun renderableImageUrlEnd(text: String, altEnd: Int): Int {
     val n = text.length
-    var altEnd = start + 2
-    while (altEnd < n && text[altEnd] != ']') altEnd++
-    if (altEnd + 2 >= n || text[altEnd + 1] != '(') return -1
+    if (altEnd >= n - 2 || text[altEnd + 1] != '(') return -1
     val urlStart = altEnd + 2
     var urlEnd = urlStart
     while (urlEnd < n) {
@@ -149,15 +142,7 @@ private fun appendRenderableImageAt(
         urlEnd++
     }
     if (urlEnd == urlStart || urlEnd >= n || text[urlEnd] != ')') return -1
-    if (!isRenderableImageUrlRegion(text, urlStart, urlEnd)) return -1
-    if (start > plainStart) {
-        out += MessageSegment.Text(text.substring(plainStart, start))
-    }
-    out += MessageSegment.Image(
-        alt = text.substring(start + 2, altEnd),
-        url = text.substring(urlStart, urlEnd),
-    )
-    return urlEnd + 1
+    return if (isRenderableImageUrlRegion(text, urlStart, urlEnd)) urlEnd else -1
 }
 
 private fun isRenderableImageUrlRegion(text: String, start: Int, end: Int): Boolean {
@@ -197,6 +182,7 @@ internal fun splitImageSegments(text: String, streaming: Boolean = false): List<
     var fence: String? = null
     var i = 0
     val len = text.length
+    var altEnd = -1
 
     while (i < len) {
         // 行首的围栏：切换代码块状态，本身当普通文字。
@@ -238,12 +224,22 @@ internal fun splitImageSegments(text: String, streaming: Boolean = false): List<
             continue
         }
         if (fence == null && c == '!' && i + 1 < len && text[i + 1] == '[') {
-            val target = out ?: ArrayList<MessageSegment>(4)
-            val next = appendRenderableImageAt(text, i, plainStart, target)
-            if (next >= 0) {
-                out = target
-                plainStart = next
-                i = next
+            // Markers before the same closing bracket can reuse its position.
+            // len also records that there are no more closing brackets.
+            val altStart = i + 2
+            if (altEnd < altStart) {
+                altEnd = text.indexOf(']', altStart).let { if (it < 0) len else it }
+            }
+            val urlEnd = renderableImageUrlEnd(text, altEnd)
+            if (urlEnd >= 0) {
+                val segments = out ?: ArrayList<MessageSegment>(4).also { out = it }
+                if (i > plainStart) segments += MessageSegment.Text(text.substring(plainStart, i))
+                segments += MessageSegment.Image(
+                    alt = text.substring(altStart, altEnd),
+                    url = text.substring(altEnd + 2, urlEnd),
+                )
+                i = urlEnd + 1
+                plainStart = i
                 continue
             }
         }

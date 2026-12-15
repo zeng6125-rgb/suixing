@@ -1100,6 +1100,7 @@ fn image_segments(units: &[u16], streaming: bool, writer: &mut Writer) -> Result
     let mut i = 0;
     let mut fence = 0;
     let mut matches = Vec::new();
+    let mut alt_end = None;
     let lower = |c: u16| if (65..=90).contains(&c) { c + 32 } else { c };
     while i < units.len() {
         if i == 0 || units[i - 1] == 10 {
@@ -1162,11 +1163,21 @@ fn image_segments(units: &[u16], streaming: bool, writer: &mut Writer) -> Result
             continue;
         }
         if fence == 0 && units.get(i..i + 2) == Some(&[33, 91]) {
-            if let Some(close) = units[i + 2..]
-                .iter()
-                .position(|&c| c == 93)
-                .map(|n| i + 2 + n)
-            {
+            // Nested markers before the next bracket all share that same bracket.
+            // Use len as the sentinel so a missing bracket is only searched for once.
+            let alt_start = i + 2;
+            let close = match alt_end {
+                Some(close) if close >= alt_start => close,
+                _ => {
+                    let close = units[alt_start..]
+                        .iter()
+                        .position(|&c| c == 93)
+                        .map_or(units.len(), |n| alt_start + n);
+                    alt_end = Some(close);
+                    close
+                }
+            };
+            if close < units.len() {
                 if units.get(close + 1) == Some(&40) {
                     let start = close + 2;
                     let mut end = start;
@@ -2188,6 +2199,36 @@ mod tests {
         assert_eq!(input.u32(), Some(0));
         assert_eq!(input.u32(), Some(0));
         assert_eq!(input.at, writer.limit);
+    }
+
+    #[test]
+    fn image_markers_share_bracket_search_without_changing_ranges() {
+        let text = "![example] ![outer ![inner](https://e.test/x) ![next](https://e.test/y) ![unfinished ![";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let bytes = runtime(3, &units, 0, false).unwrap();
+        let mut input = crate::Input {
+            bytes: &bytes,
+            at: 0,
+        };
+        assert_eq!(input.u32(), Some(2));
+        for (label, url) in [
+            ("outer ![inner", "https://e.test/x"),
+            ("next", "https://e.test/y"),
+        ] {
+            let marker = format!("![{label}]({url})");
+            let start = text.find(&marker).unwrap();
+            for field in [
+                start,
+                start + marker.len(),
+                start + 2,
+                label.len(),
+                start + label.len() + 4,
+                url.len(),
+            ] {
+                assert_eq!(input.u32(), Some(field as u32));
+            }
+        }
+        assert_eq!(input.at, bytes.len());
     }
 
     #[test]

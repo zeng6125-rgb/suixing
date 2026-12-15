@@ -55,6 +55,21 @@ class ImageMarkdownTest {
     }
 
     @Test
+    fun `bracket lookahead preserves nested markers and trailing text`() {
+        val text = "![example] ![outer ![inner](https://e.test/x) ![next](https://e.test/y) ![unfinished !["
+        assertEquals(
+            listOf(
+                MessageSegment.Text("![example] "),
+                MessageSegment.Image("outer ![inner", "https://e.test/x"),
+                MessageSegment.Text(" "),
+                MessageSegment.Image("next", "https://e.test/y"),
+                MessageSegment.Text(" ![unfinished !["),
+            ),
+            splitImageSegments(text),
+        )
+    }
+
+    @Test
     fun `a relative path is not turned into an image`() {
         val text = "![x](./local.png)"
         assertEquals(listOf(MessageSegment.Text(text)), splitImageSegments(text))
