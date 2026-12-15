@@ -13,8 +13,10 @@ const STATUS_COMPATIBILITY: i32 = 4;
 const STATUS_UNCHANGED: i32 = 5;
 const STATUS_SHAPE_NOT_JSON_CONTAINER: i32 = 10;
 const STATUS_SHAPE_PATH_MISSING: i32 = 11;
+const STATUS_SHAPE_FAILURE: i32 = 12;
 
 const MAX_INPUT_UNITS: usize = 4 * 1024 * 1024;
+const MAX_RAW_HTTP_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PACKED_VARS_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -961,6 +963,59 @@ fn pick_dot_path<'a>(root: &'a Value, path: &str) -> Result<Option<&'a Value>, i
     Ok(Some(node))
 }
 
+fn prefix_utf16_exact(text: &str, max_units: usize) -> Result<&str, i32> {
+    if text.len() <= max_units {
+        return Ok(text);
+    }
+    let mut units = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        let step = ch.len_utf16();
+        let next = units + step;
+        if units < max_units && next > max_units {
+            return Err(STATUS_COMPATIBILITY);
+        }
+        if next == max_units {
+            return Ok(&text[..byte_idx + ch.len_utf8()]);
+        }
+        units = next;
+    }
+    Ok(text)
+}
+
+fn append_truncated_utf16(out: &mut Vec<u8>, text: &str, limit: usize) -> Result<(), i32> {
+    if text.len() <= limit {
+        out.extend_from_slice(text.as_bytes());
+        return Ok(());
+    }
+    let mut total_units = 0usize;
+    let mut split_byte = None;
+    for (byte_idx, ch) in text.char_indices() {
+        let step = ch.len_utf16();
+        let next = total_units + step;
+        if total_units < limit && next > limit {
+            // Kotlin `text.take(limit)` splits a supplementary pair into an unpaired high surrogate.
+            return Err(STATUS_COMPATIBILITY);
+        }
+        total_units = next;
+        if total_units == limit && split_byte.is_none() {
+            split_byte = Some(byte_idx + ch.len_utf8());
+        }
+    }
+    if total_units <= limit {
+        out.extend_from_slice(text.as_bytes());
+        return Ok(());
+    }
+    let cut = split_byte.unwrap_or(text.len());
+    out.reserve(cut + 64);
+    out.extend_from_slice(&text.as_bytes()[..cut]);
+    use std::io::Write as _;
+    let _ = write!(
+        out,
+        "\n…（响应共 {total_units} 字，已截断：只保留前 {limit} 字）"
+    );
+    Ok(())
+}
+
 fn shape_pick_units(
     raw_units: &[u16],
     path_units: &[u16],
@@ -974,7 +1029,7 @@ fn shape_pick_units(
     };
     if !matches!(root, Value::Object(_) | Value::Array(_)) {
         return Err(STATUS_SHAPE_NOT_JSON_CONTAINER);
-    }
+    };
     let Some(picked) = pick_dot_path(&root, &path)? else {
         return Err(STATUS_SHAPE_PATH_MISSING);
     };
@@ -982,32 +1037,129 @@ fn shape_pick_units(
         return Err(STATUS_COMPATIBILITY);
     }
     let rendered = serde_json::to_string(picked).map_err(|_| STATUS_COMPATIBILITY)?;
-    let mut total_units = 0usize;
-    let mut split_byte = None;
-    for (byte_idx, ch) in rendered.char_indices() {
-        let step = ch.len_utf16();
-        let next = total_units + step;
-        if total_units < limit && next > limit {
-            // Kotlin `text.take(limit)` splits a supplementary pair into an unpaired high surrogate.
-            return Err(STATUS_COMPATIBILITY);
-        }
-        total_units = next;
-        if total_units == limit && split_byte.is_none() {
-            split_byte = Some(byte_idx + ch.len_utf8());
-        }
-    }
-    if total_units <= limit {
-        return Ok(rendered.into_bytes());
-    }
-    let cut = split_byte.unwrap_or(rendered.len());
-    let mut out = Vec::with_capacity(cut + 64);
-    out.extend_from_slice(&rendered.as_bytes()[..cut]);
-    use std::io::Write as _;
-    let _ = write!(
-        out,
-        "\n…（响应共 {total_units} 字，已截断：只保留前 {limit} 字）"
-    );
+    let mut out = Vec::new();
+    append_truncated_utf16(&mut out, &rendered, limit)?;
     Ok(out)
+}
+
+fn shape_http_bytes(
+    raw_bytes: &[u8],
+    code: i32,
+    ok: bool,
+    pick_units: Option<&[u16]>,
+    max_chars: usize,
+) -> Result<(bool, Vec<u8>), i32> {
+    use std::io::Write as _;
+    let limit = max_chars.max(100);
+    let raw = std::str::from_utf8(raw_bytes).map_err(|_| STATUS_COMPATIBILITY)?;
+    let mut out = Vec::with_capacity(raw.len().min(limit * 3) + 64);
+    let _ = write!(out, "[HTTP {code}]\n");
+    if !ok {
+        append_truncated_utf16(&mut out, raw, limit)?;
+        return Ok((false, out));
+    }
+    let path = match pick_units {
+        Some(units) => {
+            let decoded = String::from_utf16(units).map_err(|_| STATUS_COMPATIBILITY)?;
+            if decoded.chars().all(java_whitespace) {
+                None
+            } else {
+                Some(decoded)
+            }
+        }
+        None => None,
+    };
+    let Some(path) = path else {
+        let body = if raw.chars().all(java_whitespace) {
+            "(无响应体)"
+        } else {
+            raw
+        };
+        append_truncated_utf16(&mut out, body, limit)?;
+        return Ok((true, out));
+    };
+    let Ok(root) = serde_json::from_str::<Value>(raw) else {
+        let head = prefix_utf16_exact(raw, 200)?;
+        let _ = write!(
+            out,
+            "响应不是 JSON，没法按 pick=「{path}」取值。开头 200 字：{head}"
+        );
+        return Ok((false, out));
+    };
+    if !matches!(root, Value::Object(_) | Value::Array(_)) {
+        let head = prefix_utf16_exact(raw, 200)?;
+        let _ = write!(
+            out,
+            "响应不是 JSON，没法按 pick=「{path}」取值。开头 200 字：{head}"
+        );
+        return Ok((false, out));
+    }
+    let Some(picked) = pick_dot_path(&root, &path)? else {
+        let head = prefix_utf16_exact(raw, 200)?;
+        let _ = write!(
+            out,
+            "响应里没有 pick=「{path}」这条路径。开头 200 字：{head}"
+        );
+        return Ok((false, out));
+    };
+    if contains_exotic_json_control(picked) {
+        return Err(STATUS_COMPATIBILITY);
+    }
+    let rendered = serde_json::to_string(picked).map_err(|_| STATUS_COMPATIBILITY)?;
+    append_truncated_utf16(&mut out, &rendered, limit)?;
+    Ok((true, out))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_plugin_shape_bytes(
+    raw: *const u8,
+    raw_len: usize,
+    code: i32,
+    ok: u8,
+    has_pick: u8,
+    pick: *const u16,
+    pick_len: usize,
+    max_chars: usize,
+    output: *mut SearchBuffer,
+) -> i32 {
+    if !init_output(output) {
+        return STATUS_REQUEST_ERROR;
+    }
+    if raw_len > MAX_RAW_HTTP_BYTES
+        || pick_len > MAX_INPUT_UNITS
+        || (raw_len != 0 && raw.is_null())
+        || (has_pick != 0 && pick_len != 0 && pick.is_null())
+    {
+        return STATUS_COMPATIBILITY;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let raw_bytes = if raw_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(raw, raw_len) }
+        };
+        let pick_slice = if has_pick == 0 {
+            None
+        } else if pick_len == 0 {
+            Some(&[][..])
+        } else {
+            Some(unsafe { slice::from_raw_parts(pick, pick_len) })
+        };
+        let (is_ok, bytes) = shape_http_bytes(raw_bytes, code, ok != 0, pick_slice, max_chars)?;
+        let status = finish_bytes_output(bytes, output);
+        if status != STATUS_OK {
+            return Ok::<i32, i32>(status);
+        }
+        Ok(if is_ok {
+            STATUS_OK
+        } else {
+            STATUS_SHAPE_FAILURE
+        })
+    })) {
+        Ok(Ok(status)) => status,
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1888,5 +2040,37 @@ mod tests {
         let in_n = tmpl[..tmpl.find("{{n}}").unwrap()].encode_utf16().count();
         assert!(is_inside_json_string_u16(&tmpl_u, in_v));
         assert!(!is_inside_json_string_u16(&tmpl_u, in_n));
+
+        // Byte-level HTTP response shaping (2xx pick, blank body, non-2xx, non-JSON, invalid UTF-8)
+        let (ok_pick, bytes_pick) =
+            shape_http_bytes(json.as_bytes(), 200, true, Some(&u("data.items.0.name")), 8000)
+                .unwrap();
+        assert!(ok_pick);
+        assert_eq!(String::from_utf8(bytes_pick).unwrap(), "[HTTP 200]\n\"a/b\"");
+
+        let (ok_blank, bytes_blank) = shape_http_bytes(b"   \n\t ", 204, true, None, 8000).unwrap();
+        assert!(ok_blank);
+        assert_eq!(
+            String::from_utf8(bytes_blank).unwrap(),
+            "[HTTP 204]\n(无响应体)"
+        );
+
+        let (ok_404, bytes_404) =
+            shape_http_bytes(b"{\"err\":\"nope\"}", 404, false, Some(&u("err")), 8000).unwrap();
+        assert!(!ok_404);
+        assert_eq!(
+            String::from_utf8(bytes_404).unwrap(),
+            "[HTTP 404]\n{\"err\":\"nope\"}"
+        );
+
+        let (ok_html, bytes_html) =
+            shape_http_bytes(b"<html>boom</html>", 200, true, Some(&u("a.b")), 8000).unwrap();
+        assert!(!ok_html);
+        assert!(String::from_utf8(bytes_html).unwrap().contains("响应不是 JSON"));
+
+        assert_eq!(
+            shape_http_bytes(&[0xff, 0xfe], 200, true, None, 8000),
+            Err(STATUS_COMPATIBILITY)
+        );
     }
 }

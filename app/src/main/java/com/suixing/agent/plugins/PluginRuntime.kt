@@ -416,8 +416,8 @@ object PluginRuntime {
         return withContext(Dispatchers.IO) {
             try {
                 call.readCancellable { response ->
-                    val raw = String(readCapped(response.body), Charsets.UTF_8)
-                    shape(raw, response.code, response.isSuccessful, exec.response)
+                    val raw = readCapped(response.body)
+                    shapeBytes(raw.bytes, raw.size, response.code, response.isSuccessful, exec.response)
                 }
             } catch (error: IOException) {
                 // 取消不是"网络失败"（issue #56 R5）：`call.cancel()` 会让 OkHttp 抛
@@ -495,6 +495,18 @@ object PluginRuntime {
      * `pick` 落空**不回退成整份响应** —— 那正是 pick 要防的体积失控，而且「路径不对」和「接口
      * 返回了别的东西」是两种要分开看的失败。引擎另有 8000 字的总上限（`MAX_TOOL_OUTPUT`）。
      */
+    internal fun shapeBytes(
+        bytes: ByteArray,
+        size: Int = bytes.size,
+        code: Int,
+        ok: Boolean,
+        response: ResponseDecl?,
+    ): ToolResult {
+        val limit = (response?.maxChars ?: DEFAULT_MAX_CHARS).coerceAtLeast(100)
+        NativePluginOps.shapeBytes(bytes, size, code, ok, response?.pick, limit)?.let { return it }
+        return shape(String(bytes, 0, size, Charsets.UTF_8), code, ok, response)
+    }
+
     internal fun shape(raw: String, code: Int, ok: Boolean, response: ResponseDecl?): ToolResult {
         val limit = (response?.maxChars ?: DEFAULT_MAX_CHARS).coerceAtLeast(100)
         val prefix = "[HTTP $code]\n"
@@ -732,14 +744,35 @@ object PluginRuntime {
         NativePluginOps.transformText(value, NativePluginOps.MODE_SHELL_QUOTE)
             ?: ("'" + value.replace("'", "'\\''") + "'")
 
+    internal class CappedBytes(val bytes: ByteArray, val size: Int)
+
+    private val EMPTY_CAPPED_BYTES = CappedBytes(ByteArray(0), 0)
+
+    private class NoCopyByteArrayOutputStream(initialCapacity: Int) : ByteArrayOutputStream(initialCapacity) {
+        fun asCappedBytes(): CappedBytes = CappedBytes(buf, count)
+    }
+
     /**
      * 最多读进内存多少字节。`body.string()` 会先把整份响应拉进来再谈截断，一个指向大文件的
      * url 就能把应用 OOM 掉 —— 与 WebTools 的 `MAX_FETCH_BYTES` 同一个理由、同一个量级。
      */
-    private fun readCapped(body: ResponseBody?): ByteArray {
-        if (body == null) return ByteArray(0)
+    private fun readCapped(body: ResponseBody?): CappedBytes {
+        if (body == null) return EMPTY_CAPPED_BYTES
+        val declaredLength = body.contentLength()
+        if (declaredLength == 0L) return EMPTY_CAPPED_BYTES
         return body.byteStream().use { input ->
-            val out = ByteArrayOutputStream()
+            if (declaredLength in 1L..MAX_RESPONSE_BYTES.toLong()) {
+                val target = ByteArray(declaredLength.toInt())
+                var offset = 0
+                while (offset < target.size) {
+                    val read = input.read(target, offset, target.size - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+                return@use CappedBytes(target, offset)
+            }
+            val initialCap = if (declaredLength > MAX_RESPONSE_BYTES) MAX_RESPONSE_BYTES else 8 * 1024
+            val out = NoCopyByteArrayOutputStream(initialCap)
             val buffer = ByteArray(8 * 1024)
             while (out.size() < MAX_RESPONSE_BYTES) {
                 val room = (MAX_RESPONSE_BYTES - out.size()).coerceAtMost(buffer.size)
@@ -747,7 +780,7 @@ object PluginRuntime {
                 if (read <= 0) break
                 out.write(buffer, 0, read)
             }
-            out.toByteArray()
+            out.asCappedBytes()
         }
     }
 }

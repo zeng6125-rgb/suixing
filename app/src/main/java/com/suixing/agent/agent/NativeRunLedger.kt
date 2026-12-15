@@ -23,6 +23,7 @@ internal object NativeRunLedgerJni {
         output: String,
         imageBase64: String?,
     ): ByteArray?
+    external fun nativeArgsDigest(rawJson: String): ByteArray?
 }
 
 internal object NativeRunLedger {
@@ -107,6 +108,16 @@ internal object NativeRunLedger {
         if (!NativeCore.available) return null
         return try {
             NativeRunLedgerJni.nativeResultDigest(ok, stripJobList, output, imageBase64)
+                ?.takeIf { it.size == 32 }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+
+    fun argsDigest(rawJson: String): ByteArray? {
+        if (!NativeCore.available) return null
+        return try {
+            NativeRunLedgerJni.nativeArgsDigest(rawJson)
                 ?.takeIf { it.size == 32 }
         } catch (_: UnsatisfiedLinkError) {
             null

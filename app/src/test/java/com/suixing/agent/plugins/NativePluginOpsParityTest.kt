@@ -29,6 +29,10 @@ class NativePluginOpsParityTest {
         Triple("""{"a":[1,2]}""", ResponseDecl(pick = "a.-1"), 200),
         Triple("""{"a":[1,2]}""", ResponseDecl(pick = "a.9"), 200),
         Triple("""{"a":{"c\u000c":"\f"}}""", ResponseDecl(pick = "a"), 200),
+        Triple("", null, 204),
+        Triple("   \n\t ", ResponseDecl(pick = "   "), 200),
+        Triple("x".repeat(260), ResponseDecl(maxChars = 110), 200),
+        Triple("""{"error":"rate limit"}""", ResponseDecl(pick = "error", maxChars = 120), 429),
     )
 
     @Test
@@ -37,6 +41,7 @@ class NativePluginOpsParityTest {
         try {
             every { NativeCore.available } returns false
             assertNull(NativePluginOps.shapePick("""{"a":1}""", "a", 100))
+            assertNull(NativePluginOps.shapeBytes("""{"a":1}""".encodeToByteArray(), 7, 200, true, "a", 100))
             assertNull(NativePluginOps.transformText("a\nb", NativePluginOps.MODE_HEADER_SAFE))
             assertNull(NativePluginOps.isInsideJsonString("""{"a":"{{x}}"}""", 6))
 
@@ -56,7 +61,12 @@ class NativePluginOpsParityTest {
     fun `native and kotlin agree across shape pick transforms and render modes`() {
         assumeTrue("Native library is unavailable", NativeCore.available)
         val cases = responseCases()
-        val nativeShape = cases.map { (raw, decl, code) -> PluginRuntime.shape(raw, code, true, decl) }
+        val nativeShape = cases.map { (raw, decl, code) -> PluginRuntime.shape(raw, code, code in 200..299, decl) }
+        val nativeShapeBytes = cases.map { (raw, decl, code) ->
+            val utf8 = raw.encodeToByteArray()
+            val padded = utf8 + byteArrayOf(0x7f, 0x7f)
+            PluginRuntime.shapeBytes(padded, utf8.size, code, code in 200..299, decl)
+        }
 
         val template = """{"q":"\uD83D\uDE00\"{{q}}","n":{{n}},"u":"\uD800{{x}}"}"""
         val qIdx = template.indexOf("{{q}}")
@@ -91,7 +101,10 @@ class NativePluginOpsParityTest {
         try {
             every { NativeCore.available } returns false
             cases.forEachIndexed { idx, (raw, decl, code) ->
-                assertEquals("shape mismatch at $idx", nativeShape[idx], PluginRuntime.shape(raw, code, true, decl))
+                val ok = code in 200..299
+                val expected = PluginRuntime.shape(raw, code, ok, decl)
+                assertEquals("shape mismatch at $idx", expected, nativeShape[idx])
+                assertEquals("shapeBytes mismatch at $idx", expected, nativeShapeBytes[idx])
             }
             insideSamples.forEachIndexed { idx, pos ->
                 assertEquals("inside mismatch at pos=$pos", nativeInside[idx], PluginRuntime.isInsideJsonString(template, pos))

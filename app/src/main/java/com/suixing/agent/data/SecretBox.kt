@@ -35,6 +35,14 @@ internal object SecretBox {
     private const val PREFIX = "enc1:"
     private const val IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
+    private const val DECRYPT_CACHE_LIMIT = 64
+
+    private val decryptLock = Any()
+    private var decryptCachedCrypto: Crypto? = null
+    private val decryptCache = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > DECRYPT_CACHE_LIMIT
+    }
 
     /**
      * 加解密实现。**生产固定走 Keystore**；只有单测会把它换成恒等实现。
@@ -52,6 +60,13 @@ internal object SecretBox {
 
     @Volatile
     internal var crypto: Crypto = KeystoreCrypto
+        set(value) {
+            field = value
+            synchronized(decryptLock) {
+                decryptCachedCrypto = value
+                decryptCache.clear()
+            }
+        }
 
     /** JVM 单测用：加解密都是恒等映射，不碰 Android 运行时。 */
     internal object IdentityCrypto : Crypto {
@@ -94,7 +109,24 @@ internal object SecretBox {
      */
     fun decrypt(stored: String): String {
         if (stored.isBlank() || !isEncrypted(stored)) return stored
-        return crypto.decrypt(stored)
+        val active = crypto
+        synchronized(decryptLock) {
+            if (decryptCachedCrypto !== active) {
+                decryptCachedCrypto = active
+                decryptCache.clear()
+            } else {
+                decryptCache[stored]?.let { return it }
+            }
+        }
+        val plain = active.decrypt(stored)
+        if (plain.isNotEmpty()) {
+            synchronized(decryptLock) {
+                if (decryptCachedCrypto === active) {
+                    decryptCache[stored] = plain
+                }
+            }
+        }
+        return plain
     }
 
     /** 生产实现：Android Keystore 里的 AES/GCM 密钥。 */

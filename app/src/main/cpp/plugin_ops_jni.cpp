@@ -31,10 +31,15 @@ int sx_plugin_is_inside_json_string(const std::uint16_t* input, std::size_t len,
 int sx_plugin_shape_pick(const std::uint16_t* raw, std::size_t raw_len,
                          const std::uint16_t* path, std::size_t path_len,
                          std::size_t max_chars, SearchBuffer* output);
+int sx_plugin_shape_bytes(const std::uint8_t* raw, std::size_t raw_len,
+                          int code, std::uint8_t ok,
+                          std::uint8_t has_pick, const std::uint16_t* pick, std::size_t pick_len,
+                          std::size_t max_chars, SearchBuffer* output);
 }
 
 namespace {
 constexpr jsize kMaxInputUnits = 4 * 1024 * 1024;
+constexpr jsize kMaxRawHttpBytes = 4 * 1024 * 1024;
 constexpr jsize kMaxPackedBytes = 8 * 1024 * 1024;
 constexpr std::size_t kMaxOutputBytes = 16 * 1024 * 1024;
 static_assert(sizeof(jchar) == sizeof(std::uint16_t));
@@ -307,6 +312,67 @@ Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeShapePick(
         const int status = sx_plugin_shape_pick(
             rawPtr, rawLen, pathPtr, pathLen, static_cast<std::size_t>(maxChars), &response.value);
         return finishByteOutput(env, status, response, outStatus);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_suixing_agent_plugins_NativePluginOpsJni_nativeShapeBytes(
+        JNIEnv* env, jobject, jbyteArray raw, jint rawLen, jint code, jboolean ok,
+        jstring pick, jint maxChars, jintArray outStatus) {
+    setStatus(env, outStatus, 4);
+    if (raw == nullptr || rawLen < 0 || rawLen > kMaxRawHttpBytes || maxChars < 0 || env->ExceptionCheck()) {
+        return nullptr;
+    }
+    const jsize arrLen = env->GetArrayLength(raw);
+    if (env->ExceptionCheck() || rawLen > arrLen) return nullptr;
+    try {
+        jbyte rawStack[8192];
+        std::vector<jbyte> rawHeap;
+        jbyte* rawPtr = rawStack;
+        if (rawLen > 8192) {
+            rawHeap.resize(static_cast<std::size_t>(rawLen));
+            rawPtr = rawHeap.data();
+        }
+        if (rawLen > 0) {
+            env->GetByteArrayRegion(raw, 0, rawLen, rawPtr);
+            if (env->ExceptionCheck()) return nullptr;
+        }
+
+        jchar pickStack[256];
+        std::vector<jchar> pickHeap;
+        const bool hasPick = (pick != nullptr);
+        const std::uint16_t* pickPtr = nullptr;
+        std::size_t pickLen = 0;
+        if (hasPick && !loadUtf16(env, pick, pickStack, pickHeap, pickPtr, pickLen)) return nullptr;
+
+        RustResponse response;
+        const int status = sx_plugin_shape_bytes(
+            reinterpret_cast<const std::uint8_t*>(rawPtr),
+            static_cast<std::size_t>(rawLen),
+            static_cast<int>(code),
+            ok == JNI_TRUE ? 1 : 0,
+            hasPick ? 1 : 0,
+            pickPtr,
+            pickLen,
+            static_cast<std::size_t>(maxChars),
+            &response.value);
+        setStatus(env, outStatus, status);
+        if (env->ExceptionCheck() || (status != 0 && status != 12)) return nullptr;
+        if (response.value.len > kMaxOutputBytes ||
+            (response.value.len > 0 && response.value.data == nullptr)) {
+            setStatus(env, outStatus, 4);
+            return nullptr;
+        }
+        const jsize outLen = static_cast<jsize>(response.value.len);
+        jbyteArray out = env->NewByteArray(outLen);
+        if (out == nullptr || env->ExceptionCheck()) return nullptr;
+        if (outLen > 0) {
+            env->SetByteArrayRegion(out, 0, outLen, reinterpret_cast<const jbyte*>(response.value.data));
+            if (env->ExceptionCheck()) return nullptr;
+        }
+        return out;
     } catch (...) {
         return nullptr;
     }

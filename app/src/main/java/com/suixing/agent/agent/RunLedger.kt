@@ -2,11 +2,8 @@ package com.suixing.agent.agent
 
 import com.suixing.agent.core.formatHexLower
 import com.suixing.agent.tools.ToolResult
-import java.io.OutputStream
-import java.io.OutputStreamWriter
-import java.io.Writer
-import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.Arrays
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -27,19 +24,24 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
     private val repeated = LinkedHashMap<String, Repeated>()
     private val pollResults = LinkedHashMap<String, String>()
     private val reminders = ArrayDeque<String>()
+    private val digestSink = Utf8DigestSink(MessageDigest.getInstance("SHA-256"))
     private var total = 0
     private var failed = 0
 
     @Synchronized
     fun record(step: Int, tool: String, args: JsonObject, result: ToolResult) {
-        val argsDigest = if (args.isEmpty()) EMPTY_OBJECT_SHA256 else digest { writeJson(this, args, root = true) }
+        val argsDigest = if (args.isEmpty()) {
+            EMPTY_OBJECT_SHA256
+        } else {
+            digestWith(digestSink) { writeJson(this, args, root = true) }
+        }
         val resultDigest = NativeRunLedger.resultDigest(
             ok = result.ok,
             stripJobList = tool == "job_list",
             output = result.output,
             imageBase64 = result.imageBase64,
-        ) ?: digest {
-            write(if (result.ok) "ok:" else "failed:")
+        ) ?: digestWith(digestSink) {
+            writeAscii(if (result.ok) "ok:" else "failed:")
             writeString(if (tool == "job_list") stripJobListElapsed(result.output) else result.output)
             result.imageBase64?.let { writeString(it) }
         }
@@ -156,48 +158,59 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
         tool in POLLING_TOOLS || tool.startsWith("list_") || tool.endsWith("_status") ||
             (tool == "ui_virtual_screen" && (args["action"] as? JsonPrimitive)?.contentOrNull in setOf("status", "screenshot"))
 
+    @Synchronized
+    internal fun computeArgsDigest(args: JsonObject, rawArguments: String? = null): ByteArray {
+        if (args.isEmpty()) return EMPTY_OBJECT_SHA256
+        if (rawArguments != null) {
+            NativeRunLedger.argsDigest(rawArguments)?.let { return it }
+        }
+        return digestWith(digestSink) { writeJson(this, args, root = true) }
+    }
+
     /** Type/length prefixes avoid JSON escaping copies of large strings while keeping the hash canonical. */
-    private fun writeJson(out: Writer, value: JsonElement, root: Boolean = false) {
+    private fun writeJson(out: Utf8DigestSink, value: JsonElement, root: Boolean = false) {
         when (value) {
             is JsonObject -> {
-                out.write('{'.code)
-                value.keys.filterNot { root && it in NON_SEMANTIC_ARGS }.sorted().forEach { key ->
-                    out.writeString(key)
-                    writeJson(out, value.getValue(key))
+                out.writeByte('{'.code)
+                when (value.size) {
+                    0 -> Unit
+                    1 -> {
+                        val entry = value.entries.first()
+                        val key = entry.key
+                        if (!root || key !in NON_SEMANTIC_ARGS) {
+                            out.writeString(key)
+                            writeJson(out, entry.value)
+                        }
+                    }
+                    else -> {
+                        var count = 0
+                        val keys = arrayOfNulls<String>(value.size)
+                        for (key in value.keys) {
+                            if (root && key in NON_SEMANTIC_ARGS) continue
+                            keys[count++] = key
+                        }
+                        if (count > 1) Arrays.sort(keys, 0, count)
+                        for (i in 0 until count) {
+                            val key = keys[i]!!
+                            out.writeString(key)
+                            writeJson(out, value.getValue(key))
+                        }
+                    }
                 }
-                out.write('}'.code)
+                out.writeByte('}'.code)
             }
             is JsonArray -> {
-                out.write('['.code)
-                value.forEach { writeJson(out, it) }
-                out.write(']'.code)
+                out.writeByte('['.code)
+                for (i in value.indices) writeJson(out, value[i])
+                out.writeByte(']'.code)
             }
             is JsonPrimitive -> {
                 if (value.isString) out.writeString(value.content)
                 else {
-                    out.write('p'.code)
-                    val normalized = value.content.toBigDecimalOrNull()?.stripTrailingZeros()?.toString() ?: value.content
-                    out.writeString(normalized)
+                    out.writeByte('p'.code)
+                    out.writeString(normalizePrimitiveContent(value.content))
                 }
             }
-        }
-    }
-
-    private fun Writer.writeString(value: String) {
-        write('s'.code)
-        write(value.length.toString())
-        write(':'.code)
-        if (value.length <= DIGEST_CHUNK_CHARS) {
-            write(value)
-            return
-        }
-        val chunk = CharArray(DIGEST_CHUNK_CHARS)
-        var offset = 0
-        while (offset < value.length) {
-            val length = minOf(chunk.size, value.length - offset)
-            value.toCharArray(chunk, endIndex = offset + length, startIndex = offset)
-            write(chunk, 0, length)
-            offset += length
         }
     }
 
@@ -207,22 +220,133 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
         "重复调用提醒升级：$tool 已出现 $count 次相同参数和相同结果。请避免继续重复；若无法推进，请说明阻塞点和已尝试的方法。任务仍可继续。"
     }
 
+    internal class Utf8DigestSink(private val md: MessageDigest) {
+        private val buf = ByteArray(512)
+        private var len = 0
+
+        fun writeByte(b: Int) {
+            if (len == buf.size) flush()
+            buf[len++] = b.toByte()
+        }
+
+        fun writeAscii(text: String) {
+            for (i in text.indices) {
+                writeByte(text[i].code)
+            }
+        }
+
+        fun writeString(value: String) {
+            writeByte('s'.code)
+            writeUnsignedInt(value.length)
+            writeByte(':'.code)
+            var i = 0
+            val n = value.length
+            while (i < n) {
+                val c = value[i].code
+                if (c < 0x80) {
+                    if (len == buf.size) flush()
+                    buf[len++] = c.toByte()
+                    i++
+                } else if (c < 0x800) {
+                    if (len + 2 > buf.size) flush()
+                    buf[len++] = (0xC0 or (c ushr 6)).toByte()
+                    buf[len++] = (0x80 or (c and 0x3F)).toByte()
+                    i++
+                } else if (c in 0xD800..0xDBFF) {
+                    if (i + 1 < n && value[i + 1].code in 0xDC00..0xDFFF) {
+                        val cp = 0x10000 + (((c - 0xD800) shl 10) or (value[i + 1].code - 0xDC00))
+                        if (len + 4 > buf.size) flush()
+                        buf[len++] = (0xF0 or (cp ushr 18)).toByte()
+                        buf[len++] = (0x80 or ((cp ushr 12) and 0x3F)).toByte()
+                        buf[len++] = (0x80 or ((cp ushr 6) and 0x3F)).toByte()
+                        buf[len++] = (0x80 or (cp and 0x3F)).toByte()
+                        i += 2
+                    } else {
+                        writeReplacementChar()
+                        i++
+                    }
+                } else if (c in 0xDC00..0xDFFF) {
+                    writeReplacementChar()
+                    i++
+                } else {
+                    if (len + 3 > buf.size) flush()
+                    buf[len++] = (0xE0 or (c ushr 12)).toByte()
+                    buf[len++] = (0x80 or ((c ushr 6) and 0x3F)).toByte()
+                    buf[len++] = (0x80 or (c and 0x3F)).toByte()
+                    i++
+                }
+            }
+        }
+
+        private fun writeReplacementChar() {
+            // `Charsets.UTF_8` maps unpaired surrogates to '?' (0x3F) via CodingErrorAction.REPLACE
+            // on Java's OutputStreamWriter default replacement!
+            if (len == buf.size) flush()
+            buf[len++] = '?'.code.toByte()
+        }
+
+        private fun writeUnsignedInt(v: Int) {
+            if (v < 10) {
+                writeByte('0'.code + v)
+                return
+            }
+            writeAscii(v.toString())
+        }
+
+        fun reset() {
+            md.reset()
+            len = 0
+        }
+
+        fun finish(): ByteArray {
+            if (len > 0) flush()
+            return md.digest()
+        }
+
+        private fun flush() {
+            md.update(buf, 0, len)
+            len = 0
+        }
+    }
+
     private companion object {
-        const val DIGEST_CHUNK_CHARS = 4096
         val NON_SEMANTIC_ARGS = setOf("timeout", "timeout_ms", "timeout_seconds", "deadline_ms", "wait_ms")
         val POLLING_TOOLS = setOf("wait_agents", "list_agents", "ui_dump", "ui_current_app", "ui_screenshot",
             "terminal_read", "todo_read", "goal_read", "goal_status", "job_list")
-        val DISCARD = object : OutputStream() {
-            override fun write(value: Int) = Unit
-            override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
-        }
-        val EMPTY_OBJECT_SHA256 = digest { write("{}") }
+        val EMPTY_OBJECT_SHA256 = digest { writeAscii("{}") }
 
-        fun digest(write: Writer.() -> Unit): ByteArray {
-            val digest = MessageDigest.getInstance("SHA-256")
-            OutputStreamWriter(DigestOutputStream(DISCARD, digest), Charsets.UTF_8)
-                .use { writer -> write.invoke(writer) }
-            return digest.digest()
+        fun normalizePrimitiveContent(raw: String): String {
+            if (raw == "true" || raw == "false" || raw == "null") return raw
+            if (isAlreadyCanonicalInteger(raw)) return raw
+            return raw.toBigDecimalOrNull()?.stripTrailingZeros()?.toString() ?: raw
+        }
+
+        /**
+         * Fast check for integers whose `BigDecimal(raw).stripTrailingZeros().toString()` equals `raw`:
+         * `"0"`..`"9"`, `"-1"`..`"-9"`, or `[-]?[1-9][0-9]*[1-9]` (no trailing zero so `scale == 0`).
+         */
+        private fun isAlreadyCanonicalInteger(raw: String): Boolean {
+            val n = raw.length
+            if (n == 0) return false
+            if (n == 1) return raw[0] in '0'..'9'
+            val start = if (raw[0] == '-') 1 else 0
+            val digits = n - start
+            if (digits <= 0) return false
+            if (digits == 1) return raw[start] in '1'..'9'
+            if (raw[start] !in '1'..'9' || raw[n - 1] !in '1'..'9') return false
+            for (i in (start + 1) until (n - 1)) {
+                if (raw[i] !in '0'..'9') return false
+            }
+            return true
+        }
+
+        inline fun digest(write: Utf8DigestSink.() -> Unit): ByteArray =
+            digestWith(Utf8DigestSink(MessageDigest.getInstance("SHA-256")), write)
+
+        inline fun digestWith(sink: Utf8DigestSink, write: Utf8DigestSink.() -> Unit): ByteArray {
+            sink.reset()
+            sink.write()
+            return sink.finish()
         }
     }
 }

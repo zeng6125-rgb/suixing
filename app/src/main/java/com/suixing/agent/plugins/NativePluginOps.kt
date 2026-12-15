@@ -1,6 +1,7 @@
 package com.suixing.agent.plugins
 
 import com.suixing.agent.core.NativeCore
+import com.suixing.agent.tools.ToolResult
 import java.io.ByteArrayOutputStream
 
 internal object NativePluginOpsJni {
@@ -46,6 +47,17 @@ internal object NativePluginOpsJni {
 
     @JvmStatic
     external fun nativeShapePick(raw: String, path: String, maxChars: Int, outStatus: IntArray): ByteArray?
+
+    @JvmStatic
+    external fun nativeShapeBytes(
+        raw: ByteArray,
+        rawLen: Int,
+        code: Int,
+        ok: Boolean,
+        pick: String?,
+        maxChars: Int,
+        outStatus: IntArray,
+    ): ByteArray?
 }
 
 internal object NativePluginOps {
@@ -59,6 +71,7 @@ internal object NativePluginOps {
     private const val STATUS_UNCHANGED = 5
     const val SHAPE_NOT_JSON_CONTAINER = 10
     const val SHAPE_PATH_MISSING = 11
+    private const val SHAPE_FAILURE = 12
 
     sealed interface ShapePickOutcome {
         data class Ok(val text: String) : ShapePickOutcome
@@ -67,6 +80,7 @@ internal object NativePluginOps {
     }
 
     private const val MAX_INPUT_UNITS = 4 * 1024 * 1024
+    private const val MAX_RAW_HTTP_BYTES = 4 * 1024 * 1024
     private const val MAX_PACKED_BYTES = 8 * 1024 * 1024
 
     sealed interface DangerHit {
@@ -277,6 +291,43 @@ internal object NativePluginOps {
             0 -> bytes?.let { ShapePickOutcome.Ok(it.decodeToString()) }
             SHAPE_NOT_JSON_CONTAINER -> ShapePickOutcome.NotJsonContainer
             SHAPE_PATH_MISSING -> ShapePickOutcome.PathMissing
+            else -> null
+        }
+    }
+
+    fun shapeBytes(
+        raw: ByteArray,
+        rawLen: Int,
+        code: Int,
+        ok: Boolean,
+        pick: String?,
+        maxChars: Int,
+    ): ToolResult? {
+        if (!NativeCore.available ||
+            rawLen < 0 ||
+            rawLen > raw.size ||
+            rawLen > MAX_RAW_HTTP_BYTES ||
+            (pick != null && pick.length > MAX_INPUT_UNITS)
+        ) {
+            return null
+        }
+        val status = IntArray(1)
+        val bytes = try {
+            NativePluginOpsJni.nativeShapeBytes(
+                raw,
+                rawLen,
+                code,
+                ok,
+                pick,
+                maxChars.coerceAtLeast(100),
+                status,
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            return null
+        }
+        return when (status[0]) {
+            0 -> bytes?.let { ToolResult.success(it.decodeToString()) }
+            SHAPE_FAILURE -> bytes?.let { ToolResult.failure(it.decodeToString()) }
             else -> null
         }
     }

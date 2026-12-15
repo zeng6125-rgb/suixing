@@ -1,6 +1,8 @@
 //! Bounded run-local repetition and progress state. Only tool tokens and SHA-256 bytes enter.
 use crate::sha256::Sha256;
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR};
+use serde_json::Value;
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
@@ -646,6 +648,274 @@ fn compute_result_digest(
     Ok(hasher.finalize())
 }
 
+const MAX_ARGS_JSON_UNITS: usize = 4 * 1024 * 1024;
+const MAX_DECIMAL_EXP: i64 = 1_000_000;
+
+#[inline]
+fn is_non_semantic_root_arg(key: &str) -> bool {
+    matches!(
+        key,
+        "timeout" | "timeout_ms" | "timeout_seconds" | "deadline_ms" | "wait_ms"
+    )
+}
+
+fn cmp_str_utf16(a: &str, b: &str) -> Ordering {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let min_len = ab.len().min(bb.len());
+    let mut i = 0usize;
+    while i < min_len && ab[i] < 0x80 && bb[i] < 0x80 {
+        match ab[i].cmp(&bb[i]) {
+            Ordering::Equal => i += 1,
+            non_eq => return non_eq,
+        }
+    }
+    if i == min_len && ab.get(i).is_none_or(|&c| c < 0x80) && bb.get(i).is_none_or(|&c| c < 0x80) {
+        return ab.len().cmp(&bb.len());
+    }
+    a[i..].encode_utf16().cmp(b[i..].encode_utf16())
+}
+
+#[inline]
+fn utf16_len_of_str(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().map(char::len_utf16).sum()
+    }
+}
+
+fn hash_utf8_str_with_u16_header(hasher: &mut Sha256, s: &str) {
+    hash_string_header(hasher, utf16_len_of_str(s));
+    hasher.update(s.as_bytes());
+}
+
+/// Format a JSON number token identically to Java `BigDecimal(raw).stripTrailingZeros().toString()`.
+fn format_big_decimal_stripped(raw: &str, out: &mut Vec<u8>) -> Result<(), i32> {
+    out.clear();
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() {
+        return Err(STATUS_COMPATIBILITY);
+    }
+    let mut idx = 0usize;
+    let neg = if bytes[idx] == b'-' {
+        idx += 1;
+        true
+    } else if bytes[idx] == b'+' {
+        idx += 1;
+        false
+    } else {
+        false
+    };
+    if idx >= bytes.len() {
+        return Err(STATUS_COMPATIBILITY);
+    }
+
+    let exp_pos = bytes[idx..]
+        .iter()
+        .position(|&b| b == b'e' || b == b'E')
+        .map(|p| idx + p);
+    let mantissa = &bytes[idx..exp_pos.unwrap_or(bytes.len())];
+    let exp: i64 = if let Some(ep) = exp_pos {
+        let exp_str = std::str::from_utf8(&bytes[ep + 1..]).map_err(|_| STATUS_COMPATIBILITY)?;
+        if exp_str.is_empty() {
+            return Err(STATUS_COMPATIBILITY);
+        }
+        exp_str.parse::<i64>().map_err(|_| STATUS_COMPATIBILITY)?
+    } else {
+        0
+    };
+    if !(-MAX_DECIMAL_EXP..=MAX_DECIMAL_EXP).contains(&exp) {
+        return Err(STATUS_COMPATIBILITY);
+    }
+
+    let mut sig: Vec<u8> = Vec::with_capacity(mantissa.len());
+    let mut saw_dot = false;
+    let mut saw_digit = false;
+    let mut frac_len: i64 = 0;
+    for &b in mantissa {
+        if b == b'.' {
+            if saw_dot {
+                return Err(STATUS_COMPATIBILITY);
+            }
+            saw_dot = true;
+            continue;
+        }
+        if !b.is_ascii_digit() {
+            return Err(STATUS_COMPATIBILITY);
+        }
+        saw_digit = true;
+        if saw_dot {
+            frac_len += 1;
+        }
+        if !(sig.is_empty() && b == b'0') {
+            sig.push(b);
+        }
+    }
+    if !saw_digit {
+        return Err(STATUS_COMPATIBILITY);
+    }
+    if sig.is_empty() {
+        // Java 8+ `new BigDecimal("-0.00").stripTrailingZeros().toString()` is `"0"`.
+        out.push(b'0');
+        return Ok(());
+    }
+
+    let mut tz = 0usize;
+    while tz < sig.len() && sig[sig.len() - 1 - tz] == b'0' {
+        tz += 1;
+    }
+    sig.truncate(sig.len() - tz);
+
+    let scale = frac_len
+        .checked_sub(exp)
+        .and_then(|s| s.checked_sub(tz as i64))
+        .ok_or(STATUS_COMPATIBILITY)?;
+    if !(-MAX_DECIMAL_EXP..=MAX_DECIMAL_EXP).contains(&scale) {
+        return Err(STATUS_COMPATIBILITY);
+    }
+    let prec = sig.len() as i64;
+    let adjusted = (-scale)
+        .checked_add(prec - 1)
+        .ok_or(STATUS_COMPATIBILITY)?;
+
+    if neg {
+        out.push(b'-');
+    }
+    if scale >= 0 && adjusted >= -6 {
+        let pad = scale - prec;
+        if scale == 0 {
+            out.extend_from_slice(&sig);
+        } else if pad >= 0 {
+            out.extend_from_slice(b"0.");
+            out.resize(out.len() + pad as usize, b'0');
+            out.extend_from_slice(&sig);
+        } else {
+            let split = (prec - scale) as usize;
+            out.extend_from_slice(&sig[..split]);
+            out.push(b'.');
+            out.extend_from_slice(&sig[split..]);
+        }
+    } else {
+        out.push(sig[0]);
+        if sig.len() > 1 {
+            out.push(b'.');
+            out.extend_from_slice(&sig[1..]);
+        }
+        if adjusted != 0 {
+            out.push(b'E');
+            if adjusted < 0 {
+                out.push(b'-');
+            } else {
+                out.push(b'+');
+            }
+            use std::io::Write as _;
+            let _ = write!(out, "{}", adjusted.unsigned_abs());
+        }
+    }
+    Ok(())
+}
+
+fn hash_canonical_json_value(
+    hasher: &mut Sha256,
+    value: &Value,
+    root: bool,
+    num_buf: &mut Vec<u8>,
+) -> Result<(), i32> {
+    match value {
+        Value::Object(map) => {
+            hasher.update(b"{");
+            let mut entries: Vec<(&str, &Value)> = Vec::with_capacity(map.len());
+            for (k, v) in map {
+                if root && is_non_semantic_root_arg(k) {
+                    continue;
+                }
+                entries.push((k.as_str(), v));
+            }
+            entries.sort_by(|(ka, _), (kb, _)| cmp_str_utf16(ka, kb));
+            for (k, v) in entries {
+                hash_utf8_str_with_u16_header(hasher, k);
+                hash_canonical_json_value(hasher, v, false, num_buf)?;
+            }
+            hasher.update(b"}");
+        }
+        Value::Array(items) => {
+            hasher.update(b"[");
+            for item in items {
+                hash_canonical_json_value(hasher, item, false, num_buf)?;
+            }
+            hasher.update(b"]");
+        }
+        Value::String(s) => {
+            hash_utf8_str_with_u16_header(hasher, s);
+        }
+        Value::Null => {
+            hasher.update(b"ps4:null");
+        }
+        Value::Bool(b) => {
+            hasher.update(if *b { b"ps4:true" } else { b"ps5:false" });
+        }
+        Value::Number(n) => {
+            format_big_decimal_stripped(n.as_str(), num_buf)?;
+            hasher.update(b"p");
+            hash_string_header(hasher, num_buf.len());
+            hasher.update(num_buf);
+        }
+    }
+    Ok(())
+}
+
+fn compute_args_digest_u16(units: &[u16]) -> Result<[u8; 32], i32> {
+    if units.len() > MAX_ARGS_JSON_UNITS {
+        return Err(STATUS_COMPATIBILITY);
+    }
+    let raw = String::from_utf16(units).map_err(|_| STATUS_COMPATIBILITY)?;
+    let root = serde_json::from_str::<Value>(&raw).map_err(|_| STATUS_COMPATIBILITY)?;
+    let Value::Object(ref map) = root else {
+        return Err(STATUS_COMPATIBILITY);
+    };
+    if map.is_empty() {
+        return Ok(crate::sha256::hash_bytes(b"{}"));
+    }
+    let mut hasher = Sha256::new();
+    let mut num_buf = Vec::with_capacity(32);
+    hash_canonical_json_value(&mut hasher, &root, true, &mut num_buf)?;
+    Ok(hasher.finalize())
+}
+
+/// Compute the canonical RunLedger `argsDigest` SHA-256 directly from a raw JSON object UTF-16 slice.
+/// Returns `STATUS_COMPATIBILITY (4)` on invalid JSON, non-objects, unpaired surrogates, or extreme
+/// exponents so Kotlin's fallback remains authoritative.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_run_ledger_args_digest(
+    raw_json: *const u16,
+    raw_len: usize,
+    out_digest: *mut u8,
+) -> i32 {
+    if out_digest.is_null() || (raw_len != 0 && raw_json.is_null()) {
+        return STATUS_REQUEST_ERROR;
+    }
+    if raw_len > MAX_ARGS_JSON_UNITS {
+        return STATUS_COMPATIBILITY;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let slice = if raw_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(raw_json, raw_len) }
+        };
+        let digest = compute_args_digest_u16(slice)?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(digest.as_ptr(), out_digest, 32);
+        }
+        Ok(())
+    })) {
+        Ok(Ok(())) => STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
+
 /// Compute the canonical RunLedger result SHA-256 digest directly from UTF-16 slices.
 /// Returns `STATUS_COMPATIBILITY (4)` on unpaired surrogates so Kotlin's `OutputStreamWriter`
 /// replacement behavior remains authoritative.
@@ -947,5 +1217,39 @@ mod tests {
             compute_result_digest(true, false, &[], Some(&lone_low)),
             Err(STATUS_COMPATIBILITY)
         );
+    }
+
+    #[test]
+    fn args_digest_matches_java_big_decimal_and_utf16_key_order() {
+        let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let raw1 = r#"{"path":"/tmp/demo","values":{"a":1.0,"b":1000,"z":0.00,"n":-0.0,"u":0.000001,"v":0.0000001,"timeout":1},"items":[1,2,true,false,null],"timeout_seconds":10,"wait_ms":1}"#;
+        let raw2 = r#"{"timeout_ms":500,"items":[1.00,2,true,false,null],"values":{"timeout":1,"v":1e-7,"u":1e-6,"n":0,"z":0e5,"b":1e3,"a":1},"path":"/tmp/demo","deadline_ms":900}"#;
+
+        let d1 = compute_args_digest_u16(&u(raw1)).unwrap();
+        let d2 = compute_args_digest_u16(&u(raw2)).unwrap();
+        assert_eq!(d1, d2);
+
+        // Only non-semantic root args hashes to canonical "{}"
+        let only_timeouts = r#"{"timeout":5,"wait_ms":100}"#;
+        assert_eq!(
+            compute_args_digest_u16(&u(only_timeouts)).unwrap(),
+            crate::sha256::hash_bytes(b"{}")
+        );
+        assert_eq!(
+            compute_args_digest_u16(&u("{}")).unwrap(),
+            crate::sha256::hash_bytes(b"{}")
+        );
+
+        // UTF-16 key ordering: astral U+1F600 (0xD83D 0xDE00) sorts BEFORE BMP U+FF01 (0xFF01)
+        let astral_vs_bmp = "{\"！\":1,\"😀\":2}";
+        let expected_stream = "{s2:😀ps1:2s1:！ps1:1}";
+        assert_eq!(
+            compute_args_digest_u16(&u(astral_vs_bmp)).unwrap(),
+            crate::sha256::hash_bytes(expected_stream.as_bytes())
+        );
+
+        // Invalid JSON or non-object returns STATUS_COMPATIBILITY
+        assert_eq!(compute_args_digest_u16(&u("[1,2]")), Err(STATUS_COMPATIBILITY));
+        assert_eq!(compute_args_digest_u16(&u("{bad")), Err(STATUS_COMPATIBILITY));
     }
 }

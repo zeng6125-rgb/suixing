@@ -51,4 +51,40 @@ class PluginSecretWriteTest {
         assertEquals("old-secret", store.env("test-plugin")["OLD"])
         assertEquals("old-value", store.env("test-plugin")["OTHER"])
     }
+
+    @Test fun `env and SecretBox cache decrypted secrets and invalidate on update or uninstall`() = runBlocking {
+        val root = folder.newFolder("plugins-cache")
+        File(root, "p1").mkdirs()
+        val store = PluginStore(root)
+        var decryptCalls = 0
+        SecretBox.crypto = object : SecretBox.Crypto {
+            override fun encrypt(plain: String): String = "enc1:$plain"
+            override fun decrypt(stored: String): String {
+                decryptCalls++
+                return stored.removePrefix("enc1:")
+            }
+        }
+
+        store.setEnvValues("p1", mapOf("TOKEN" to "v1", "PLAIN" to "v2"))
+        assertEquals(0, decryptCalls)
+
+        val first = store.env("p1")
+        assertEquals(mapOf("TOKEN" to "v1", "PLAIN" to "v2"), first)
+        assertEquals(2, decryptCalls)
+
+        // Repeated reads hit cache without invoking crypto.decrypt again.
+        assertEquals(first, store.env("p1"))
+        assertEquals("v1", SecretBox.decrypt("enc1:v1"))
+        assertEquals(2, decryptCalls)
+
+        // Updating env invalidates PluginStore cache and decrypts only the new ciphertext.
+        store.setEnvValues("p1", mapOf("TOKEN" to "v3"))
+        val updated = store.env("p1")
+        assertEquals(mapOf("TOKEN" to "v3", "PLAIN" to "v2"), updated)
+        assertEquals(3, decryptCalls)
+
+        // Uninstalling clears cached env for that plugin.
+        store.uninstall("p1", wipe = true)
+        assertTrue(store.env("p1").isEmpty())
+    }
 }

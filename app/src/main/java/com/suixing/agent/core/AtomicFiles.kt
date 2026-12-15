@@ -18,7 +18,7 @@ import java.io.FileOutputStream
  */
 internal object AtomicFiles {
 
-    fun writeBytes(target: File, bytes: ByteArray) {
+    fun writeBytes(target: File, bytes: ByteArray, beforeMove: ((File) -> Unit)? = null) {
         target.parentFile?.mkdirs()
         val temp = File(target.parentFile, "${target.name}.tmp")
         try {
@@ -26,6 +26,7 @@ internal object AtomicFiles {
                 out.write(bytes)
                 out.fd.sync()
             }
+            beforeMove?.invoke(temp)
             // **用 `Files.move` 而不是 `renameTo`**：后者在「目标已存在」时于部分平台
             // （Windows 开发机）直接失败，Android 上才是原子替换。先试 ATOMIC_MOVE，
             // 不支持再退回普通替换；两者都失败才抛 —— 绝不退回原地覆盖旧文件。
