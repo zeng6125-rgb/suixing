@@ -1101,6 +1101,7 @@ fn image_segments(units: &[u16], streaming: bool, writer: &mut Writer) -> Result
     let mut fence = 0;
     let mut matches = Vec::new();
     let mut alt_end = None;
+    let mut url_end = 0;
     let lower = |c: u16| if (65..=90).contains(&c) { c + 32 } else { c };
     while i < units.len() {
         if i == 0 || units[i - 1] == 10 {
@@ -1134,14 +1135,9 @@ fn image_segments(units: &[u16], streaming: bool, writer: &mut Writer) -> Result
             while opening < units.len() && units[opening] == 96 {
                 opening += 1;
             }
-            let line_end = units[opening..]
-                .iter()
-                .position(|&c| c == 10)
-                .map(|n| opening + n)
-                .unwrap_or(units.len());
             let mut next = opening;
             let mut span_end = opening;
-            while next < line_end {
+            while next < units.len() && units[next] != 10 {
                 if units[next] != 96 {
                     next += 1;
                     continue;
@@ -1156,8 +1152,8 @@ fn image_segments(units: &[u16], streaming: bool, writer: &mut Writer) -> Result
                 }
                 next = closing;
             }
-            if span_end == opening && streaming && line_end == units.len() {
-                span_end = line_end;
+            if span_end == opening && streaming && next == units.len() {
+                span_end = next;
             }
             i = span_end;
             continue;
@@ -1180,13 +1176,12 @@ fn image_segments(units: &[u16], streaming: bool, writer: &mut Writer) -> Result
             if close < units.len() {
                 if units.get(close + 1) == Some(&40) {
                     let start = close + 2;
-                    let mut end = start;
-                    while end < units.len()
-                        && units[end] != 41
-                        && !matches!(units[end], 9 | 10 | 11 | 12 | 13 | 32)
-                    {
-                        end += 1;
+                    // A later marker within the same unfinished URL shares its delimiter.
+                    url_end = url_end.max(start);
+                    while url_end < units.len() && !matches!(units[url_end], 9..=13 | 32 | 41) {
+                        url_end += 1;
                     }
+                    let end = url_end;
                     if end > start && units.get(end) == Some(&41) {
                         let url = &units[start..end];
                         let renderable = [b"http://".as_slice(), b"https://", b"data:image/"]
@@ -2229,6 +2224,21 @@ mod tests {
             }
         }
         assert_eq!(input.at, bytes.len());
+    }
+
+    #[test]
+    fn incomplete_urls_and_code_spans_keep_streaming_image_offsets() {
+        let prefix = format!("`a` `b`\n`![x](https://hidden)` 🚀{}", "![a](".repeat(600));
+        let offset = prefix.encode_utf16().count() as u32;
+        let text = format!("{prefix}![图](https://x) `![y](https://hidden)");
+        let bytes = runtime(3, &text.encode_utf16().collect::<Vec<_>>(), 0, true).unwrap();
+        let mut input = crate::Input {
+            bytes: &bytes,
+            at: 0,
+        };
+        for value in [1, offset, offset + 15, offset + 2, 1, offset + 5, 9] {
+            assert_eq!(input.u32(), Some(value));
+        }
     }
 
     #[test]

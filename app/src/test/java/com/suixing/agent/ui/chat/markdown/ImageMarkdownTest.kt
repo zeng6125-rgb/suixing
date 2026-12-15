@@ -14,6 +14,16 @@ import org.junit.Test
 class ImageMarkdownTest {
 
     @Test
+    fun `incomplete urls and code spans preserve the next streaming image`() {
+        val prefix = "`a` `b`\n`![x](https://hidden)` 🚀" + "![a](".repeat(600)
+        val suffix = " `![y](https://hidden)"
+        assertEquals(
+            listOf(MessageSegment.Text(prefix), MessageSegment.Image("图", "https://x"), MessageSegment.Text(suffix)),
+            splitImageSegments(prefix + "![图](https://x)" + suffix, streaming = true),
+        )
+    }
+
+    @Test
     fun `plain prose is a single text segment`() {
         assertEquals(
             listOf(MessageSegment.Text("你好，世界")),

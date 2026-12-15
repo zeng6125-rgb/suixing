@@ -42,7 +42,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
@@ -193,19 +192,8 @@ internal fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
                 )
                 }
                 if (full && preview != null) {
-                    val cachedPayload = remember(attachment.base64) { ImagePayloadCache.peek(attachment.base64) }
-                    val payload by produceState<ByteArray?>(cachedPayload?.bytes, attachment.base64) {
-                        if (value != null) return@produceState
-                        value = withContext(Dispatchers.Default) {
-                            runCatching {
-                                val bytes = Base64.decode(attachment.base64, Base64.DEFAULT)
-                                ImagePayloadCache.put(attachment.base64, DecodedImagePayload(bytes, imageCacheKey(bytes)))
-                                bytes
-                            }.getOrNull()
-                        }
-                    }
                     ImagePreviewBytes(
-                        bytes = payload,
+                        bytes = rememberImagePayload(attachment.base64)?.bytes,
                         contentDescription = attachment.label,
                         // 与对话里那张图片预览同一形态（Dialog + 系统遮罩）：用户要的是
                         // 「图1 那个效果」，附件与队列两处都跟它对齐。
@@ -550,6 +538,22 @@ internal fun ImagePreviewFrame(
 }
 
 @Composable
+internal fun rememberImagePayload(base64: String): DecodedImagePayload? {
+    var decoded by remember(base64) { mutableStateOf(ImagePayloadCache.peek(base64)) }
+    if (decoded == null) LaunchedEffect(base64) {
+        decoded = withContext(Dispatchers.Default) {
+            runCatching {
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                DecodedImagePayload(bytes, imageCacheKey(bytes)).also {
+                    ImagePayloadCache.put(base64, it)
+                }
+            }.getOrNull()
+        }
+    }
+    return decoded
+}
+
+@Composable
 internal fun ImageBlock(base64: String) {
     // **图片加载换 Coil 3**（issue #44 第 10 项）：原来这里是手写的 64 行 ——
     // BitmapFactory 手动降采样 + 容量 4 的 LRU（滚出 4 张就丢，滚回来重新解码一张 1080p）。
@@ -559,18 +563,7 @@ internal fun ImageBlock(base64: String) {
     val context = LocalContext.current
     // 图片是内存里的 base64（不是 URL），解码成字节交给 Coil 当 data：
     // 先查 O(1) 进程级字节缓存，滚动复入视口首帧即命中，不重解 Base64 也不闪灰框。
-    val cached = remember(base64) { ImagePayloadCache.peek(base64) }
-    val decoded by produceState<DecodedImagePayload?>(cached, base64) {
-        if (value != null) return@produceState
-        value = withContext(Dispatchers.Default) {
-            runCatching {
-                val bytes = Base64.decode(base64, Base64.DEFAULT)
-                DecodedImagePayload(bytes, imageCacheKey(bytes)).also {
-                    ImagePayloadCache.put(base64, it)
-                }
-            }.getOrNull()
-        }
-    }
+    val decoded = rememberImagePayload(base64)
     val bytes = decoded?.bytes
     // **必须包成 ByteBuffer**：Coil 3 的 fetcher 里没有 `ByteArray` 这一种 data 类型
     // （只有 ByteBuffer / File / Uri / String 等）。直接传 ByteArray 编译不报错、
@@ -666,18 +659,7 @@ private fun ImageGridTile(
 ) {
     var full by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val cached = remember(base64) { ImagePayloadCache.peek(base64) }
-    val decoded by produceState<DecodedImagePayload?>(cached, base64) {
-        if (value != null) return@produceState
-        value = withContext(Dispatchers.Default) {
-            runCatching {
-                val bytes = Base64.decode(base64, Base64.DEFAULT)
-                DecodedImagePayload(bytes, imageCacheKey(bytes)).also {
-                    ImagePayloadCache.put(base64, it)
-                }
-            }.getOrNull()
-        }
-    }
+    val decoded = rememberImagePayload(base64)
     val bytes = decoded?.bytes
     val request = remember(context, decoded) {
         ImageRequest.Builder(context)

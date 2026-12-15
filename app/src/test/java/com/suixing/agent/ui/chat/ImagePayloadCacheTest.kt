@@ -1,5 +1,12 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.runtime.Applier
+import androidx.compose.runtime.Composition
+import androidx.compose.runtime.Recomposer
+import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
+import java.lang.ref.WeakReference
+
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -32,6 +39,37 @@ class ImagePayloadCacheTest {
         assertNotNull(hit)
         assertArrayEquals(payloadA.bytes, hit!!.bytes)
         assertEquals(payloadA.cacheKey, hit.cacheKey)
+    }
+
+    @Test fun matchingSamplesCannotReplaceACollectedSource() {
+        val a = "A".repeat(164)
+        val b = a.replaceRange(50, 51, "B")
+        ImagePayloadCache.put(a, DecodedImagePayload(byteArrayOf(1), "a"))
+        val entries = ImagePayloadCache.javaClass.getDeclaredField("map").apply { isAccessible = true }
+        val entry = (entries.get(ImagePayloadCache) as Map<*, *>).values.single()!!
+        val source = entry.javaClass.getDeclaredField("sourceRef").apply { isAccessible = true }
+        (source.get(entry) as WeakReference<*>).clear()
+        assertNull(ImagePayloadCache.peek(b))
+    }
+
+    @Test fun replacingImageInTheSameSlotDisplaysTheNewCachedPayload() = runBlocking {
+        val first = DecodedImagePayload(byteArrayOf(1), "a")
+        val second = DecodedImagePayload(byteArrayOf(2), "b")
+        ImagePayloadCache.put("AAAA", first)
+        ImagePayloadCache.put("BBBB", second)
+        val recomposer = Recomposer(coroutineContext)
+        val composition = Composition(mockk<Applier<Unit>>(relaxed = true), recomposer)
+        var displayed: DecodedImagePayload? = null
+        fun show(source: String) = composition.setContent { displayed = rememberImagePayload(source) }
+        try {
+            show("AAAA")
+            assertSame(first, displayed)
+            show("BBBB")
+            assertSame(second, displayed)
+        } finally {
+            composition.dispose()
+            recomposer.close()
+        }
     }
 
     @Test fun evictsLeastRecentlyUsedEntriesWhenByteBudgetIsExceeded() {

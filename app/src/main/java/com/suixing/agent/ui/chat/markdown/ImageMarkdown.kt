@@ -130,21 +130,6 @@ internal fun rememberImageSegments(
 private fun isImageRegexSpace(c: Char): Boolean =
     c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
 
-/** Find the closing parenthesis of a renderable image, or return -1. */
-private fun renderableImageUrlEnd(text: String, altEnd: Int): Int {
-    val n = text.length
-    if (altEnd >= n - 2 || text[altEnd + 1] != '(') return -1
-    val urlStart = altEnd + 2
-    var urlEnd = urlStart
-    while (urlEnd < n) {
-        val ch = text[urlEnd]
-        if (ch == ')' || isImageRegexSpace(ch)) break
-        urlEnd++
-    }
-    if (urlEnd == urlStart || urlEnd >= n || text[urlEnd] != ')') return -1
-    return if (isRenderableImageUrlRegion(text, urlStart, urlEnd)) urlEnd else -1
-}
-
 private fun isRenderableImageUrlRegion(text: String, start: Int, end: Int): Boolean {
     val len = end - start
     return (len >= 7 && text.regionMatches(start, "http://", 0, 7, ignoreCase = true)) ||
@@ -183,6 +168,8 @@ internal fun splitImageSegments(text: String, streaming: Boolean = false): List<
     var i = 0
     val len = text.length
     var altEnd = -1
+    var urlEnd = -1
+    var lineEnd = -1
 
     while (i < len) {
         // 行首的围栏：切换代码块状态，本身当普通文字。
@@ -207,7 +194,9 @@ internal fun splitImageSegments(text: String, streaming: Boolean = false): List<
         }
         if (fence == null && c == '`') {
             val openingEnd = backtickRunEnd(text, i)
-            val lineEnd = text.indexOf('\n', openingEnd).let { if (it < 0) len else it }
+            if (lineEnd < openingEnd) {
+                lineEnd = text.indexOf('\n', openingEnd).let { if (it < 0) len else it }
+            }
             var closing = text.indexOf('`', openingEnd)
             var spanEnd = openingEnd
             while (closing in openingEnd until lineEnd) {
@@ -230,13 +219,20 @@ internal fun splitImageSegments(text: String, streaming: Boolean = false): List<
             if (altEnd < altStart) {
                 altEnd = text.indexOf(']', altStart).let { if (it < 0) len else it }
             }
-            val urlEnd = renderableImageUrlEnd(text, altEnd)
-            if (urlEnd >= 0) {
+            if (altEnd >= len - 2 || text[altEnd + 1] != '(') {
+                i++
+                continue
+            }
+            val urlStart = altEnd + 2
+            // Nested markers inside an unfinished URL share the next delimiter.
+            urlEnd = maxOf(urlEnd, urlStart)
+            while (urlEnd < len && text[urlEnd] != ')' && !isImageRegexSpace(text[urlEnd])) urlEnd++
+            if (urlEnd < len && text[urlEnd] == ')' && isRenderableImageUrlRegion(text, urlStart, urlEnd)) {
                 val segments = out ?: ArrayList<MessageSegment>(4).also { out = it }
                 if (i > plainStart) segments += MessageSegment.Text(text.substring(plainStart, i))
                 segments += MessageSegment.Image(
                     alt = text.substring(altStart, altEnd),
-                    url = text.substring(altEnd + 2, urlEnd),
+                    url = text.substring(urlStart, urlEnd),
                 )
                 i = urlEnd + 1
                 plainStart = i
