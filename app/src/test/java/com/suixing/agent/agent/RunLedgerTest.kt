@@ -117,6 +117,24 @@ class RunLedgerTest {
     }
 
     @Test
+    fun `poll argument changes do not mask repeats and brief retains only the latest four calls`() {
+        val ledger = RunLedger(maxRounds = 30)
+        try {
+            for (step in 1..3) {
+                ledger.record(step * 2 - 1, "wait_agents", args("""{"ids":["agent-$step"]}"""), sameResult)
+                ledger.record(step * 2, "read_file", sameArgs, sameResult)
+            }
+            assertTrue(ledger.warning().orEmpty().contains("3 次"))
+            val brief = ledger.brief()
+            assertFalse(brief.contains("2. read_file"))
+            assertTrue(brief.contains("3. wait_agents"))
+            assertTrue(brief.contains("6. read_file"))
+        } finally {
+            ledger.release()
+        }
+    }
+
+    @Test
     fun `a large screenshot keeps earlier calls and repetition state in the same run`() {
         val ledger = RunLedger(maxRounds = 20)
         val noArgs = JsonObject(emptyMap())

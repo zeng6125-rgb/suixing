@@ -2,7 +2,6 @@ package com.suixing.agent.capability
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -17,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Reusable warm persistent Bash worker for one privilege channel (`local`, `shizuku`, or `root`).
@@ -61,13 +61,13 @@ internal class PersistentBashSlot(
     suspend fun tryExecute(command: String, cwd: File? = null): ShellResult? {
         // Keep stdin payload comfortably inside the 64KB Linux pipe buffer so write() never blocks.
         if (command.length > MAX_INLINE_COMMAND_CHARS) return null
-        if (!lock.tryLock()) return null
-        return try {
-            withContext(Dispatchers.IO) {
-                executeLocked(command, cwd)
+        return withContext(Dispatchers.IO) {
+            if (!lock.tryLock()) return@withContext null
+            try {
+                executeLocked(command, cwd, coroutineContext)
+            } finally {
+                lock.unlock()
             }
-        } finally {
-            lock.unlock()
         }
     }
 
@@ -80,8 +80,8 @@ internal class PersistentBashSlot(
         }
     }
 
-    private suspend fun executeLocked(command: String, cwd: File?): ShellResult? {
-        val live = ensureHealthyWorker() ?: return null
+    private fun executeLocked(command: String, cwd: File?, context: CoroutineContext): ShellResult? {
+        val live = ensureHealthyWorker(context) ?: return null
         val marker = "__SX_DONE_${UUID.randomUUID().toString().replace("-", "")}__"
         val payload = buildCommandScript(command, cwd, marker)
         val payloadBytes = payload.toByteArray(Charsets.UTF_8)
@@ -121,10 +121,10 @@ internal class PersistentBashSlot(
                 finished = true
                 break
             }
-            if (!currentCoroutineContext().isActive) {
+            if (!context.isActive) {
                 killWorker()
                 doneLatch.await(300L, TimeUnit.MILLISECONDS)
-                currentCoroutineContext().ensureActive()
+                context.ensureActive()
             }
             if (System.currentTimeMillis() >= deadline) {
                 break
@@ -177,7 +177,7 @@ internal class PersistentBashSlot(
         )
     }
 
-    private suspend fun ensureHealthyWorker(): LiveWorker? {
+    private fun ensureHealthyWorker(context: CoroutineContext): LiveWorker? {
         val existing = worker
         if (existing != null) {
             val now = System.currentTimeMillis()
@@ -208,7 +208,7 @@ internal class PersistentBashSlot(
             stdout = BufferedInputStream(process.inputStream, 8192),
             stderr = BufferedInputStream(process.errorStream, 8192),
         )
-        if (!handshakeReady(candidate)) {
+        if (!handshakeReady(candidate, context)) {
             killProcess(process)
             return null
         }
@@ -217,7 +217,7 @@ internal class PersistentBashSlot(
         return candidate
     }
 
-    private suspend fun handshakeReady(candidate: LiveWorker): Boolean {
+    private fun handshakeReady(candidate: LiveWorker, context: CoroutineContext): Boolean {
         val readyToken = "__SX_READY_${UUID.randomUUID().toString().replace("-", "")}__"
         val probe = "printf '%s\\n' '$readyToken'\n".toByteArray(Charsets.UTF_8)
         val ok = AtomicBoolean(false)
@@ -240,10 +240,10 @@ internal class PersistentBashSlot(
             if (latch.await(pollMs, TimeUnit.MILLISECONDS)) {
                 return ok.get() && candidate.process.isAlive
             }
-            if (!currentCoroutineContext().isActive) {
+            if (!context.isActive) {
                 killProcess(candidate.process)
                 latch.await(200L, TimeUnit.MILLISECONDS)
-                currentCoroutineContext().ensureActive()
+                context.ensureActive()
             }
             if (System.currentTimeMillis() >= deadline || !candidate.process.isAlive) {
                 killProcess(candidate.process)

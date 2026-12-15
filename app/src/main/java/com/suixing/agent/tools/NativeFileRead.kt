@@ -79,7 +79,7 @@ internal object NativeFileRead {
         }
     }
 
-    private fun decode(bytes: ByteArray, offset: Int, limit: Int, maxBytes: Int): TextWindow {
+    fun decode(bytes: ByteArray, offset: Int, limit: Int, maxBytes: Int): TextWindow {
         fun valid(ok: Boolean) { if (!ok) throw IOException("原生文本读取响应无效") }
         valid(bytes.size in 20..(20 + 5000 * 4 + 2 * maxBytes))
         val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -91,12 +91,13 @@ internal object NativeFileRead {
         val hash = integer()
         valid(total in 1..(maxBytes + 1) && count in 0..limit && length in 0..maxBytes)
         valid(count == if (offset > total) 0 else minOf(limit, total - offset + 1))
+        var chars = CharArray(0)
         val lines = List(count) {
             val units = integer()
             valid(units in 0..length && units.toLong() * 2 <= input.remaining())
             if (units == 0) "" else {
                 var pos = input.position()
-                val chars = CharArray(units)
+                if (chars.size < units) chars = CharArray(units)
                 for (i in 0 until units) {
                     val lo = bytes[pos].toInt() and 0xff
                     val hi = bytes[pos + 1].toInt() and 0xff
@@ -104,7 +105,7 @@ internal object NativeFileRead {
                     pos += 2
                 }
                 input.position(pos)
-                chars.concatToString()
+                chars.concatToString(0, units)
             }
         }
         valid(!input.hasRemaining())

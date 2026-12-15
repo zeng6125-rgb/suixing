@@ -83,8 +83,9 @@ class PluginStore(private val baseDir: File) {
         val entries = dirs.map { dir ->
             val issues = mutableListOf<PluginIssue>()
             val manifest = File(dir, MANIFEST_FILE)
-            val spec = if (manifest.exists()) {
-                decodeSpecResult(dir.name, manifest)
+            val result = decodeSpecResult(dir.name, manifest)
+            val spec = if (result != null) {
+                result
                     .onFailure {
                         issues += PluginIssue(
                             ReasonCode.SCHEMA_INVALID, Severity.ERROR,
@@ -93,7 +94,6 @@ class PluginStore(private val baseDir: File) {
                     }
                     .getOrNull()
             } else {
-                specCache.remove(dir.name)
                 issues += PluginIssue(ReasonCode.SCHEMA_INVALID, Severity.ERROR, "目录里没有 manifest.json")
                 null
             }
@@ -119,7 +119,7 @@ class PluginStore(private val baseDir: File) {
     /** 单个插件的 manifest（读不出来返回 null）。给详情页与运行时用。 */
     suspend fun readSpec(id: String): PluginSpec? = withContext(Dispatchers.IO) {
         val manifest = File(pluginDir(id), MANIFEST_FILE)
-        decodeSpecOrNull(id, manifest)
+        decodeSpecResult(id, manifest)?.getOrNull()
     }
 
     /**
@@ -273,49 +273,33 @@ class PluginStore(private val baseDir: File) {
         // 与写入对称：读出来就解回明文，执行管道拿到的仍是明文（issue #58 #4）。
         val file = File(pluginDir(id), ENV_FILE)
         val activeCrypto = SecretBox.crypto
-        when (val stat = NativeChatMeta.stat(file)) {
-            NativeChatMeta.StatOutcome.NotFound -> {
-                envCache.remove(id)
-                emptyMap()
-            }
-            is NativeChatMeta.StatOutcome.Found -> {
-                val cached = envCache[id]
-                if (cached != null && cached.statKey == stat.key && cached.crypto === activeCrypto) {
-                    return@withContext cached.plain
-                }
-                val encrypted = readEnvFile(file)
-                if (cached != null && cached.encrypted == encrypted && cached.crypto === activeCrypto) {
-                    val refreshed = cached.copy(statKey = stat.key)
-                    envCache[id] = refreshed
-                    return@withContext refreshed.plain
-                }
-                val plain = if (encrypted.isEmpty()) {
-                    emptyMap()
-                } else {
-                    encrypted.mapValues { (_, value) -> SecretBox.decrypt(value) }
-                }
-                envCache[id] = CachedEnv(stat.key, encrypted, activeCrypto, plain)
-                plain
-            }
-            NativeChatMeta.StatOutcome.Fallback -> {
-                val encrypted = readEnvFile(file)
-                if (encrypted.isEmpty() && !file.exists()) {
-                    envCache.remove(id)
-                    return@withContext emptyMap()
-                }
-                val cached = envCache[id]
-                if (cached != null && cached.encrypted == encrypted && cached.crypto === activeCrypto) {
-                    return@withContext cached.plain
-                }
-                val plain = if (encrypted.isEmpty()) {
-                    emptyMap()
-                } else {
-                    encrypted.mapValues { (_, value) -> SecretBox.decrypt(value) }
-                }
-                envCache[id] = CachedEnv(null, encrypted, activeCrypto, plain)
-                plain
-            }
+        val stat = NativeChatMeta.stat(file)
+        if (stat is NativeChatMeta.StatOutcome.NotFound) {
+            envCache.remove(id)
+            return@withContext emptyMap()
         }
+        val key = (stat as? NativeChatMeta.StatOutcome.Found)?.key
+        val cached = envCache[id]?.takeIf { it.crypto === activeCrypto }
+        if (key != null && cached?.statKey == key) return@withContext cached.plain
+
+        val encrypted = readEnvFile(file)
+        if (encrypted.isEmpty()) {
+            envCache.remove(id)
+            return@withContext emptyMap()
+        }
+        if (cached != null && cached.encrypted == encrypted) {
+            if (key != cached.statKey) envCache[id] = cached.copy(statKey = key)
+            return@withContext cached.plain
+        }
+        var failed = false
+        val plain = encrypted.mapValues { (_, value) ->
+            val decoded = SecretBox.decrypt(value)
+            if (decoded.isEmpty() && SecretBox.isEncrypted(value)) failed = true
+            decoded
+        }
+        // A temporary Keystore failure must be retried even if the file is unchanged.
+        if (!failed) envCache[id] = CachedEnv(key, encrypted, activeCrypto, plain)
+        plain
     }
 
     /**
@@ -339,51 +323,28 @@ class PluginStore(private val baseDir: File) {
         val names = mutableSetOf<String>()
         for (dir in baseDir.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }.orEmpty()) {
             val manifest = File(dir, MANIFEST_FILE)
-            decodeSpecOrNull(dir.name, manifest)
+            decodeSpecResult(dir.name, manifest)?.getOrNull()
                 ?.tools?.forEach { names += "${dir.name}_${it.name}" }
         }
         return names
     }
 
-    private fun decodeSpecOrNull(id: String, manifest: File): PluginSpec? {
-        return when (val stat = NativeChatMeta.stat(manifest)) {
-            NativeChatMeta.StatOutcome.NotFound -> {
-                specCache.remove(id)
-                null
-            }
-            is NativeChatMeta.StatOutcome.Found -> {
-                val cached = specCache[id]
-                if (cached != null && cached.statKey == stat.key) return cached.spec
-                val parsed = runCatching { PluginJson.decodeCoreValue<PluginSpec>(manifest.readText()) }.getOrNull()
-                if (parsed != null) {
-                    specCache[id] = CachedSpec(stat.key, parsed)
-                } else {
-                    specCache.remove(id)
-                }
-                parsed
-            }
-            NativeChatMeta.StatOutcome.Fallback -> {
-                if (!manifest.exists()) {
-                    specCache.remove(id)
-                    return null
-                }
-                runCatching { PluginJson.decodeCoreValue<PluginSpec>(manifest.readText()) }.getOrNull()
-            }
-        }
-    }
-
-    private fun decodeSpecResult(id: String, manifest: File): Result<PluginSpec> {
+    private fun decodeSpecResult(id: String, manifest: File): Result<PluginSpec>? {
         val stat = NativeChatMeta.stat(manifest)
+        if (stat is NativeChatMeta.StatOutcome.NotFound ||
+            (stat is NativeChatMeta.StatOutcome.Fallback && !manifest.exists())
+        ) {
+            specCache.remove(id)
+            return null
+        }
         if (stat is NativeChatMeta.StatOutcome.Found) {
             val cached = specCache[id]
             if (cached != null && cached.statKey == stat.key) {
                 return Result.success(cached.spec)
             }
-            return runCatching { PluginJson.decodeCoreValue<PluginSpec>(manifest.readText()) }
-                .onSuccess { specCache[id] = CachedSpec(stat.key, it) }
-                .onFailure { specCache.remove(id) }
         }
         return runCatching { PluginJson.decodeCoreValue<PluginSpec>(manifest.readText()) }
+            .onSuccess { if (stat is NativeChatMeta.StatOutcome.Found) specCache[id] = CachedSpec(stat.key, it) }
             .onFailure { specCache.remove(id) }
     }
 

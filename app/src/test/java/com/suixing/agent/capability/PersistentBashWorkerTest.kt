@@ -1,6 +1,7 @@
 package com.suixing.agent.capability
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -15,6 +16,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -75,6 +77,28 @@ class PersistentBashWorkerTest {
         reader.readUntilMarker(BufferedInputStream(ByteArrayInputStream("partial".toByteArray(Charsets.UTF_8))))
         assertFalse(reader.matched)
         assertEquals("partial", reader.snapshot())
+    }
+
+    @Test fun sameThreadCoroutinesCannotEnterTheSameSlot() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val attempts = AtomicInteger()
+        val slot = PersistentBashSlot("busy", spawn = {
+            if (attempts.incrementAndGet() == 1) {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            null
+        }, submitDrain = {})
+        val first = async(start = CoroutineStart.UNDISPATCHED) { slot.tryExecute("first") }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertNull(slot.tryExecute("second"))
+            assertEquals(1, attempts.get())
+        } finally {
+            release.countDown()
+            first.await()
+        }
     }
 
     @Test fun persistentSlotReusesWarmWorkerAndReapsOnCancelOrTimeout() = runBlocking {

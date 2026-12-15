@@ -4,6 +4,7 @@
 use crate::{
     STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, Utf16Buffer, java_whitespace,
 };
+use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
@@ -164,7 +165,7 @@ pub unsafe extern "C" fn sx_speech_clean(
         };
         let text = std::str::from_utf8(bytes).map_err(|_| STATUS_REQUEST_ERROR)?;
         let cleaned = clean_for_speech_str(text)?;
-        let owned = cleaned.into_bytes().into_boxed_slice();
+        let owned = cleaned.into_owned().into_bytes().into_boxed_slice();
         let out_len = owned.len();
         let data = Box::into_raw(owned) as *mut u8;
         unsafe { output.write(SearchBuffer { data, len: out_len }) };
@@ -574,7 +575,7 @@ fn pass_urls(src: &str, out: &mut String) {
 }
 
 /// 14 & 15 + trim + take(4000 utf16 units)
-fn pass_collapse_and_finish(src: &str, out: &mut String) -> Result<(), i32> {
+fn pass_collapse_and_finish(src: &str, out: &mut String) {
     out.clear();
     let bytes = src.as_bytes();
     let mut i = 0usize;
@@ -607,7 +608,7 @@ fn pass_collapse_and_finish(src: &str, out: &mut String) -> Result<(), i32> {
         .map_or(start, |idx| idx + 1);
     if start == end {
         out.clear();
-        return Ok(());
+        return;
     }
     if end < out.len() {
         out.truncate(end);
@@ -615,27 +616,24 @@ fn pass_collapse_and_finish(src: &str, out: &mut String) -> Result<(), i32> {
     if start > 0 {
         out.drain(..start);
     }
-    if out.len() > MAX_SPEECH_CHARS {
-        if out.is_ascii() {
-            out.truncate(MAX_SPEECH_CHARS);
-        } else {
-            let mut units = 0usize;
-            let mut cut = out.len();
-            for (idx, ch) in out.char_indices() {
-                let cu = ch.len_utf16();
-                if units + cu > MAX_SPEECH_CHARS {
-                    if units < MAX_SPEECH_CHARS {
-                        return Err(COMPATIBILITY);
-                    }
-                    cut = idx;
-                    break;
-                }
-                units += cu;
-            }
-            out.truncate(cut);
+    out.truncate(speech_prefix(out).len());
+}
+
+fn speech_prefix(text: &str) -> &str {
+    if text.len() <= MAX_SPEECH_CHARS {
+        return text;
+    }
+    if text.as_bytes()[..MAX_SPEECH_CHARS].is_ascii() {
+        return &text[..MAX_SPEECH_CHARS];
+    }
+    let mut units = 0;
+    for (idx, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > MAX_SPEECH_CHARS {
+            return &text[..idx];
         }
     }
-    Ok(())
+    text
 }
 
 #[inline]
@@ -665,20 +663,20 @@ fn run_stage(
         *current_in_a = true;
     } else if *current_in_a {
         if b.capacity() < a.len() {
-            b.reserve(a.len() - b.capacity());
+            b.reserve(a.len() - b.len());
         }
         pass(a, b);
         *current_in_a = false;
     } else {
         if a.capacity() < b.len() {
-            a.reserve(b.len() - a.capacity());
+            a.reserve(b.len() - a.len());
         }
         pass(b, a);
         *current_in_a = true;
     }
 }
 
-pub fn clean_for_speech_str(text: &str) -> Result<String, i32> {
+fn clean_for_speech_str(text: &str) -> Result<Cow<'_, str>, i32> {
     check_supported_whitespace(text)?;
     let mut a = String::new();
     let mut b = String::new();
@@ -804,17 +802,27 @@ pub fn clean_for_speech_str(text: &str) -> Result<String, i32> {
     );
 
     if !has_owned {
-        b.reserve(text.len());
-        pass_collapse_and_finish(text, &mut b)?;
-        Ok(b)
+        let trimmed = text.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n'));
+        // With no Markdown pass, borrow text that already has normalized whitespace.
+        if !trimmed.as_bytes().contains(&b'\t')
+            && !trimmed
+                .as_bytes()
+                .windows(2)
+                .any(|w| matches!(w, b"  " | b"\n\n"))
+        {
+            return Ok(Cow::Borrowed(speech_prefix(trimmed)));
+        }
+        b.reserve(trimmed.len());
+        pass_collapse_and_finish(trimmed, &mut b);
+        Ok(Cow::Owned(b))
     } else if current_in_a {
-        b.reserve(a.len());
-        pass_collapse_and_finish(&a, &mut b)?;
-        Ok(b)
+        b.reserve(a.len().saturating_sub(b.len()));
+        pass_collapse_and_finish(&a, &mut b);
+        Ok(Cow::Owned(b))
     } else {
-        a.reserve(b.len());
-        pass_collapse_and_finish(&b, &mut a)?;
-        Ok(a)
+        a.reserve(b.len().saturating_sub(a.len()));
+        pass_collapse_and_finish(&b, &mut a);
+        Ok(Cow::Owned(a))
     }
 }
 
@@ -837,6 +845,35 @@ mod tests {
         assert!(!actual.contains("https://"));
         assert!(!actual.contains("**"));
         assert!(!actual.contains("~~"));
+    }
+
+    #[test]
+    fn normalized_plain_text_can_borrow_but_whitespace_changes_need_a_buffer() {
+        let text = " \tHello, world!\n ";
+        assert!(matches!(
+            clean_for_speech_str(text),
+            Ok(Cow::Borrowed("Hello, world!"))
+        ));
+        assert!(matches!(
+            clean_for_speech_str("one  two\n\nthree"),
+            Ok(Cow::Owned(s)) if s == "one two\nthree"
+        ));
+        let long = "a".repeat(MAX_SPEECH_CHARS + 1);
+        assert!(matches!(
+            clean_for_speech_str(&long),
+            Ok(Cow::Borrowed(s)) if s.len() == MAX_SPEECH_CHARS
+        ));
+    }
+
+    #[test]
+    fn speech_limit_keeps_whole_utf16_pairs() {
+        let prefix = "a".repeat(MAX_SPEECH_CHARS - 1);
+        assert_eq!(
+            clean_for_speech_str(&format!("{prefix}🚀")).unwrap(),
+            prefix
+        );
+        let fits = format!("{}🚀", "a".repeat(MAX_SPEECH_CHARS - 2));
+        assert_eq!(clean_for_speech_str(&format!("{fits}x")).unwrap(), fits);
     }
 
     #[test]
@@ -981,7 +1018,7 @@ mod tests {
             pass_tables(&b, &mut a);
             pass_line_prefix(&a, &mut b, 2);
             ref_urls(&b, &mut a);
-            pass_collapse_and_finish(&a, &mut b)?;
+            pass_collapse_and_finish(&a, &mut b);
             Ok(b)
         }
 
@@ -999,8 +1036,8 @@ mod tests {
         ];
         for sample in tricky {
             assert_eq!(
-                clean_for_speech_str(sample),
-                ref_clean(sample),
+                clean_for_speech_str(sample).as_deref(),
+                ref_clean(sample).as_deref(),
                 "sample={sample:?}"
             );
         }
@@ -1042,7 +1079,10 @@ mod tests {
                 let idx = (rng as usize) % tokens.len();
                 s.push_str(tokens[idx]);
             }
-            assert_eq!(clean_for_speech_str(&s), ref_clean(&s));
+            assert_eq!(
+                clean_for_speech_str(&s).as_deref(),
+                ref_clean(&s).as_deref()
+            );
         }
     }
 

@@ -256,10 +256,11 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                         val errBody = String(capped.bytes, 0, capped.size, Charsets.UTF_8)
                         return@readCancellable ToolResult.failure("Search failed: HTTP ${response.code} ${errBody.take(200)}")
                     }
-                    if (!capped.truncated) {
-                        NativeWebHtml.formatTavilyBytes(capped.bytes, capped.size, count)?.let { formatted ->
-                            return@readCancellable ToolResult.success(formatted)
-                        }
+                    if (capped.truncated) {
+                        return@readCancellable ToolResult.failure("Search failed: response exceeds ${humanSize(MAX_FETCH_BYTES.toLong())}")
+                    }
+                    NativeWebHtml.formatTavilyBytes(capped.bytes, capped.size, count)?.let { formatted ->
+                        return@readCancellable ToolResult.success(formatted)
                     }
                     val body = String(capped.bytes, 0, capped.size, Charsets.UTF_8)
                     val results = runCatching {
@@ -396,7 +397,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                     if (read <= 0) break
                     offset += read
                 }
-                return CappedBytes(direct, offset, offset >= MAX_FETCH_BYTES)
+                return CappedBytes(direct, offset, truncated = false)
             }
             val initial = if (declared > MAX_FETCH_BYTES) MAX_FETCH_BYTES else 16 * 1024
             var buf = ByteArray(initial)
@@ -410,7 +411,8 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                 if (read <= 0) break
                 total += read
             }
-            return CappedBytes(buf, total, declared > MAX_FETCH_BYTES || total >= MAX_FETCH_BYTES)
+            val truncated = declared > MAX_FETCH_BYTES || (total == MAX_FETCH_BYTES && input.read() != -1)
+            return CappedBytes(buf, total, truncated)
         }
     }
 

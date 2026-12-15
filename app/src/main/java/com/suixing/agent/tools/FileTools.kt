@@ -974,20 +974,25 @@ internal data class TextWindow(val totalLines: Int, val lines: List<String>, val
 internal fun scanTextWindow(reader: Reader, offset: Int, limit: Int): TextWindow {
     var length = 0
     var hash = 0
-    var number = 0
     val lines = ArrayList<String>()
-    forEachLogicalLine(reader, onChar = { ch -> length++; hash = 31 * hash + ch.code }) { line ->
-        number++
-        if (number >= offset && number.toLong() < offset.toLong() + limit) lines.add(line)
-        true
+    val number = forEachLogicalLine(reader, offset, limit, onChar = { ch -> length++; hash = 31 * hash + ch.code }) {
+        lines.add(it)
     }
     return TextWindow(number, lines, "${length.toString(16)}-${hash.toUInt().toString(16)}")
 }
 
-/** Same CR/LF/CRLF and trailing-empty-line semantics as String.lines(), with bounded live storage. */
-internal fun forEachLogicalLine(reader: Reader, onChar: ((Char) -> Unit)? = null, line: (String) -> Boolean) {
+/** Count every logical line, but only build strings inside the requested window. */
+private inline fun forEachLogicalLine(
+    reader: Reader,
+    offset: Int = 1,
+    limit: Int = Int.MAX_VALUE,
+    onChar: (Char) -> Unit = {},
+    line: (String) -> Boolean,
+): Int {
     val chars = CharArray(8192)
     val current = StringBuilder()
+    val end = offset.toLong() + limit
+    var number = 1
     var previousCr = false
     while (true) {
         val count = reader.read(chars)
@@ -996,20 +1001,25 @@ internal fun forEachLogicalLine(reader: Reader, onChar: ((Char) -> Unit)? = null
         var from = 0
         for (index in 0 until count) {
             val ch = chars[index]
-            onChar?.invoke(ch)
+            onChar(ch)
             if (ch != '\n' && ch != '\r') continue
             val followsCr = if (index == 0) previousCr else chars[index - 1] == '\r'
             if (ch != '\n' || !followsCr) {
-                current.append(chars, from, index - from)
-                if (!line(current.toString())) return
-                current.setLength(0)
+                if (number >= offset && number < end) {
+                    val text = if (current.isEmpty()) chars.concatToString(from, index)
+                        else current.append(chars, from, index - from).toString()
+                    if (!line(text)) return number
+                    current.setLength(0)
+                }
+                number++
             }
             from = index + 1
         }
-        current.append(chars, from, count - from)
+        if (number >= offset && number < end) current.append(chars, from, count - from)
         previousCr = chars[count - 1] == '\r'
     }
-    if (!line(current.toString())) return
+    if (number >= offset && number < end) line(current.toString())
+    return number
 }
 
 private const val ACTIVITY_TEXT_LIMIT = 128 * 1024

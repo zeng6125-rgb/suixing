@@ -168,28 +168,54 @@ class Speaker(context: Context) {
 }
 
 internal fun cleanMarkdownForSpeech(text: String): String {
+    // VoiceTools asks for short messages. Plain replies do not need JNI or regex.
+    if (text.length <= SHORT_SPEECH_LIMIT && isPlainSpeechText(text)) return text.trim()
     NativeSpeechClean.clean(text)?.let { return it }
     var clean = text
     for ((pattern, replacement) in SPEECH_RULES) clean = clean.replace(pattern, replacement)
-    return clean.trim().take(MAX_SPEECH_CHARS)
+    val trimmed = clean.trim()
+    if (trimmed.length <= MAX_SPEECH_CHARS) return trimmed
+    val end = if (trimmed[MAX_SPEECH_CHARS - 1].isHighSurrogate()) MAX_SPEECH_CHARS - 1 else MAX_SPEECH_CHARS
+    return trimmed.substring(0, end)
 }
 
+private const val SHORT_SPEECH_LIMIT = 512
 private const val MAX_SPEECH_CHARS = 4000
 
-private val SPEECH_RULES = listOf(
-    Regex("```[\\s\\S]*?```") to " 代码块省略 ",
-    Regex("`([^`]*)`") to "$1",
-    Regex("!\\[[^\\]]*\\]\\([^)]*\\)") to " ",
-    Regex("\\[([^\\]]*)\\]\\([^)]*\\)") to "$1",
-    Regex("(?m)^\\s{0,3}#{1,6}\\s*") to "",
-    Regex("(?m)^\\s*[-*+]\\s+") to "",
-    Regex("(?m)^\\s*\\d+\\.\\s+") to "",
-    Regex("\\*\\*([^*]*)\\*\\*") to "$1",
-    Regex("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)") to "$1",
-    Regex("~~([^~]*)~~") to "$1",
-    Regex("(?m)^\\s*\\|.*\\|\\s*$") to " 表格省略 ",
-    Regex("(?m)^\\s*>\\s?") to "",
-    Regex("https?://\\S+") to " 链接 ",
-    Regex("[ \\t]+") to " ",
-    Regex("\\n{2,}") to "\n",
-)
+/** Conservative gate: any possible speech markup or whitespace rewrite uses the full cleaner. */
+private fun isPlainSpeechText(text: String): Boolean {
+    var previous = '\u0000'
+    for (i in text.indices) {
+        val ch = text[i]
+        if (ch < ' ') return false
+        when (ch) {
+            '`', '[', '#', '*', '~', '|', '>' -> return false
+            '/' -> if (previous == ':') return false
+            '-', '+' -> if (text.getOrNull(i + 1)?.isDigit() != true) return false
+            ' ' -> if (previous == ' ') return false
+            '.' -> if (previous in '0'..'9' && text.getOrNull(i + 1)?.isDigit() != true) return false
+        }
+        previous = ch
+    }
+    return true
+}
+
+private val SPEECH_RULES by lazy {
+    listOf(
+        Regex("```[\\s\\S]*?```") to " 代码块省略 ",
+        Regex("`([^`]*)`") to "$1",
+        Regex("!\\[[^\\]]*\\]\\([^)]*\\)") to " ",
+        Regex("\\[([^\\]]*)\\]\\([^)]*\\)") to "$1",
+        Regex("(?m)^\\s{0,3}#{1,6}\\s*") to "",
+        Regex("(?m)^\\s*[-*+]\\s+") to "",
+        Regex("(?m)^\\s*\\d+\\.\\s+") to "",
+        Regex("\\*\\*([^*]*)\\*\\*") to "$1",
+        Regex("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)") to "$1",
+        Regex("~~([^~]*)~~") to "$1",
+        Regex("(?m)^\\s*\\|.*\\|\\s*$") to " 表格省略 ",
+        Regex("(?m)^\\s*>\\s?") to "",
+        Regex("https?://\\S+") to " 链接 ",
+        Regex("[ \\t]+") to " ",
+        Regex("\\n{2,}") to "\n",
+    )
+}

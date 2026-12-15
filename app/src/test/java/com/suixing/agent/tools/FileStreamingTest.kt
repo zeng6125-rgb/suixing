@@ -12,9 +12,24 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class FileStreamingTest {
     @get:Rule val tmp = TemporaryFolder()
+
+    @Test fun `native window keeps only the characters from each line`() {
+        val lines = listOf("首行😀", "x", "", "a longer line", "尾")
+        val text = lines.joinToString("\n")
+        val wire = ByteBuffer.allocate(20 + lines.sumOf { 4 + it.length * 2 }).order(ByteOrder.LITTLE_ENDIAN)
+        wire.putInt(0x31545853).putInt(lines.size).putInt(lines.size).putInt(text.length).putInt(text.hashCode())
+        for (line in lines) {
+            wire.putInt(line.length)
+            for (ch in line) wire.putChar(ch)
+        }
+        val result = NativeFileRead.decode(wire.array(), 1, lines.size, 4096)
+        assertEquals(TextWindow(lines.size, lines, revisionOf(text)), result)
+    }
 
     @Test fun `streaming windows keep original line endings unicode and edit revision`() {
         for (text in listOf("", "\n", "a\r\nb\rc\n", "中文😀\r\n末行", "x".repeat(20_000) + "\r\nlast\n")) {
@@ -24,6 +39,14 @@ class FileStreamingTest {
                 assertEquals(text.lines().drop(offset - 1).take(2), result.lines)
                 assertEquals(revisionOf(text), result.revision)
             }
+        }
+    }
+
+    @Test fun `window skips long lines and handles CRLF across reader buffers`() {
+        val text = "x".repeat(8191) + "\r\nA😀\r\n" + "中".repeat(17000) + "\n\nend\r"
+        for (offset in 1..7) {
+            val result = scanTextWindow(text.reader(), offset, 2)
+            assertEquals(TextWindow(6, text.lines().drop(offset - 1).take(2), revisionOf(text)), result)
         }
     }
 

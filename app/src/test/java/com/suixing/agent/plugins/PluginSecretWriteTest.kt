@@ -52,6 +52,20 @@ class PluginSecretWriteTest {
         assertEquals("old-value", store.env("test-plugin")["OTHER"])
     }
 
+    @Test fun `env retries after a temporary decryption failure without a file change`() = runBlocking {
+        val root = folder.newFolder("plugins-retry")
+        File(root, "p1").mkdirs()
+        val store = PluginStore(root)
+        var calls = 0
+        SecretBox.crypto = object : SecretBox.Crypto {
+            override fun encrypt(plain: String) = "enc1:$plain"
+            override fun decrypt(stored: String) = if (++calls == 1) "" else stored.removePrefix("enc1:")
+        }
+        store.setEnvValues("p1", mapOf("VALUE" to "ready"))
+        assertEquals("", store.env("p1")["VALUE"])
+        assertEquals("ready", store.env("p1")["VALUE"])
+    }
+
     @Test fun `env and SecretBox cache decrypted secrets and invalidate on update or uninstall`() = runBlocking {
         val root = folder.newFolder("plugins-cache")
         File(root, "p1").mkdirs()

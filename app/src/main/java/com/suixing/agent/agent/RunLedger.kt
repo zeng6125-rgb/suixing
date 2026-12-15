@@ -12,9 +12,8 @@ import kotlinx.serialization.json.contentOrNull
 
 /** A bounded run-local ledger; hashes replace all argument and result text. No persistence or I/O. */
 internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
-    data class Entry(val step: Int, val tool: String, val argsHash: String, val ok: Boolean,
-        val resultHash: String, val atMs: Long)
-    private data class Repeated(val resultHash: String, var count: Int = 1, var notified: Int = 0)
+    private class Entry(val step: Int, val tool: String, val ok: Boolean)
+    private class Repeated(val resultHash: ByteArray, var count: Int = 1, var notified: Int = 0)
     private val limit = capacity.coerceAtLeast(1)
     private val threshold = if (maxRounds <= 0) 5 else (maxRounds / 10).coerceAtLeast(3)
     private var nativeHandle = NativeRunLedger.create(maxRounds, limit)
@@ -22,7 +21,7 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
     private val toolNames = ArrayList<String>()
     private val entries = ArrayDeque<Entry>()
     private val repeated = LinkedHashMap<String, Repeated>()
-    private val pollResults = LinkedHashMap<String, String>()
+    private val pollResults = LinkedHashMap<String, ByteArray>()
     private val reminders = ArrayDeque<String>()
     private val digestSink = Utf8DigestSink(MessageDigest.getInstance("SHA-256"))
     private var total = 0
@@ -30,7 +29,9 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
 
     @Synchronized
     fun record(step: Int, tool: String, args: JsonObject, result: ToolResult) {
-        val argsDigest = if (args.isEmpty()) {
+        // Both backends track polling progress by tool and result alone.
+        val polling = expectedPolling(tool, args)
+        val argsDigest = if (polling || args.isEmpty()) {
             EMPTY_OBJECT_SHA256
         } else {
             digestWith(digestSink) { writeJson(this, args, root = true) }
@@ -45,8 +46,6 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
             writeString(if (tool == "job_list") stripJobListElapsed(result.output) else result.output)
             result.imageBase64?.let { writeString(it) }
         }
-        val polling = expectedPolling(tool, args)
-        val atMs = System.currentTimeMillis()
         val handle = nativeHandle
         if (handle > 0L) {
             val id = toolIds.getOrPut(tool) { toolNames.size.also { toolNames.add(tool) } }
@@ -58,29 +57,27 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
                 argsHash = argsDigest,
                 resultHash = resultDigest,
                 ok = result.ok,
-                atMs = atMs,
+                atMs = System.currentTimeMillis(),
             )
             if (status == 0) return
             NativeRunLedger.release(handle)
             nativeHandle = 0L
         }
-        val argsHash = formatHexLower(argsDigest)
-        val resultHash = formatHexLower(resultDigest)
-        entries.addLast(Entry(step, tool, argsHash, result.ok, resultHash, atMs))
-        while (entries.size > limit) entries.removeFirst()
+        entries.addLast(Entry(step, tool, result.ok))
+        if (entries.size > minOf(4, limit)) entries.removeFirst()
         total++
         if (!result.ok) failed++
         if (polling) {
-            val previous = pollResults.put(tool, resultHash)
-            if (previous != null && previous != resultHash) progress()
+            val previous = pollResults.put(tool, resultDigest)
+            if (previous != null && !previous.contentEquals(resultDigest)) progress()
             while (pollResults.size > limit) pollResults.remove(pollResults.keys.first())
             return
         }
-        val key = tool + ':' + argsHash
+        val key = tool + ':' + formatHexLower(argsDigest)
         val previous = repeated.remove(key)
-        val value = if (previous == null || previous.resultHash != resultHash) {
+        val value = if (previous == null || !previous.resultHash.contentEquals(resultDigest)) {
             progress()
-            Repeated(resultHash)
+            Repeated(resultDigest)
         } else previous.apply { count++ }
         repeated[key] = value
         while (repeated.size > limit) repeated.remove(repeated.keys.first())
@@ -136,7 +133,7 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
             return "已尝试 ${summary.total} 次工具调用，失败 ${summary.failed} 次。最近记录：$recent。"
         }
         if (entries.isEmpty()) return ""
-        val recent = entries.takeLast(4).joinToString("；") { "${it.step}. ${it.tool}：${if (it.ok) "成功" else "失败"}" }
+        val recent = entries.joinToString("；") { "${it.step}. ${it.tool}：${if (it.ok) "成功" else "失败"}" }
         return "已尝试 $total 次工具调用，失败 $failed 次。最近记录：$recent。"
     }
 
@@ -156,7 +153,7 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
 
     private fun expectedPolling(tool: String, args: JsonObject): Boolean =
         tool in POLLING_TOOLS || tool.startsWith("list_") || tool.endsWith("_status") ||
-            (tool == "ui_virtual_screen" && (args["action"] as? JsonPrimitive)?.contentOrNull in setOf("status", "screenshot"))
+            (tool == "ui_virtual_screen" && (args["action"] as? JsonPrimitive)?.contentOrNull in POLLING_ACTIONS)
 
     @Synchronized
     internal fun computeArgsDigest(args: JsonObject, rawArguments: String? = null): ByteArray {
@@ -311,6 +308,7 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
 
     private companion object {
         val NON_SEMANTIC_ARGS = setOf("timeout", "timeout_ms", "timeout_seconds", "deadline_ms", "wait_ms")
+        val POLLING_ACTIONS = setOf("status", "screenshot")
         val POLLING_TOOLS = setOf("wait_agents", "list_agents", "ui_dump", "ui_current_app", "ui_screenshot",
             "terminal_read", "todo_read", "goal_read", "goal_status", "job_list")
         val EMPTY_OBJECT_SHA256 = digest { writeAscii("{}") }

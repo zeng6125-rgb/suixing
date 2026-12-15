@@ -12,6 +12,7 @@ class ToolArgumentsTest {
     }
 
     @Test fun `blank arguments preserve zero argument tool compatibility`() {
+        assertEquals(JsonObject(emptyMap()), parseToolArguments("{}"))
         assertEquals(JsonObject(emptyMap()), parseToolArguments("  "))
         assertEquals("{\"command\":\"echo ok\"}", parseToolArguments("{\"command\":\"echo ok\"}").toString())
     }
