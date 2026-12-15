@@ -5,6 +5,8 @@ import androidx.compose.runtime.Immutable
 import com.suixing.agent.capability.Shell
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -113,17 +115,22 @@ internal object StorageAnalyzer {
         context: Context,
         protectedPaths: Set<String> = emptySet(),
         canUseRoot: Boolean = false,
+        skipActiveUpdateDownloads: Boolean = false,
     ): StorageAnalysisReport = withContext(Dispatchers.IO) {
-        analyze(roots(context), protectedPaths = protectedPaths, canUseRoot = canUseRoot).also {
-            lastReport = it
-        }
-    }
+        analyze(
+            roots(context),
+            protectedPaths = protectedPaths,
+            canUseRoot = canUseRoot,
+            skipActiveUpdateDownloads = skipActiveUpdateDownloads,
+        )
+    }.also { lastReport = it }
 
     internal fun analyze(
         roots: StorageRoots,
         nowMillis: Long = System.currentTimeMillis(),
         protectedPaths: Set<String> = emptySet(),
         canUseRoot: Boolean = false,
+        skipActiveUpdateDownloads: Boolean = false,
     ): StorageAnalysisReport {
         val canonicalProtected = canonicalizePaths(protectedPaths)
         val workspaceRoot = roots.externalFilesDir ?: roots.filesDir
@@ -154,18 +161,36 @@ internal object StorageAnalyzer {
             if (cameraStats.cleanableFiles > 0) "拍照临时 ${formatStorageBytes(cameraStats.cleanableBytes)}" else null,
         )
 
-        // 2. Chats & subagent transcripts
+        // Classify the files root once. Keep Linux's subtotal from the same directory walk.
         var chatBytes = 0L
         var chatFiles = 0
-        for (name in CHAT_SUBDIRS) {
-            val s = measurePath(File(roots.filesDir, name))
-            chatBytes += s.bytes
-            chatFiles += s.files
-        }
-        for (name in CHAT_FILES) {
-            val s = measurePath(File(roots.filesDir, name))
-            chatBytes += s.bytes
-            chatFiles += s.files
+        var systemBytes = 0L
+        var systemFiles = 0
+        var linuxBytes = 0L
+        var diagBytes = 0L
+        var diagCount = 0
+        for (child in roots.filesDir.listFiles().orEmpty()) {
+            val name = child.name
+            when {
+                name in TOOL_OUTPUT_SUBDIRS || (name == "inbox" && distinctExternalFiles == null) -> continue
+                name in CHAT_SUBDIRS || name in CHAT_FILES -> {
+                    val stats = measurePath(child)
+                    chatBytes += stats.bytes
+                    chatFiles += stats.files
+                }
+                isDiagnosticOrTempFile(child) -> {
+                    val stats = measureCleanablePath(child, canonicalProtected, canUseRoot)
+                    absorbUnremovable(stats)
+                    diagBytes += stats.cleanableBytes
+                    diagCount += stats.cleanableFiles
+                }
+                else -> {
+                    val stats = measurePath(child)
+                    systemBytes += stats.bytes
+                    systemFiles += stats.files
+                    if (name == "linux") linuxBytes = stats.bytes
+                }
+            }
         }
         val chatCount = countConversations(File(roots.filesDir, "chats"))
         val chatDetail = if (chatCount > 0) "共 $chatCount 个会话" else ""
@@ -177,15 +202,6 @@ internal object StorageAnalyzer {
         absorbUnremovable(tooloutStats)
         absorbUnremovable(shotsStats)
         absorbUnremovable(jobsStats)
-        val diagFiles = listDiagnosticFiles(roots.filesDir)
-        var diagBytes = 0L
-        var diagCount = 0
-        for (file in diagFiles) {
-            val s = measureCleanablePath(file, canonicalProtected, canUseRoot)
-            absorbUnremovable(s)
-            diagBytes += s.cleanableBytes
-            diagCount += s.cleanableFiles
-        }
         val toolBytes = tooloutStats.cleanableBytes + shotsStats.cleanableBytes + jobsStats.cleanableBytes + diagBytes
         val toolFiles = tooloutStats.cleanableFiles + shotsStats.cleanableFiles + jobsStats.cleanableFiles + diagCount
         val toolDetail = buildDetail(
@@ -196,10 +212,18 @@ internal object StorageAnalyzer {
         )
 
         // 4. App cache + downloaded APK updates (excluding camera_captures already counted above)
-        val updatesStats = measureCleanablePath(appUpdatesDir, canonicalProtected, canUseRoot)
+        val updatesStats = if (skipActiveUpdateDownloads) {
+            val active = measurePath(appUpdatesDir)
+            unremovableBytes += active.bytes
+            unremovableFiles += active.files
+            CleanableMeasureStats.ZERO
+        } else {
+            measureCleanablePath(appUpdatesDir, canonicalProtected, canUseRoot)
+        }
+        absorbUnremovable(updatesStats)
         val internalCacheStats = measureCleanableChildrenExcluding(
             roots.cacheDir,
-            excludedNames = setOf("camera_captures"),
+            excludedNames = setOf("camera_captures", "app_updates"),
             protectedPaths = canonicalProtected,
             canUseRoot = canUseRoot,
         )
@@ -208,12 +232,13 @@ internal object StorageAnalyzer {
         } ?: CleanableMeasureStats.ZERO
         absorbUnremovable(internalCacheStats)
         absorbUnremovable(externalCacheStats)
-        val cacheBytes = internalCacheStats.cleanableBytes + externalCacheStats.cleanableBytes
-        val cacheFiles = internalCacheStats.cleanableFiles + externalCacheStats.cleanableFiles
-        val otherCacheBytes = (cacheBytes - updatesStats.cleanableBytes).coerceAtLeast(0L)
+        val otherCacheBytes = internalCacheStats.cleanableBytes + externalCacheStats.cleanableBytes
+        val otherCacheFiles = internalCacheStats.cleanableFiles + externalCacheStats.cleanableFiles
+        val cacheBytes = updatesStats.cleanableBytes + otherCacheBytes
+        val cacheFiles = updatesStats.cleanableFiles + otherCacheFiles
         val cacheDetail = buildDetail(
             if (updatesStats.cleanableFiles > 0) "安装包 ${formatStorageBytes(updatesStats.cleanableBytes)}" else null,
-            if (otherCacheBytes > 0L || (cacheFiles - updatesStats.cleanableFiles) > 0) {
+            if (otherCacheBytes > 0L || otherCacheFiles > 0) {
                 "图片与缓存 ${formatStorageBytes(otherCacheBytes)}"
             } else {
                 null
@@ -225,24 +250,10 @@ internal object StorageAnalyzer {
             measureChildrenExcluding(it, excludedNames = setOf("inbox"))
         } ?: DirStats.ZERO
 
-        // 6. Remaining filesDir contents (Linux rootfs, plugins, skills, settings, memory, profile, etc.)
-        val excludedFromSystem = buildSet {
-            addAll(CHAT_SUBDIRS)
-            addAll(CHAT_FILES)
-            addAll(TOOL_OUTPUT_SUBDIRS)
-            addAll(DIAGNOSTIC_FILE_NAMES)
-            if (distinctExternalFiles == null) add("inbox")
-        }
-        val systemStats = measureChildrenExcluding(
-            roots.filesDir,
-            excludedNames = excludedFromSystem,
-            excludeDiagnosticTempFiles = true,
-        )
-        val linuxStats = measurePath(File(roots.filesDir, "linux"))
-        val totalSystemBytes = systemStats.bytes + unremovableBytes
-        val totalSystemFiles = systemStats.files + unremovableFiles
+        val totalSystemBytes = systemBytes + unremovableBytes
+        val totalSystemFiles = systemFiles + unremovableFiles
         val systemDetail = buildDetail(
-            if (linuxStats.bytes > 0L) "Linux 环境 ${formatStorageBytes(linuxStats.bytes)}" else null,
+            if (linuxBytes > 0L) "Linux 环境 ${formatStorageBytes(linuxBytes)}" else null,
             if (unremovableBytes > 0L) "受限/占用 ${formatStorageBytes(unremovableBytes)}" else null,
         )
 
@@ -255,9 +266,8 @@ internal object StorageAnalyzer {
             StorageCategoryReport(StorageCategory.SYSTEM_DATA, totalSystemBytes, totalSystemFiles, systemDetail),
         )
         val totalBytes = reports.sumOf { it.bytes }
-        val cleanableReports = reports.filter { it.category.cleanable }
-        val reclaimableBytes = cleanableReports.sumOf { it.bytes }
-        val reclaimableFiles = cleanableReports.sumOf { it.fileCount }
+        val reclaimableBytes = attachmentBytes + toolBytes + cacheBytes
+        val reclaimableFiles = attachmentFiles + toolFiles + cacheFiles
         return StorageAnalysisReport(
             totalBytes = totalBytes,
             reclaimableBytes = reclaimableBytes,
@@ -467,31 +477,25 @@ internal object StorageAnalyzer {
     }
 
     private fun countConversations(chatsDir: File): Int {
-        if (!chatsDir.isDirectory) return 0
-        val storeDir = File(chatsDir, "store")
-        if (storeDir.isDirectory) {
-            val ids = HashSet<String>()
-            storeDir.listFiles()?.forEach { file ->
-                val name = file.name
-                if (name.endsWith(".jsonl") || name.endsWith(".meta.json")) {
-                    val id = name.substringBefore('.')
-                    if (id.isNotEmpty()) ids.add(id)
-                }
-            }
-            if (ids.isNotEmpty()) return ids.size
+        val names = File(chatsDir, STORE_DIR).list().orEmpty()
+        val conversations = names.count { it.endsWith(META_SUFFIX) }
+        if (conversations > 0) return conversations
+        val ids = HashSet<String>()
+        for (name in names) {
+            if (name.endsWith(LOG_SUFFIX)) ids.add(name.removeSuffix(LOG_SUFFIX).substringBeforeLast('.'))
         }
-        return chatsDir.listFiles()?.count { it.isFile && it.name.endsWith(".json") } ?: 0
+        if (ids.isNotEmpty()) return ids.size
+        return chatsDir.list()?.count { it.endsWith(".json") && !it.endsWith(LIVE_SUFFIX) } ?: 0
     }
 
     private fun isDiagnosticOrTempFile(file: File): Boolean {
-        if (!file.isFile) return false
         val name = file.name
-        return name in DIAGNOSTIC_FILE_NAMES ||
+        return (name in DIAGNOSTIC_FILE_NAMES ||
             name.endsWith(".log") ||
             name.contains(".log.") ||
             name.endsWith(".tmp") ||
             name.endsWith(".part") ||
-            name.endsWith(".bak")
+            name.endsWith(".bak")) && file.isFile
     }
 
     private fun listDiagnosticFiles(filesDir: File): List<File> {
@@ -513,6 +517,12 @@ internal object StorageAnalyzer {
 
     private fun isSymlink(file: File): Boolean =
         runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+
+    private fun scanAttributes(file: File): BasicFileAttributes? = try {
+        Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    } catch (_: java.io.IOException) {
+        null
+    }
 
     private fun forceDeleteFile(file: File): Boolean {
         if (runCatching { file.delete() }.getOrDefault(false)) return true
@@ -553,7 +563,13 @@ internal object StorageAnalyzer {
         protectedPaths: Set<String>,
         canUseRoot: Boolean,
     ): CleanableMeasureStats {
-        NativeStorageScan.measureCleanable(root, protectedPaths, canUseRoot)?.let { stats ->
+        // A running job under jobs/ should not force a canonical path lookup for every cache entry.
+        val protected = if (protectedPaths.isEmpty()) emptySet() else {
+            val path = canonicalPathOf(root)
+            val prefix = path + File.separator
+            if (protectedPaths.any { it == path || it.startsWith(prefix) }) protectedPaths else emptySet()
+        }
+        NativeStorageScan.measureCleanable(root, protected, canUseRoot)?.let { stats ->
             return CleanableMeasureStats(
                 cleanableBytes = stats[0].coerceAtLeast(0L),
                 cleanableFiles = stats[1].coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
@@ -561,10 +577,10 @@ internal object StorageAnalyzer {
                 unremovableFiles = stats[3].coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
             )
         }
-        if (!root.exists() || isSymlink(root)) return CleanableMeasureStats.ZERO
-        if (root.isFile) {
-            val len = root.length().coerceAtLeast(0L)
-            val isProtected = protectedPaths.isNotEmpty() && canonicalPathOf(root) in protectedPaths
+        val attrs = scanAttributes(root) ?: return CleanableMeasureStats.ZERO
+        if (attrs.isRegularFile) {
+            val len = attrs.size()
+            val isProtected = protected.isNotEmpty() && canonicalPathOf(root) in protected
             val deletable = !isProtected && (canUseRoot || isParentWritable(root))
             return if (deletable) {
                 CleanableMeasureStats(len, 1, 0L, 0)
@@ -572,6 +588,7 @@ internal object StorageAnalyzer {
                 CleanableMeasureStats(0L, 0, len, 1)
             }
         }
+        if (!attrs.isDirectory) return CleanableMeasureStats.ZERO
         var cBytes = 0L
         var cFiles = 0
         var uBytes = 0L
@@ -582,14 +599,14 @@ internal object StorageAnalyzer {
             val (current, dirWritable) = stack.removeLast()
             val children = current.listFiles() ?: continue
             for (child in children) {
-                if (isSymlink(child)) continue
-                val childProtected = protectedPaths.isNotEmpty() && canonicalPathOf(child) in protectedPaths
-                if (child.isDirectory) {
+                val childAttrs = scanAttributes(child) ?: continue
+                val childProtected = protected.isNotEmpty() && canonicalPathOf(child) in protected
+                if (childAttrs.isDirectory) {
                     val subWritable = !childProtected && dirWritable &&
                         (canUseRoot || runCatching { child.canWrite() }.getOrDefault(false))
                     stack.addLast(child to subWritable)
-                } else if (child.isFile) {
-                    val len = child.length().coerceAtLeast(0L)
+                } else if (childAttrs.isRegularFile) {
+                    val len = childAttrs.size()
                     if (!childProtected && dirWritable) {
                         cBytes += len
                         cFiles++
@@ -606,7 +623,6 @@ internal object StorageAnalyzer {
     private fun measureChildrenExcluding(
         dir: File,
         excludedNames: Set<String>,
-        excludeDiagnosticTempFiles: Boolean = false,
     ): DirStats {
         if (!dir.isDirectory) return DirStats.ZERO
         val children = dir.listFiles() ?: return DirStats.ZERO
@@ -614,7 +630,6 @@ internal object StorageAnalyzer {
         var files = 0
         for (child in children) {
             if (child.name in excludedNames) continue
-            if (excludeDiagnosticTempFiles && isDiagnosticOrTempFile(child)) continue
             val s = measurePath(child)
             bytes += s.bytes
             files += s.files
@@ -626,8 +641,9 @@ internal object StorageAnalyzer {
         NativeStorageScan.measurePath(root)?.let { (bytes, files) ->
             return DirStats(bytes, files)
         }
-        if (!root.exists() || isSymlink(root)) return DirStats.ZERO
-        if (root.isFile) return DirStats(root.length().coerceAtLeast(0L), 1)
+        val attrs = scanAttributes(root) ?: return DirStats.ZERO
+        if (attrs.isRegularFile) return DirStats(attrs.size(), 1)
+        if (!attrs.isDirectory) return DirStats.ZERO
         var bytes = 0L
         var files = 0
         val stack = ArrayDeque<File>()
@@ -636,11 +652,11 @@ internal object StorageAnalyzer {
             val current = stack.removeLast()
             val children = current.listFiles() ?: continue
             for (child in children) {
-                if (isSymlink(child)) continue
-                if (child.isDirectory) {
+                val childAttrs = scanAttributes(child) ?: continue
+                if (childAttrs.isDirectory) {
                     stack.addLast(child)
-                } else if (child.isFile) {
-                    bytes += child.length().coerceAtLeast(0L)
+                } else if (childAttrs.isRegularFile) {
+                    bytes += childAttrs.size()
                     files++
                 }
             }

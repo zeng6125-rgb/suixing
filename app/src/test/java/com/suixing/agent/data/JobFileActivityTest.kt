@@ -5,6 +5,7 @@ import io.mockk.mockk
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -19,8 +20,9 @@ class JobFileActivityTest {
     @Test fun `failed job reports verified output once only to its originating session`() = runBlocking {
         val workspace = folder.newFolder("workspace")
         val target = File(workspace, "partial-result.txt")
+        val finish = CountDownLatch(1)
         val process = mockk<Process> {
-            every { waitFor() } returns 1
+            every { waitFor() } answers { finish.await(); 1 }
             every { inputStream } returns ByteArrayInputStream(byteArrayOf())
             every { errorStream } returns ByteArrayInputStream(byteArrayOf())
             every { outputStream } returns ByteArrayOutputStream()
@@ -29,7 +31,13 @@ class JobFileActivityTest {
             startProcess = { _, _ -> target.writeText("written before a later failure\n"); process },
             observationRoots = { listOf(workspace) })
         val job = store.start("arbitrary script", "test", ownerChatId = "child-session")
+        try {
+            assertEquals(setOf(job.logPath), store.runningLogPaths())
+        } finally {
+            finish.countDown()
+        }
         withTimeout(5000) { while (store.find(job.id)?.exitCode == null) delay(10) }
+        assertTrue(store.runningLogPaths().isEmpty())
         assertEquals(1, store.find(job.id)?.exitCode)
         assertTrue(store.takeFileChanges(listOf(job.id), "parent-session").activities.isEmpty())
         val changes = store.takeFileChanges(listOf(job.id), "child-session").activities

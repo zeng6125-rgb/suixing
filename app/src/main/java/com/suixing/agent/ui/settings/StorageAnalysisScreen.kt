@@ -28,6 +28,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +52,6 @@ import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.AppUpdateCoordinator
 import com.suixing.agent.data.AppUpdateDownloadState
-import com.suixing.agent.data.JOB_RUNNING
 import com.suixing.agent.data.StorageAnalysisReport
 import com.suixing.agent.data.StorageAnalyzer
 import com.suixing.agent.data.StorageCategory
@@ -67,6 +67,7 @@ import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.navBarPaddingExcludingIme
 import com.suixing.agent.ui.components.suixingIcon
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private val StorageZeroPadding = PaddingValues(0.dp)
@@ -139,14 +140,7 @@ private fun StorageCategory.shortLegendLabel(): String = when (this) {
     StorageCategory.SYSTEM_DATA -> "终端/配置"
 }
 
-private fun activeProtectedStoragePaths(): Set<String> = runCatching {
-    Core.jobs.list()
-        .asSequence()
-        .filter { it.status == JOB_RUNNING }
-        .map { it.info.logPath }
-        .filter { it.isNotBlank() }
-        .toSet()
-}.getOrDefault(emptySet())
+private fun downloadingUpdate() = AppUpdateCoordinator.state.value.download is AppUpdateDownloadState.Downloading
 
 private fun isRootAvailableNow(): Boolean =
     runCatching { Core.capabilities.state.value.root }.getOrDefault(false)
@@ -166,21 +160,26 @@ internal fun StorageAnalysisScreen(
     var confirmCategory by remember { mutableStateOf<StorageCategoryReport?>(null) }
     var confirmCleanAll by remember { mutableStateOf(false) }
 
-    LaunchedEffect(scanEpoch) {
-        val showInitialLoading = report == null
-        if (showInitialLoading || scanEpoch > 0) scanning = true
+    val downloading by remember {
+        AppUpdateCoordinator.state.map { it.download is AppUpdateDownloadState.Downloading }
+    }.collectAsState(initial = downloadingUpdate())
+
+    LaunchedEffect(scanEpoch, busy, downloading) {
+        if (busy) return@LaunchedEffect
+        val visibleScan = report == null || scanEpoch > 0
+        scanning = visibleScan
         try {
-            report = StorageAnalyzer.analyze(
+            val next = StorageAnalyzer.analyze(
                 context = context,
-                protectedPaths = activeProtectedStoragePaths(),
+                protectedPaths = Core.jobs.runningLogPaths(),
                 canUseRoot = isRootAvailableNow(),
+                skipActiveUpdateDownloads = downloading,
             )
+            if (next.categories != report?.categories) report = next
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (err: Throwable) {
-            if (showInitialLoading || scanEpoch > 0) {
-                snackbar.showSnackbar("扫描存储失败：${err.message ?: "未知错误"}")
-            }
+        } catch (err: Exception) {
+            if (visibleScan) scope.launch { snackbar.showSnackbar("扫描存储失败：${err.message ?: "未知错误"}") }
         } finally {
             scanning = false
         }
@@ -190,9 +189,9 @@ internal fun StorageAnalysisScreen(
         if (busy) return
         busy = true
         scope.launch {
-            try {
-                val skipUpdates = AppUpdateCoordinator.state.value.download is AppUpdateDownloadState.Downloading
-                val protectedPaths = activeProtectedStoragePaths()
+            val message = try {
+                val skipUpdates = downloadingUpdate()
+                val protectedPaths = Core.jobs.runningLogPaths()
                 val hasRoot = isRootAvailableNow()
                 val result = if (category == null) {
                     StorageAnalyzer.clearAllReclaimable(
@@ -210,12 +209,9 @@ internal fun StorageAnalysisScreen(
                         allowRootFallback = hasRoot,
                     )
                 }
-                report = StorageAnalyzer.analyze(
-                    context = context,
-                    protectedPaths = activeProtectedStoragePaths(),
-                    canUseRoot = hasRoot,
-                )
-                val msg = when {
+                when {
+                    result.deletedFiles > 0 && result.skippedFiles > 0 ->
+                        "已释放 ${formatStorageBytes(result.freedBytes)}，另有 ${result.skippedFiles} 项未能清理"
                     result.deletedFiles > 0 ->
                         "已释放 ${formatStorageBytes(result.freedBytes)}（清理 ${result.deletedFiles} 个文件）"
                     result.skippedFiles > 0 ->
@@ -223,14 +219,16 @@ internal fun StorageAnalysisScreen(
                     else ->
                         "当前没有可清理的临时文件"
                 }
-                snackbar.showSnackbar(msg)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (err: Throwable) {
-                snackbar.showSnackbar("清理失败：${err.message ?: "未知错误"}")
+            } catch (err: Exception) {
+                "清理失败：${err.message ?: "未知错误"}"
             } finally {
                 busy = false
+                scanning = true
+                scanEpoch++
             }
+            snackbar.showSnackbar(message)
         }
     }
 
@@ -258,11 +256,8 @@ internal fun StorageAnalysisScreen(
         },
     ) { listModifier, listPadding, listState ->
         val current = report
-        val cleanableItems = remember(current) {
-            current?.categories?.filter { it.category.cleanable }.orEmpty()
-        }
-        val protectedItems = remember(current) {
-            current?.categories?.filter { !it.category.cleanable }.orEmpty()
+        val (cleanableItems, protectedItems) = remember(current) {
+            current?.categories.orEmpty().partition { it.category.cleanable }
         }
 
         LazyColumn(
@@ -292,7 +287,8 @@ internal fun StorageAnalysisScreen(
                 item(key = "storage-summary", contentType = "summary") {
                     StorageSummaryCard(
                         report = current,
-                        busy = scanning || busy,
+                        scanning = scanning,
+                        busy = busy,
                         onCleanAll = openCleanAllDialog,
                     )
                 }
@@ -329,7 +325,7 @@ internal fun StorageAnalysisScreen(
                     StorageCategoryGroupCard(
                         items = protectedItems,
                         totalBytes = current.totalBytes,
-                        busy = scanning || busy,
+                        busy = busy,
                         onClean = {},
                         onOpen = onOpen,
                     )
@@ -412,12 +408,14 @@ internal fun StorageAnalysisScreen(
 @Composable
 private fun StorageSummaryCard(
     report: StorageAnalysisReport,
+    scanning: Boolean,
     busy: Boolean,
     onCleanAll: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val trackColor = scheme.surfaceContainerHighest
     val hasReclaimable = report.reclaimableBytes > 0L || report.reclaimableFiles > 0
+    val reclaimableSize = remember(report.reclaimableBytes) { formatStorageBytes(report.reclaimableBytes) }
     val badgeBg = if (hasReclaimable) {
         scheme.primary.copy(alpha = 0.12f)
     } else {
@@ -446,7 +444,7 @@ private fun StorageSummaryCard(
                     )
                     Spacer(StorageSpacer2)
                     Text(
-                        text = formatStorageBytes(report.totalBytes),
+                        text = remember(report.totalBytes) { formatStorageBytes(report.totalBytes) },
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
@@ -459,7 +457,7 @@ private fun StorageSummaryCard(
                 ) {
                     Text(
                         text = if (hasReclaimable) {
-                            "可清理 ${formatStorageBytes(report.reclaimableBytes)}"
+                            "可清理 $reclaimableSize"
                         } else {
                             "空间清爽"
                         },
@@ -473,7 +471,7 @@ private fun StorageSummaryCard(
             Spacer(StorageSpacer14)
 
             StorageStackedBar(
-                categories = report.categories,
+                categories = nonEmptyCategories,
                 totalBytes = report.totalBytes,
                 trackColor = trackColor,
             )
@@ -486,16 +484,15 @@ private fun StorageSummaryCard(
                     verticalArrangement = StorageLegendFlowV,
                 ) {
                     for (item in nonEmptyCategories) {
-                        val pct = ((item.bytes * 100.0) / report.totalBytes.toDouble())
-                            .toInt()
-                            .coerceIn(1, 100)
+                        val pct = (item.bytes * 100.0 / report.totalBytes).toInt()
+                        val share = if (pct == 0) "<1%" else "$pct%"
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = StorageLegendDotModifier.background(item.category.accentColor()),
                             )
                             Spacer(StorageWidthGap6)
                             Text(
-                                text = "${item.category.shortLegendLabel()} $pct%",
+                                text = "${item.category.shortLegendLabel()} $share",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = scheme.onSurfaceVariant,
                             )
@@ -508,14 +505,15 @@ private fun StorageSummaryCard(
 
             SuixingButton(
                 onClick = onCleanAll,
-                enabled = hasReclaimable && !busy,
+                enabled = hasReclaimable && !scanning && !busy,
                 cornerRadius = 13.dp,
                 modifier = StorageCleanAllButtonModifier,
             ) {
                 Text(
                     text = when {
                         busy -> "正在清理…"
-                        hasReclaimable -> "一键清理可回收空间 · ${formatStorageBytes(report.reclaimableBytes)}"
+                        scanning -> "正在重新扫描…"
+                        hasReclaimable -> "一键清理 · ${report.reclaimableFiles} 个文件"
                         else -> "暂无需清理的缓存或临时文件"
                     },
                     maxLines = 1,
@@ -536,17 +534,16 @@ private fun StorageStackedBar(
         drawRect(color = trackColor, topLeft = Offset.Zero, size = size)
         if (totalBytes <= 0L || size.width <= 0f) return@Canvas
         val gapPx = 2.dp.toPx()
-        val nonEmpty = categories.filter { it.bytes > 0L }
-        val totalGaps = (nonEmpty.size - 1).coerceAtLeast(0) * gapPx
+        val totalGaps = (categories.size - 1).coerceAtLeast(0) * gapPx
         val usableWidth = (size.width - totalGaps).coerceAtLeast(0f)
+        val minWidth = minOf(3.dp.toPx(), usableWidth / categories.size)
         var x = 0f
-        for (i in nonEmpty.indices) {
-            val item = nonEmpty[i]
-            val fraction = item.bytes.toFloat() / totalBytes.toFloat()
-            val w = if (i == nonEmpty.lastIndex) {
-                (size.width - x).coerceAtLeast(0f)
-            } else {
-                (usableWidth * fraction).coerceAtLeast(3.dp.toPx()).coerceAtMost((size.width - x).coerceAtLeast(0f))
+        for (i in categories.indices) {
+            val item = categories[i]
+            val remaining = categories.lastIndex - i
+            val maxWidth = (size.width - x - remaining * (gapPx + minWidth)).coerceAtLeast(0f)
+            val w = if (remaining == 0) maxWidth else {
+                (usableWidth * item.bytes / totalBytes).coerceAtLeast(minWidth).coerceAtMost(maxWidth)
             }
             if (w > 0f) {
                 drawRect(
@@ -679,7 +676,7 @@ private fun StorageCategoryRow(
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
-                text = formatStorageBytes(item.bytes),
+                text = remember(item.bytes) { formatStorageBytes(item.bytes) },
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = if (hasContent) scheme.onSurface else scheme.onSurfaceVariant,

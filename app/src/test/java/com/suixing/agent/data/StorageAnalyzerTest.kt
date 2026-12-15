@@ -6,9 +6,37 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class StorageAnalyzerTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test fun `active downloads count towards total but not the cleanup estimate`() {
+        val roots = StorageRoots(folder.newFolder("files"), folder.newFolder("cache"))
+        writeBytes(File(roots.cacheDir, "app_updates/pending.apk.part"), 4000)
+        writeBytes(File(roots.cacheDir, "coil/picture"), 300)
+        val report = StorageAnalyzer.analyze(roots, skipActiveUpdateDownloads = true)
+        val cache = report.categories.single { it.category == StorageCategory.APP_CACHE }
+        assertEquals(4300L, report.totalBytes)
+        assertEquals(300L, report.reclaimableBytes)
+        assertEquals(1, report.reclaimableFiles)
+        assertEquals(300L, cache.bytes)
+        assertFalse(cache.detail.contains("安装包"))
+        assertEquals(4300L, StorageAnalyzer.analyze(roots).reclaimableBytes)
+    }
+
+    @Test fun `chat count includes metadata only chats and counts log generations once`() {
+        val roots = StorageRoots(folder.newFolder("files"), folder.newFolder("cache"))
+        for (name in listOf("empty.meta", "a.meta", "a.1.jsonl", "a.2.jsonl", "b.meta")) {
+            writeBytes(File(roots.filesDir, "chats/store/$name"), 1)
+        }
+        val chats = StorageAnalyzer.analyze(roots).categories.single { it.category == StorageCategory.CHATS }
+        assertEquals("共 3 个会话", chats.detail)
+        assertEquals(5L, chats.bytes)
+    }
+
     private fun writeBytes(file: File, size: Int) {
         file.parentFile?.mkdirs()
         file.writeBytes(ByteArray(size) { (it % 251).toByte() })

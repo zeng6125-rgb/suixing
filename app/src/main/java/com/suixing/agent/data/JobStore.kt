@@ -118,6 +118,13 @@ class JobStore(private val dir: File, private val scope: CoroutineScope,
         ObservedFileChanges(changes.flatMap { it.activities }, changes.map { it.notice }.filter { it.isNotEmpty() }.distinct().joinToString("；"))
     }
 
+    /** Storage scans only need the paths, not the last line of every job log. */
+    internal fun runningLogPaths(): Set<String> = synchronized(lock) {
+        buildSet {
+            for (job in jobs.values) if (job.exitCode == null) add(job.info.logPath)
+        }
+    }
+
     fun list(): List<JobStatus> = synchronized(lock) { jobs.values.toList() }.map { job ->
         JobStatus(
             info = job.info,
