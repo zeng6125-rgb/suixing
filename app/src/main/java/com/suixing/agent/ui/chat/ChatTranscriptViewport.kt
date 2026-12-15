@@ -348,13 +348,15 @@ internal fun transcriptImeExtraPadPx(
     layoutImePx: Int,
 ): Int = ((liveImePx - navBarPx).coerceAtLeast(0) - (layoutImePx - navBarPx).coerceAtLeast(0)).coerceAtLeast(0)
 
+internal const val TRANSCRIPT_BOTTOM_TOLERANCE_PX = 8
+
 internal fun isTranscriptVisuallyAtBottom(
     viewportHeightPx: Int,
     contentBottomPx: Int,
     canScrollForward: Boolean,
     hasVisibleItems: Boolean,
     isLastItemVisible: Boolean = !canScrollForward,
-    tolerancePx: Int = 8,
+    tolerancePx: Int = TRANSCRIPT_BOTTOM_TOLERANCE_PX,
 ): Boolean {
     if (!hasVisibleItems) return false
     if (!canScrollForward) return true

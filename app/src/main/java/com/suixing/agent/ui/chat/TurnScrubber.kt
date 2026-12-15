@@ -181,17 +181,12 @@ internal suspend fun animateScrubberNudge(
  */
 internal fun scrubberIndicatorSnapRow(
     previousTurn: Int,
-    previousRows: List<Int>,
+    previousRows: IntRange,
     currentTurn: Int,
-    currentRows: List<Int>,
-    currentAnimatedRow: Float,
+    currentRows: IntRange,
 ): Float? {
-    if (currentRows.isEmpty() || previousRows == currentRows) return null
-    if (currentTurn == previousTurn) {
-        val sameTurnIndex = currentRows.indexOf(currentTurn)
-        if (sameTurnIndex >= 0) return sameTurnIndex.toFloat()
-    }
-    return null
+    if (currentTurn != previousTurn || previousRows == currentRows || currentTurn !in currentRows) return null
+    return (currentTurn - currentRows.first).toFloat()
 }
 
 /** How far the finger travels before a press turns into a drag. Aether's own threshold. */
@@ -294,27 +289,13 @@ internal fun scrubberTickStyle(
 
 internal const val SCRUBBER_TICK_HEIGHT = 2f
 
-internal fun scrubberPullSlots(
-    totalTurns: Int,
-    currentTurn: Int,
-    drawnTurns: Int,
-    pull: Int,
-): List<Int> = scrubberSlots(
-    scrubberWindow(
-        totalTurns = totalTurns,
-        currentTurn = currentTurn,
-        drawnTurns = drawnTurns,
-        unlocked = pull,
-    ),
-)
-
 /**
  * Resolves the target turn when lifting a finger off the rail. Plain taps jump directly to the
  * visually tapped row from [railRows], while dragged/pulled gestures evaluate against the latest
  * [totalTurns] and [drawnTurns] anchored at gesture start so >12-turn windows never read stale state.
  */
 internal fun resolveScrubberReleaseTarget(
-    railRows: List<Int>,
+    railRows: IntRange,
     destinationRow: Int,
     dragged: Boolean,
     pull: Int,
@@ -322,21 +303,16 @@ internal fun resolveScrubberReleaseTarget(
     anchorTurn: Int,
     drawnTurns: Int,
 ): Int? {
-    if (!dragged && pull == 0) {
-        railRows.getOrNull(destinationRow)?.takeIf { it > 0 }?.let { return it }
+    val window = if (!dragged && pull == 0) railRows else {
+        scrubberWindow(totalTurns, anchorTurn, drawnTurns, unlocked = pull)
     }
-    return scrubberPullSlots(
-        totalTurns = totalTurns,
-        currentTurn = anchorTurn,
-        drawnTurns = drawnTurns,
-        pull = pull,
-    ).getOrNull(destinationRow)?.takeIf { it > 0 }
+    return window.scrubberTurnAt(destinationRow)
 }
 
 @Composable
 private fun TurnScrubberTick(
     conversationId: String,
-    turn: Int,
+    window: State<IntRange>,
     slotIndex: Int,
     pitchPx: Float,
     railHeightPx: Float,
@@ -366,7 +342,7 @@ private fun TurnScrubberTick(
     }
     Box(
         modifier.drawBehind {
-            val scale = rowScales.value(turn)
+            val scale = rowScales.value(window.value.first + slotIndex)
             val width = (widthState.value * scale * this.density).coerceIn(0f, size.width)
             val height = (SCRUBBER_TICK_HEIGHT * scale * this.density).coerceAtLeast(0f)
             // Softly fade ticks that slide past the clipped top/bottom window edges (0 GPU layers).
@@ -414,9 +390,10 @@ private class ScrubberScales(private val scope: CoroutineScope) {
     private val scratch = ArrayList<Int>(16)
 
     /** Read from drawing so selection and animation frames do not invalidate composition. */
-    fun value(turn: Int): Float = entries[turn]?.animation?.value ?: 1f
+    fun value(turn: Int): Float = if (entries.isEmpty()) 1f else entries[turn]?.animation?.value ?: 1f
 
     fun update(visible: IntRange, chosen: Int?, pressed: Int?) {
+        if (chosen == null && pressed == null && entries.isEmpty()) return
         // 边遍历边改 `entries` 会并发修改，所以先拷下标再改。
         scratch.clear()
         scratch.addAll(entries.keys)
@@ -514,18 +491,15 @@ internal fun TurnScrubber(
     //
     // **current() 现在返回全局轮号**（1 基），与 [scrubberWindow] 的坐标一致。
     val currentTurn = current()
-    val windowCurrentTurn = pinnedCurrentTurn ?: currentTurn
-    val window = remember(totalTurns, drawnTurns, windowCurrentTurn, unlocked) {
-        scrubberWindow(
-            totalTurns = totalTurns,
-            currentTurn = windowCurrentTurn,
-            drawnTurns = drawnTurns,
-            unlocked = unlocked,
-        )
+    val readingWindow = remember(totalTurns, drawnTurns, currentTurn) {
+        scrubberWindow(totalTurns, currentTurn, drawnTurns)
     }
-    val rows = remember(window) { scrubberSlots(window) }
-    if (rows.isEmpty()) return
-    val rowCount = rows.size
+    val anchor = pinnedCurrentTurn
+    val window = if (anchor == null) readingWindow else remember(totalTurns, drawnTurns, anchor, unlocked) {
+        scrubberWindow(totalTurns, anchor, drawnTurns, unlocked)
+    }
+    if (window.isEmpty()) return
+    val rowCount = window.last - window.first + 1
     // >12 轮时窗口在中间滑动，高亮胶囊稳在居中槽位，刻度尺按实际滚动方向平滑滑过对应格数
     // （向下看新内容时刻度从下方 +pitchPx 向上滑入 0，向上看历史时从上方 -pitchPx 向下滑入 0）。
     val nudge = remember(conversationId) { Animatable(0f) }
@@ -538,16 +512,9 @@ internal fun TurnScrubber(
     //  · ≤12 轮恒为 oldest → 不触发；
     //  · 拖动内部的 unlocked/pin 完全不进这个式子 ⇒ 松手 recenter 不会补一次假动效，
     //    取消的拖动也不会抖；currentTurn 也不必当信号（它还掺着 pendingTurn）。
-    val readingWindowStart = remember(totalTurns, currentTurn, drawnTurns) {
-        scrubberWindow(
-            totalTurns = totalTurns,
-            currentTurn = currentTurn,
-            drawnTurns = drawnTurns,
-        ).first
-    }
-    // A gesture outlives the recomposition it started in, so it reads the turns and the
-    // jump through these instead of closing over values a new message has replaced.
-    val latestRows by rememberUpdatedState(rows)
+    val readingWindowStart = readingWindow.first
+    // Draw and gestures follow the latest range without changing all tick inputs on every slide.
+    val latestWindow = rememberUpdatedState(window)
     val latestJump by rememberUpdatedState(onJumpTo)
     val latestCurrentTurn by rememberUpdatedState(currentTurn)
     val latestTotalTurns by rememberUpdatedState(totalTurns)
@@ -564,11 +531,11 @@ internal fun TurnScrubber(
     // already observed while the finger was down.
     val lastReadingStart = remember(conversationId) { intArrayOf(readingWindowStart) }
     val railInteracting = pressRow >= 0 || shown
-    val activeTurn = (if (shown) rows.getOrNull(selected) else null) ?: currentTurn
-    val activeRowIndex = rows.indexOf(activeTurn).coerceIn(0, (rowCount - 1).coerceAtLeast(0))
+    val activeTurn = if (shown) window.first + selected else currentTurn
+    val activeRowIndex = (activeTurn - window.first).coerceIn(0, rowCount - 1)
     val indicatorRow = remember(conversationId) { Animatable(activeRowIndex.toFloat()) }
     val lastIndicatorTurn = remember(conversationId) { intArrayOf(activeTurn) }
-    val lastIndicatorRows = remember(conversationId) { arrayOf(rows) }
+    val lastIndicatorRows = remember(conversationId) { arrayOf(window) }
     val density = LocalDensity.current
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val labelMaxWidth = remember(screenWidthDp) { scrubberLabelMax(screenWidthDp.dp) }
@@ -579,12 +546,12 @@ internal fun TurnScrubber(
     val railPx = remember(density) { with(density) { SCRUBBER_RAIL.toPx() } }
     val labelGapPx = remember(density) { with(density) { SCRUBBER_LABEL_GAP.toPx() } }
     val railHeightPx = rowPx * rowCount + gapPx * (rowCount - 1)
-    LaunchedEffect(conversationId, activeTurn, rows, readingWindowStart, settling, railInteracting) {
+    LaunchedEffect(conversationId, activeTurn, window, readingWindowStart, settling, railInteracting) {
         val prevTurn = lastIndicatorTurn[0]
         val prevRows = lastIndicatorRows[0]
         val prevStart = lastReadingStart[0]
         lastIndicatorTurn[0] = activeTurn
-        lastIndicatorRows[0] = rows
+        lastIndicatorRows[0] = window
         lastReadingStart[0] = readingWindowStart
         val targetRow = activeRowIndex.toFloat()
         if (settling || currentCoroutineContext()[MotionDurationScale]?.scaleFactor == 0f) {
@@ -593,14 +560,14 @@ internal fun TurnScrubber(
             nudgeVelocity[0] = 0f
             return@LaunchedEffect
         }
-        val sameTurnRecentered = activeTurn == prevTurn && prevRows != rows
+        val sameTurnRecentered = activeTurn == prevTurn && prevRows != window
         val shift = if (sameTurnRecentered) {
             null
         } else {
             scrubberWindowNudgeShift(prevStart, readingWindowStart, pitchPx, pressRow, shown)
         }
         if (sameTurnRecentered) {
-            scrubberIndicatorSnapRow(prevTurn, prevRows, activeTurn, rows, indicatorRow.value)?.let { snap ->
+            scrubberIndicatorSnapRow(prevTurn, prevRows, activeTurn, window)?.let { snap ->
                 indicatorRow.snapTo(snap)
             }
             nudge.snapTo(0f)
@@ -650,11 +617,10 @@ internal fun TurnScrubber(
     SideEffect {
         rowScales.update(
             visible = window,
-            chosen = if (shown) rows.getOrNull(selected) else null,
-            pressed = rows.getOrNull(pressRow),
+            chosen = if (shown) activeTurn else null,
+            pressed = window.scrubberTurnAt(pressRow),
         )
     }
-    val missingTickColor = remember(scheme.outlineVariant) { scheme.outlineVariant.copy(alpha = 0.35f) }
     val activeTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.28f) }
     val nearTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.44f) }
     val midTickColor = remember(scheme.primary) { scheme.primary.copy(alpha = 0.30f) }
@@ -663,7 +629,7 @@ internal fun TurnScrubber(
     val labelOffsetPx = selected * pitchPx + halfRowPx - railHeightPx / 2f
     val incomingPayload = if (shown) {
         ScrubberLabelPayload(
-            text = latestRows.getOrNull(selected)?.takeIf { it > 0 }?.let(labelOf).orEmpty(),
+            text = labelOf(activeTurn),
             offsetPx = labelOffsetPx,
         )
     } else {
@@ -741,17 +707,15 @@ internal fun TurnScrubber(
                 .pointerInput(conversationId, rowCount) {
                     val hitRowPx = SCRUBBER_ROW.toPx()
                     val hitGapPx = SCRUBBER_GAP.toPx()
-                    val hitPitchPx = SCRUBBER_ROW.toPx() + SCRUBBER_GAP.toPx()
+                    val hitPitchPx = hitRowPx + hitGapPx
                     val railWidthPx = SCRUBBER_RAIL.toPx()
                     val dragPx = SCRUBBER_DRAG_THRESHOLD.toPx()
                     val exitPx = SCRUBBER_EXIT_TOLERANCE.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val railRows = latestRows
-                        if (railRows.isEmpty()) return@awaitEachGesture
+                        val railRows = latestWindow.value
                         val startRow =
-                            scrubberRowFor(down.position.y, hitRowPx, hitPitchPx, railRows.size)
-                        if (railRows[startRow] <= 0) return@awaitEachGesture
+                            scrubberRowFor(down.position.y, hitRowPx, hitPitchPx, rowCount)
                         down.consume()
                         val claimedDrawer = latestDrawerState
                         claimedDrawer?.priorityPointerId = down.id
@@ -787,7 +751,7 @@ internal fun TurnScrubber(
                                     // 原来只亮标签、非要等抬手才跳，长按像没反应）。
                                     waiting = false
                                     labelVisibility.targetState = true
-                                    val target = latestRows.getOrNull(selectionRow)?.takeIf { it > 0 }
+                                    val target = latestWindow.value.scrubberTurnAt(selectionRow)
                                     if (target != null) {
                                         holdJumped = target
                                         latestJump(target)
@@ -818,8 +782,8 @@ internal fun TurnScrubber(
                                         change.position.y,
                                         hitRowPx,
                                         hitPitchPx,
-                                        railRows.size,
-                                    ).coerceAtLeast(railRows.indexOfFirst { it > 0 }.coerceAtLeast(0))
+                                        rowCount,
+                                    )
                                     // On the top line the strip gives ground: a finger that keeps
                                     // pushing up unlocks the turns above the window, one row of
                                     // travel at a time, so the whole conversation is reachable in
@@ -854,7 +818,7 @@ internal fun TurnScrubber(
                             // The handler restarts if the slot count changes; a sliding full window
                             // keeps its gesture. Exit bounds use the same rows as the initial hit test.
                             val railBottomPx =
-                                hitRowPx * railRows.size + hitGapPx * (railRows.size - 1)
+                                hitRowPx * rowCount + hitGapPx * (rowCount - 1)
                             val cancelled = dragged && (
                                 pointer.x < -exitPx ||
                                     pointer.x > railWidthPx + exitPx ||
@@ -901,20 +865,18 @@ internal fun TurnScrubber(
                 verticalArrangement = Arrangement.spacedBy(SCRUBBER_GAP),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                for (index in rows.indices) {
-                    val turn = rows[index]
-                    val exists = turn > 0
-                    val active = exists && turn == activeTurn
+                for (index in 0 until rowCount) {
+                    val turn = window.first + index
+                    val active = turn == activeTurn
                     val distance = abs(turn.toLong() - activeTurn)
                     val targetWidth = when {
                         active -> 14f
-                        exists && distance == 1L -> 15f
-                        exists && distance == 2L -> 12f
-                        exists && distance == 3L -> 9.5f
+                        distance == 1L -> 15f
+                        distance == 2L -> 12f
+                        distance == 3L -> 9.5f
                         else -> 8f
                     }
                     val targetColor = when {
-                        !exists -> missingTickColor
                         active -> activeTickColor
                         distance == 1L -> nearTickColor
                         distance == 2L -> midTickColor
@@ -923,7 +885,7 @@ internal fun TurnScrubber(
                     }
                     TurnScrubberTick(
                         conversationId = conversationId,
-                        turn = turn,
+                        window = latestWindow,
                         slotIndex = index,
                         pitchPx = pitchPx,
                         railHeightPx = railHeightPx,

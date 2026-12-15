@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.chat
 
 import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListState
 
 /**
  * 导航条「当前是第几轮」的换算。
@@ -11,6 +12,23 @@ import androidx.compose.foundation.lazy.LazyListItemInfo
  */
 
 internal object TurnMarks {
+
+    fun readingTurn(list: LazyListState, page: TurnPage, starts: List<Int>, liveStart: Int?): Int {
+        // At the end several short turns can share the viewport above the latest reply.
+        if (!list.canScrollForward) return page.turns.coerceAtLeast(1)
+        val layout = list.layoutInfo
+        val items = layout.visibleItemsInfo
+        if (!list.canScrollBackward && items.isNotEmpty()) return page.earlier + 1
+        // Match the transcript's visual bottom, including the space reserved for the composer.
+        val last = items.lastOrNull()
+        if (last != null && last.index == layout.totalItemsCount - 1 &&
+            navigationEndAlignmentError(last.offset, last.size, layout.afterContentPadding, layout.viewportEndOffset) <=
+                TRANSCRIPT_BOTTOM_TOLERANCE_PX
+        ) return page.turns.coerceAtLeast(1)
+        val row = rowAtProbe(items, probeOffset(layout.viewportStartOffset, layout.viewportEndOffset))
+        if (liveStart != null && row >= liveStart) return page.turns.coerceAtLeast(1)
+        return currentAtRow(row, starts, page.drawn, page.turns)
+    }
 
     fun probeOffset(viewportStart: Int, viewportEnd: Int): Float =
         viewportStart + (viewportEnd - viewportStart) * PROBE_FRACTION

@@ -28,14 +28,14 @@ class TurnScrubberWindowTest {
     @Test fun `rail has twelve slots for every current position`() {
         for (current in 1..40) {
             assertEquals(12, scrubberRowCount(40, current))
-            assertEquals(12, scrubberSlots(scrubberWindow(40, current, 40)).size)
+            assertEquals(12, scrubberWindow(40, current, 40).count())
         }
     }
 
     @Test fun `short conversations show only existing turns without placeholders`() {
-        assertEquals(listOf(1, 2, 3), scrubberSlots(scrubberWindow(3, 2, 3)))
-        assertEquals(listOf(1), scrubberSlots(scrubberWindow(1, 1, 1)))
-        assertEquals(emptyList<Int>(), scrubberSlots(IntRange.EMPTY))
+        assertEquals(1..3, scrubberWindow(3, 2, 3))
+        assertEquals(1..1, scrubberWindow(1, 1, 1))
+        assertEquals(null, IntRange.EMPTY.scrubberTurnAt(0))
     }
 
     @Test fun `newest window covers twelve consecutive loaded turns`() {
@@ -52,8 +52,8 @@ class TurnScrubberWindowTest {
     @Test fun `current turn always has exactly one real slot`() {
         for (drawn in listOf(1, 3, 6, 12, 40)) {
             for (current in (41 - drawn)..40) {
-                val slots = scrubberSlots(scrubberWindow(40, current, drawn))
-                assertEquals(minOf(12, drawn), slots.size)
+                val slots = scrubberWindow(40, current, drawn)
+                assertEquals(minOf(12, drawn), slots.count())
                 assertEquals(1, slots.count { it == current })
                 assertTrue(slots.filter { it > 0 }.all { it in (41 - drawn)..40 })
             }
@@ -73,7 +73,7 @@ class TurnScrubberWindowTest {
     }
 
     @Test fun `unloaded turns never become navigation targets`() {
-        assertEquals(listOf(39, 40), scrubberSlots(scrubberWindow(40, 40, 2)))
+        assertEquals(39..40, scrubberWindow(40, 40, 2))
         assertEquals(IntRange.EMPTY, scrubberWindow(40, 40, 0))
         assertEquals(IntRange.EMPTY, scrubberWindow(0, 1, 0))
         assertEquals(scrubberWindow(40, 40, 40), scrubberWindow(40, 40, 40, unlocked = -3))
@@ -81,13 +81,14 @@ class TurnScrubberWindowTest {
 
     @Test fun `hit testing follows the actual short rail and clamps both ends`() {
         for (count in 1..12) {
-            val slots = scrubberSlots(scrubberWindow(count, count, count))
-            assertEquals(count, slots.size)
-            for (row in slots.indices) {
-                assertEquals(row, scrubberRowFor(4f + row * 11f, 8f, 11f, slots.size))
+            val slots = scrubberWindow(count, count, count)
+            assertEquals(count, slots.count())
+            for (row in 0 until count) {
+                assertEquals(row + 1, slots.scrubberTurnAt(row))
+                assertEquals(row, scrubberRowFor(4f + row * 11f, 8f, 11f, slots.count()))
             }
-            assertEquals(0, scrubberRowFor(-50f, 8f, 11f, slots.size))
-            assertEquals(count - 1, scrubberRowFor(1000f, 8f, 11f, slots.size))
+            assertEquals(0, scrubberRowFor(-50f, 8f, 11f, slots.count()))
+            assertEquals(count - 1, scrubberRowFor(1000f, 8f, 11f, slots.count()))
         }
     }
 
@@ -136,7 +137,7 @@ class TurnScrubberWindowTest {
 
     @Test fun `release target taps topmost visible turn when conversation exceeds twelve turns`() {
         // Conversation grew from 12 to 15 turns (drawn = 12, window = 4..15): tapping row 0 must target turn 4.
-        val grownRows = scrubberSlots(scrubberWindow(totalTurns = 15, currentTurn = 15, drawnTurns = 12))
+        val grownRows = scrubberWindow(totalTurns = 15, currentTurn = 15, drawnTurns = 12)
         assertEquals(4, grownRows.first())
         assertEquals(
             4,
@@ -152,7 +153,7 @@ class TurnScrubberWindowTest {
         )
 
         // After loading earlier on a 24-turn chat (drawn = 24), tapping row 0 reaches turns above the old 12-turn cap.
-        val midRows = scrubberSlots(scrubberWindow(totalTurns = 24, currentTurn = 9, drawnTurns = 24))
+        val midRows = scrubberWindow(totalTurns = 24, currentTurn = 9, drawnTurns = 24)
         assertEquals(3, midRows.first())
         assertEquals(
             3,
@@ -167,7 +168,7 @@ class TurnScrubberWindowTest {
             ),
         )
 
-        val topRows = scrubberSlots(scrubberWindow(totalTurns = 24, currentTurn = 3, drawnTurns = 24))
+        val topRows = scrubberWindow(totalTurns = 24, currentTurn = 3, drawnTurns = 24)
         assertEquals(1, topRows.first())
         assertEquals(
             1,
@@ -186,7 +187,7 @@ class TurnScrubberWindowTest {
         assertEquals(
             9,
             resolveScrubberReleaseTarget(
-                railRows = scrubberSlots(scrubberWindow(totalTurns = 24, currentTurn = 24, drawnTurns = 24)),
+                railRows = scrubberWindow(totalTurns = 24, currentTurn = 24, drawnTurns = 24),
                 destinationRow = 0,
                 dragged = true,
                 pull = 4,

@@ -1,5 +1,12 @@
 package com.suixing.agent.ui.chat
 
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -14,6 +21,82 @@ class TurnMarksTest {
 
     // 4 轮：可见下标 0、3、6、9 是轮首；turnIndices 已含 rowOffset（这里 rowOffset = 0）。
     private val marks = listOf(0, 3, 6, 9)
+
+    @Test fun `last visible reply within bottom tolerance lands on tick twelve and scrolling away releases it`() {
+        val page = TurnPage(from = 0, turns = 40, drawn = 12)
+        val starts = List(12) { it + 1 }
+        val remaining = mutableIntStateOf(9)
+        val rowCount = mutableIntStateOf(13)
+        val lastTop = 900 - 80 - 46 // viewport end minus composer padding and last row height
+        val items = (5..12).map { row ->
+            mockk<LazyListItemInfo> {
+                every { index } returns row
+                every { offset } answers { lastTop - (12 - row) * 140 + remaining.intValue }
+                every { size } returns if (row == 12) 46 else 140
+            }
+        }
+        val layout = mockk<LazyListLayoutInfo> {
+            every { visibleItemsInfo } returns items
+            every { viewportStartOffset } returns -100
+            every { viewportEndOffset } returns 900
+            every { afterContentPadding } returns 80
+            every { totalItemsCount } answers { rowCount.intValue }
+        }
+        val list = mockk<LazyListState> {
+            every { layoutInfo } returns layout
+            every { canScrollBackward } returns true
+            every { canScrollForward } returns true
+        }
+        val reading = derivedStateOf { TurnMarks.readingTurn(list, page, starts, liveStart = null) }
+        fun tick() = reading.value - scrubberWindow(page.turns, reading.value, page.drawn).first + 1
+        assertEquals(7, tick())
+        remaining.intValue = 6
+        assertEquals(12, tick())
+        remaining.intValue = 8
+        assertEquals(12, tick())
+        remaining.intValue = 9
+        assertEquals(7, tick())
+        remaining.intValue = 6
+        assertEquals(12, tick())
+        rowCount.intValue = 14
+        assertEquals(7, tick())
+    }
+
+    @Test fun `manual scroll to bottom selects last tick even when probe still hits an older turn`() {
+        val page = TurnPage(from = 0, turns = 40, drawn = 12)
+        val starts = List(12) { it + 1 }
+        val items = (7..12).map { row ->
+            mockk<LazyListItemInfo> {
+                every { index } returns row
+                every { offset } returns 200 + (row - 7) * 120
+            }
+        }
+        val layout = mockk<LazyListLayoutInfo> {
+            every { visibleItemsInfo } returns items
+            every { viewportStartOffset } returns 0
+            every { viewportEndOffset } returns 1000
+            every { totalItemsCount } returns 14
+        }
+        val list = mockk<LazyListState> {
+            every { layoutInfo } returns layout
+            every { canScrollBackward } returns true
+            every { canScrollForward } returns true
+        }
+        fun tick(): Int {
+            val turn = TurnMarks.readingTurn(list, page, starts, liveStart = null)
+            return turn - scrubberWindow(page.turns, turn, page.drawn).first + 1
+        }
+        assertEquals(7, tick())
+        every { list.canScrollForward } returns false
+        assertEquals(12, tick())
+        every { list.canScrollForward } returns true
+        assertEquals(7, tick())
+        every { list.canScrollForward } returns false
+        every { list.canScrollBackward } returns false
+        assertEquals(12, tick())
+        every { list.canScrollForward } returns true
+        assertEquals(1, tick())
+    }
 
     @Test
     fun `the bottom of the feed is the newest turn`() {

@@ -282,12 +282,15 @@ class ChatScrollAndJumpOptimizationTest {
     }
 
     @Test
-    fun `scrubberPullSlots matches pulled window slots directly`() {
+    fun `release resolves the final pull before the next frame`() {
+        val shown = scrubberWindow(500, 320, 500)
         for (pull in 0..8) {
-            assertEquals(
-                scrubberSlots(scrubberWindow(totalTurns = 24, currentTurn = 20, drawnTurns = 12, unlocked = pull)),
-                scrubberPullSlots(totalTurns = 24, currentTurn = 20, drawnTurns = 12, pull = pull),
-            )
+            for (row in 0 until 12) {
+                assertEquals(
+                    shown.first + row - pull,
+                    resolveScrubberReleaseTarget(shown, row, true, pull, 500, 320, 500),
+                )
+            }
         }
     }
 

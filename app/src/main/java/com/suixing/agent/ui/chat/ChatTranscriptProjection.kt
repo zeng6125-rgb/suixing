@@ -315,16 +315,7 @@ internal fun rememberChatTranscriptProjection(
         listState, turnIndices, rowOffset, visible.size, page.drawn, page.turns, live,
     ) {
         derivedStateOf(structuralEqualityPolicy()) {
-            val layout = listState.layoutInfo
-            if (layout.visibleItemsInfo.isNotEmpty() && !listState.canScrollBackward && listState.canScrollForward) {
-                (page.turns - page.drawn + 1).coerceAtLeast(1)
-            } else {
-                val probe = TurnMarks.probeOffset(layout.viewportStartOffset, layout.viewportEndOffset)
-                val physicalIndex = TurnMarks.rowAtProbe(layout.visibleItemsInfo, probe)
-                if (live && physicalIndex >= rowOffset + visible.size) {
-                    page.turns.coerceAtLeast(1)
-                } else TurnMarks.currentAtRow(physicalIndex, turnIndices, page.drawn, page.turns)
-            }
+            TurnMarks.readingTurn(listState, page, turnIndices, if (live) rowOffset + visible.size else null)
         }
     }
 

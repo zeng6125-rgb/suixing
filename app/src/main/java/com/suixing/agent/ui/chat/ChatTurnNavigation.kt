@@ -66,7 +66,7 @@ internal fun BoxScope.ChatTurnNavigation(
     val firstDrawnTurn = page.earlier + 1
     // **点击后立刻高亮目标轮**：导航按距离播放动画，若等滚动经过再更新高亮，
     // 观感就是"点了没反应"。这里先乐观置位，导航结束时清掉（用户要求实时响应）。
-    var pendingTurn by remember(state.conversationId) { mutableStateOf<Int?>(null) }
+    var pendingTurn by remember(state.conversationId) { mutableStateOf<Pair<Int, Int>?>(null) }
     val navigationTargetNow = rememberUpdatedState { targetKey: String ->
         navigationTargetIndex(
             targetKey, rowKeyIndices, rowOffset,
@@ -93,7 +93,7 @@ internal fun BoxScope.ChatTurnNavigation(
             conversationId = state.conversationId,
             totalTurns = page.turns,
             drawnTurns = page.drawn,
-            current = { pendingTurn ?: currentReadingTurn.value },
+            current = { pendingTurn?.second ?: currentReadingTurn.value },
             settling = scrubberSettling,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -117,12 +117,12 @@ internal fun BoxScope.ChatTurnNavigation(
                         liveRowKey(state.conversationId, state.liveRunId)
                     } else null
                 if (targetKey == null) return@jump
-                pendingTurn = turn
                 val token = ++navigationToken[0]
                 val previousNavigation = navigationJob[0]
                 previousNavigation?.cancel()
                 val jumpingToOldestDrawn = inWindow == 0
                 navigationJob[0] = scope.launch {
+                    pendingTurn = token to turn
                     try {
                         if (withTimeoutOrNull(NAVIGATION_PRESENT_TIMEOUT_MS) {
                                 snapshotFlow { viewport.presented }.first { it }
@@ -151,7 +151,8 @@ internal fun BoxScope.ChatTurnNavigation(
                             viewport.navigation.navigate(listState, target.first, TRANSCRIPT_END_OFFSET)
                         }
                     } finally {
-                        if (token == navigationToken[0]) pendingTurn = null
+                        // Jump-to-latest also advances navigationToken, without starting a new rail jump.
+                        if (pendingTurn?.first == token) pendingTurn = null
                         if (token == navigationToken[0] && scroll.conversationId == state.conversationId) {
                             scroll.restoring = false
                             transcriptPosition.rebaseAfterNavigation()

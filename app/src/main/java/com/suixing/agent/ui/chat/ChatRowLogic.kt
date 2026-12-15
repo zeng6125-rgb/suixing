@@ -424,17 +424,9 @@ internal fun scrubberWindow(
     return start..(start + size - 1)
 }
 
-/** Every visible slot represents an existing loaded turn, in chronological order. */
-internal fun scrubberSlots(window: IntRange): List<Int> {
-    if (window.isEmpty()) return emptyList()
-    // The rail is capped at twelve, so a long window needs only its tail. Building the full
-    // list first allocated one Int per loaded turn on every window change (the scrubber
-    // remembers the result, but the allocation still lands during a drag's re-windowing).
-    val size = window.last.toLong() - window.first + 1
-    if (size <= SCRUBBER_VISIBLE_MAX) return window.toList()
-    val start = window.last - SCRUBBER_VISIBLE_MAX + 1
-    return List(SCRUBBER_VISIBLE_MAX) { start + it }
-}
+/** Only loaded, consecutive turns appear on the rail. */
+internal fun IntRange.scrubberTurnAt(row: Int): Int? =
+    if (row in 0..(last - first)) first + row else null
 
 /**
  * How far the strip has been unlocked by a finger at [y], given how far it already was: the top
