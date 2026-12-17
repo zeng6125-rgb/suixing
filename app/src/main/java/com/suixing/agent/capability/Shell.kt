@@ -6,8 +6,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import rikka.shizuku.Shizuku
-import java.io.BufferedReader
 import java.io.File
+import java.io.Reader
 import java.lang.reflect.Method
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.SynchronousQueue
@@ -32,24 +32,48 @@ internal const val SECCOMP_FALLBACK_NOTE =
 /** 这个退出码是不是「被 seccomp 杀掉」的信号。 */
 internal fun looksLikeSeccompKill(exitCode: Int): Boolean = exitCode == SECCOMP_SIGSYS_EXIT
 
+/** POSIX 单引号内遇到单引号时，先闭合，再转义并重新打开。 */
+internal fun quotePosix(text: String): String {
+    var quote = text.indexOf('\'')
+    if (quote < 0) return "'$text'"
+    return buildString(text.length + 2) {
+        append('\'')
+        var start = 0
+        while (quote >= 0) {
+            append(text, start, quote).append("'\\''")
+            start = quote + 1
+            quote = text.indexOf('\'', start)
+        }
+        append(text, start, text.length).append('\'')
+    }
+}
+
 data class ShellResult(
     val ok: Boolean,
     val stdout: String,
     val stderr: String,
     val exitCode: Int,
 ) {
-    fun render(limit: Int = 8000): String {
+    fun render(limit: Int = 8000, prefix: String = "", suffix: String = ""): String {
         val outBounds = trimmedRange(stdout)
         val errBounds = trimmedRange(stderr)
         val outLen = outBounds.second - outBounds.first
         val errLen = errBounds.second - errBounds.first
         if (outLen == 0 && errLen == 0) {
-            return if (ok) "(无输出)" else "命令失败，退出码 $exitCode"
+            return prefix + (if (ok) "(无输出)" else "命令失败，退出码 $exitCode") + suffix
         }
-        val errPrefixLen = if (errLen > 0) (if (outLen > 0) 10 else 9) else 0
-        val totalLen = outLen + errPrefixLen + errLen
+        if (errLen == 0 && outLen <= limit && prefix.isEmpty() && suffix.isEmpty()) {
+            return stdout.substring(outBounds.first, outBounds.second)
+        }
+        val errPrefix = when {
+            errLen == 0 -> ""
+            outLen == 0 -> "[stderr] "
+            else -> "\n[stderr] "
+        }
+        val totalLen = outLen + errPrefix.length + errLen
         val cap = minOf(totalLen, limit)
-        val builder = StringBuilder(if (totalLen > limit) cap + 48 else totalLen)
+        val builder = StringBuilder(prefix.length + cap + suffix.length + if (totalLen > limit) 48 else 0)
+        builder.append(prefix)
         var remaining = cap
         if (outLen > 0 && remaining > 0) {
             val takeOut = minOf(outLen, remaining)
@@ -57,9 +81,8 @@ data class ShellResult(
             remaining -= takeOut
         }
         if (errLen > 0 && remaining > 0) {
-            val prefix = if (outLen > 0) "\n[stderr] " else "[stderr] "
-            val takePrefix = minOf(prefix.length, remaining)
-            builder.append(prefix, 0, takePrefix)
+            val takePrefix = minOf(errPrefix.length, remaining)
+            builder.append(errPrefix, 0, takePrefix)
             remaining -= takePrefix
             if (remaining > 0) {
                 val takeErr = minOf(errLen, remaining)
@@ -78,7 +101,7 @@ data class ShellResult(
                 .append(totalLen)
                 .append(" 字符）")
         }
-        return builder.toString()
+        return builder.append(suffix).toString()
     }
 }
 
@@ -208,16 +231,16 @@ object Shell {
         }
         cachedBashPrefix = bash?.let { bashPath ->
             buildString(160) {
-                append("PATH=").append(quote("$dir:/system/bin:/system/xbin")).append(' ')
-                busybox?.let { append("BB=").append(quote(it)).append(' ') }
-                append("TERM=dumb ").append(quote(bashPath)).append(" --noprofile --norc -c ")
+                append("PATH=").append(quotePosix("$dir:/system/bin:/system/xbin")).append(' ')
+                busybox?.let { append("BB=").append(quotePosix(it)).append(' ') }
+                append("TERM=dumb ").append(quotePosix(bashPath)).append(" --noprofile --norc -c ")
             }
         }
         cachedBashInteractiveCmd = bash?.let { bashPath ->
             buildString(160) {
-                append("export PATH=").append(quote("$dir:/system/bin:/system/xbin")).append("; ")
-                busybox?.let { append("export BB=").append(quote(it)).append("; ") }
-                append("export TERM=dumb; exec ").append(quote(bashPath)).append(" --noprofile --norc -s")
+                append("export PATH=").append(quotePosix("$dir:/system/bin:/system/xbin")).append("; ")
+                busybox?.let { append("export BB=").append(quotePosix(it)).append("; ") }
+                append("export TERM=dumb; exec ").append(quotePosix(bashPath)).append(" --noprofile --norc -s")
             }
         }
         binariesCachedForDir = dir
@@ -239,9 +262,6 @@ object Shell {
         ensureBinaryCache()
         return cachedBusyboxPath
     }
-
-    /** POSIX 单引号包裹：内部单引号写成 `'\''`，这样整串能安全地作为单个参数交给 sh。 */
-    private fun quote(text: String): String = "'" + text.replace("'", "'\\''") + "'"
 
     /** How often a wait re-checks: short enough that a stop is noticed almost immediately. */
     private const val POLL_MS = 50L
@@ -279,6 +299,7 @@ object Shell {
          * 目录由 ProcessBuilder 设定 —— 插件调用因此少一层命令拼接。
          */
         cwd: java.io.File? = null,
+        autoNeedsBash: Boolean? = null,
     ): ShellResult {
         val bash = bundledBash()
         val wantBash = shell == "bash"
@@ -289,7 +310,7 @@ object Shell {
                 run(arrayOf("sh", "-c", command), cwd = cwd)
             }
         }
-        if (shell == "sh" || (shell == "auto" && !com.suixing.agent.tools.shellNeedsBash(command))) {
+        if (shell == "sh" || (shell == "auto" && !needsBash(command, autoNeedsBash))) {
             return run(arrayOf("sh", "-c", command), cachedLocalEnv, cwd = cwd)
         }
         localBashSlot.tryExecute(command, cwd)?.let { return it }
@@ -336,7 +357,11 @@ object Shell {
         }
     }
 
-    suspend fun root(command: String, shell: String = "auto"): ShellResult = runCatching {
+    suspend fun root(
+        command: String,
+        shell: String = "auto",
+        autoNeedsBash: Boolean? = null,
+    ): ShellResult = runCatching {
         val bash = bundledBash()
         if (bash == null && shell == "bash") {
             return@runCatching ShellResult(false, "", "这个构建没有可执行的随包 Bash", -1)
@@ -344,27 +369,29 @@ object Shell {
         if (bash != null && shell != "sh") {
             rootBashSlot.tryExecute(command)?.let { return@runCatching it }
         }
-        val line = if (bash != null && (shell == "bash" || (shell == "auto" && com.suixing.agent.tools.shellNeedsBash(command)))) {
+        val line = if (bash != null && (shell == "bash" || (shell == "auto" && needsBash(command, autoNeedsBash)))) {
             bashCommand(bash, command)
         } else {
             command
         }
-        collect(ProcessBuilder("su", "-c", line).start())
+        withContext(Dispatchers.IO) { collect(ProcessBuilder("su", "-c", line).start()) }
     }.getOrElse { error ->
         if (error is CancellationException) throw error
         ShellResult(false, "", "无法获取 root：${error.message ?: error.javaClass.simpleName}", -1)
     }
 
+    private fun needsBash(command: String, inspected: Boolean?): Boolean =
+        inspected ?: com.suixing.agent.tools.shellNeedsBash(command)
+
     private fun bashCommand(bash: String, command: String): String {
         val prefix = cachedBashPrefix?.takeIf { bash == cachedBashPath }
         if (prefix != null) {
-            val quotedCmd = quote(command)
-            return StringBuilder(prefix.length + quotedCmd.length).append(prefix).append(quotedCmd).toString()
+            return prefix + quotePosix(command)
         }
         return buildString(160 + command.length) {
-            append("PATH=").append(quote("$binDir:/system/bin:/system/xbin")).append(' ')
-            bundledBusybox()?.let { append("BB=").append(quote(it)).append(' ') }
-            append("TERM=dumb ").append(quote(bash)).append(" --noprofile --norc -c ").append(quote(command))
+            append("PATH=").append(quotePosix("$binDir:/system/bin:/system/xbin")).append(' ')
+            bundledBusybox()?.let { append("BB=").append(quotePosix(it)).append(' ') }
+            append("TERM=dumb ").append(quotePosix(bash)).append(" --noprofile --norc -c ").append(quotePosix(command))
         }
     }
 
@@ -435,14 +462,14 @@ object Shell {
         val drainedLatch = CountDownLatch(2)
         submitStreamDrain {
             try {
-                readInto(process.inputStream.bufferedReader(), stdout)
+                readInto(process.inputStream.reader(Charsets.UTF_8), stdout)
             } finally {
                 drainedLatch.countDown()
             }
         }
         submitStreamDrain {
             try {
-                readInto(process.errorStream.bufferedReader(), stderr)
+                readInto(process.errorStream.reader(Charsets.UTF_8), stderr)
             } finally {
                 drainedLatch.countDown()
             }
@@ -464,11 +491,12 @@ object Shell {
             if (!finished) process.killAndReap()
             // 读者线程没 drain 完 ⇒ stdout/stderr 可能只读了一半，这时不能报成功（issue #54 A-6）。
             val drained = drainedLatch.await(if (finished) 1500L else 500L, TimeUnit.MILLISECONDS)
+            val exitCode = if (finished) process.exitValue() else -1
             return ShellResult(
-                finished && drained && process.exitValue() == 0,
+                finished && drained && exitCode == 0,
                 stdout.snapshot(),
                 if (finished) stderr.snapshot() else "命令超时（${DEFAULT_TIMEOUT_MS / 1000}s）已终止",
-                if (finished) process.exitValue() else -1,
+                exitCode,
             )
         } finally {
             try { process.inputStream.close() } catch (_: Throwable) {}
@@ -486,16 +514,22 @@ object Shell {
     }
 
     /** Reader threads and timeout snapshots share one lock, including the truncation counter. */
-    private class OutputCapture {
-        private val text = StringBuilder(512)
+    internal class OutputCapture(private val limit: Int = MAX_OUTPUT_CHARS) {
+        private val text = StringBuilder()
         private var total = 0L
 
         @Synchronized fun append(buffer: CharArray, count: Int): Boolean {
             total += count
-            if (text.length < MAX_OUTPUT_CHARS) {
-                text.append(buffer, 0, minOf(count, MAX_OUTPUT_CHARS - text.length))
+            if (text.length < limit) {
+                text.append(buffer, 0, minOf(count, limit - text.length))
             }
-            return text.length >= MAX_OUTPUT_CHARS
+            return text.length >= limit
+        }
+
+        @Synchronized fun append(chunk: String): Boolean {
+            total += chunk.length
+            text.append(chunk, 0, minOf(chunk.length, limit - text.length))
+            return text.length >= limit
         }
 
         @Synchronized fun addOverflowChars(count: Long) {
@@ -503,7 +537,10 @@ object Shell {
         }
 
         @Synchronized fun snapshot(): String = if (total <= text.length) text.toString() else
-            text.toString() + "\n…（输出过长已截断：只保留前 $MAX_OUTPUT_CHARS 字符，完整输出共 $total 字符）"
+            buildString(text.length + 48) {
+                append(text).append("\n…（输出过长已截断：只保留前 ").append(limit)
+                append(" 字符，完整输出共 ").append(total).append(" 字符）")
+            }
     }
 
     /**
@@ -529,7 +566,7 @@ object Shell {
      * The stream is still read to the end after the cap: abandoning it would leave the process
      * blocked on a full pipe, which would turn a chatty command into a hanging one.
      */
-    private fun readInto(reader: BufferedReader, target: OutputCapture) {
+    private fun readInto(reader: Reader, target: OutputCapture) {
         try {
             reader.use { source ->
                 val buffer = streamReadBuffer.get() ?: CharArray(8192)

@@ -45,7 +45,7 @@ class BashToolsTest {
         mockkObject(Shell, TouchFx)
         every { Shell.bundledBash() } returns "/native/libbash.so"
         every { TouchFx.traceCall(any(), tool = any(), detail = any(), matched = any()) } just Runs
-        coEvery { Shell.local(any(), any(), any()) } returns ShellResult(true, "native output", "", 0)
+        coEvery { Shell.local(any(), any(), any(), any()) } returns ShellResult(true, "native output", "", 0)
         capabilities = mockk(relaxed = true)
         every { capabilities.shellTier() } returns ShellTier.LOCAL
         shellTools = ShellTools(mockk<Context>(relaxed = true), capabilities)
@@ -79,7 +79,7 @@ class BashToolsTest {
         assertTrue(result.output.startsWith("[local(app)+bash] exit=0\n"))
         assertTrue(result.output.contains("native output"))
         coVerify(exactly = 1) { Shell.local("printf native", "bash", null) }
-        coVerify(exactly = 0) { Shell.root(any(), any()) }
+        coVerify(exactly = 0) { Shell.root(any(), any(), any()) }
         coVerify(exactly = 0) { Shell.shizuku(any(), any()) }
         coVerify(exactly = 0) { capabilities.ensureRootProbed() }
         verify(exactly = 1) { TouchFx.traceCall(any(), tool = "bash", detail = "printf native", matched = any()) }
@@ -87,12 +87,12 @@ class BashToolsTest {
 
     @Test fun legacyRunShellStillUsesItsExistingAutoPrivilegeRoute() = runBlocking {
         every { capabilities.shellTier() } returns ShellTier.ROOT
-        coEvery { Shell.root("printf legacy") } returns ShellResult(true, "legacy output", "", 0)
+        coEvery { Shell.root("printf legacy", autoNeedsBash = false) } returns ShellResult(true, "legacy output", "", 0)
         val result = registry.find("run_shell")!!.run(args("""{"command":"printf legacy"}"""))
         assertTrue(result.ok)
         assertTrue(result.output.startsWith("[root+bash] exit=0\n"))
-        coVerify(exactly = 1) { Shell.root("printf legacy") }
-        coVerify(exactly = 0) { Shell.local(any(), any(), any()) }
+        coVerify(exactly = 1) { Shell.root("printf legacy", autoNeedsBash = false) }
+        coVerify(exactly = 0) { Shell.local(any(), any(), any(), any()) }
     }
 
     @Test fun nativeBashUsesGrantedRootWithoutSwitchingToSh() = runBlocking {
@@ -102,7 +102,16 @@ class BashToolsTest {
         assertTrue(result.ok)
         assertTrue(result.output.startsWith("[root+bash] exit=0\n"))
         coVerify(exactly = 1) { Shell.root("printf native", "bash") }
-        coVerify(exactly = 0) { Shell.local(any(), any(), any()) }
+        coVerify(exactly = 0) { Shell.local(any(), any(), any(), any()) }
+    }
+
+    @Test fun autoRootReceivesBashRequirementFromPreinspection() = runBlocking {
+        every { capabilities.shellTier() } returns ShellTier.ROOT
+        val command = "[[ -f a ]] && echo ok"
+        coEvery { Shell.root(command, autoNeedsBash = true) } returns ShellResult(true, "ok", "", 0)
+        val result = registry.find("run_shell")!!.run(args("""{"command":"$command"}"""))
+        assertEquals("[root+bash] exit=0\nok", result.output)
+        coVerify(exactly = 1) { Shell.root(command, autoNeedsBash = true) }
     }
 
     @Test fun nativeBashUsesGrantedShizukuWithoutSwitchingToSh() = runBlocking {
@@ -112,8 +121,8 @@ class BashToolsTest {
         assertTrue(result.ok)
         assertTrue(result.output.startsWith("[shizuku(shell)+bash] exit=0\n"))
         coVerify(exactly = 1) { Shell.shizuku("printf native", "bash") }
-        coVerify(exactly = 0) { Shell.local(any(), any(), any()) }
-        coVerify(exactly = 0) { Shell.root(any(), any()) }
+        coVerify(exactly = 0) { Shell.local(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { Shell.root(any(), any(), any()) }
     }
 
     @Test fun deniedShizukuBashFailsWithoutTryingRootOrLocalShell() = runBlocking {
@@ -123,8 +132,8 @@ class BashToolsTest {
         assertFalse(result.ok)
         assertTrue(result.output.contains("exit=13"))
         assertTrue(result.output.contains("permission denied"))
-        coVerify(exactly = 0) { Shell.root(any(), any()) }
-        coVerify(exactly = 0) { Shell.local(any(), any(), any()) }
+        coVerify(exactly = 0) { Shell.root(any(), any(), any()) }
+        coVerify(exactly = 0) { Shell.local(any(), any(), any(), any()) }
     }
 
     @Test fun missingAndBlankCommandsNeverStartAProcess() = runBlocking {
@@ -133,12 +142,12 @@ class BashToolsTest {
             assertFalse(result.ok)
             assertTrue(result.output.contains("command"))
         }
-        coVerify(exactly = 0) { Shell.local(any(), any(), any()) }
+        coVerify(exactly = 0) { Shell.local(any(), any(), any(), any()) }
         verify(exactly = 0) { TouchFx.traceCall(any(), any(), any(), any()) }
     }
 
     @Test fun failureKeepsStdoutStderrAndTheActualExitCode() = runBlocking {
-        coEvery { Shell.local(any(), any(), any()) } returns ShellResult(false, "partial", "syntax error", 2)
+        coEvery { Shell.local(any(), any(), any(), any()) } returns ShellResult(false, "partial", "syntax error", 2)
         val result = run("""{"command":"printf partial"}""")
         assertFalse(result.ok)
         assertTrue(result.output.contains("exit=2"))
@@ -147,7 +156,7 @@ class BashToolsTest {
     }
 
     @Test fun seccompFailureIsReturnedWithoutAnAutomaticShellRetry() = runBlocking {
-        coEvery { Shell.local(any(), any(), any()) } returns ShellResult(false, "", "seccomp rejected Bash", 159)
+        coEvery { Shell.local(any(), any(), any(), any()) } returns ShellResult(false, "", "seccomp rejected Bash", 159)
         val result = run("""{"command":"printf native"}""")
         assertFalse(result.ok)
         assertTrue(result.output.contains("exit=159"))
@@ -159,7 +168,7 @@ class BashToolsTest {
 
     @Test fun unavailableBundledBashIsNotReportedAsASuccessfulShCall() = runBlocking {
         every { Shell.bundledBash() } returns null
-        coEvery { Shell.local(any(), any(), any()) } returns ShellResult(false, "", "没有随包 bash", -1)
+        coEvery { Shell.local(any(), any(), any(), any()) } returns ShellResult(false, "", "没有随包 bash", -1)
         val result = run("""{"command":"printf native"}""")
         assertFalse(result.ok)
         assertTrue(result.output.contains("exit=-1"))
@@ -168,7 +177,7 @@ class BashToolsTest {
     }
 
     @Test fun cancellationRemainsCancellationRatherThanAnOrdinaryToolFailure() = runBlocking {
-        coEvery { Shell.local(any(), any(), any()) } throws CancellationException("user stop")
+        coEvery { Shell.local(any(), any(), any(), any()) } throws CancellationException("user stop")
         val failure = runCatching { run("""{"command":"printf native"}""") }.exceptionOrNull()
         assertTrue(failure is CancellationException)
         assertEquals("user stop", failure?.message)

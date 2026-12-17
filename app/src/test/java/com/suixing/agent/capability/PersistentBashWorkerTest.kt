@@ -79,6 +79,58 @@ class PersistentBashWorkerTest {
         assertEquals("partial", reader.snapshot())
     }
 
+    @Test fun interruptedExitCodeDoesNotLeakTheMarkerIntoOutput() {
+        val marker = "__SX_DONE_interrupted__"
+        val reader = SentinelStreamReader(marker, true)
+        reader.readUntilMarker(chunkedStream(("partial" + marker + ":1").toByteArray(), 4))
+        assertFalse(reader.matched)
+        assertEquals("partial", reader.snapshot())
+    }
+
+    @Test fun commandAndWorkingDirectoryAreQuotedIndependently() {
+        val dir = java.nio.file.Files.createTempDirectory("shell 'dir").toFile()
+        try {
+            val command = "printf '中文'\n"
+            val script = PersistentBashSlot.buildCommandScript(command, dir, "end")
+            val path = dir.absolutePath.replace("'", "'\\''")
+            assertEquals("( cd '$path' && eval 'printf '\\''中文'\\''\n' ) </dev/null", script.substringBefore("\n__sx_rc="))
+            assertEquals("( eval '' ) </dev/null", PersistentBashSlot.buildCommandScript("", null, "end").substringBefore('\n'))
+        } finally {
+            dir.delete()
+        }
+    }
+
+    @Test fun oversizedEncodedCommandNeverStartsAWarmProcess() = runBlocking {
+        var spawns = 0
+        val slot = PersistentBashSlot("test", spawn = { spawns++; null }, submitDrain = {})
+        assertNull(slot.tryExecute("中".repeat(20_000)))
+        assertEquals(0, spawns)
+    }
+
+    @Test fun sentinelAndMultibyteOutputSurviveEverySplitAtTheReadBoundary() {
+        val marker = "__SX_DONE_0123456789abcdef0123456789abcdef__"
+        for (split in 0..marker.length + 8) {
+            val output = "x".repeat(8192 - split) + "🌟中"
+            val reader = SentinelStreamReader(marker, true)
+            reader.readUntilMarker(chunkedStream((output + marker + ":123\n").toByteArray(), 8192))
+            assertTrue("split=$split", reader.matched)
+            assertEquals(123, reader.exitCode)
+            assertEquals(output, reader.snapshot())
+        }
+    }
+
+    @Test fun reusedDrainBufferKeepsStreamsIndependentAndCountsOverflowInUtf16() {
+        val marker = "__SX_DONE_limit__"
+        val text = "🌟中文".repeat(5000)
+        val first = SentinelStreamReader(marker, true, maxOutputChars = 8)
+        first.readUntilMarker(chunkedStream((text + marker + ":0\n").toByteArray(), 37))
+        val second = SentinelStreamReader(marker, false)
+        second.readUntilMarker(chunkedStream((marker + "\n").toByteArray(), 1))
+        assertTrue(first.matched && second.matched)
+        assertEquals("", second.snapshot())
+        assertEquals(text.take(8) + "\n…（输出过长已截断：只保留前 8 字符，完整输出共 20000 字符）", first.snapshot())
+    }
+
     @Test fun sameThreadCoroutinesCannotEnterTheSameSlot() = runBlocking {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

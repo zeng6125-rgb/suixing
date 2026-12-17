@@ -73,7 +73,21 @@ class FileMutationObservationTest {
         val two = FileMutationObservation.begin(listOf(root))
         File(root, "shared").writeText("unknown author")
         assertTrue(one.finish().activities.isEmpty())
-        assertTrue(two.finish().activities.isEmpty())
+        val three = FileMutationObservation.begin(listOf(root))
+        File(root, "another").writeText("still ambiguous")
+        for (observation in listOf(two, three)) {
+            val changes = observation.finish()
+            assertTrue(changes.activities.isEmpty())
+            assertTrue(changes.notice.contains("归属未知"))
+        }
+        val independent = FileMutationObservation.begin(listOf(root))
+        File(root, "final").writeText("known author")
+        assertEquals(FileActivityKind.CREATED, independent.finish().activities.single().kind)
+    }
+
+    @Test fun `no changes leave the tool result intact`() {
+        val result = ToolResult.success("done")
+        assertSame(result, ObservedFileChanges(emptyList()).attach(result))
     }
 
     @Test fun `fileObservationRoots extracts quoted and unquoted safe paths and filters pseudo fs`() {

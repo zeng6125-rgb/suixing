@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
 
 /**
  * `input tap X Y` and friends, when the agent drives another app through the shell
@@ -190,18 +191,20 @@ class ShellTools(
         val shell = shellOverride ?: args.str("shell")?.trim()?.lowercase() ?: "auto"
         if (mode == "root") capabilities.ensureRootProbed()
         val chosen = shellChannel(mode, capabilities.shellTier())
-        val explicit = (args["observe_paths"] as? kotlinx.serialization.json.JsonArray).orEmpty()
-            .mapNotNull { (it as? JsonPrimitive)?.content?.takeIf { value -> java.io.File(value).isAbsolute }?.let { value -> java.io.File(value) } }
+        val explicit = (args["observe_paths"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.content?.let(::File)?.takeIf { file -> file.isAbsolute }
+        }.orEmpty()
         val pre = preInspectShellCommand(command)
+        val strictBash = toolName == "bash"
+        suspend fun executeOnChannel(line: String, needsBash: Boolean? = null): ShellResult = when (chosen) {
+            "root" -> if (strictBash) Shell.root(line, "bash") else Shell.root(line, autoNeedsBash = needsBash)
+            "shizuku" -> Shell.shizuku(line, if (strictBash) "bash" else "sh")
+            else -> Shell.local(line, shell = shell, autoNeedsBash = if (shell == "auto") needsBash else null)
+        }
         return@withContext TouchFx.withUiOperation(context, if (pre.drivesUi) "正在操作屏幕" else null) {
             drawInputFx(command, tool = toolName, precomputed = pre.fx)
             val executeBlock: suspend () -> ToolResult = {
-                val strictBash = toolName == "bash"
-                val result: ShellResult = when (chosen) {
-                    "root" -> if (strictBash) Shell.root(command, "bash") else Shell.root(command)
-                    "shizuku" -> if (strictBash) Shell.shizuku(command, "bash") else Shell.shizuku(command)
-                    else -> Shell.local(command, shell = shell)
-                }
+                val result = executeOnChannel(command, pre.needsBash)
                 val bundled = Shell.bundledBash() != null
                 val label = when (chosen) {
                     "root" -> if (bundled) "root+bash" else "root"
@@ -209,19 +212,11 @@ class ShellTools(
                     else -> if (chosen == "local" && bundled && shell != "sh") "local(app)+bash" else "local(app)"
                 }
                 val prefix = "[$label] exit=${result.exitCode}\n"
-                if (result.ok) {
-                    // **写系统状态要读回核验**（issue #44 第一项）：`exit=0` 不等于生效 ——
-                    // SELinux 拒绝、namespace 写错（system/secure/global）、wrong user 都可能静默失败。
-                    // 模型看到 success 就继续下一步，要等几轮后才暴露。
-                    val verify = if (pre.isSettingPut) {
-                        verifySettingWrite(command, chosen, localShell = shell, strictBash = strictBash)
-                    } else {
-                        null
-                    }
-                    ToolResult.success(prefix + result.render() + (verify ?: ""))
-                } else {
-                    ToolResult.failure(prefix + result.render())
-                }
+                // Read back settings on the same channel even when the write reports success.
+                val verify = if (result.ok && pre.isSettingPut) {
+                    verifySettingWrite(command) { executeOnChannel(it) }
+                } else null
+                ToolResult(result.ok, result.render(prefix = prefix, suffix = verify.orEmpty()))
             }
             if (explicit.isEmpty() && pre.readOnly) {
                 executeBlock()
@@ -240,15 +235,11 @@ class ShellTools(
      * 读回走**同一档位**（root 写就 root 读）：换身份读会读不到或读到别人的值，误报成"未生效"。
      * 不匹配写命令时返回 null（读命令、普通命令不加任何东西，避免噪音）。
      */
-    private suspend fun verifySettingWrite(command: String, chosen: String, localShell: String, strictBash: Boolean): String? {
+    private suspend fun verifySettingWrite(command: String, readBack: suspend (String) -> ShellResult): String? {
         val write = parseSettingWrite(command) ?: return null
         val getCmd = "settings get ${write.ns} ${write.key}"
         val actual = runCatching {
-            val r = when (chosen) {
-                "root" -> if (strictBash) Shell.root(getCmd, "bash") else Shell.root(getCmd)
-                "shizuku" -> if (strictBash) Shell.shizuku(getCmd, "bash") else Shell.shizuku(getCmd)
-                else -> Shell.local(getCmd, shell = localShell)
-            }
+            val r = readBack(getCmd)
             r.takeIf { it.ok }?.stdout?.trim()?.trim('"')
         }.getOrElse { error ->
             if (error is kotlinx.coroutines.CancellationException) throw error

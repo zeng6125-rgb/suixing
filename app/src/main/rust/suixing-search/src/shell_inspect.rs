@@ -6,6 +6,7 @@
 //! 3. `sx_shell_parse_setting_write` (`settings put <system|secure|global> <key> <value>` spans)
 
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR};
+use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
@@ -426,7 +427,7 @@ fn inspect_input_fx(u: &[u16], words: &mut [u32]) {
     }
 
     if may_have_input {
-        let mut checkpoints = Vec::with_capacity(8);
+        let mut checkpoints = Vec::new();
         let mut i = 0;
         while i + 5 < u.len() {
             if !is_word_boundary(u, i) || !starts_with_ascii(u, i, b"input") {
@@ -438,8 +439,8 @@ fn inspect_input_fx(u: &[u16], words: &mut [u32]) {
                 continue;
             }
             checkpoints.clear();
-            let mut pos = skip_ws(u, i + 5);
-            checkpoints.push(pos);
+            let first = skip_ws(u, i + 5);
+            let mut pos = first;
             while pos < u.len() && u[pos] == b'-' as u16 {
                 let after_flag = skip_non_ws(u, pos);
                 if after_flag == pos || after_flag >= u.len() || !is_ascii_ws(u[after_flag]) {
@@ -455,7 +456,7 @@ fn inspect_input_fx(u: &[u16], words: &mut [u32]) {
             }
 
             // Greedy `*` tries longer option chains before shorter ones (`FX_INPUT`).
-            for &action_at in checkpoints.iter().rev() {
+            for action_at in checkpoints.iter().rev().copied().chain([first]) {
                 if (flags & FX_FLAG_TAP) == 0 {
                     if let Some((x, y)) = match_two_coord_action(u, action_at, b"tap") {
                         flags |= FX_FLAG_TAP;
@@ -813,52 +814,95 @@ fn is_git_readonly_subcmd(sub: &[u16]) -> bool {
     SUBS.iter().any(|&lit| eq_ascii(sub, lit))
 }
 
-fn tokenize_simple_segment(seg: &[u16]) -> Option<Vec<Vec<u16>>> {
-    let mut out: Vec<Vec<u16>> = Vec::with_capacity(8);
-    let mut cur: Vec<u16> = Vec::with_capacity(16);
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    let mut has_token = false;
-    for &c in seg {
-        if escaped {
-            cur.push(c);
-            escaped = false;
-            has_token = true;
-            continue;
+// The segment scanner has already validated quotes and substitutions. Borrow plain words
+// and only unquote arguments the classifier actually needs to examine.
+fn shell_words(mut segment: &[u16]) -> impl Iterator<Item = Cow<'_, [u16]>> {
+    std::iter::from_fn(move || {
+        segment = &segment[skip_ws(segment, 0)..];
+        if segment.is_empty() {
+            return None;
         }
-        if c == b'\\' as u16 && !in_single {
-            escaped = true;
-            has_token = true;
-            continue;
-        }
-        if c == b'\'' as u16 && !in_double {
-            in_single = !in_single;
-            has_token = true;
-            continue;
-        }
-        if c == b'"' as u16 && !in_single {
-            in_double = !in_double;
-            has_token = true;
-            continue;
-        }
-        if !in_single && !in_double && is_ascii_ws(c) {
-            if has_token {
-                out.push(std::mem::take(&mut cur));
-                has_token = false;
+        let mut quote = None;
+        let mut i = 0;
+        let mut start = 0;
+        let mut decoded = Vec::new();
+        while i < segment.len() {
+            let c = segment[i];
+            if quote.is_none() && is_ascii_ws(c) {
+                break;
             }
-        } else {
-            cur.push(c);
-            has_token = true;
+            if c == b'\\' as u16 && quote != Some(b'\'' as u16) {
+                decoded.extend_from_slice(&segment[start..i]);
+                start = i + 1;
+                i = (i + 2).min(segment.len());
+                continue;
+            }
+            if quote == Some(c) || (quote.is_none() && matches!(c, 0x22 | 0x27)) {
+                decoded.extend_from_slice(&segment[start..i]);
+                start = i + 1;
+                quote = if quote.is_some() { None } else { Some(c) };
+            }
+            i += 1;
         }
+        let word = if start == 0 {
+            Cow::Borrowed(&segment[..i])
+        } else {
+            decoded.extend_from_slice(&segment[start..i]);
+            Cow::Owned(decoded)
+        };
+        segment = &segment[i..];
+        Some(word)
+    })
+}
+
+fn read_only_segment(segment: &[u16], saw_any: &mut bool) -> bool {
+    let mut words = shell_words(segment);
+    let Some(mut cmd) = words.next() else {
+        return true;
+    };
+    *saw_any = true;
+    while is_env_assignment(&cmd) {
+        let Some(next) = words.next() else {
+            return false;
+        };
+        cmd = next;
     }
-    if in_single || in_double {
-        return None;
+    if eq_ascii(&cmd, b"$BB")
+        || ends_with_ascii(&cmd, b"/libbusybox.so")
+        || eq_ascii(&cmd, b"busybox")
+    {
+        let Some(next) = words.next() else {
+            return false;
+        };
+        cmd = next;
     }
-    if has_token {
-        out.push(cur);
+    let base = cmd.rsplit(|&c| c == b'/' as u16).next().unwrap();
+    if is_strict_readonly_cmd(base) {
+        true
+    } else if eq_ascii(base, b"pm") {
+        words.next().is_some_and(|a| {
+            eq_ascii(&a, b"list") || eq_ascii(&a, b"path") || eq_ascii(&a, b"dump")
+        })
+    } else if eq_ascii(base, b"settings") {
+        words
+            .next()
+            .is_some_and(|a| eq_ascii(&a, b"get") || eq_ascii(&a, b"list"))
+    } else if eq_ascii(base, b"find") {
+        !words.any(|a| is_find_mutation_flag(&a))
+    } else if eq_ascii(base, b"git") {
+        while let Some(arg) = words.next() {
+            if !eq_ascii(&arg, b"-C")
+                && !eq_ascii(&arg, b"--git-dir")
+                && !eq_ascii(&arg, b"--work-tree")
+            {
+                return is_git_readonly_subcmd(&arg);
+            }
+            words.next();
+        }
+        false
+    } else {
+        false
     }
-    Some(out)
 }
 
 fn is_likely_read_only_shell_command(raw: &[u16]) -> bool {
@@ -877,7 +921,7 @@ fn is_likely_read_only_shell_command(raw: &[u16]) -> bool {
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
-    let mut seg_ranges: Vec<(usize, usize)> = Vec::with_capacity(4);
+    let mut saw_any = false;
     let mut seg_start = 0usize;
     let mut i = 0usize;
     while i < u.len() {
@@ -908,89 +952,20 @@ fn is_likely_read_only_shell_command(raw: &[u16]) -> bool {
         if !in_single && !in_double {
             match c {
                 0x3E | 0x28 | 0x29 | 0x7B | 0x7D => return false, // > ( ) { }
-                0x7C | 0x3B | 0x0A => {
-                    seg_ranges.push((seg_start, i));
-                    if c == 0x7C && i + 1 < u.len() && u[i + 1] == 0x7C {
-                        i += 1;
-                    }
-                    seg_start = i + 1;
-                }
-                0x26 => {
-                    if i + 1 < u.len() && u[i + 1] == 0x26 {
-                        seg_ranges.push((seg_start, i));
-                        i += 1;
-                        seg_start = i + 1;
-                    } else {
+                0x7C | 0x3B | 0x0A | 0x26 => {
+                    let doubled = matches!(c, 0x7C | 0x26) && u.get(i + 1) == Some(&c);
+                    if (c == 0x26 && !doubled) || !read_only_segment(&u[seg_start..i], &mut saw_any) {
                         return false;
                     }
+                    i += usize::from(doubled);
+                    seg_start = i + 1;
                 }
                 _ => {}
             }
         }
         i += 1;
     }
-    if in_single || in_double {
-        return false;
-    }
-    seg_ranges.push((seg_start, u.len()));
-    let mut saw_any = false;
-    for (s, e) in seg_ranges {
-        let Some(tokens) = tokenize_simple_segment(&u[s..e]) else {
-            return false;
-        };
-        if tokens.is_empty() {
-            continue;
-        }
-        saw_any = true;
-        let mut idx = 0usize;
-        while idx < tokens.len() && is_env_assignment(&tokens[idx]) {
-            idx += 1;
-        }
-        if idx >= tokens.len() {
-            return false;
-        }
-        let mut cmd = tokens[idx].as_slice();
-        if (eq_ascii(cmd, b"$BB") || ends_with_ascii(cmd, b"/libbusybox.so") || eq_ascii(cmd, b"busybox"))
-            && idx + 1 < tokens.len()
-        {
-            idx += 1;
-            cmd = tokens[idx].as_slice();
-        }
-        let base = match cmd.iter().rposition(|&c| c == b'/' as u16) {
-            Some(slash) => &cmd[slash + 1..],
-            None => cmd,
-        };
-        let arg1 = tokens.get(idx + 1).map(|v| v.as_slice());
-        let ok = if is_strict_readonly_cmd(base) {
-            true
-        } else if eq_ascii(base, b"pm") {
-            matches!(arg1, Some(a) if eq_ascii(a, b"list") || eq_ascii(a, b"path") || eq_ascii(a, b"dump"))
-        } else if eq_ascii(base, b"settings") {
-            matches!(arg1, Some(a) if eq_ascii(a, b"get") || eq_ascii(a, b"list"))
-        } else if eq_ascii(base, b"find") {
-            !tokens[idx + 1..].iter().any(|a| is_find_mutation_flag(a))
-        } else if eq_ascii(base, b"git") {
-            let mut git_idx = idx + 1;
-            while git_idx < tokens.len() {
-                let t = tokens[git_idx].as_slice();
-                if eq_ascii(t, b"-C") || eq_ascii(t, b"--git-dir") || eq_ascii(t, b"--work-tree") {
-                    git_idx += 2;
-                } else {
-                    break;
-                }
-            }
-            tokens
-                .get(git_idx)
-                .map(|sub| is_git_readonly_subcmd(sub))
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        if !ok {
-            return false;
-        }
-    }
-    saw_any
+    !in_single && !in_double && read_only_segment(&u[seg_start..], &mut saw_any) && saw_any
 }
 
 /// Conservative detector for commands that rely on GNU Bash extensions or the bundled `$BB`
@@ -1033,7 +1008,7 @@ fn shell_needs_bash(u: &[u16]) -> bool {
             return true;
         }
         // Bash-specific keywords on word boundaries.
-        if is_word_boundary(u, i) {
+        if is_ascii_word(c) && (i == 0 || !is_ascii_word(u[i - 1])) {
             const BASH_WORDS: &[&[u8]] = &[
                 b"declare", b"typeset", b"local", b"source", b"function", b"shopt", b"mapfile",
                 b"readarray", b"pushd", b"popd", b"select", b"bash",
@@ -1165,6 +1140,36 @@ mod tests {
         assert!(parse_setting_write(&u16s("settings put global k  ")).is_some());
         assert!(parse_setting_write(&u16s("settings put global k 1\n2")).is_none());
         assert!(parse_setting_write(&u16s("settings put global k 1\n\n")).is_none());
+    }
+
+    #[test]
+    fn readonly_pipeline_checks_each_program_and_quoted_flags() {
+        for s in [
+            "  id ; | pwd && uname -a  ",
+            "A='a b' \"$BB\" grep -n 'foo > bar' file | head -n 10",
+            "c\\at a\\ b | /system/bin/head -n 1",
+            "git -C 'repo dir' --git-dir foo status --short",
+            "find . -name 'a|b' | busybox sort",
+            "settings 'get' system screen_brightness",
+        ] {
+            assert!(is_likely_read_only_shell_command(&u16s(s)), "{s}");
+        }
+        for s in [
+            " ; ; ",
+            "VAR=x",
+            "id | A=x",
+            "id; touch file",
+            "id && echo a > file",
+            "find . -name '*.tmp' -'del'ete",
+            "find . -name x -exec",
+            "echo \"$(id)\"",
+            "echo 'unfinished",
+            "git -C 'repo dir' commit",
+            "pm clear example",
+            "settings put system key value",
+        ] {
+            assert!(!is_likely_read_only_shell_command(&u16s(s)), "{s}");
+        }
     }
 
     #[test]

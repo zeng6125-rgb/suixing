@@ -336,7 +336,7 @@ class AgentWorkflowVerificationTest {
             every { TouchFx.traceCall(any(), tool = any(), detail = any(), matched = any()) } just Runs
             val created = java.io.File(workspace, "from-script.txt")
             val edited = java.io.File(workspace, "edited.txt").apply { writeText("before\n") }
-            coEvery { Shell.local("run arbitrary script", "auto", null) } answers {
+            coEvery { Shell.local("run arbitrary script", "auto", null, autoNeedsBash = false) } answers {
                 created.writeText("made by script\n")
                 ShellResult(true, "", "", 0)
             }

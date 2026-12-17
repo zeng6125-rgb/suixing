@@ -11,13 +11,18 @@ import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
-import java.util.UUID
 
 internal data class ObservedFileChanges(val activities: List<FileActivity>, val notice: String = "") {
-    fun attach(result: ToolResult): ToolResult = result.copy(
-        fileActivities = result.fileActivities + activities.filter { candidate -> result.fileActivities.none { it.path == candidate.path } },
-        output = result.output + notice.takeIf { it.isNotEmpty() }?.let { "\n[$it]" }.orEmpty(),
-    )
+    fun attach(result: ToolResult): ToolResult {
+        if (activities.isEmpty() && notice.isEmpty()) return result
+        val files = if (result.fileActivities.isEmpty()) activities else {
+            result.fileActivities + activities.filter { candidate -> result.fileActivities.none { it.path == candidate.path } }
+        }
+        return result.copy(
+            fileActivities = files,
+            output = if (notice.isEmpty()) result.output else "${result.output}\n[$notice]",
+        )
+    }
 }
 
 internal class ObservedFileCancellation(val changes: ObservedFileChanges, cause: kotlinx.coroutines.CancellationException) :
@@ -57,7 +62,6 @@ internal class FileMutationObservation private constructor(
 ) {
     private data class State(val size: Long, val digest: String?, val text: String?, val identity: String?)
     private data class Snapshot(val files: Map<String, State>, val completeRoots: Set<String>, val limited: Boolean)
-    private val id = UUID.randomUUID().toString()
     @Volatile private var overlapping = false
     private val nativeHandle = java.util.concurrent.atomic.AtomicLong(0L)
     private var before: Snapshot = Snapshot(emptyMap(), emptySet(), true)
@@ -65,7 +69,7 @@ internal class FileMutationObservation private constructor(
     private var finished: ObservedFileChanges? = null
     fun abandon() {
         nativeHandle.getAndSet(0L).takeIf { it > 0L }?.let(NativeFileObservation::release)
-        synchronized(active) { active.remove(id) }
+        synchronized(active) { active.remove(this) }
     }
     @Synchronized fun finish(): ObservedFileChanges {
         finished?.let { return it }
@@ -84,20 +88,20 @@ internal class FileMutationObservation private constructor(
                 } else {
                     result
                 }
-                active.remove(id)
+                active.remove(this)
                 finished = finalResult
                 finalResult
             }
         }
-        val after = try { snapshot() } catch (_: Exception) { null }
+        val after = try { if (overlapping) null else snapshot() } catch (_: Exception) { null }
             catch (error: Throwable) { abandon(); throw error }
         return synchronized(active) {
             val result = when {
-                after == null -> ObservedFileChanges(emptyList(), "文件变更统计未知：无法完成文件观测")
                 overlapping -> ObservedFileChanges(emptyList(), "文件变更归属未知：观测期间有其它文件操作")
+                after == null -> ObservedFileChanges(emptyList(), "文件变更统计未知：无法完成文件观测")
                 else -> changes(before, after)
             }
-            active.remove(id)
+            active.remove(this)
             finished = result
             result
         }
@@ -145,6 +149,7 @@ internal class FileMutationObservation private constructor(
         val files = LinkedHashMap<String, State>()
         val visited = HashMap<String, Boolean>()
         val complete = HashSet<String>()
+        val buffer = ByteArray(8192)
         var entries = 0
         var remainingHash = 16L * 1024 * 1024
         var remainingText = 2 * 1024 * 1024
@@ -173,10 +178,9 @@ internal class FileMutationObservation private constructor(
                     if (attrs.size() <= 4L * 1024 * 1024 && attrs.size() <= remainingHash) {
                         val hash = MessageDigest.getInstance("SHA-256")
                         val bytes = if (attrs.size() <= 128 * 1024 && attrs.size() <= remainingText)
-                            java.io.ByteArrayOutputStream(attrs.size().toInt()) else null
+                            ByteArray(attrs.size().toInt()) else null
                         var readTotal = 0L
                         file.inputStream().use { input ->
-                            val buffer = ByteArray(8192)
                             while (true) {
                                 val count = input.read(buffer)
                                 if (count < 0) break
@@ -184,7 +188,7 @@ internal class FileMutationObservation private constructor(
                                 if (readTotal > attrs.size() || readTotal > remainingHash || System.nanoTime() > deadline)
                                     throw java.io.IOException("file changed or observation budget reached")
                                 hash.update(buffer, 0, count)
-                                bytes?.write(buffer, 0, count)
+                                if (bytes != null) buffer.copyInto(bytes, readTotal.toInt() - count, 0, count)
                             }
                         }
                         remainingHash -= readTotal
@@ -192,9 +196,9 @@ internal class FileMutationObservation private constructor(
                         if (readTotal == attrs.size() && end.size() == attrs.size() && end.lastModifiedTime() == attrs.lastModifiedTime() && end.fileKey() == attrs.fileKey()) {
                             digest = formatHexLower(hash.digest())
                             if (bytes != null) {
-                                remainingText -= bytes.size()
+                                remainingText -= bytes.size
                                 text = runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
+                                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
                                     .takeUnless { '\u0000' in it } }.getOrNull()
                             }
                         } else limited = true
@@ -211,7 +215,7 @@ internal class FileMutationObservation private constructor(
     }
 
     companion object {
-        private val active = LinkedHashMap<String, FileMutationObservation>()
+        private val active = LinkedHashSet<FileMutationObservation>()
         /** Native file tools may run in another session while a shell observation is open. */
         fun noteIndependentMutation(file: File) {
             synchronized(active) {
@@ -220,7 +224,7 @@ internal class FileMutationObservation private constructor(
             val path = runCatching { file.canonicalPath }.getOrNull() ?: return
             synchronized(active) {
                 if (active.isEmpty()) return
-                active.values.forEach { observation ->
+                active.forEach { observation ->
                     if (observation.roots.any { path == it.path || path.startsWith(it.path + File.separator) }) observation.overlapping = true
                 }
             }
@@ -233,12 +237,14 @@ internal class FileMutationObservation private constructor(
                 .take(12)
             val observation = FileMutationObservation(canonical, maxEntries)
             synchronized(active) {
-                active.values.forEach { other ->
+                active.forEach { other ->
                     if (canonical.any { one -> other.roots.any { two ->
                         one.path == two.path || one.path.startsWith(two.path + File.separator) || two.path.startsWith(one.path + File.separator)
                     } }) { observation.overlapping = true; other.overlapping = true }
                 }
-                active[observation.id] = observation
+                active.add(observation)
+                // Remain registered so later commands still detect the overlap.
+                if (observation.overlapping) return observation
             }
             try {
                 val forceLimited = canonical.isEmpty() || requested.size != canonical.size

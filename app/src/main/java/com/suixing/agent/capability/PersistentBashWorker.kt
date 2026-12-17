@@ -13,8 +13,6 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.coroutines.CoroutineContext
 
@@ -81,11 +79,11 @@ internal class PersistentBashSlot(
     }
 
     private fun executeLocked(command: String, cwd: File?, context: CoroutineContext): ShellResult? {
-        val live = ensureHealthyWorker(context) ?: return null
         val marker = "__SX_DONE_${UUID.randomUUID().toString().replace("-", "")}__"
         val payload = buildCommandScript(command, cwd, marker)
         val payloadBytes = payload.toByteArray(Charsets.UTF_8)
         if (payloadBytes.size > MAX_PIPE_WRITE_BYTES) return null
+        val live = ensureHealthyWorker(context) ?: return null
 
         val outReader = SentinelStreamReader(marker, expectExitCode = true, maxOutputChars = maxOutputChars)
         val errReader = SentinelStreamReader(marker, expectExitCode = false, maxOutputChars = maxOutputChars)
@@ -264,16 +262,10 @@ internal class PersistentBashSlot(
         private const val MAX_PIPE_WRITE_BYTES = 56 * 1024
         private const val HANDSHAKE_TIMEOUT_MS = 5_000L
 
-        internal fun quotePosix(text: String): String = "'" + text.replace("'", "'\\''") + "'"
-
         internal fun buildCommandScript(command: String, cwd: File?, marker: String): String {
-            val quotedCmd = quotePosix(command)
-            val body = if (cwd != null && cwd.isDirectory) {
-                "( cd ${quotePosix(cwd.absolutePath)} && eval $quotedCmd ) </dev/null"
-            } else {
-                "( eval $quotedCmd ) </dev/null"
-            }
-            return "$body\n__sx_rc=$?\nprintf '%s:%d\\n' '$marker' \"\$__sx_rc\"\nprintf '%s\\n' '$marker' >&2\n"
+            val cd = if (cwd != null && cwd.isDirectory) "cd ${quotePosix(cwd.absolutePath)} && " else ""
+            return "( ${cd}eval ${quotePosix(command)} ) </dev/null\n__sx_rc=$?\n" +
+                "printf '%s:%d\\n' '$marker' \"\$__sx_rc\"\nprintf '%s\\n' '$marker' >&2\n"
         }
 
         private fun awaitReadyToken(stream: InputStream, token: String): Boolean {
@@ -314,184 +306,103 @@ internal class PersistentBashSlot(
  * overflow characters identically to `Shell.OutputCapture`.
  */
 internal class SentinelStreamReader(
-    private val marker: String,
+    marker: String,
     private val expectExitCode: Boolean,
-    private val maxOutputChars: Int = 32 * 1024,
+    maxOutputChars: Int = 32 * 1024,
 ) {
     private val markerBytes = marker.toByteArray(Charsets.UTF_8)
-    private val lock = Any()
-    private val captured = StringBuilder(512)
-    private val totalChars = AtomicLong(0L)
-    private val exitCodeRef = AtomicInteger(-1)
-    private val matchedRef = AtomicBoolean(false)
+    private val output = Shell.OutputCapture(maxOutputChars)
+    private var capped = false
+    var matched = false
+        private set
+    var exitCode = -1
+        private set
 
-    val matched: Boolean get() = matchedRef.get()
-    val exitCode: Int get() = exitCodeRef.get()
-
-    fun snapshot(): String = synchronized(lock) {
-        val total = totalChars.get()
-        if (total <= captured.length) {
-            captured.toString()
-        } else {
-            captured.toString() +
-                "\n…（输出过长已截断：只保留前 $maxOutputChars 字符，完整输出共 $total 字符）"
-        }
-    }
+    fun snapshot(): String = output.snapshot()
 
     fun readUntilMarker(stream: BufferedInputStream) {
-        val buf = ByteArray(8192)
-        // Accumulate bytes in a bounded pending buffer so a marker split across read() chunks is
-        // always detected, while bytes strictly before the sliding window are flushed immediately.
-        val pending = ByteArrayBuffer(16384)
-        val keepWindow = markerBytes.size + 32
-
+        // One drain per thread. Keep only the undecided suffix between reads.
+        val bytes = readBuffer.get()!!
+        val keep = markerBytes.size + 32
+        var size = 0
         while (true) {
-            val n = try { stream.read(buf) } catch (_: Throwable) { -1 }
-            if (n < 0) break
-            if (n == 0) continue
-            pending.append(buf, 0, n)
-
-            val hit = pending.indexOf(markerBytes)
-            if (hit >= 0) {
-                // We found the marker! Now ensure we also have its trailing '\n' (and exit code).
-                val afterMarker = hit + markerBytes.size
-                var nl = pending.indexOfByte(b = '\n'.code.toByte(), from = afterMarker)
-                while (nl < 0) {
-                    val more = try { stream.read(buf) } catch (_: Throwable) { -1 }
-                    if (more < 0) break
-                    if (more > 0) {
-                        pending.append(buf, 0, more)
-                        nl = pending.indexOfByte(b = '\n'.code.toByte(), from = afterMarker)
-                    }
-                }
-                if (hit > 0) {
-                    emitBytes(pending.rawArray(), 0, hit)
-                }
-                if (nl >= 0) {
-                    if (expectExitCode) {
-                        val suffix = String(
-                            pending.rawArray(),
-                            afterMarker,
-                            nl - afterMarker,
-                            Charsets.UTF_8,
-                        ).trim()
-                        if (suffix.startsWith(":")) {
-                            exitCodeRef.set(suffix.substring(1).toIntOrNull() ?: -1)
-                            matchedRef.set(true)
-                        }
-                    } else {
-                        matchedRef.set(true)
-                    }
-                }
+            val n = try { stream.read(bytes, size, minOf(READ_SIZE, bytes.size - size)) } catch (_: Throwable) { -1 }
+            if (n < 0) {
+                val hit = findMarker(bytes, size)
+                emit(bytes, if (hit < 0) size else hit)
                 return
             }
-
-            // Flush everything strictly before the last `keepWindow` bytes so memory stays O(1)
-            // even on multi-megabyte outputs, respecting UTF-8 continuation byte boundaries.
-            if (pending.size > keepWindow) {
-                var flushLen = pending.size - keepWindow
-                // Do not split a multi-byte UTF-8 sequence at the flush boundary.
-                var back = 0
-                while (flushLen > 0 && back < 3 && (pending.rawArray()[flushLen].toInt() and 0xC0) == 0x80) {
-                    flushLen--
-                    back++
+            size += n
+            val hit = findMarker(bytes, size)
+            if (hit >= 0) {
+                val start = hit + markerBytes.size
+                var end = start
+                while (end < size && bytes[end] != '\n'.code.toByte()) end++
+                if (end < size) {
+                    emit(bytes, hit)
+                    if (expectExitCode) {
+                        if (start == end || bytes[start] != ':'.code.toByte()) return
+                        exitCode = String(bytes, start + 1, end - start - 1, Charsets.UTF_8).trim().toIntOrNull() ?: -1
+                    }
+                    matched = true
+                    return
                 }
-                if (flushLen > 0) {
-                    emitBytes(pending.rawArray(), 0, flushLen)
-                    pending.discardPrefix(flushLen)
-                }
+                // The terminator may arrive in the next read. Its exit code fits in the suffix.
+                if (size - hit >= keep) return
             }
-        }
-
-        // EOF before marker (process exited unexpectedly).
-        if (pending.size > 0) {
-            emitBytes(pending.rawArray(), 0, pending.size)
+            if (size <= keep) continue
+            var flush = size - keep
+            // Keep a split UTF-8 code point with the next chunk.
+            val minFlush = maxOf(0, flush - 3)
+            while (flush > minFlush && bytes[flush].toInt() and 0xC0 == 0x80) flush--
+            if (flush == 0) continue
+            emit(bytes, flush)
+            bytes.copyInto(bytes, 0, flush, size)
+            size -= flush
         }
     }
 
-    private fun emitBytes(bytes: ByteArray, offset: Int, length: Int) {
-        if (length <= 0) return
-        val capped = synchronized(lock) { captured.length >= maxOutputChars }
-        if (capped) {
-            totalChars.addAndGet(countUtf16CodeUnits(bytes, offset, length))
+    private fun findMarker(bytes: ByteArray, size: Int): Int {
+        val first = markerBytes[0]
+        val limit = size - markerBytes.size
+        var i = 0
+        while (i <= limit) {
+            if (bytes[i] == first) {
+                var j = 1
+                while (j < markerBytes.size && bytes[i + j] == markerBytes[j]) j++
+                if (j == markerBytes.size) return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun emit(bytes: ByteArray, length: Int) {
+        if (length == 0) return
+        if (!capped) {
+            capped = output.append(String(bytes, 0, length, Charsets.UTF_8))
             return
         }
-        val chunk = String(bytes, offset, length, Charsets.UTF_8)
-        synchronized(lock) {
-            totalChars.addAndGet(chunk.length.toLong())
-            val remaining = maxOutputChars - captured.length
-            if (remaining > 0) {
-                captured.append(chunk, 0, minOf(chunk.length, remaining))
-            }
-        }
-    }
-
-    private fun countUtf16CodeUnits(bytes: ByteArray, offset: Int, length: Int): Long {
+        // Count UTF-16 units without building strings for discarded output.
         var units = 0L
-        var i = offset
-        val end = offset + length
-        while (i < end) {
+        var i = 0
+        while (i < length) {
             val b = bytes[i].toInt() and 0xFF
-            when {
-                b < 0x80 -> { units++; i++ }
-                (b and 0xE0) == 0xC0 -> { units++; i += 2 }
-                (b and 0xF0) == 0xE0 -> { units++; i += 3 }
-                (b and 0xF8) == 0xF0 -> { units += 2; i += 4 }
-                else -> { units++; i++ }
+            units++
+            i += when {
+                b < 0xC0 -> 1
+                b < 0xE0 -> 2
+                b < 0xF0 -> 3
+                b < 0xF8 -> { units++; 4 }
+                else -> 1
             }
         }
-        return units
+        output.addOverflowChars(units)
     }
 
-    private class ByteArrayBuffer(initialCapacity: Int) {
-        private var data = ByteArray(initialCapacity)
-        var size = 0
-            private set
-
-        fun rawArray(): ByteArray = data
-
-        fun append(src: ByteArray, offset: Int, len: Int) {
-            val needed = size + len
-            if (needed > data.size) {
-                var cap = data.size.coerceAtLeast(1024)
-                while (cap < needed) cap = cap shl 1
-                data = data.copyOf(cap)
-            }
-            System.arraycopy(src, offset, data, size, len)
-            size = needed
-        }
-
-        fun discardPrefix(count: Int) {
-            val remaining = size - count
-            if (remaining > 0) {
-                System.arraycopy(data, count, data, 0, remaining)
-            }
-            size = remaining.coerceAtLeast(0)
-        }
-
-        fun indexOfByte(b: Byte, from: Int): Int {
-            for (i in from until size) {
-                if (data[i] == b) return i
-            }
-            return -1
-        }
-
-        fun indexOf(needle: ByteArray): Int {
-            val nLen = needle.size
-            if (nLen == 0) return 0
-            val limit = size - nLen
-            if (limit < 0) return -1
-            val first = needle[0]
-            var i = 0
-            while (i <= limit) {
-                if (data[i] == first) {
-                    var j = 1
-                    while (j < nLen && data[i + j] == needle[j]) j++
-                    if (j == nLen) return i
-                }
-                i++
-            }
-            return -1
-        }
+    private companion object {
+        const val READ_SIZE = 8192
+        // Headroom for a split marker, its exit code and an incomplete UTF-8 character.
+        val readBuffer = ThreadLocal.withInitial { ByteArray(READ_SIZE + 128) }
     }
 }

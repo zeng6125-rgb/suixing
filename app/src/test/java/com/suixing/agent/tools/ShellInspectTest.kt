@@ -194,4 +194,14 @@ class ShellInspectTest {
         val cut = com.suixing.agent.capability.ShellResult(true, "abcdefghij", "", 0).render(limit = 5)
         assertEquals("abcde\n…（输出过长已截断：仅显示前 5 字，本条输出共 10 字符）", cut)
     }
+
+    @Test fun channelAndVerificationStayOutsideTheOutputLimit() {
+        val result = com.suixing.agent.capability.ShellResult(true, "  hello ", " warn ", 0)
+        for (limit in 0..22) {
+            assertEquals("header\n" + result.render(limit) + "\nchecked",
+                result.render(limit, prefix = "header\n", suffix = "\nchecked"))
+        }
+        val empty = com.suixing.agent.capability.ShellResult(true, "", "", 0)
+        assertEquals("header\n(无输出)\nchecked", empty.render(prefix = "header\n", suffix = "\nchecked"))
+    }
 }
