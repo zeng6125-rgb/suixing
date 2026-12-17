@@ -283,6 +283,38 @@ class OnboardingFlowTest {
     }
 
     @Test
+    fun `portal can stop drawing the onboarding tree on the first open frame`() {
+        for (hz in listOf(60, 90, 120, 144)) {
+            val step = 1000f / (hz * LAUNCH_CEREMONY_MS)
+            val firstOpen = (0..hz).asSequence()
+                .map { evaluateLaunchCeremony(it * step) }
+                .first { it.irisProgress > 0f }
+            assertEquals(0f, firstOpen.contentAlpha, 0f)
+            assertEquals(0f, firstOpen.orbAlpha, 0f)
+            assertEquals(0f, firstOpen.captionAlpha, 0f)
+            assertEquals(1f, firstOpen.ring1Progress, 0f)
+            assertEquals(1f, firstOpen.ring2Progress, 0f)
+            assertEquals(1f, firstOpen.rayProgress, 0f)
+        }
+    }
+
+    @Test
+    fun `portal opens continuously without a large radius jump at 60 Hz`() {
+        val frameStep = 1000f / (60f * LAUNCH_CEREMONY_MS)
+        var previous = 0f
+        var progress = 0f
+        while (progress < 1f) {
+            progress = (progress + frameStep).coerceAtMost(1f)
+            val frame = evaluateLaunchCeremony(progress)
+            if (frame.irisProgress > 0f) assertEquals(0f, frame.contentAlpha, 0f)
+            val delta = frame.irisProgress - previous
+            assertTrue("Radius changed by $delta at $progress", delta in 0f..0.10f)
+            previous = frame.irisProgress
+        }
+        assertEquals(1f, previous, 0.001f)
+    }
+
+    @Test
     fun `evaluateLaunchCeremony progresses cleanly through recede, bloom, and portal iris beats`() {
         val start = evaluateLaunchCeremony(0f)
         assertEquals(1f, start.contentAlpha, 0.001f)

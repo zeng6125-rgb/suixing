@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,18 +56,19 @@ fun FullScreenOverlay(
 /**
  * 首次启动引导的专属覆盖层：
  * - 进入引导时轻盈浮现（微缩放大 + 淡入）；
- * - 点击「开始使用」或跳过完成时向前方放大消散，与底层主页的景深浮起形成无缝「步入应用」动效。
+ * - 跳过时放大消散；「开始使用」的虹膜已完成揭幕，直接移除覆盖层。
  */
 @Composable
 fun OnboardingOverlay(
     visible: Boolean,
+    viaPortal: Boolean,
     content: @Composable () -> Unit,
 ) {
     AnimatedVisibility(
         visible = visible,
         modifier = OverlayHighFrameRateModifier,
         enter = OnboardingOverlayEnter,
-        exit = OnboardingOverlayExit,
+        exit = if (viaPortal) ExitTransition.None else OnboardingOverlayExit,
     ) {
         content()
     }

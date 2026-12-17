@@ -11,6 +11,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -57,10 +58,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -71,17 +74,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -89,7 +89,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -154,7 +153,8 @@ enum class OnboardingStep(val label: String) {
 
 private const val PAGE_MS = 320
 private const val PAGE_EXIT_MS = 240
-private const val LAUNCH_CEREMONY_MS = 880
+internal const val LAUNCH_CEREMONY_MS = 800
+private const val IRIS_START = 0.54f
 
 private const val LAUNCH_RAY_COUNT = 12
 private const val GOLDEN_ANGLE_RAD = 2.39996323
@@ -163,8 +163,9 @@ private val LaunchRaySin = FloatArray(LAUNCH_RAY_COUNT) { i -> sin(i * GOLDEN_AN
 private val MedallionSparkCos = FloatArray(4) { i -> cos((45.0 + i * 90.0) * (PI / 180.0)).toFloat() }
 private val MedallionSparkSin = FloatArray(4) { i -> sin((45.0 + i * 90.0) * (PI / 180.0)).toFloat() }
 
-private val PortalIrisEasing = CubicBezierEasing(0.22f, 0f, 0.12f, 1f)
+private val PortalIrisEasing = CubicBezierEasing(0.32f, 0f, 0.36f, 1f)
 private val OrbPopOvershootEasing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)
+private const val WAVE_STROKE_BUCKETS = 32
 private val OnboardingPageSlideSpec = spring<IntOffset>(
     dampingRatio = 0.92f,
     stiffness = 480f,
@@ -233,7 +234,6 @@ private val ReadyMedallionHaloSpec = tween<Float>(760, easing = REVEAL_EASING)
 @androidx.compose.runtime.Immutable
 internal data class LaunchCeremonyFrame(
     val contentAlpha: Float,
-    val contentScale: Float,
     val orbAlpha: Float,
     val orbScale: Float,
     val captionAlpha: Float,
@@ -248,26 +248,24 @@ internal fun evaluateLaunchCeremony(raw: Float): LaunchCeremonyFrame {
 
     val contentEase = REVEAL_EASING.transform((t / 0.28f).coerceIn(0f, 1f))
     val contentAlpha = 1f - contentEase
-    val contentScale = 1f - 0.07f * contentEase
 
     val orbAppear = REVEAL_EASING.transform(((t - 0.06f) / 0.20f).coerceIn(0f, 1f))
-    val orbVanish = REVEAL_EASING.transform(((t - 0.50f) / 0.16f).coerceIn(0f, 1f))
+    val orbVanish = FastOutSlowInEasing.transform(((t - 0.42f) / (IRIS_START - 0.42f)).coerceIn(0f, 1f))
     val orbAlpha = (orbAppear * (1f - orbVanish)).coerceIn(0f, 1f)
     val orbPop = OrbPopOvershootEasing.transform(((t - 0.06f) / 0.34f).coerceIn(0f, 1f))
     val orbScale = (0.42f + 0.58f * orbPop) + 0.18f * orbVanish
 
     val capIn = REVEAL_EASING.transform(((t - 0.16f) / 0.16f).coerceIn(0f, 1f))
-    val capOut = REVEAL_EASING.transform(((t - 0.48f) / 0.14f).coerceIn(0f, 1f))
+    val capOut = FastOutSlowInEasing.transform(((t - 0.39f) / (IRIS_START - 0.39f)).coerceIn(0f, 1f))
     val captionAlpha = (capIn * (1f - capOut)).coerceIn(0f, 1f)
 
-    val ring1 = ((t - 0.14f) / 0.44f).coerceIn(0f, 1f)
-    val ring2 = ((t - 0.24f) / 0.44f).coerceIn(0f, 1f)
-    val rays = ((t - 0.14f) / 0.48f).coerceIn(0f, 1f)
-    val iris = PortalIrisEasing.transform(((t - 0.54f) / 0.46f).coerceIn(0f, 1f))
+    val ring1 = ((t - 0.14f) / 0.30f).coerceIn(0f, 1f)
+    val ring2 = ((t - 0.24f) / (IRIS_START - 0.24f)).coerceIn(0f, 1f)
+    val rays = ((t - 0.14f) / (IRIS_START - 0.14f)).coerceIn(0f, 1f)
+    val iris = PortalIrisEasing.transform(((t - IRIS_START) / (1f - IRIS_START)).coerceIn(0f, 1f))
 
     return LaunchCeremonyFrame(
         contentAlpha = contentAlpha,
-        contentScale = contentScale,
         orbAlpha = orbAlpha,
         orbScale = orbScale,
         captionAlpha = captionAlpha,
@@ -341,6 +339,7 @@ private object OnboardingCache {
 fun OnboardingHost(
     onClose: () -> Unit,
     onLaunchStart: () -> Unit = {},
+    onReadyForReveal: () -> Unit = {},
     portalReveal: MutableFloatState? = null,
 ) {
     var step by remember { mutableStateOf(OnboardingStep.WELCOME) }
@@ -348,9 +347,14 @@ fun OnboardingHost(
     val focusManager = LocalFocusManager.current
     var saved by remember { mutableStateOf(false) }
     var launching by remember { mutableStateOf(false) }
-    val ceremonyProgress = remember { Animatable(0f) }
+    val ceremonyFrame = remember { mutableStateOf(evaluateLaunchCeremony(0f)) }
+    val pageAlpha = remember { mutableFloatStateOf(1f) }
+    val irisReveal = portalReveal ?: remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(step) { focusManager.clearFocus(force = true) }
+    LaunchedEffect(step) {
+        focusManager.clearFocus(force = true)
+        if (step == OnboardingStep.READY) onReadyForReveal()
+    }
 
     val welcomeScroll = rememberScrollState()
     val appearanceScroll = rememberScrollState()
@@ -386,10 +390,6 @@ fun OnboardingHost(
         if (mine == null || !mine.touched) draft = fresh
     }
 
-    DisposableEffect(Unit) {
-        onDispose { OnboardingCache.seed = null }
-    }
-
     val current = draft
 
     fun persistAndMarkSeen() {
@@ -408,15 +408,29 @@ fun OnboardingHost(
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            if (launching && !saved) persistAndMarkSeen()
+            OnboardingCache.seed = null
+        }
+    }
+
     LaunchedEffect(launching) {
         if (!launching) return@LaunchedEffect
-        ceremonyProgress.animateTo(
+        animate(
+            initialValue = 0f,
             targetValue = 1f,
             animationSpec = tween(durationMillis = LAUNCH_CEREMONY_MS, easing = LinearEasing),
-        ) {
-            portalReveal?.floatValue = evaluateLaunchCeremony(value).irisProgress
+        ) { progress, _ ->
+            val frame = evaluateLaunchCeremony(progress)
+            if (frame.irisProgress == 0f) {
+                pageAlpha.floatValue = frame.contentAlpha
+                ceremonyFrame.value = frame
+            } else {
+                irisReveal.floatValue = frame.irisProgress
+            }
         }
-        portalReveal?.floatValue = 1f
+        persistAndMarkSeen()
         onClose()
     }
 
@@ -430,7 +444,6 @@ fun OnboardingHost(
     val finish: () -> Unit = {
         if (!launching) {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            persistAndMarkSeen()
             onLaunchStart()
             launching = true
         }
@@ -443,70 +456,62 @@ fun OnboardingHost(
 
     val backgroundColor = MaterialTheme.colorScheme.background
     val scheme = MaterialTheme.colorScheme
-    val density = LocalDensity.current
     val bottomFadeBrush = remember(backgroundColor) {
         Brush.verticalGradient(listOf(Color.Transparent, backgroundColor))
     }
-    val irisPath = remember { Path() }
-    val irisOuterStroke = remember(density) { Stroke(width = with(density) { 12.dp.toPx() }) }
-    val irisMainStroke = remember(density) { Stroke(width = with(density) { 3.dp.toPx() }) }
-    val irisInnerStroke = remember(density) { Stroke(width = with(density) { 1.5.dp.toPx() }) }
-    val irisInnerInsetPx = remember(density) { with(density) { 2.dp.toPx() } }
 
     Box(
         Modifier
             .fillMaxSize()
             .preferredFrameRate(FrameRateCategory.High)
-            .drawWithContent {
-                val frame = evaluateLaunchCeremony(ceremonyProgress.value)
-                val iris = frame.irisProgress
-                if (iris <= 0.001f) {
-                    drawContent()
-                    return@drawWithContent
+            .drawWithCache {
+                val outer = Stroke(width = 12.dp.toPx())
+                val main = Stroke(width = 3.dp.toPx())
+                val inner = Stroke(width = 1.5.dp.toPx())
+                val inset = 2.dp.toPx()
+                val maxRadius = hypot(size.width, size.height) / 2f + outer.width / 2f
+                val cover = Stroke(width = maxRadius)
+                onDrawWithContent {
+                    val iris = irisReveal.floatValue
+                    if (iris <= 0f) {
+                        drawContent()
+                        return@onDrawWithContent
+                    }
+                    if (iris >= 1f) return@onDrawWithContent
+
+                    // 宽圆环的内缘是揭幕半径，外缘始终越过四角，无需反向裁剪整棵引导页。
+                    val radius = maxRadius * iris
+                    drawCircle(backgroundColor, radius = radius + cover.width / 2f, style = cover)
+                    val fade = 1f - iris * 0.45f
+                    drawCircle(scheme.primary, radius = radius, alpha = 0.34f * fade, style = outer)
+                    drawCircle(scheme.primary, radius = radius, alpha = 0.92f * fade, style = main)
+                    drawCircle(
+                        color = scheme.tertiary,
+                        radius = (radius - inset).coerceAtLeast(0f),
+                        alpha = 0.55f * fade,
+                        style = inner,
+                    )
                 }
-                if (iris >= 0.999f) return@drawWithContent
-                val c = Offset(size.width / 2f, size.height / 2f)
-                val maxR = hypot(c.x, c.y) * 1.08f
-                val r = maxR * iris
-                irisPath.reset()
-                irisPath.addOval(Rect(center = c, radius = r))
-                clipPath(irisPath, clipOp = ClipOp.Difference) {
-                    this@drawWithContent.drawContent()
-                }
-                val rimFade = (1f - iris * 0.45f).coerceIn(0f, 1f)
-                drawCircle(
-                    color = scheme.primary.copy(alpha = 0.34f * rimFade),
-                    radius = r,
-                    center = c,
-                    style = irisOuterStroke,
-                )
-                drawCircle(
-                    color = scheme.primary.copy(alpha = 0.92f * rimFade),
-                    radius = r,
-                    center = c,
-                    style = irisMainStroke,
-                )
-                drawCircle(
-                    color = scheme.tertiary.copy(alpha = 0.55f * rimFade),
-                    radius = (r - irisInnerInsetPx).coerceAtLeast(0f),
-                    center = c,
-                    style = irisInnerStroke,
-                )
             }
             .background(backgroundColor)
             // 吃掉落在空白处的点击，防止触及下层常驻的聊天页输入区或抽屉边缘手势。
             .pointerInput(Unit) { detectTapGestures { } },
     ) {
-        OnboardingAmbientBackdrop(step = step, draft = current)
+        OnboardingAmbientBackdrop(step = step, draft = current, pageAlpha = pageAlpha)
 
         Column(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val f = evaluateLaunchCeremony(ceremonyProgress.value)
-                    alpha = f.contentAlpha
-                    scaleX = f.contentScale
-                    scaleY = f.contentScale
+                    val a = pageAlpha.floatValue
+                    alpha = a
+                    scaleX = 0.93f + 0.07f * a
+                    scaleY = scaleX
+                    compositingStrategy = if (a in 0.001f..0.999f) {
+                        CompositingStrategy.Offscreen
+                    } else {
+                        CompositingStrategy.Auto
+                    }
                 }
                 .imePaddingBottom(LocalHeldImePx.current),
         ) {
@@ -603,8 +608,9 @@ fun OnboardingHost(
             )
         }
 
-        if (launching) {
-            OnboardingLaunchCeremonyOverlay(progress = ceremonyProgress.asState())
+        // 仅在“完成”页预挂载且初始 alpha=0：点「开始使用」首帧直接进动画，避免触发子组合卡顿。
+        if (step == OnboardingStep.READY || launching) {
+            OnboardingLaunchCeremonyOverlay(ceremonyFrame)
         }
     }
 }
@@ -613,11 +619,14 @@ fun OnboardingHost(
  * 「开始使用」中心星环汇聚 + 双重冲击波 + 金角流光射线覆盖层，所有动效仅在 draw/graphicsLayer 读取。
  */
 @Composable
-private fun OnboardingLaunchCeremonyOverlay(progress: State<Float>) {
+private fun OnboardingLaunchCeremonyOverlay(ceremonyFrame: State<LaunchCeremonyFrame>) {
     val scheme = MaterialTheme.colorScheme
+    val badgeSize = 96.dp
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer()
+            .preferredFrameRate(FrameRateCategory.High)
             .drawWithCache {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val minDim = size.minDimension
@@ -636,12 +645,20 @@ private fun OnboardingLaunchCeremonyOverlay(progress: State<Float>) {
                 val ringTravelR = minDim * 0.44f
                 val ring1BaseStroke = 3.dp.toPx()
                 val ring2BaseStroke = 2.dp.toPx()
+                val ring1Strokes = Array(WAVE_STROKE_BUCKETS + 1) { bucket ->
+                    val eased = bucket.toFloat() / WAVE_STROKE_BUCKETS
+                    Stroke(width = ring1BaseStroke * (1.2f - 0.6f * eased))
+                }
+                val ring2Strokes = Array(WAVE_STROKE_BUCKETS + 1) { bucket ->
+                    val eased = bucket.toFloat() / WAVE_STROKE_BUCKETS
+                    Stroke(width = ring2BaseStroke * (1.2f - 0.6f * eased))
+                }
                 val baseDist = 34.dp.toPx()
                 val baseLen = 10.dp.toPx()
                 val rayStrokeW = 2.2.dp.toPx()
                 val baseDotR = 2.4.dp.toPx()
                 onDrawBehind {
-                    val frame = evaluateLaunchCeremony(progress.value)
+                    val frame = ceremonyFrame.value
                     if (frame.orbAlpha > 0.01f) {
                         withTransform({
                             scale(scaleX = frame.orbScale, scaleY = frame.orbScale, pivot = center)
@@ -655,27 +672,29 @@ private fun OnboardingLaunchCeremonyOverlay(progress: State<Float>) {
                         }
                     }
 
-                    fun drawWave(p: Float, color: Color, baseStroke: Float) {
+                    fun drawWave(p: Float, color: Color, strokes: Array<Stroke>) {
                         if (p <= 0.001f || p >= 0.999f) return
                         val eased = REVEAL_EASING.transform(p)
                         val r = ringBaseR + ringTravelR * eased
                         val fade = (1f - eased).coerceIn(0f, 1f)
+                        val strokeIndex = (eased * WAVE_STROKE_BUCKETS).toInt().coerceIn(0, WAVE_STROKE_BUCKETS)
                         drawCircle(
-                            color = color.copy(alpha = 0.55f * fade),
+                            color = color,
                             radius = r,
                             center = center,
-                            style = Stroke(width = baseStroke * (1.2f - 0.6f * eased)),
+                            alpha = 0.55f * fade,
+                            style = strokes[strokeIndex],
                         )
                     }
-                    drawWave(frame.ring1Progress, scheme.primary, ring1BaseStroke)
-                    drawWave(frame.ring2Progress, scheme.tertiary, ring2BaseStroke)
+                    drawWave(frame.ring1Progress, scheme.primary, ring1Strokes)
+                    drawWave(frame.ring2Progress, scheme.tertiary, ring2Strokes)
 
                     val rays = frame.rayProgress
                     if (rays in 0.001f..0.999f) {
                         val rayEase = REVEAL_EASING.transform(rays)
                         val rayFade = sin(rays * PI).toFloat()
                         val len = baseLen * (1f - 0.5f * rayEase)
-                        val dotR = baseDotR * (1.1f - 0.4f * rayEase)
+                        val dotR = baseDotR * (1f - 0.4f * rayEase + 0.1f)
                         val lineAlpha = 0.72f * rayFade
                         val dotAlpha = 0.85f * rayFade
                         for (i in 0 until LAUNCH_RAY_COUNT) {
@@ -686,16 +705,18 @@ private fun OnboardingLaunchCeremonyOverlay(progress: State<Float>) {
                             val p2 = Offset(center.x + dx * dist, center.y + dy * dist)
                             val dotColor = if (i % 2 == 0) scheme.primary else scheme.tertiary
                             drawLine(
-                                color = dotColor.copy(alpha = lineAlpha),
+                                color = dotColor,
                                 start = p1,
                                 end = p2,
                                 strokeWidth = rayStrokeW,
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                cap = StrokeCap.Round,
+                                alpha = lineAlpha,
                             )
                             drawCircle(
-                                color = dotColor.copy(alpha = dotAlpha),
+                                color = dotColor,
                                 radius = dotR,
                                 center = p2,
+                                alpha = dotAlpha,
                             )
                         }
                     }
@@ -703,38 +724,32 @@ private fun OnboardingLaunchCeremonyOverlay(progress: State<Float>) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+        Box(
+            modifier = Modifier
+                .size(badgeSize)
+                .graphicsLayer {
+                    val f = ceremonyFrame.value
+                    scaleX = f.orbScale
+                    scaleY = f.orbScale
+                    alpha = f.orbAlpha
+                }
+                .clip(CircleShape)
+                .background(scheme.primaryContainer.copy(alpha = 0.35f))
+                .border(1.5.dp, scheme.primary.copy(alpha = 0.38f), CircleShape),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(96.dp)
-                    .graphicsLayer {
-                        val f = evaluateLaunchCeremony(progress.value)
-                        scaleX = f.orbScale
-                        scaleY = f.orbScale
-                        alpha = f.orbAlpha
-                    }
-                    .clip(CircleShape)
-                    .background(scheme.primaryContainer.copy(alpha = 0.35f))
-                    .border(1.5.dp, scheme.primary.copy(alpha = 0.38f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                SuixingMark(size = 64.dp, running = true)
-            }
-            Text(
-                text = "开启随行之旅",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.onBackground,
-                modifier = Modifier.graphicsLayer {
-                    val f = evaluateLaunchCeremony(progress.value)
-                    alpha = f.captionAlpha
-                    translationY = (1f - f.captionAlpha) * 8.dp.toPx()
-                },
-            )
+            SuixingMark(size = 64.dp)
         }
+        Text(
+            text = "开启随行之旅",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = scheme.onBackground,
+            modifier = Modifier.graphicsLayer {
+                alpha = ceremonyFrame.value.captionAlpha
+                translationY = (badgeSize.toPx() + size.height) / 2f + 16.dp.toPx() + (1f - alpha) * 8.dp.toPx()
+            },
+        )
     }
 }
 
@@ -746,6 +761,7 @@ private fun OnboardingLaunchCeremonyOverlay(progress: State<Float>) {
 private fun OnboardingAmbientBackdrop(
     step: OnboardingStep,
     draft: OnboardingDraft?,
+    pageAlpha: FloatState,
 ) {
     val scheme = MaterialTheme.colorScheme
     val dark = LocalDarkTheme.current
@@ -790,6 +806,8 @@ private fun OnboardingAmbientBackdrop(
                 val radius = (size.maxDimension * 0.65f).coerceAtLeast(1f)
                 val tertiaryColor = scheme.tertiary.copy(alpha = 0.04f)
                 onDrawBehind {
+                    val opacity = pageAlpha.floatValue
+                    if (opacity == 0f) return@onDrawBehind
                     val accent = ambientAccent.value
                     val brush = brushCache.brush?.takeIf {
                         brushCache.color == accent &&
@@ -814,7 +832,7 @@ private fun OnboardingAmbientBackdrop(
                     val cx = size.width * focusX.value
                     val cy = size.height * focusY.value
                     withTransform({ translate(left = cx, top = cy) }) {
-                        drawCircle(brush = brush, radius = radius, center = Offset.Zero)
+                        drawCircle(brush = brush, radius = radius, center = Offset.Zero, alpha = opacity)
                     }
                 }
             },

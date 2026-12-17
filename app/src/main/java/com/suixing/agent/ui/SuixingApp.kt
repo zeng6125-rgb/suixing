@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -247,21 +248,16 @@ fun SuixingApp() {
     var shellAssistants by remember { mutableStateOf(false) }
     var editorAssistantId by remember { mutableStateOf<String?>(null) }
     var showOnboarding by remember { mutableStateOf(false) }
-    var onboardingLaunching by remember { mutableStateOf(false) }
-    val onboardingPortalReveal = remember { mutableFloatStateOf(1f) }
+    var onboardingViaPortal by remember { mutableStateOf(false) }
+    val onboardingPortalReveal = remember { mutableFloatStateOf(0f) }
     // Only suppress initial chat composition on cold first-run onboarding, never when replaying from settings.
     var onboardingIsFirstRun by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (!Core.settings.current().onboardingSeen) {
             onboardingIsFirstRun = true
             onboardingPortalReveal.floatValue = 0f
+            onboardingViaPortal = false
             showOnboarding = true
-        }
-    }
-    LaunchedEffect(showOnboarding) {
-        if (showOnboarding) {
-            onboardingPortalReveal.floatValue = 0f
-            onboardingLaunching = false
         }
     }
     // Observe only floatingConsole here; full AppSettings subscriptions are isolated to leaf hosts below.
@@ -586,8 +582,8 @@ fun SuixingApp() {
         val drawerSurfaceColor = LocalDrawerSurfaceColor.current ?: MaterialTheme.colorScheme.surfaceContainerHigh
         val drawerProgress = drawerState.visualProgress
         val onboardingAppReveal = animateFloatAsState(
-            targetValue = if (showOnboarding) 0f else 1f,
-            animationSpec = OnboardingRevealSpec,
+            targetValue = if (showOnboarding && !onboardingViaPortal) 0f else 1f,
+            animationSpec = if (onboardingViaPortal) snap() else OnboardingRevealSpec,
             label = "onboarding-app-reveal",
         )
         val blurCache = remember { BlurEffectCache() }
@@ -604,6 +600,8 @@ fun SuixingApp() {
         val onDeleteAssistant = remember(chat) { { assistant: Assistant -> chat.deleteAssistant(assistant) } }
         val shellSurfaceModifier = remember(
             onboardingAppReveal,
+            showOnboarding,
+            onboardingViaPortal,
             onboardingPortalReveal,
             blurCache,
             enableOnboardingBlur,
@@ -618,7 +616,21 @@ fun SuixingApp() {
         ) {
             FullSizeModifier
                 .graphicsLayer {
-                    val p = maxOf(onboardingAppReveal.value, onboardingPortalReveal.floatValue)
+                    // 虹膜本身已遮住边缘，主页只做同心缩放，避免全屏模糊和透明合成。
+                    if (showOnboarding && onboardingViaPortal) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            renderEffect = null
+                            blurCache.step = -1
+                            blurCache.effect = null
+                        }
+                        val reveal = onboardingPortalReveal.floatValue
+                        alpha = if (reveal == 0f) 0f else 1f
+                        val scale = 0.96f + 0.04f * reveal
+                        scaleX = scale
+                        scaleY = scale
+                        return@graphicsLayer
+                    }
+                    val p = onboardingAppReveal.value
                     if (p < 0.999f) {
                         val s = 0.90f + 0.10f * p
                         scaleX = s
@@ -825,7 +837,7 @@ fun SuixingApp() {
                     Box(modifier = homeCardModifier) {
                         // Keep chat permanently mounted underneath overlay routes; IME is consumed inside chat layout/draw.
                         Box(chatLayerModifier) {
-                            if (!(showOnboarding && onboardingIsFirstRun && !onboardingLaunching)) {
+                            if (!(showOnboarding && onboardingIsFirstRun)) {
                                 val chatVisible = route == "empty" && !showOnboarding && editorAssistantId == null
                                 val chatResumed = overlaySettledOnChat && !showOnboarding && editorAssistantId == null
                                 val chatLifecycle = com.suixing.agent.ui.chat.rememberChatUiLifecycleOwner {
@@ -857,7 +869,13 @@ fun SuixingApp() {
             }
             // SuixingDrawer owns the transparent right-side input shield while open;
             // tapping it closes the drawer. Back and drawer actions share DRAWER_CLOSE_SPEC.
-            val openOnboardingFromSettings = remember { { showOnboarding = true } }
+            val openOnboardingFromSettings = remember {
+                {
+                    onboardingPortalReveal.floatValue = 0f
+                    onboardingViaPortal = false
+                    showOnboarding = true
+                }
+            }
             val openFileFromFiles = remember<((java.io.File) -> Unit)>(chat, chatFromDrawer) { { file ->
                 if (chat.referenceFile(file.absolutePath)) chatFromDrawer()
             } }
@@ -976,15 +994,25 @@ fun SuixingApp() {
         val onCloseOnboarding = remember {
             {
                 showOnboarding = false
-                onboardingLaunching = false
                 onboardingIsFirstRun = false
             }
         }
-        val onLaunchOnboarding = remember { { onboardingLaunching = true } }
-        OnboardingOverlay(visible = showOnboarding) {
+        val onLaunchOnboarding = remember {
+            {
+                onboardingPortalReveal.floatValue = 0f
+                onboardingViaPortal = true
+            }
+        }
+        val onPrepareOnboardingReveal = remember {
+            {
+                if (onboardingIsFirstRun) onboardingIsFirstRun = false
+            }
+        }
+        OnboardingOverlay(visible = showOnboarding, viaPortal = onboardingViaPortal) {
             OnboardingHost(
                 onClose = onCloseOnboarding,
                 onLaunchStart = onLaunchOnboarding,
+                onReadyForReveal = onPrepareOnboardingReveal,
                 portalReveal = onboardingPortalReveal,
             )
         }
