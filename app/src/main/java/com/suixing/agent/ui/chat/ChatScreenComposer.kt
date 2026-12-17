@@ -187,6 +187,8 @@ internal fun BoxScope.ChatComposerPanel(
                 actions.chooseModel(provider.id, model)
             },
             onPrefetchWindows = rememberStableCallback0 { actions.prefetchWindows() },
+            queueChatId = state.conversationId,
+            onSwapQueued = actions.swapQueued,
             pendingSteers = state.pendingSteers,
             pendingTurns = state.pendingTurns,
             onPromoteTurn = rememberStableCallback1 { id ->

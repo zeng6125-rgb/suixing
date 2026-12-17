@@ -119,6 +119,17 @@ internal fun ChatRuntime.retractTurn(chatId: String, id: String) {
     publishPendingTurns(chatId)
 }
 
+internal fun ChatRuntime.swapQueued(chatId: String, first: String, second: String, nextTurn: Boolean) {
+    if (nextTurn) {
+        if (pendingTurns.swapAdjacent(chatId, first, second)) publishPendingTurns(chatId)
+    } else {
+        val swapped = steers.swapAdjacent(chatId, first, second) {
+            environment.engine.swapSteers(chatId, first, second)
+        }
+        if (swapped) publishSteers(chatId)
+    }
+}
+
 
 /**
  * 「立即插入」 on a waiting turn: it stops being the next turn and becomes an interruption of the

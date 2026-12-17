@@ -446,6 +446,25 @@ class ChatRuntimeTest {
         assertNull(runtime.presentedConversation.value)
     }
 
+    @Test fun swappingQueuedInputPublishesOnlyAcceptedChangesInTheRightQueue() {
+        val env = environment(runtimeScope)
+        val runtime = ChatRuntime(runtimeScope, env)
+        runtime._state.value = ChatUiState(conversationId = "a", loading = false)
+        for (id in listOf("1", "2")) {
+            runtime.enqueuePendingTurn("a", PendingTurn(id, "same"))
+            runtime.enqueueSteer("a", PendingSteer(id, "same"))
+        }
+        runtime.publishSteers("a")
+        runtime.swapQueued("a", "1", "2", nextTurn = true)
+        assertEquals(listOf("2", "1"), runtime._state.value.pendingTurns.map { it.id })
+        every { env.engine.swapSteers("a", "1", "2") } returns false
+        runtime.swapQueued("a", "1", "2", nextTurn = false)
+        assertEquals(listOf("1", "2"), runtime._state.value.pendingSteers.map { it.id })
+        every { env.engine.swapSteers("a", "1", "2") } returns true
+        runtime.swapQueued("a", "1", "2", nextTurn = false)
+        assertEquals(listOf("2", "1"), runtime._state.value.pendingSteers.map { it.id })
+    }
+
     @Test fun aSteerPublicationCannotCrossAConversationSwitchDuringItsStateRead() {
         assertQueuePublicationStaysInItsConversation { runtime -> runtime.publishSteers("a") }
     }

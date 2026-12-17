@@ -485,6 +485,10 @@ class AgentEngine(
      */
     fun promote(chatId: String, id: String): Boolean = runs.value[chatId]?.promote(id) ?: false
 
+    /** After the run ends only the composer's undelivered queue remains. */
+    internal fun swapSteers(chatId: String, first: String, second: String): Boolean =
+        runs.value[chatId]?.runtime?.swapSteers(first, second) ?: true
+
     /**
      * Asks one conversation's run to fold its oldest context into a summary.
      *

@@ -5,6 +5,12 @@ import com.suixing.agent.core.formatGroupedUs
 import com.suixing.agent.ui.chat.markdown.MarkdownText
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -12,6 +18,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -83,6 +93,11 @@ import com.suixing.agent.data.TODO_COMPLETED
 import com.suixing.agent.data.TODO_IN_PROGRESS
 import com.suixing.agent.data.TodoItem
 import com.suixing.agent.ui.components.MenuCard
+import com.suixing.agent.ui.components.ActionMenu
+import com.suixing.agent.ui.components.ActionMenuItem
+import com.suixing.agent.ui.components.SuixingMotion
+import com.suixing.agent.ui.components.suixingIcon
+import com.suixing.agent.ui.components.suixingIconPainter
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -421,68 +436,165 @@ internal fun CheckpointCard(
     }
 }
 
-/**
- * One queued line, above the composer.
- *
- * A shallow rounded bar rather than a bubble or a card: it is a line waiting its turn, and it
- * is inset from the pill (see [STEER_QUEUE_INSET]) so it reads as belonging to the field
- * below it without being part of it. The three things the user can still do to it are icons
- * on the right, in the order they are likely to want them. Only the newest three are drawn
- * (see [STEER_ROWS_SHOWN]) — a queue long enough to push the field off screen would be worse
- * than the count that replaces it.
- */
+/** How far a queued line is inset from the pill on each side, so it reads as narrower. */
+internal val STEER_QUEUE_INSET = 12.dp
+private val SteerQueueModifier = Modifier.fillMaxWidth().padding(horizontal = STEER_QUEUE_INSET)
 private val QueueRowModifier = Modifier.fillMaxWidth().height(36.dp)
-private val QueueRowSteerPaddingModifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 2.dp)
+private val QueueRowSteerPaddingModifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp)
 private val QueueRowTodoPaddingModifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 12.dp)
 private val QueueIconModifier = Modifier.size(15.dp)
 private val QueueGapModifier = Modifier.width(8.dp)
 private val QueueThumbModifier = Modifier.size(24.dp).clip(QueueThumbShape)
 
+private val PendingSteer.preview: String
+    get() = if (text.isBlank() && imagesBase64.isNotEmpty()) "（图片）" else text
+
 @Composable
-internal fun SteerQueueRow(
-    steer: PendingSteer,
-    /** The run is over: this line will never be read unless the user sends it again. */
+internal fun SteerQueue(
+    lines: List<PendingSteer>,
+    nextTurn: Boolean,
     undelivered: Boolean,
-    /**
-     * 排队 mode: this line is waiting to be the **next turn**, not an interruption of the one in
-     * flight. The row is otherwise identical — same three actions — but it has to say which of the
-     * two it is, or 「立即插话」 reads as a promise the queue does not make.
-     */
-    nextTurn: Boolean = false,
+    onSwap: (String, String) -> Unit,
+    onPromote: (String) -> Unit,
+    onEdit: (PendingSteer) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(shape = QueueRowShape, color = scheme.surfaceContainerHigh, modifier = SteerQueueModifier) {
+        val head = lines.first()
+        if (lines.size == 1) {
+            SteerQueueRow(
+                head, undelivered, nextTurn,
+                onPromote = { onPromote(head.id) },
+                onEdit = { onEdit(head) },
+                onDelete = { onDelete(head.id) },
+            )
+        } else {
+            var expanded by remember { mutableStateOf(false) }
+            val expansion = updateTransition(expanded, label = "steerQueue")
+            val arrowAngle = expansion.animateFloat(
+                transitionSpec = { tween(if (targetState) 200 else 140) },
+                label = "steerQueueArrow",
+            ) { if (it) 180f else 0f }
+            val title = when {
+                undelivered -> "未送达"
+                nextTurn -> "待发送"
+                else -> "插话队列"
+            }
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable(onClickLabel = if (expanded) "收起队列" else "展开队列") { expanded = !expanded }
+                        .heightIn(min = 40.dp).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(suixingIcon(R.drawable.ic_clock), null, QueueIconModifier, tint = scheme.primary)
+                    Text("$title · ${lines.size} 条", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+                    Box(Modifier.weight(1f)) {
+                        expansion.AnimatedVisibility(
+                            visible = { !it },
+                            enter = fadeIn(tween(110, delayMillis = 30)),
+                            exit = fadeOut(tween(90)),
+                        ) {
+                            Text(
+                                head.preview,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Icon(
+                        suixingIcon(R.drawable.ic_chevron_down),
+                        contentDescription = null,
+                        modifier = QueueIconModifier.graphicsLayer { rotationZ = arrowAngle.value },
+                        tint = scheme.onSurfaceVariant,
+                    )
+                }
+                expansion.AnimatedVisibility(
+                    visible = { it },
+                    enter = SuixingMotion.PanelEnter,
+                    exit = SuixingMotion.PanelExit,
+                ) {
+                    Column {
+                        HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = scheme.outlineVariant)
+                        val listState = rememberLazyListState()
+                        LazyColumn(state = listState, modifier = Modifier.heightIn(max = 144.dp)) {
+                            itemsIndexed(lines, key = { _, line -> line.id }) { index, line ->
+                                SteerQueueRow(
+                                    line, undelivered, nextTurn,
+                                    onPromote = { onPromote(line.id) },
+                                    onEdit = { onEdit(line) },
+                                    onDelete = { onDelete(line.id) },
+                                    modifier = Modifier.animateItem(),
+                                    position = index + 1,
+                                    onMoveUp = if (index == 0) null else ({
+                                        onSwap(lines[index - 1].id, line.id)
+                                        listState.keepQueuePosition(index - 1)
+                                    }),
+                                    onMoveDown = if (index == lines.lastIndex) null else ({
+                                        onSwap(line.id, lines[index + 1].id)
+                                        listState.keepQueuePosition(index + 1)
+                                    }),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Pin the viewport by position during a swap, otherwise a moved first key can hide its neighbour.
+private fun LazyListState.keepQueuePosition(target: Int) {
+    val info = layoutInfo
+    val first = firstVisibleItemIndex
+    val lastFull = info.visibleItemsInfo.lastOrNull { it.offset + it.size <= info.viewportEndOffset }
+    when {
+        target <= first -> requestScrollToItem(target)
+        lastFull != null && target > lastFull.index -> requestScrollToItem(first + target - lastFull.index)
+        else -> requestScrollToItem(first, firstVisibleItemScrollOffset)
+    }
+}
+
+@Composable
+private fun SteerQueueRow(
+    steer: PendingSteer,
+    undelivered: Boolean,
+    nextTurn: Boolean,
     onPromote: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    position: Int? = null,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
-    Surface(
-        shape = QueueRowShape,
-        color = scheme.surfaceContainerHigh,
-        modifier = QueueRowModifier,
+    Row(
+        modifier = modifier.then(QueueRowSteerPaddingModifier).heightIn(min = if (position == null) 36.dp else 42.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = QueueRowSteerPaddingModifier,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // A clock, not a speech mark: the line is waiting, and that is the whole point of
-            // the bar.
-            Icon(
-                imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_clock),
-                contentDescription = null,
-                tint = scheme.onSurfaceVariant,
-                modifier = QueueIconModifier,
+        if (position == null) {
+            Icon(suixingIcon(R.drawable.ic_clock), null, QueueIconModifier, tint = scheme.onSurfaceVariant)
+        } else {
+            Text(
+                position.toString(),
+                modifier = Modifier.width(20.dp),
+                textAlign = TextAlign.Center,
+                color = if (position == 1) scheme.primary else scheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
             )
-            Spacer(QueueGapModifier)
-            // A line that is only a picture has no text to show, and an empty bar leaves the user
-            // unable to tell what is waiting — so it says what it is.
-            val label = steer.text.ifBlank { if (steer.imagesBase64.isNotEmpty()) "（图片）" else steer.text }
-            // The picture itself, at the size this 36dp bar can hold. Decoded here rather than
-            // through ImageBlock: that one is built for a bubble (its own size plus the full-screen
-            // preview dialog), so it would be a second layout path, not a reuse. 多附件只画第一张
-            // 缩略图 + 计数，一排 24dp 的格子装不下也不该装下整列。
-            val firstImage = steer.imagesBase64.firstOrNull()
+        }
+        Spacer(QueueGapModifier)
+        val label = steer.preview
+        steer.imagesBase64.firstOrNull()?.let { firstImage ->
             var thumb by remember(firstImage) { mutableStateOf<ImageBitmap?>(null) }
             LaunchedEffect(firstImage) {
-                thumb = firstImage?.let { decodeAttachment(it, target = THUMB_PX)?.asImageBitmap() }
+                thumb = decodeAttachment(firstImage, target = THUMB_PX)?.asImageBitmap()
             }
             // Tapping the thumbnail opens the picture at full size. The decode happens on the tap,
             // not in the row: the 24dp copy above is downsampled to [THUMB_PX] and blowing it up
@@ -502,9 +614,8 @@ internal fun SteerQueueRow(
                         interactionSource = null,
                         indication = thumbIndication,
                     ) {
-                        val base64 = firstImage ?: return@clickable
                         rowScope.launch {
-                            val decoded = decodeAttachment(base64, target = FULL_PREVIEW_PX)
+                            val decoded = decodeAttachment(firstImage, target = FULL_PREVIEW_PX)
                             if (decoded == null) {
                                 Toast.makeText(rowContext, "这张图片打不开", Toast.LENGTH_SHORT).show()
                             } else {
@@ -532,31 +643,46 @@ internal fun SteerQueueRow(
                     onDismiss = dismissFullPicture,
                 )
             }
-            Text(
-                text = if (undelivered) "$label（未送达）" else label,
-                style = MaterialTheme.typography.labelMedium,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            // 排队 rows say what they are: the line has not reached the model at all, so calling
-            // it an interruption would be a lie, and 「立即插入」 is the deliberate way to make it
-            // one. An undelivered steer has no round left to interrupt, so its action starts a new
-            // turn instead and says so.
-            QueueAction(
-                icon = R.drawable.ic_arrow_up,
-                label = when {
-                    nextTurn -> "立即插入"
-                    undelivered -> "发送"
-                    else -> "立即插话"
-                },
-                onClick = onPromote,
-            )
+        }
+        Text(
+            text = if (undelivered && position == null) "$label（未送达）" else label,
+            style = MaterialTheme.typography.labelMedium,
+            color = scheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        val promoteLabel = when {
+            nextTurn -> "立即插入"
+            undelivered -> "发送"
+            else -> "立即插话"
+        }
+        if (position == null) {
+            QueueAction(icon = R.drawable.ic_arrow_up, label = promoteLabel, onClick = onPromote)
             QueueAction(icon = R.drawable.ic_square_pen, label = "编辑", onClick = onEdit)
             QueueAction(icon = R.drawable.ic_trash, label = "删除", onClick = onDelete)
+        } else {
+            QueueMoveButton(R.drawable.ic_chevron_up, "上移第 $position 条", onMoveUp)
+            QueueMoveButton(R.drawable.ic_chevron_down, "下移第 $position 条", onMoveDown)
+            Box {
+                var menuOpen by remember { mutableStateOf(false) }
+                QueueAction(R.drawable.ic_more_vertical, "第 $position 条的更多操作") { menuOpen = true }
+                ActionMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    ActionMenuItem(text = { Text(promoteLabel) }, onClick = { menuOpen = false; onPromote() })
+                    ActionMenuItem(text = { Text("编辑") }, onClick = { menuOpen = false; onEdit() })
+                    ActionMenuItem(text = { Text("删除") }, destructive = true, onClick = { menuOpen = false; onDelete() })
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun QueueMoveButton(icon: Int, label: String, action: (() -> Unit)?) {
+    CircleIconAction(
+        suixingIconPainter(icon), label, action ?: {}, size = 36.dp,
+        enabled = action != null, enforceTouchTarget = false,
+    )
 }
 
 /**
@@ -888,11 +1014,6 @@ internal const val KEYBOARD_JUMP_PX = 40f
 /** Matches the platform's own keyboard animation, so the two read as one motion. */
 internal const val KEYBOARD_ANIM_MS = 220
 
-/** How many queued lines are drawn before the rest collapse into one count. */
-internal const val STEER_ROWS_SHOWN = 3
-
-/** How far a queued line is inset from the pill on each side, so it reads as narrower. */
-internal val STEER_QUEUE_INSET = 12.dp
 
 
 /**

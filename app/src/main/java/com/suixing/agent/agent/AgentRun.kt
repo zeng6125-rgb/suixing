@@ -364,6 +364,19 @@ internal class AgentRun(
         urgent.remove(id) != null || steering.remove(id) != null
     }
 
+    /** Preserve the delivery boundary. Drained lines and different priorities cannot trade places. */
+    internal fun swapSteers(first: String, second: String): Boolean = synchronized(steeringLock) {
+        val queue = if (first in urgent) urgent else steering
+        val lines = queue.values.toMutableList()
+        val from = lines.indexOfFirst { it.id == first }
+        val to = lines.indexOfFirst { it.id == second }
+        if (from < 0 || to <= from) return false
+        java.util.Collections.swap(lines, from, to)
+        queue.clear()
+        lines.associateByTo(queue) { it.id }
+        true
+    }
+
     /**
      * Moves one waiting line to the front, and abandons the round in flight so it is read now.
      *

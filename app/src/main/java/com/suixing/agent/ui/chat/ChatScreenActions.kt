@@ -43,6 +43,7 @@ internal class ChatScreenActions(viewModel: ChatViewModel) {
     val retractSteer = viewModel::retractSteer
     val retractTurn = viewModel::retractTurn
     val promoteTurn = viewModel::promoteTurn
+    val swapQueued = viewModel::swapQueued
     val requestCompress = viewModel::requestCompress
     val compressNow = viewModel::compressNow
     val refreshContextOverhead = viewModel::refreshContextOverhead

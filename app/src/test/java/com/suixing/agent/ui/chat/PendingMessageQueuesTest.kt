@@ -10,6 +10,35 @@ class PendingMessageQueuesTest {
 
     private fun queue() = PendingMessageQueues<Input> { it.id }
 
+    @Test fun `adjacent swaps change delivery order without losing images or mutating previous snapshots`() {
+        val queue = queue()
+        val items = listOf(Input("a"), Input("b"), Input("c"), Input("d", listOf("photo")))
+        items.forEach { queue.add("chat", it) }
+        queue.add("other", items.first())
+        val before = queue.list("chat")
+        assertTrue(queue.swapAdjacent("chat", "c", "d"))
+        assertTrue(queue.swapAdjacent("chat", "b", "d"))
+        assertTrue(queue.swapAdjacent("chat", "a", "d"))
+        assertFalse(queue.swapAdjacent("chat", "a", "d"))
+        assertEquals(items, before)
+        assertEquals(listOf(items.first()), queue.list("other"))
+        val sent = mutableListOf<Input>()
+        repeat(4) { queue.drain("chat", { true }) { sent += it; true } }
+        assertEquals(listOf(items.last()) + items.take(3), sent)
+        assertSame(items.last(), sent.first())
+    }
+
+    @Test fun `a stale reorder cannot move a different pair during delivery`() {
+        val queue = queue()
+        listOf("a", "b", "c").forEach { queue.add("chat", Input(it)) }
+        queue.drain("chat", { true }) {
+            assertFalse(queue.swapAdjacent("chat", "a", "b"))
+            assertTrue(queue.swapAdjacent("chat", "b", "c"))
+            false
+        }
+        assertEquals(listOf("a", "c", "b"), queue.list("chat").map { it.id })
+    }
+
     @Test fun `background completion preserves input and reopening drains it once`() {
         val queue = queue()
         val input = Input("next", listOf("full-image-payload"))

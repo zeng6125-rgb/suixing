@@ -747,7 +747,9 @@ internal fun Composer(
      * 时改走这条 —— 以前这条根本没接，于是"点了没反应"（用户报的正是这个）。
      */
     onCompressNow: () -> Unit,
-    /** Lines queued for the run that is going, oldest first. */
+    queueChatId: String,
+    onSwapQueued: (String, String, String, Boolean) -> Unit,
+    /** Lines queued for the run that is going, in delivery order. */
     pendingSteers: List<PendingSteer>,
     /**
      * Lines typed in 排队 mode, waiting to be the next turn. Drawn in the same stack as
@@ -892,6 +894,8 @@ internal fun Composer(
                 todos = todos,
                 onOpenTodos = onOpenTodos,
                 subagentQueue = subagentQueue,
+                queueChatId = queueChatId,
+                onSwapQueued = onSwapQueued,
                 pendingTurns = pendingTurns,
                 onPromoteTurn = onPromoteTurn,
                 onRetractTurn = onRetractTurn,
@@ -1077,6 +1081,8 @@ private fun ComposerPendingPanels(
     todos: List<TodoItem>,
     onOpenTodos: () -> Unit,
     subagentQueue: @Composable () -> Unit,
+    queueChatId: String,
+    onSwapQueued: (String, String, String, Boolean) -> Unit,
     pendingTurns: List<PendingTurn>,
     onPromoteTurn: (String) -> Unit,
     onRetractTurn: (String) -> Unit,
@@ -1212,71 +1218,33 @@ private fun ComposerPendingPanels(
         Spacer(PanelSmallGapModifier)
     }
     subagentQueue()
-    if (pendingTurns.isNotEmpty()) {
-        Column(
-            modifier = SteerQueueColumnModifier,
-            verticalArrangement = QueueColumnArrangement,
-        ) {
-            val shownTurnCount = minOf(pendingTurns.size, STEER_ROWS_SHOWN)
-            for (index in 0 until shownTurnCount) {
-                val queued = pendingTurns[index]
-                key(queued.id) {
-                    val asSteer = remember(queued) { PendingSteer(queued.id, queued.text, queued.imagesBase64) }
-                    val onPromote = remember(onPromoteTurn, queued.id) { { onPromoteTurn(queued.id) } }
-                    val onEdit = remember(onRestoreSteer, asSteer) { { onRestoreSteer(asSteer, true) } }
-                    val onDelete = remember(onRetractTurn, queued.id) { { onRetractTurn(queued.id) } }
-                    SteerQueueRow(
-                        steer = asSteer,
-                        undelivered = false,
-                        nextTurn = true,
-                        onPromote = onPromote,
-                        onEdit = onEdit,
-                        onDelete = onDelete,
-                    )
-                }
-            }
-            if (pendingTurns.size > STEER_ROWS_SHOWN) {
-                Text(
-                    text = "还有 ${pendingTurns.size - STEER_ROWS_SHOWN} 条待发送",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                    modifier = QueueOverflowTextModifier,
-                )
-            }
+    key(queueChatId) {
+        if (pendingTurns.isNotEmpty()) {
+            SteerQueue(
+                lines = remember(pendingTurns) {
+                    pendingTurns.map { PendingSteer(it.id, it.text, it.imagesBase64) }
+                },
+                nextTurn = true,
+                undelivered = false,
+                onSwap = { first, second -> onSwapQueued(queueChatId, first, second, true) },
+                onPromote = onPromoteTurn,
+                onEdit = { onRestoreSteer(it, true) },
+                onDelete = onRetractTurn,
+            )
+            Spacer(PanelSmallGapModifier)
         }
-        Spacer(PanelSmallGapModifier)
-    }
-    if (pendingSteers.isNotEmpty()) {
-        Column(
-            modifier = SteerQueueColumnModifier,
-            verticalArrangement = QueueColumnArrangement,
-        ) {
-            val shownSteerCount = minOf(pendingSteers.size, STEER_ROWS_SHOWN)
-            for (index in 0 until shownSteerCount) {
-                val queued = pendingSteers[index]
-                key(queued.id) {
-                    val onPromote = remember(onPromoteSteer, queued.id) { { onPromoteSteer(queued.id) } }
-                    val onEdit = remember(onRestoreSteer, queued) { { onRestoreSteer(queued, false) } }
-                    val onDelete = remember(onRetractSteer, queued.id) { { onRetractSteer(queued.id) } }
-                    SteerQueueRow(
-                        steer = queued,
-                        undelivered = !running,
-                        onPromote = onPromote,
-                        onEdit = onEdit,
-                        onDelete = onDelete,
-                    )
-                }
-            }
-            if (pendingSteers.size > STEER_ROWS_SHOWN) {
-                Text(
-                    text = "还有 ${pendingSteers.size - STEER_ROWS_SHOWN} 条排队中",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                    modifier = QueueOverflowTextModifier,
-                )
-            }
+        if (pendingSteers.isNotEmpty()) {
+            SteerQueue(
+                lines = pendingSteers,
+                nextTurn = false,
+                undelivered = !running,
+                onSwap = { first, second -> onSwapQueued(queueChatId, first, second, false) },
+                onPromote = onPromoteSteer,
+                onEdit = { onRestoreSteer(it, false) },
+                onDelete = onRetractSteer,
+            )
+            Spacer(PanelSmallGapModifier)
         }
-        Spacer(PanelSmallGapModifier)
     }
 }
 
@@ -1998,13 +1966,10 @@ private fun Modifier.horizontalScrollEdgeFade(
             }
         }
     }
-private val QueueColumnArrangement = Arrangement.spacedBy(4.dp)
 private val PrimaryActionIconSwapSpec: AnimatedContentTransitionScope<Boolean>.() -> ContentTransform = {
     SuixingMotion.IconSwapTransition
 }
 private val MicButtonBaseModifier = Modifier.size(30.dp)
-private val SteerQueueColumnModifier = Modifier.fillMaxWidth().padding(horizontal = STEER_QUEUE_INSET)
-private val QueueOverflowTextModifier = Modifier.padding(start = 4.dp)
 private val TodoQueueInsetModifier = Modifier.padding(horizontal = STEER_QUEUE_INSET)
 private val CompactControlsRowModifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 12.dp).height(48.dp)
 private val BottomControlsRowModifier = Modifier.padding(start = 10.dp, end = 12.dp, bottom = 8.dp).height(48.dp)

@@ -108,6 +108,9 @@ class ChatViewModel : ViewModel() {
 
     fun promoteTurn(chatId: String, id: String) = runtime.promoteTurn(chatId, id)
 
+    fun swapQueued(chatId: String, first: String, second: String, nextTurn: Boolean) =
+        runtime.swapQueued(chatId, first, second, nextTurn)
+
     fun requestCompress(): Boolean = runtime.requestCompress()
 
     fun compressNow() = runtime.compressNow()

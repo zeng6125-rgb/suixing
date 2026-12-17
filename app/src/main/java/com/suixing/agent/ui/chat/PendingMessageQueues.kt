@@ -28,6 +28,21 @@ internal class PendingMessageQueues<T>(private val idOf: (T) -> String) {
 
     fun forget(chatId: String) = synchronized(lock) { queues.remove(chatId); Unit }
 
+    /** Match both displayed neighbours before changing either the engine or this snapshot. */
+    fun swapAdjacent(
+        chatId: String,
+        first: String,
+        second: String,
+        accept: () -> Boolean = { true },
+    ): Boolean = synchronized(lock) {
+        val items = queues[chatId] ?: return false
+        val index = items.indexOfFirst { idOf(it) == first }
+        if (index < 0 || index == items.lastIndex || idOf(items[index + 1]) != second) return false
+        if (!accept()) return false
+        queues[chatId] = items.toMutableList().apply { java.util.Collections.swap(this, index, index + 1) }
+        true
+    }
+
     enum class DrainResult { BUSY, BACKGROUND, EMPTY, SENT, REFUSED }
 
     /** Take before send; put back at the head only if sending was refused. */
