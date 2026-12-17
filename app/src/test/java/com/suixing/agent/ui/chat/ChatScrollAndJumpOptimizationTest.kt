@@ -339,6 +339,13 @@ class ChatScrollAndJumpOptimizationTest {
     @Test
     fun `TurnScrubber composes and steps across turns using UiApplier without crash`(): Unit = runBlocking {
         var currentTurn by mutableIntStateOf(10)
+        var observedTurn = 0
+        val viewConfiguration = object : ViewConfiguration {
+            override val longPressTimeoutMillis = 500L
+            override val doubleTapTimeoutMillis = 300L
+            override val doubleTapMinTimeMillis = 40L
+            override val touchSlop = 8f
+        }
         val nodeClass = Class.forName("androidx.compose.ui.node.LayoutNode")
         val root = nodeClass.getDeclaredConstructor().newInstance()
         @Suppress("UNCHECKED_CAST")
@@ -362,29 +369,28 @@ class ChatScrollAndJumpOptimizationTest {
             withTimeout(5_000L) {
                 composition.setContent {
                     CompositionLocalProvider(
-                        LocalContext provides mockk<Context>(relaxed = true),
                         LocalConfiguration provides Configuration().apply { screenWidthDp = 400; screenHeightDp = 800 },
                         LocalDensity provides Density(1f),
                         LocalLayoutDirection provides LayoutDirection.Ltr,
-                        LocalViewConfiguration provides mockk<ViewConfiguration>(relaxed = true),
+                        LocalViewConfiguration provides viewConfiguration,
                         detachedGraphicsResourceCache(),
                     ) {
                         TurnScrubber(
                             conversationId = "chat-perf",
                             totalTurns = 24,
                             drawnTurns = 24,
-                            current = { currentTurn },
+                            current = { currentTurn.also { observedTurn = it } },
                             labelOf = { "第 $it 轮" },
                             onJumpTo = {},
                             settling = true,
                         )
                     }
                 }
-                frames()
-                currentTurn = 11
-                frames()
-                currentTurn = 12
-                frames()
+                for (turn in listOf(10, 11, 12, 24)) {
+                    currentTurn = turn
+                    frames()
+                    assertEquals(turn, observedTurn)
+                }
             }
         } finally {
             withContext(NonCancellable) {

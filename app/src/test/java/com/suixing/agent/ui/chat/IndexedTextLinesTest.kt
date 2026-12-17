@@ -1,9 +1,32 @@
 package com.suixing.agent.ui.chat
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class IndexedTextLinesTest {
+    @Test
+    fun singleLineReturnsOriginalTextAndChecksBounds() {
+        val output = "tool result ".repeat(300)
+        val rows = IndexedTextLines(output, universalNewlines = true)
+        assertEquals(1, rows.size)
+        assertSame(output, rows[0])
+        assertThrows(IndexOutOfBoundsException::class.java) { rows[-1] }
+        assertThrows(IndexOutOfBoundsException::class.java) { rows[1] }
+    }
+
+
+    @Test
+    fun `long first lines preserve universal and LF-only separators`() {
+        val prefix = "hello \u4e16\u754c \uD83D\uDE00 ".repeat(400)
+        for (suffix in listOf("", "\n", "\r", "\r\n", "\rfirst\n\r\nlast", "\n".repeat(100))) {
+            val text = prefix + suffix
+            assertEquals(text.lines(), IndexedTextLines(text, universalNewlines = true))
+            assertEquals(text.split('\n'), IndexedTextLines(text, universalNewlines = false))
+        }
+    }
+
     @Test
     fun `indexed output preserves all line break and blank line cases`() {
         for (output in listOf("", "single", "\r", "\n", "\r\n", "α\r\n\n🙂\r末尾\r\n", "\r\r\n\n\n")) {
