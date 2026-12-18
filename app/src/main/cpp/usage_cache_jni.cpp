@@ -103,6 +103,18 @@ int visitUsageCacheString(
     int status = kStatusOk;
     if (len == 0) {
         status = consumer(consumerCtx, nullptr, 0, false);
+    } else if (len <= 1024) {
+        jchar stackUnits[1024];
+        state.env->GetStringRegion(str, 0, len, stackUnits);
+        if (state.env->ExceptionCheck()) {
+            state.env->DeleteLocalRef(element);
+            return kStatusRequestError;
+        }
+        status = consumer(
+            consumerCtx,
+            reinterpret_cast<const std::uint16_t*>(stackUnits),
+            static_cast<std::size_t>(len),
+            false);
     } else {
         const jchar* chars = state.env->GetStringChars(str, nullptr);
         if (!chars || state.env->ExceptionCheck()) {

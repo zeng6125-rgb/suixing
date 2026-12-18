@@ -494,22 +494,25 @@ private fun canStartDrawerDrag(progress: Float, delta: Float): Boolean =
 @Composable
 internal fun Modifier.drawerScrollPriority(canScroll: (Float) -> Boolean): Modifier {
     val state = LocalDrawerGestureState.current ?: return this
-    val canScrollNow by rememberUpdatedState(canScroll)
-    return pointerInput(state) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            state.priorityPointerId = down.id
-            state.priorityCanScroll = { delta -> canScrollNow(delta) }
-            try {
-                while (anyChangePressed(currentEvent.changes)) awaitPointerEvent(PointerEventPass.Final)
-            } finally {
-                if (state.priorityPointerId == down.id) {
-                    state.priorityPointerId = null
-                    state.priorityCanScroll = null
+    val canScrollNow = rememberUpdatedState(canScroll)
+    val priority = remember(state, canScrollNow) {
+        Modifier.pointerInput(state) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                state.priorityPointerId = down.id
+                state.priorityCanScroll = { delta -> canScrollNow.value(delta) }
+                try {
+                    while (anyChangePressed(currentEvent.changes)) awaitPointerEvent(PointerEventPass.Final)
+                } finally {
+                    if (state.priorityPointerId == down.id) {
+                        state.priorityPointerId = null
+                        state.priorityCanScroll = null
+                    }
                 }
             }
         }
     }
+    return if (this === Modifier) priority else this.then(priority)
 }
 
 /**

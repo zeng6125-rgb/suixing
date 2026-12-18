@@ -78,6 +78,16 @@ int resolve(void* opaque, std::uint32_t index, LlmReqConsume consume, void* leaf
     }
     const auto length = pool.env->GetStringLength(value.source);
     if (pool.env->ExceptionCheck()) return -1;
+    if (length == 0) {
+        static const std::uint16_t kEmpty = 0;
+        return consume(leaf, &kEmpty, 0);
+    }
+    if (length <= 1024) {
+        jchar stack[1024];
+        pool.env->GetStringRegion(value.source, 0, length, stack);
+        if (pool.env->ExceptionCheck()) return -1;
+        return consume(leaf, reinterpret_cast<const std::uint16_t*>(stack), static_cast<std::size_t>(length));
+    }
     value.units = pool.env->GetStringChars(value.source, nullptr);
     if (value.units == nullptr || pool.env->ExceptionCheck()) return -1;
     return consume(leaf, reinterpret_cast<const std::uint16_t*>(value.units), static_cast<std::size_t>(length));

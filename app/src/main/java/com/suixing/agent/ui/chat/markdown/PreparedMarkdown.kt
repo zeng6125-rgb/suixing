@@ -287,11 +287,9 @@ internal suspend fun prepareMarkdownTexts(texts: List<String>): Map<String, List
                 }
             })
         }
-        if (NativeMarkdown.runtimeAvailable) {
-            for (blocks in ready.values) {
-                context.ensureActive()
-                NativeMarkdown.warmInline(blocks)
-            }
+        if (NativeMarkdown.runtimeAvailable && ready.isNotEmpty()) {
+            context.ensureActive()
+            NativeMarkdown.warmInlineAll(ready.values)
         }
         ready
     }

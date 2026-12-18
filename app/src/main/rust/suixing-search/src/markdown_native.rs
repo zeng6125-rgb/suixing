@@ -1399,6 +1399,111 @@ pub unsafe extern "C" fn sx_markdown_runtime(
         Err(_) => STATUS_PANIC,
     }
 }
+
+const MAX_INLINE_BATCH_ITEMS: usize = 512;
+
+fn parse_inline_batch(request: &[u8]) -> Result<Vec<u8>, i32> {
+    if request.len() < 4 || request.len() > MAX_REQUEST {
+        return Err(STATUS_REQUEST_ERROR);
+    }
+    let count = u32::from_le_bytes(
+        request[0..4]
+            .try_into()
+            .map_err(|_| STATUS_REQUEST_ERROR)?,
+    ) as usize;
+    if count > MAX_INLINE_BATCH_ITEMS {
+        return Err(STATUS_REQUEST_ERROR);
+    }
+    let cancelled = AtomicBool::new(false);
+    let mut writer = Writer::new(MAX_RESPONSE);
+    writer
+        .bytes
+        .reserve(request.len().saturating_mul(2).clamp(128, 64 * 1024));
+    writer.u32(count as u32)?;
+
+    let mut units_buf = Vec::with_capacity(256);
+    let mut runs_buf = Vec::with_capacity(16);
+    let mut scratch_buf = Vec::with_capacity(256);
+    let mut at = 4usize;
+
+    for _ in 0..count {
+        let len_end = at.checked_add(4).ok_or(STATUS_REQUEST_ERROR)?;
+        if len_end > request.len() {
+            return Err(STATUS_REQUEST_ERROR);
+        }
+        let len = u32::from_le_bytes(
+            request[at..len_end]
+                .try_into()
+                .map_err(|_| STATUS_REQUEST_ERROR)?,
+        ) as usize;
+        let data_end = len_end.checked_add(len).ok_or(STATUS_REQUEST_ERROR)?;
+        if data_end > request.len() {
+            return Err(STATUS_REQUEST_ERROR);
+        }
+        let raw = &request[len_end..data_end];
+        at = data_end;
+        if raw.len() > MAX_DOCUMENT {
+            writer.u32(COMPATIBILITY as u32)?;
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(raw) else {
+            writer.u32(COMPATIBILITY as u32)?;
+            continue;
+        };
+        match parse_str_inline_reusing(text, &cancelled, &mut units_buf, &mut runs_buf, &mut scratch_buf) {
+            Ok(()) => {
+                writer.u32(STATUS_OK as u32)?;
+                writer.u32(runs_buf.len() as u32)?;
+                for run in &runs_buf {
+                    writer.string(&run.text)?;
+                    writer.u32(run.style)?;
+                    writer.string(run.link.as_deref().unwrap_or(""))?;
+                }
+            }
+            Err(COMPATIBILITY) => {
+                writer.u32(COMPATIBILITY as u32)?;
+            }
+            Err(status) => return Err(status),
+        }
+    }
+    if at != request.len() {
+        return Err(STATUS_REQUEST_ERROR);
+    }
+    Ok(writer.bytes)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sx_markdown_inline_batch(
+    request: *const u8,
+    len: usize,
+    output: *mut SearchBuffer,
+) -> i32 {
+    if output.is_null() || request.is_null() || len < 4 || len > MAX_REQUEST {
+        return STATUS_REQUEST_ERROR;
+    }
+    unsafe {
+        output.write(SearchBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+        });
+    }
+    let bytes = unsafe { slice::from_raw_parts(request, len) };
+    match catch_unwind(AssertUnwindSafe(|| parse_inline_batch(bytes))) {
+        Ok(Ok(out)) => {
+            let out = out.into_boxed_slice();
+            let out_len = out.len();
+            unsafe {
+                output.write(SearchBuffer {
+                    data: Box::into_raw(out).cast(),
+                    len: out_len,
+                });
+            }
+            STATUS_OK
+        }
+        Ok(Err(status)) => status,
+        Err(_) => STATUS_PANIC,
+    }
+}
 fn valid_utf16(units: &[u16]) -> bool {
     let mut index = 0;
     while index < units.len() {
@@ -2346,6 +2451,33 @@ mod tests {
             runs.iter()
                 .any(|r| r.link.as_deref() == Some("file:/sdcard/a.txt"))
         );
+
+        let batch_items = [
+            "**bold** and `code`",
+            "see [doc](/sdcard/a.txt) & https://example.com/x",
+            "plain text",
+        ];
+        let mut req = Vec::new();
+        req.extend_from_slice(&(batch_items.len() as u32).to_le_bytes());
+        for s in batch_items {
+            req.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            req.extend_from_slice(s.as_bytes());
+        }
+        let resp = parse_inline_batch(&req).unwrap();
+        let mut inp = crate::Input { bytes: &resp, at: 0 };
+        assert_eq!(inp.u32().unwrap(), batch_items.len() as u32);
+        for s in batch_items {
+            assert_eq!(inp.u32().unwrap(), STATUS_OK as u32);
+            let run_count = inp.u32().unwrap() as usize;
+            let expected = InlineParser::new(s, &never).parse().unwrap();
+            assert_eq!(run_count, expected.len());
+            for exp in &expected {
+                assert_eq!(inp.string().unwrap(), exp.text);
+                assert_eq!(inp.u32().unwrap(), exp.style);
+                assert_eq!(inp.string().unwrap(), exp.link.as_deref().unwrap_or(""));
+            }
+        }
+        assert_eq!(inp.at, resp.len());
         assert!(
             runs.iter()
                 .any(|r| r.link.as_deref() == Some("file:/sdcard/中文.md"))

@@ -12,6 +12,7 @@ internal object NativeMarkdownJni {
     external fun nativeCancel(handle: Long)
     external fun nativeRelease(handle: Long)
     external fun nativeParse(handle: Long, request: ByteArray): ByteArray
+    external fun nativeInlineBatch(request: ByteArray): ByteArray?
     external fun nativeRuntime(op: Int, source: String, from: Int, parameter: Int, flag: Boolean): ByteArray?
 }
 
@@ -66,54 +67,120 @@ internal object NativeMarkdown {
         return List(reader.count()) { NativeInlineRun(reader.string(), reader.integer(), reader.optionalString()) }
     }
 
-    /** Pre-warms cold long inline runs off the main thread before row mounting. */
+    /** Pre-warms all non-literal inline runs off the main thread in one Rust batch JNI call. */
     fun warmInline(blocks: List<MdBlock>) {
-        if (!runtimeAvailable) return
-        for (block in blocks) {
-            warmInlineBlock(block)
-        }
+        if (!runtimeAvailable || blocks.isEmpty()) return
+        warmInlineAll(listOf(blocks))
     }
 
-    private fun warmInlineBlock(block: MdBlock) {
+    /** Pre-warms inline runs across multiple opening documents in a single Rust batch JNI call. */
+    fun warmInlineAll(documents: Collection<List<MdBlock>>) {
+        if (!runtimeAvailable || documents.isEmpty()) return
+        val candidates = LinkedHashSet<String>(64)
+        for (blocks in documents) {
+            for (block in blocks) {
+                collectInlineCandidates(block, candidates)
+            }
+        }
+        if (candidates.isEmpty()) return
+        val missing = ArrayList<String>(candidates.size)
+        synchronized(inlineLock) {
+            for (text in candidates) {
+                if (!inline.containsKey(text)) missing.add(text)
+            }
+        }
+        if (missing.isEmpty()) return
+        warmInlineBatch(missing)
+    }
+
+    private fun collectInlineCandidates(block: MdBlock, out: LinkedHashSet<String>) {
         when (block) {
-            is MdBlock.Heading -> if (block.text.length >= SettledBlocks.MIN_CHARS && !literalInlineSource(block.text) && inlineRuns(block.text) == null) {
-                parseInline(block.text)
-            }
-            is MdBlock.Paragraph -> if (block.text.length >= SettledBlocks.MIN_CHARS && !literalInlineSource(block.text) && inlineRuns(block.text) == null) {
-                parseInline(block.text)
-            }
-            is MdBlock.Quote -> if (block.text.length >= SettledBlocks.MIN_CHARS && !literalInlineSource(block.text) && inlineRuns(block.text) == null) {
-                parseInline(block.text)
-            }
-            is MdBlock.Bullet -> warmBulletInline(block)
-            is MdBlock.Table -> warmTableInline(block)
+            is MdBlock.Heading -> if (block.text.length >= 2 && !literalInlineSource(block.text)) out.add(block.text)
+            is MdBlock.Paragraph -> if (block.text.length >= 2 && !literalInlineSource(block.text)) out.add(block.text)
+            is MdBlock.Quote -> if (block.text.length >= 2 && !literalInlineSource(block.text)) out.add(block.text)
+            is MdBlock.Bullet -> collectBulletInlineCandidates(block, out)
+            is MdBlock.Table -> collectTableInlineCandidates(block, out)
             is MdBlock.Code, is MdBlock.Rule -> Unit
         }
     }
 
-    private fun warmTableInline(table: MdBlock.Table) {
+    private fun collectTableInlineCandidates(table: MdBlock.Table, out: LinkedHashSet<String>) {
         for (cell in table.header) {
-            if (!literalInlineSource(cell) && inlineRuns(cell) == null) {
-                parseInline(cell)
-            }
+            if (cell.length >= 2 && !literalInlineSource(cell)) out.add(cell)
         }
         for (row in table.rows) {
             for (cell in row) {
-                if (!literalInlineSource(cell) && inlineRuns(cell) == null) {
-                    parseInline(cell)
-                }
+                if (cell.length >= 2 && !literalInlineSource(cell)) out.add(cell)
             }
         }
     }
 
-    private fun warmBulletInline(bullet: MdBlock.Bullet) {
+    private fun collectBulletInlineCandidates(bullet: MdBlock.Bullet, out: LinkedHashSet<String>) {
         for (item in bullet.items) {
-            if (item.length >= SettledBlocks.MIN_CHARS && !literalInlineSource(item) && inlineRuns(item) == null) {
-                parseInline(item)
-            }
+            if (item.length >= 2 && !literalInlineSource(item)) out.add(item)
         }
         for (nested in bullet.children.values) {
-            for (child in nested) warmBulletInline(child)
+            for (child in nested) collectBulletInlineCandidates(child, out)
+        }
+    }
+
+    private fun warmInlineBatch(texts: List<String>) {
+        val candidateTexts = ArrayList<String>(texts.size)
+        val candidateBytes = ArrayList<ByteArray>(texts.size)
+        for (text in texts) {
+            if (text.length > MAX_DOCUMENT_BYTES || hasUnpairedSurrogate(text)) continue
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            if (bytes.size <= MAX_DOCUMENT_BYTES) {
+                candidateTexts.add(text)
+                candidateBytes.add(bytes)
+            }
+        }
+        if (candidateTexts.isEmpty()) return
+        var from = 0
+        while (from < candidateTexts.size) {
+            var to = from
+            var weight = 4L
+            while (to < candidateTexts.size &&
+                to - from < 256 &&
+                weight + 4 + candidateBytes[to].size <= MAX_REQUEST_BYTES
+            ) {
+                weight += 4 + candidateBytes[to].size
+                to++
+            }
+            if (to == from) {
+                from++
+                continue
+            }
+            val request = ByteBuffer.allocate(weight.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+            request.putInt(to - from)
+            for (i in from until to) {
+                val bytes = candidateBytes[i]
+                request.putInt(bytes.size).put(bytes)
+            }
+            val response = NativeMarkdownJni.nativeInlineBatch(request.array())
+            if (response != null && response.size in 4..MAX_RESPONSE_BYTES) {
+                val reader = Reader(ByteBuffer.wrap(response).order(ByteOrder.LITTLE_ENDIAN))
+                if (reader.integer() == to - from) {
+                    val parsed = ArrayList<Pair<String, List<NativeInlineRun>>>(to - from)
+                    var valid = true
+                    for (i in from until to) {
+                        val status = reader.integer()
+                        if (status == 4) continue
+                        if (status != 0) {
+                            valid = false
+                            break
+                        }
+                        val runs = List(reader.count()) {
+                            NativeInlineRun(reader.string(), reader.integer(), reader.optionalString())
+                        }
+                        parsed.add(candidateTexts[i] to runs)
+                    }
+                    if (valid && !reader.input.hasRemaining() && parsed.isNotEmpty()) {
+                        rememberInlineBatch(parsed)
+                    }
+                }
+            }
+            from = to
         }
     }
     fun imageSegments(source: String, streaming: Boolean): List<MessageSegment>? {
@@ -156,17 +223,40 @@ internal object NativeMarkdown {
     fun inlineRuns(text: String): List<NativeInlineRun>? = synchronized(inlineLock) { inline[text]?.runs }
 
     private fun rememberInline(text: String, runs: List<NativeInlineRun>) {
-        val weight = text.length * 2L + runs.sumOf { 40L + 2L * it.text.length + 2L * (it.link?.length ?: 0) }
+        val weight = inlineEntryWeight(text, runs)
         if (weight > 2L * 1024 * 1024) return
         synchronized(inlineLock) {
-            inline.remove(text)?.let { inlineWeight -= it.weight }
-            inline[text] = InlineEntry(runs, weight)
-            inlineWeight += weight
-            while (inline.size > 1024 || inlineWeight > 2L * 1024 * 1024) {
-                val iterator = inline.entries.iterator()
-                inlineWeight -= iterator.next().value.weight
-                iterator.remove()
+            putInlineLocked(text, runs, weight)
+        }
+    }
+
+    private fun rememberInlineBatch(entries: List<Pair<String, List<NativeInlineRun>>>) {
+        synchronized(inlineLock) {
+            for (index in entries.indices) {
+                val (text, runs) = entries[index]
+                val weight = inlineEntryWeight(text, runs)
+                if (weight <= 2L * 1024 * 1024) putInlineLocked(text, runs, weight)
             }
+        }
+    }
+
+    private fun inlineEntryWeight(text: String, runs: List<NativeInlineRun>): Long {
+        var weight = text.length * 2L
+        for (index in runs.indices) {
+            val run = runs[index]
+            weight += 40L + 2L * run.text.length + 2L * (run.link?.length ?: 0)
+        }
+        return weight
+    }
+
+    private fun putInlineLocked(text: String, runs: List<NativeInlineRun>, weight: Long) {
+        inline.remove(text)?.let { inlineWeight -= it.weight }
+        inline[text] = InlineEntry(runs, weight)
+        inlineWeight += weight
+        while (inline.size > 1024 || inlineWeight > 2L * 1024 * 1024) {
+            val iterator = inline.entries.iterator()
+            inlineWeight -= iterator.next().value.weight
+            iterator.remove()
         }
     }
 
@@ -270,7 +360,7 @@ internal object NativeMarkdown {
                 preparedInline += text to runs
             }
             parsed.valid(!document.hasRemaining())
-            preparedInline.forEach { (text, runs) -> rememberInline(text, runs) }
+            if (preparedInline.isNotEmpty()) rememberInlineBatch(preparedInline)
             reader.input.position(end)
             result[source] = blocks
         }

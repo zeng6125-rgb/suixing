@@ -522,7 +522,11 @@ internal fun SteerQueue(
                         HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = scheme.outlineVariant)
                         val listState = rememberLazyListState()
                         LazyColumn(state = listState, modifier = Modifier.heightIn(max = 144.dp)) {
-                            itemsIndexed(lines, key = { _, line -> line.id }) { index, line ->
+                            itemsIndexed(
+                                lines,
+                                key = { _, line -> line.id },
+                                contentType = { _, _ -> "steer-queue-row" },
+                            ) { index, line ->
                                 SteerQueueRow(
                                     line, undelivered, nextTurn,
                                     onPromote = { onPromote(line.id) },
