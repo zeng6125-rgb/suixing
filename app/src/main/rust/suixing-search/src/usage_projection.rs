@@ -1,21 +1,32 @@
 //! Read-only projection of a pinned, committed JSONL range. No transcript mutation or cache rules.
 
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR, SearchBuffer, check_cancelled, task};
+#[cfg(any(unix, test))]
 use memchr::memchr_iter;
+#[cfg(any(unix, test))]
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+#[cfg(any(unix, test))]
 use serde::{Deserialize, Deserializer};
+#[cfg(any(unix, test))]
 use std::borrow::Cow;
+#[cfg(any(unix, test))]
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::atomic::AtomicBool;
 
+#[cfg(any(unix, test))]
 const MAGIC: u32 = 0x3155_5853;
 const STATUS_COMPATIBILITY: i32 = 4;
+#[cfg(any(unix, test))]
 const READ_BYTES: usize = 64 * 1024;
+#[cfg(any(unix, test))]
 const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
+#[cfg(any(unix, test))]
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(any(unix, test))]
 const MAX_MESSAGES: u32 = 1_000_000;
+#[cfg(any(unix, test))]
 const MAX_NESTED_ITEMS: usize = 65_536;
 
 /// # Safety
@@ -114,6 +125,7 @@ fn read_project(_fd: i32, _start: u64, _end: u64, cancelled: &AtomicBool) -> Res
     Err(STATUS_COMPATIBILITY)
 }
 
+#[cfg(any(unix, test))]
 fn extend_line(line: &mut Vec<u8>, bytes: &[u8]) -> Result<(), i32> {
     if line
         .len()
@@ -126,11 +138,13 @@ fn extend_line(line: &mut Vec<u8>, bytes: &[u8]) -> Result<(), i32> {
     Ok(())
 }
 
+#[cfg(any(unix, test))]
 struct LineProjector {
     response: ProjectionResponse,
     line: Vec<u8>,
 }
 
+#[cfg(any(unix, test))]
 impl LineProjector {
     #[cfg(test)]
     fn new() -> Self {
@@ -169,12 +183,14 @@ impl LineProjector {
     }
 }
 
+#[cfg(any(unix, test))]
 struct ProjectionResponse {
     bytes: Vec<u8>,
     messages: u32,
     assistants: u32,
 }
 
+#[cfg(any(unix, test))]
 impl ProjectionResponse {
     #[cfg(test)]
     fn new() -> Self {
@@ -248,6 +264,7 @@ impl ProjectionResponse {
     }
 }
 
+#[cfg(any(unix, test))]
 fn contains_surrogate_escape(bytes: &[u8], cancelled: &AtomicBool) -> Result<bool, i32> {
     let starts = &bytes[..bytes.len().saturating_sub(5)];
     if starts.len() <= READ_BYTES {
@@ -307,8 +324,10 @@ fn surrogate_scan_covers_chunk_boundaries_and_tail() {
 }
 
 /// Borrow unescaped JSON string slices directly from the line buffer; allocate only on escapes.
+#[cfg(any(unix, test))]
 struct BorrowedStr<'de>(Cow<'de, str>);
 
+#[cfg(any(unix, test))]
 impl<'de> Deserialize<'de> for BorrowedStr<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct StrVisitor;
@@ -331,6 +350,7 @@ impl<'de> Deserialize<'de> for BorrowedStr<'de> {
     }
 }
 
+#[cfg(any(unix, test))]
 struct ProjectedMessage<'de> {
     role: Cow<'de, str>,
     steer: bool,
@@ -343,7 +363,9 @@ struct ProjectedMessage<'de> {
 }
 
 /// Reject any non-string JSON value while ignoring string contents without allocation.
+#[cfg(any(unix, test))]
 struct ValidateStringSeed;
+#[cfg(any(unix, test))]
 impl<'de> DeserializeSeed<'de> for ValidateStringSeed {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
@@ -370,7 +392,9 @@ impl<'de> DeserializeSeed<'de> for ValidateStringSeed {
     }
 }
 
+#[cfg(any(unix, test))]
 struct ValidateOptStringSeed;
+#[cfg(any(unix, test))]
 impl<'de> DeserializeSeed<'de> for ValidateOptStringSeed {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
@@ -401,7 +425,9 @@ impl<'de> DeserializeSeed<'de> for ValidateOptStringSeed {
     }
 }
 
+#[cfg(any(unix, test))]
 struct ValidateStringSeqSeed;
+#[cfg(any(unix, test))]
 impl<'de> DeserializeSeed<'de> for ValidateStringSeqSeed {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
@@ -426,7 +452,9 @@ impl<'de> DeserializeSeed<'de> for ValidateStringSeqSeed {
     }
 }
 
+#[cfg(any(unix, test))]
 struct SchemaSeqSeed(SchemaKind);
+#[cfg(any(unix, test))]
 impl<'de> DeserializeSeed<'de> for SchemaSeqSeed {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
@@ -451,8 +479,10 @@ impl<'de> DeserializeSeed<'de> for SchemaSeqSeed {
     }
 }
 
+#[cfg(any(unix, test))]
 struct ProjectedMessageSeed<const KEEP_FIELDS: bool>;
 
+#[cfg(any(unix, test))]
 impl<'de, const KEEP_FIELDS: bool> DeserializeSeed<'de> for ProjectedMessageSeed<KEEP_FIELDS> {
     type Value = ProjectedMessage<'de>;
 
@@ -539,12 +569,14 @@ impl<'de, const KEEP_FIELDS: bool> DeserializeSeed<'de> for ProjectedMessageSeed
     }
 }
 
+#[cfg(any(unix, test))]
 impl<'de> Deserialize<'de> for ProjectedMessage<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         ProjectedMessageSeed::<true>.deserialize(deserializer)
     }
 }
 
+#[cfg(any(unix, test))]
 pub(super) fn message_starts_turn(bytes: &[u8], cancelled: &AtomicBool) -> Result<bool, i32> {
     let text = std::str::from_utf8(bytes).map_err(|_| STATUS_COMPATIBILITY)?;
     if contains_surrogate_escape(bytes, cancelled)? {
@@ -558,13 +590,16 @@ pub(super) fn message_starts_turn(bytes: &[u8], cancelled: &AtomicBool) -> Resul
     Ok(message.role == "user" && !message.steer)
 }
 
+#[cfg(any(unix, test))]
 #[derive(Clone, Copy)]
 enum SchemaKind {
     ToolCall,
     FileActivity,
 }
 
+#[cfg(any(unix, test))]
 struct SchemaSeed(SchemaKind);
+#[cfg(any(unix, test))]
 impl<'de> DeserializeSeed<'de> for SchemaSeed {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {

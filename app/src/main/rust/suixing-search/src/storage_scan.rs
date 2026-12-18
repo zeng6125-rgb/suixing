@@ -1,7 +1,9 @@
 //! Fast native directory tree measurement for `StorageAnalyzer`.
 //!
-//! Replaces per-file JVM `File.listFiles()` + `Files.isSymbolicLink()` + `isDirectory`/`isFile` +
-//! `length()` + `canWrite()` allocations with tight iterative `std::fs::symlink_metadata` scans.
+//! Uses `opendir` + `readdir` + `fstatat(..., AT_SYMLINK_NOFOLLOW)` on Unix/Android (skipping
+//! symlinks via `d_type` when available and checking directory writability via `faccessat` /
+//! canonicalization only on directories, avoiding per-file `realpath()` syscalls when protected
+//! paths are present).
 
 use crate::{STATUS_OK, STATUS_PANIC, STATUS_REQUEST_ERROR};
 use std::collections::HashSet;
@@ -51,6 +53,107 @@ fn canonical_path_of(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+#[cfg(unix)]
+struct DirGuard(*mut libc::DIR);
+
+#[cfg(unix)]
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was returned by `opendir` and closed once on drop.
+            unsafe { libc::closedir(self.0) };
+        }
+    }
+}
+
+#[cfg(unix)]
+fn open_dir_cpath(path: &Path) -> Option<DirGuard> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `c_path` is a valid NUL-terminated path.
+    let raw = unsafe { libc::opendir(c_path.as_ptr()) };
+    if raw.is_null() { None } else { Some(DirGuard(raw)) }
+}
+
+#[cfg(unix)]
+fn measure_path(root: &Path) -> DirStats {
+    use std::ffi::CStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return DirStats::default();
+    };
+    if meta.file_type().is_symlink() {
+        return DirStats::default();
+    }
+    if meta.is_file() {
+        return DirStats {
+            bytes: meta.len(),
+            files: 1,
+        };
+    }
+    if !meta.is_dir() {
+        return DirStats::default();
+    }
+
+    let mut stats = DirStats::default();
+    let mut stack: Vec<PathBuf> = Vec::with_capacity(64);
+    stack.push(root.to_path_buf());
+    while let Some(current) = stack.pop() {
+        let Some(dir) = open_dir_cpath(&current) else {
+            continue;
+        };
+        // SAFETY: `dir.0` is a live directory stream.
+        let dirfd = unsafe { libc::dirfd(dir.0) };
+        if dirfd < 0 {
+            continue;
+        }
+        loop {
+            // SAFETY: `dir.0` is exclusively owned by this scan loop.
+            let dent = unsafe { libc::readdir(dir.0) };
+            if dent.is_null() {
+                break;
+            }
+            // SAFETY: `d_name` is NUL-terminated inside `dirent`.
+            let name_cstr = unsafe { CStr::from_ptr((*dent).d_name.as_ptr()) };
+            let name_bytes = name_cstr.to_bytes();
+            if name_bytes == b"." || name_bytes == b".." {
+                continue;
+            }
+            // SAFETY: `dent` is non-null.
+            let d_type = unsafe { (*dent).d_type };
+            if d_type == libc::DT_LNK {
+                continue;
+            }
+            if d_type == libc::DT_DIR {
+                stack.push(current.join(std::ffi::OsStr::from_bytes(name_bytes)));
+                continue;
+            }
+            if d_type != libc::DT_REG && d_type != libc::DT_UNKNOWN {
+                continue;
+            }
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: `dirfd` and `d_name` are valid; `AT_SYMLINK_NOFOLLOW` matches `symlink_metadata`.
+            if unsafe { libc::fstatat(dirfd, (*dent).d_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                continue;
+            }
+            let fmt = (st.st_mode as u32) & (libc::S_IFMT as u32);
+            if fmt == (libc::S_IFLNK as u32) {
+                continue;
+            }
+            if fmt == (libc::S_IFDIR as u32) {
+                stack.push(current.join(std::ffi::OsStr::from_bytes(name_bytes)));
+            } else if fmt == (libc::S_IFREG as u32) {
+                stats.bytes = stats.bytes.saturating_add((st.st_size as i64).max(0) as u64);
+                stats.files = stats.files.saturating_add(1);
+            }
+        }
+    }
+    stats
+}
+
+#[cfg(not(unix))]
 fn measure_path(root: &Path) -> DirStats {
     let Ok(meta) = fs::symlink_metadata(root) else {
         return DirStats::default();
@@ -135,40 +238,111 @@ fn measure_cleanable_path(
     }
 
     let mut stats = CleanableStats::default();
-    let mut stack: Vec<(PathBuf, bool)> = Vec::with_capacity(64);
+    // Canonicalize each traversed directory once so non-symlink children never pay a per-file
+    // `realpath()` syscall when checking `protected`.
+    let mut stack: Vec<(PathBuf, Option<PathBuf>, bool)> = Vec::with_capacity(64);
     let root_writable = can_use_root || is_path_writable(root);
-    stack.push((root.to_path_buf(), root_writable));
+    let root_canon = if has_protected {
+        Some(canonical_path_of(root))
+    } else {
+        None
+    };
+    stack.push((root.to_path_buf(), root_canon, root_writable));
 
-    while let Some((current, dir_writable)) = stack.pop() {
-        let Ok(read_dir) = fs::read_dir(&current) else {
-            continue;
-        };
-        for entry in read_dir {
-            let Ok(entry) = entry else {
+    while let Some((current, current_canon, dir_writable)) = stack.pop() {
+        #[cfg(unix)]
+        {
+            use std::ffi::CStr;
+            use std::os::unix::ffi::OsStrExt;
+            let Some(dir) = open_dir_cpath(&current) else {
                 continue;
             };
-            let child_path = entry.path();
-            let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
-                continue;
-            };
-            if child_meta.file_type().is_symlink() {
+            let dirfd = unsafe { libc::dirfd(dir.0) };
+            if dirfd < 0 {
                 continue;
             }
-            let child_protected =
-                has_protected && protected.contains(&canonical_path_of(&child_path));
-            if child_meta.is_dir() {
-                let sub_writable = !child_protected
-                    && dir_writable
-                    && (can_use_root || is_path_writable(&child_path));
-                stack.push((child_path, sub_writable));
-            } else if child_meta.is_file() {
-                let len = child_meta.len();
-                if !child_protected && dir_writable {
-                    stats.cleanable_bytes = stats.cleanable_bytes.saturating_add(len);
-                    stats.cleanable_files = stats.cleanable_files.saturating_add(1);
-                } else {
-                    stats.unremovable_bytes = stats.unremovable_bytes.saturating_add(len);
-                    stats.unremovable_files = stats.unremovable_files.saturating_add(1);
+            loop {
+                let dent = unsafe { libc::readdir(dir.0) };
+                if dent.is_null() {
+                    break;
+                }
+                let name_cstr = unsafe { CStr::from_ptr((*dent).d_name.as_ptr()) };
+                let name_bytes = name_cstr.to_bytes();
+                if name_bytes == b"." || name_bytes == b".." {
+                    continue;
+                }
+                let d_type = unsafe { (*dent).d_type };
+                if d_type == libc::DT_LNK {
+                    continue;
+                }
+                let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                if unsafe {
+                    libc::fstatat(dirfd, (*dent).d_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
+                } != 0
+                {
+                    continue;
+                }
+                let fmt = (st.st_mode as u32) & (libc::S_IFMT as u32);
+                if fmt == (libc::S_IFLNK as u32) {
+                    continue;
+                }
+                let name_os = std::ffi::OsStr::from_bytes(name_bytes);
+                let child_canon = current_canon.as_ref().map(|c| c.join(name_os));
+                let child_protected = child_canon
+                    .as_ref()
+                    .is_some_and(|c| protected.contains(c));
+                if fmt == (libc::S_IFDIR as u32) {
+                    let child_path = current.join(name_os);
+                    let sub_writable = !child_protected
+                        && dir_writable
+                        && (can_use_root || is_path_writable(&child_path));
+                    stack.push((child_path, child_canon, sub_writable));
+                } else if fmt == (libc::S_IFREG as u32) {
+                    let len = (st.st_size as i64).max(0) as u64;
+                    if !child_protected && dir_writable {
+                        stats.cleanable_bytes = stats.cleanable_bytes.saturating_add(len);
+                        stats.cleanable_files = stats.cleanable_files.saturating_add(1);
+                    } else {
+                        stats.unremovable_bytes = stats.unremovable_bytes.saturating_add(len);
+                        stats.unremovable_files = stats.unremovable_files.saturating_add(1);
+                    }
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let Ok(read_dir) = fs::read_dir(&current) else {
+                continue;
+            };
+            for entry in read_dir {
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let child_path = entry.path();
+                let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
+                    continue;
+                };
+                if child_meta.file_type().is_symlink() {
+                    continue;
+                }
+                let child_canon = current_canon.as_ref().map(|c| c.join(entry.file_name()));
+                let child_protected = child_canon
+                    .as_ref()
+                    .is_some_and(|c| protected.contains(c));
+                if child_meta.is_dir() {
+                    let sub_writable = !child_protected
+                        && dir_writable
+                        && (can_use_root || is_path_writable(&child_path));
+                    stack.push((child_path, child_canon, sub_writable));
+                } else if child_meta.is_file() {
+                    let len = child_meta.len();
+                    if !child_protected && dir_writable {
+                        stats.cleanable_bytes = stats.cleanable_bytes.saturating_add(len);
+                        stats.cleanable_files = stats.cleanable_files.saturating_add(1);
+                    } else {
+                        stats.unremovable_bytes = stats.unremovable_bytes.saturating_add(len);
+                        stats.unremovable_files = stats.unremovable_files.saturating_add(1);
+                    }
                 }
             }
         }

@@ -26,10 +26,6 @@ int sx_run_ledger_result_digest(
     const std::uint16_t* image,
     std::size_t image_len,
     std::uint8_t* out_digest);
-int sx_run_ledger_args_digest(
-    const std::uint16_t* raw_json,
-    std::size_t raw_len,
-    std::uint8_t* out_digest);
 }
 
 namespace {
@@ -159,33 +155,6 @@ Java_com_suixing_agent_agent_NativeRunLedgerJni_nativeResultDigest(
 
     if (imgChars) env->ReleaseStringChars(image, imgChars);
     if (outChars) env->ReleaseStringChars(output, outChars);
-    if (status != 0) return nullptr;
-
-    jbyteArray result = env->NewByteArray(kDigestSize);
-    if (result) env->SetByteArrayRegion(result, 0, kDigestSize, reinterpret_cast<const jbyte*>(digest));
-    return env->ExceptionCheck() ? nullptr : result;
-}
-
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_suixing_agent_agent_NativeRunLedgerJni_nativeArgsDigest(
-        JNIEnv* env, jobject, jstring rawJson) {
-    if (rawJson == nullptr) return nullptr;
-    const jsize len = env->GetStringLength(rawJson);
-    if (env->ExceptionCheck() || len < 0 || len > 4 * 1024 * 1024) return nullptr;
-    const jchar* chars = nullptr;
-    if (len > 0) {
-        chars = env->GetStringChars(rawJson, nullptr);
-        if (!chars || env->ExceptionCheck()) {
-            if (chars) env->ReleaseStringChars(rawJson, chars);
-            return nullptr;
-        }
-    }
-    std::uint8_t digest[kDigestSize];
-    const int status = sx_run_ledger_args_digest(
-        reinterpret_cast<const std::uint16_t*>(chars),
-        static_cast<std::size_t>(len),
-        digest);
-    if (chars) env->ReleaseStringChars(rawJson, chars);
     if (status != 0) return nullptr;
 
     jbyteArray result = env->NewByteArray(kDigestSize);

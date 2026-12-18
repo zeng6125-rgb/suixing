@@ -118,14 +118,20 @@ Java_com_suixing_agent_tools_NativeFileSearchJni_nativeScan(
             throwIo(env, "Native search request must contain 1 to 1048576 bytes.");
             return nullptr;
         }
-        std::vector<std::uint8_t> input(static_cast<std::size_t>(length));
+        std::uint8_t stackBuf[4096];
+        std::vector<std::uint8_t> heapBuf;
+        std::uint8_t* ptr = stackBuf;
+        if (static_cast<std::size_t>(length) > sizeof(stackBuf)) {
+            heapBuf.resize(static_cast<std::size_t>(length));
+            ptr = heapBuf.data();
+        }
         if (length > 0) {
-            env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(input.data()));
+            env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
             if (env->ExceptionCheck()) return nullptr;
         }
         RustResponse response;
-        const int status = sx_search_scan(static_cast<std::uint64_t>(handle), input.data(),
-                                           input.size(), &response.value);
+        const int status = sx_search_scan(static_cast<std::uint64_t>(handle), ptr,
+                                           static_cast<std::size_t>(length), &response.value);
         if (status != 0) {
             throwSearchStatus(env, status);
             return nullptr;
@@ -211,12 +217,18 @@ Java_com_suixing_agent_tools_NativeFileSearchJni_nativeWalkAndScan(
     try {
         const jsize length = env->GetArrayLength(request);
         if (env->ExceptionCheck() || length <= 0 || length > 512 * 1024) return nullptr;
-        std::vector<std::uint8_t> input(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(input.data()));
+        std::uint8_t stackBuf[4096];
+        std::vector<std::uint8_t> heapBuf;
+        std::uint8_t* ptr = stackBuf;
+        if (static_cast<std::size_t>(length) > sizeof(stackBuf)) {
+            heapBuf.resize(static_cast<std::size_t>(length));
+            ptr = heapBuf.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
         const int status = sx_search_walk_and_scan(
-            static_cast<std::uint64_t>(handle), input.data(), input.size(), &response.value);
+            static_cast<std::uint64_t>(handle), ptr, static_cast<std::size_t>(length), &response.value);
         if (status == 4) return nullptr;
         if (status != 0) {
             throwSearchStatus(env, status);

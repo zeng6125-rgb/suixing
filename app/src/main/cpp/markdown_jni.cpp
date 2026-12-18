@@ -63,11 +63,17 @@ Java_com_suixing_agent_ui_chat_markdown_NativeMarkdownJni_nativeParse(
         if (length < 8 || static_cast<std::size_t>(length) > kMaxRequest) {
             throwJava(env, "java/io/IOException", "Invalid Markdown request size."); return nullptr;
         }
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        std::uint8_t stackBuf[8192];
+        std::vector<std::uint8_t> heapBuf;
+        std::uint8_t* ptr = stackBuf;
+        if (static_cast<std::size_t>(length) > sizeof(stackBuf)) {
+            heapBuf.resize(static_cast<std::size_t>(length));
+            ptr = heapBuf.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
-        const auto status = sx_markdown_parse(static_cast<std::uint64_t>(handle), bytes.data(), bytes.size(), &response.value);
+        const auto status = sx_markdown_parse(static_cast<std::uint64_t>(handle), ptr, static_cast<std::size_t>(length), &response.value);
         if (status != 0) {
             if (status == 1) throwJava(env, "java/util/concurrent/CancellationException", "Native Markdown parse cancelled.");
             else throwJava(env, "java/io/IOException", "Native Markdown parser failed.");

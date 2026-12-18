@@ -155,15 +155,6 @@ internal class RunLedger(maxRounds: Int = 0, capacity: Int = 96) {
         tool in POLLING_TOOLS || tool.startsWith("list_") || tool.endsWith("_status") ||
             (tool == "ui_virtual_screen" && (args["action"] as? JsonPrimitive)?.contentOrNull in POLLING_ACTIONS)
 
-    @Synchronized
-    internal fun computeArgsDigest(args: JsonObject, rawArguments: String? = null): ByteArray {
-        if (args.isEmpty()) return EMPTY_OBJECT_SHA256
-        if (rawArguments != null) {
-            NativeRunLedger.argsDigest(rawArguments)?.let { return it }
-        }
-        return digestWith(digestSink) { writeJson(this, args, root = true) }
-    }
-
     /** Type/length prefixes avoid JSON escaping copies of large strings while keeping the hash canonical. */
     private fun writeJson(out: Utf8DigestSink, value: JsonElement, root: Boolean = false) {
         when (value) {

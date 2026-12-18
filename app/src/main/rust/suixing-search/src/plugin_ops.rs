@@ -804,42 +804,110 @@ pub unsafe extern "C" fn sx_plugin_render_template(
 }
 
 fn transform_text_units(units: &[u16], mode: i32) -> Result<Vec<u8>, i32> {
-    match mode {
-        MODE_HEADER_SAFE => {
-            if !units.iter().any(|&u| u == 0x0D || u == 0x0A) {
-                return Err(STATUS_UNCHANGED);
+        if units.len() > MAX_INPUT_UNITS {
+            return Err(STATUS_COMPATIBILITY);
+        }
+        // Encode directly from UTF-16 slices to UTF-8 transformed output without an intermediate `String` copy.
+        match mode {
+            MODE_HEADER_SAFE => {
+                if !units.iter().any(|&u| u == 0x0D || u == 0x0A) {
+                    return Err(STATUS_UNCHANGED);
+                }
+                let mut out = Vec::with_capacity(units.len());
+                for ch in char::decode_utf16(units.iter().copied()) {
+                    let ch = ch.map_err(|_| STATUS_COMPATIBILITY)?;
+                    if ch == '\r' || ch == '\n' {
+                        out.push(b' ');
+                    } else if ch.is_ascii() {
+                        out.push(ch as u8);
+                    } else {
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                }
+                Ok(out)
             }
-            let text = String::from_utf16(units).map_err(|_| STATUS_COMPATIBILITY)?;
-            let mut out = Vec::with_capacity(text.len());
-            append_header_safe(&mut out, &text);
-            Ok(out)
-        }
-        MODE_JSON_ESCAPE => {
-            if !units
-                .iter()
-                .any(|&u| u < 0x20 || u == u16::from(b'"') || u == u16::from(b'\\'))
-            {
-                return Err(STATUS_UNCHANGED);
+            MODE_JSON_ESCAPE => {
+                if !units
+                    .iter()
+                    .any(|&u| u < 0x20 || u == u16::from(b'"') || u == u16::from(b'\\'))
+                {
+                    return Err(STATUS_UNCHANGED);
+                }
+                let mut out = Vec::with_capacity(units.len() + 8);
+                for ch in char::decode_utf16(units.iter().copied()) {
+                    let ch = ch.map_err(|_| STATUS_COMPATIBILITY)?;
+                    match ch {
+                        '"' => out.extend_from_slice(b"\\\""),
+                        '\\' => out.extend_from_slice(b"\\\\"),
+                        '\n' => out.extend_from_slice(b"\\n"),
+                        '\r' => out.extend_from_slice(b"\\r"),
+                        '\t' => out.extend_from_slice(b"\\t"),
+                        c if (c as u32) < 0x20 => {
+                            let code = c as usize;
+                            out.extend_from_slice(&[
+                                b'\\',
+                                b'u',
+                                b'0',
+                                b'0',
+                                HEX_LOWER[(code >> 4) & 0xf],
+                                HEX_LOWER[code & 0xf],
+                            ]);
+                        }
+                        c if c.is_ascii() => out.push(c as u8),
+                        c => {
+                            let mut buf = [0u8; 4];
+                            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                        }
+                    }
+                }
+                Ok(out)
             }
-            let text = String::from_utf16(units).map_err(|_| STATUS_COMPATIBILITY)?;
-            let mut out = Vec::with_capacity(text.len() + 8);
-            append_json_escaped(&mut out, &text);
-            Ok(out)
+            MODE_SHELL_QUOTE => {
+                let mut out = Vec::with_capacity(units.len() + 4);
+                out.push(b'\'');
+                for ch in char::decode_utf16(units.iter().copied()) {
+                    let ch = ch.map_err(|_| STATUS_COMPATIBILITY)?;
+                    if ch == '\'' {
+                        out.extend_from_slice(b"'\\''");
+                    } else if ch.is_ascii() {
+                        out.push(ch as u8);
+                    } else {
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                }
+                out.push(b'\'');
+                Ok(out)
+            }
+            MODE_URL_ENCODE => {
+                let mut out = Vec::with_capacity(units.len());
+                let mut buf = [0u8; 4];
+                for ch in char::decode_utf16(units.iter().copied()) {
+                    let ch = ch.map_err(|_| STATUS_COMPATIBILITY)?;
+                    if ch.is_ascii() {
+                        let b = ch as u8;
+                        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'*') {
+                            out.push(b);
+                        } else if b == b' ' {
+                            out.push(b'+');
+                        } else {
+                            out.push(b'%');
+                            out.push(HEX_UPPER[(b >> 4) as usize]);
+                            out.push(HEX_UPPER[(b & 0x0f) as usize]);
+                        }
+                    } else {
+                        for &b in ch.encode_utf8(&mut buf).as_bytes() {
+                            out.push(b'%');
+                            out.push(HEX_UPPER[(b >> 4) as usize]);
+                            out.push(HEX_UPPER[(b & 0x0f) as usize]);
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err(STATUS_COMPATIBILITY),
         }
-        MODE_SHELL_QUOTE => {
-            let text = String::from_utf16(units).map_err(|_| STATUS_COMPATIBILITY)?;
-            let mut out = Vec::with_capacity(text.len() + 4);
-            append_shell_quoted(&mut out, &text);
-            Ok(out)
-        }
-        MODE_URL_ENCODE => {
-            let text = String::from_utf16(units).map_err(|_| STATUS_COMPATIBILITY)?;
-            let mut out = Vec::with_capacity(text.len());
-            append_url_encoded(&mut out, &text);
-            Ok(out)
-        }
-        _ => Err(STATUS_COMPATIBILITY),
-    }
 }
 
 #[unsafe(no_mangle)]

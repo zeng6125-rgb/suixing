@@ -40,11 +40,17 @@ Java_com_suixing_agent_data_NativeMemoryPromptJni_nativeBuild(JNIEnv* env, jobje
         if (length < 8 || static_cast<std::size_t>(length) > kMaxRequestBytes) {
             fail(env, "java/io/IOException", "Invalid native memory prompt request size."); return nullptr;
         }
-        std::vector<std::uint8_t> input(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(input.data()));
+        std::uint8_t stackBuf[4096];
+        std::vector<std::uint8_t> heapBuf;
+        std::uint8_t* ptr = stackBuf;
+        if (static_cast<std::size_t>(length) > sizeof(stackBuf)) {
+            heapBuf.resize(static_cast<std::size_t>(length));
+            ptr = heapBuf.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
-        const auto status = sx_memory_prompt(input.data(), input.size(), &response.value);
+        const auto status = sx_memory_prompt(ptr, static_cast<std::size_t>(length), &response.value);
         if (status == 4) return nullptr;
         if (status != 0) { fail(env, "java/io/IOException", "Native memory prompt formatter failed."); return nullptr; }
         if (response.value.data == nullptr || response.value.len < 8 || response.value.len > kMaxResponseBytes) {
@@ -74,11 +80,17 @@ Java_com_suixing_agent_data_NativeMemoryPromptJni_nativeInjectedUserContext(
         if (length < 16 || static_cast<std::size_t>(length) > kMaxRequestBytes) {
             fail(env, "java/io/IOException", "Invalid injected user context request size."); return nullptr;
         }
-        std::vector<std::uint8_t> input(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(input.data()));
+        std::uint8_t stackBuf[4096];
+        std::vector<std::uint8_t> heapBuf;
+        std::uint8_t* ptr = stackBuf;
+        if (static_cast<std::size_t>(length) > sizeof(stackBuf)) {
+            heapBuf.resize(static_cast<std::size_t>(length));
+            ptr = heapBuf.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
-        const auto status = sx_injected_user_context(input.data(), input.size(), &response.value);
+        const auto status = sx_injected_user_context(ptr, static_cast<std::size_t>(length), &response.value);
         if (status == 4) return nullptr;
         if (status != 0) { fail(env, "java/io/IOException", "Native injected user context formatter failed."); return nullptr; }
         if (response.value.data == nullptr || response.value.len < 8 || response.value.len > kMaxResponseBytes) {

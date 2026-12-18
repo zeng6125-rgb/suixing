@@ -35,11 +35,17 @@ Java_com_suixing_agent_ui_drawer_NativeDrawerOrderJni_nativePlan(JNIEnv* env, jo
         const auto length = env->GetArrayLength(request);
         if (env->ExceptionCheck()) return nullptr;
         if (length < 24 || length > kMaxProtocol) { fail(env, "java/io/IOException", "Invalid native drawer metadata size."); return nullptr; }
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        std::uint8_t stackBuf[4096];
+        std::vector<std::uint8_t> heapBuf;
+        std::uint8_t* ptr = stackBuf;
+        if (static_cast<std::size_t>(length) > sizeof(stackBuf)) {
+            heapBuf.resize(static_cast<std::size_t>(length));
+            ptr = heapBuf.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
-        const auto status = sx_drawer_order(bytes.data(), bytes.size(), &response.value);
+        const auto status = sx_drawer_order(ptr, static_cast<std::size_t>(length), &response.value);
         if (env->ExceptionCheck()) return nullptr;
         if (status == 4) return nullptr;
         if (status != 0) { fail(env, "java/io/IOException", "Native drawer ordering failed."); return nullptr; }

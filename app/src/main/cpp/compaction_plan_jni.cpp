@@ -68,11 +68,17 @@ Java_com_suixing_agent_agent_NativeCompactionPlanJni_nativePlan(
         if (static_cast<std::size_t>(length) > kMaxProtocolBytes) {
             return nullptr;
         }
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        std::uint8_t stackBuf[4096];
+        std::vector<std::uint8_t> heapBuf;
+        std::uint8_t* ptr = stackBuf;
+        if (static_cast<std::size_t>(length) > sizeof(stackBuf)) {
+            heapBuf.resize(static_cast<std::size_t>(length));
+            ptr = heapBuf.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         std::array<std::int32_t, 5> words{};
-        const int status = sx_compaction_plan(bytes.data(), bytes.size(), words.data(), words.size());
+        const int status = sx_compaction_plan(ptr, static_cast<std::size_t>(length), words.data(), words.size());
         if (status == 4) return nullptr;
         if (status != 0) {
             throwJava(

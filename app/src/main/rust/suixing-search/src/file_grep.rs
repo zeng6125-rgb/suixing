@@ -148,6 +148,11 @@ impl<'a> WalkContext<'a> {
         let Ok(read_dir) = fs::read_dir(dir) else {
             return Ok(());
         };
+        let mut path_buf = dir.to_str().ok_or(STATUS_COMPATIBILITY)?.to_owned();
+        if !path_buf.ends_with('/') && !path_buf.ends_with('\\') {
+            path_buf.push(std::path::MAIN_SEPARATOR);
+        }
+        let prefix_len = path_buf.len();
         for item in read_dir {
             check_cancelled(self.cancelled)?;
             if self.full() {
@@ -156,34 +161,39 @@ impl<'a> WalkContext<'a> {
             let Ok(entry) = item else {
                 continue;
             };
-            let child_path = entry.path();
-            let Some(path_str) = child_path.to_str() else {
+            let os_name = entry.file_name();
+            let Some(name_str) = os_name.to_str() else {
                 return Err(STATUS_COMPATIBILITY);
             };
+            path_buf.truncate(prefix_len);
+            path_buf.push_str(name_str);
             // Check exclusion BEFORE file_type/metadata to avoid stat() on ignored subtrees.
-            if !self.req.exclude.is_empty() && path_str.contains(self.req.exclude) {
+            if !self.req.exclude.is_empty() && path_buf.contains(self.req.exclude) {
                 continue;
             }
             match entry.file_type() {
                 Ok(ft) if ft.is_dir() => {
-                    self.walk_dir(&child_path, depth + 1)?;
+                    let next_dir = Path::new(&path_buf).to_path_buf();
+                    self.walk_dir(&next_dir, depth + 1)?;
                 }
                 Ok(ft) if ft.is_file() => {
-                    self.scan_candidate(path_str, true)?;
+                    self.scan_candidate(&path_buf, true)?;
                 }
                 Ok(ft) if !ft.is_symlink() => {
                     // Skip sockets, FIFOs, and device nodes without stat().
                 }
                 _ => {
-                    let Ok(meta) = fs::metadata(&child_path) else {
+                    let child_path = Path::new(&path_buf);
+                    let Ok(meta) = fs::metadata(child_path) else {
                         continue;
                     };
                     if meta.is_file() {
                         if meta.len() <= MAX_FILE_BYTES as u64 {
-                            self.scan_candidate(path_str, false)?;
+                            self.scan_candidate(&path_buf, false)?;
                         }
                     } else if meta.is_dir() {
-                        self.walk_dir(&child_path, depth + 1)?;
+                        let next_dir = child_path.to_path_buf();
+                        self.walk_dir(&next_dir, depth + 1)?;
                     }
                 }
             }

@@ -199,21 +199,4 @@ class RunLedgerTest {
         jobLedger.record(5, "run_shell", sameArgs, sameResult)
         assertTrue(jobLedger.warning().orEmpty().contains("3 次"))
     }
-
-    @Test
-    fun `native rawArguments argsDigest matches kotlin fallback across numbers booleans nulls and utf16 key order`() {
-        val ledger = RunLedger(maxRounds = 20)
-        val samples = listOf(
-            "{}",
-            """{"timeout":10,"wait_ms":50}""",
-            """{"a":0,"b":-0.00,"c":1000,"d":1e3,"e":0.000001,"f":0.0000001,"g":12.3400,"h":true,"i":false,"j":null}""",
-            """{"！":"fullwidth","😀":"emoji","中文":"你好🚀","nested":{"timeout":5,"arr":[1,2.0,null]}}""",
-        )
-        for (raw in samples) {
-            val parsed = args(raw)
-            val viaFallback = ledger.computeArgsDigest(parsed, rawArguments = null)
-            val viaRaw = ledger.computeArgsDigest(parsed, rawArguments = raw)
-            assertTrue("argsDigest mismatch for $raw", viaFallback.contentEquals(viaRaw))
-        }
-    }
 }

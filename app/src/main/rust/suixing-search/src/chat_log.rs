@@ -2,13 +2,14 @@
 #[cfg(unix)]
 use crate::STATUS_CANCELLED;
 use crate::{STATUS_PANIC, STATUS_REQUEST_ERROR};
+#[cfg(any(unix, test))]
 use memchr::{memchr, memchr_iter, memrchr};
 use std::{
-    collections::VecDeque,
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::atomic::AtomicBool,
 };
+#[cfg(any(unix, test))]
+use std::{collections::VecDeque, sync::atomic::AtomicBool};
 type Consume = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32;
 type Checkpoint = unsafe extern "C" fn(*mut c_void) -> i32;
 
@@ -21,6 +22,7 @@ fn check(callback: Option<Checkpoint>, context: *mut c_void) -> Result<(), i32> 
 }
 
 /// Find a page using validated message metadata before materializing messages.
+#[cfg(any(unix, test))]
 fn window_start(
     end: u64,
     want: usize,
@@ -385,6 +387,7 @@ pub unsafe extern "C" fn sx_chat_log_window_start(
     })
     .unwrap_or(-1)
 }
+#[cfg(any(unix, test))]
 fn flush(
     output: &mut Vec<u8>,
     count: &mut u32,

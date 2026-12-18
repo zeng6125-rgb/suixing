@@ -276,20 +276,31 @@ fn response(
     for line in lines {
         bytes.extend_from_slice(&line.to_le_bytes());
     }
-    let mut hash = 0u32;
-    let mut buf = [0u8; 64];
-    for poll_chunk in changed.chunks(POLL) {
-        check_cancelled(cancelled)?;
-        for chunk in poll_chunk.chunks(32) {
-            for (i, &unit) in chunk.iter().enumerate() {
+        let mut hash = 0u32;
+        for poll_chunk in changed.chunks(POLL) {
+            check_cancelled(cancelled)?;
+            for &unit in poll_chunk {
                 hash = hash.wrapping_mul(31).wrapping_add(unit as u32);
-                let le = unit.to_le_bytes();
-                buf[i * 2] = le[0];
-                buf[i * 2 + 1] = le[1];
             }
-            bytes.extend_from_slice(&buf[..chunk.len() * 2]);
+            #[cfg(target_endian = "little")]
+            {
+                let start = bytes.len();
+                bytes.reserve(poll_chunk.len() * 2);
+                // Safe little-endian bulk write via chunks_exact_mut without per-unit 64B temp copy.
+                bytes.resize(start + poll_chunk.len() * 2, 0);
+                for (dst, &unit) in bytes[start..].chunks_exact_mut(2).zip(poll_chunk) {
+                    let le = unit.to_le_bytes();
+                    dst[0] = le[0];
+                    dst[1] = le[1];
+                }
+            }
+            #[cfg(not(target_endian = "little"))]
+            {
+                for &unit in poll_chunk {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+            }
         }
-    }
     bytes[20..24].copy_from_slice(&hash.to_le_bytes());
     check_cancelled(cancelled)?;
     Ok(bytes)
