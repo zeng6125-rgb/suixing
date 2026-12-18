@@ -51,11 +51,18 @@ Java_com_suixing_agent_data_NativeUsageAggregationJni_nativeAggregate(
     }
     try {
         // Copy only bounded numeric/key metadata; no JVM body/image reference is retained.
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
-        env->GetByteArrayRegion(request, 0, size, reinterpret_cast<jbyte*>(bytes.data()));
+        const auto byteLen = static_cast<std::size_t>(size);
+        std::uint8_t stack[4096];
+        std::vector<std::uint8_t> heap;
+        std::uint8_t* ptr = stack;
+        if (byteLen > sizeof(stack)) {
+            heap.resize(byteLen);
+            ptr = heap.data();
+        }
+        env->GetByteArrayRegion(request, 0, size, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
-        const int status = sx_usage_aggregate(bytes.data(), bytes.size(), &response.value);
+        const int status = sx_usage_aggregate(ptr, byteLen, &response.value);
         if (status == 4) return nullptr;  // No state has been published; retry the complete Kotlin fold.
         if (status != 0) {
             throwJava(env, "java/io/IOException", status == 3 ?

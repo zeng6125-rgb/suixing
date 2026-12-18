@@ -81,12 +81,19 @@ Java_com_suixing_agent_tools_NativeFileObservationJni_nativeBegin(
     try {
         const jsize size = env->GetArrayLength(request);
         if (env->ExceptionCheck() || size < 8 || size > kMaxRequestBytes) return 0;
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
-        env->GetByteArrayRegion(request, 0, size, reinterpret_cast<jbyte*>(bytes.data()));
+        const auto byteCount = static_cast<std::size_t>(size);
+        std::uint8_t stack[4096];
+        std::vector<std::uint8_t> heap;
+        std::uint8_t* ptr = stack;
+        if (byteCount > sizeof(stack)) {
+            heap.resize(byteCount);
+            ptr = heap.data();
+        }
+        env->GetByteArrayRegion(request, 0, size, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return 0;
         std::uint64_t handle = 0;
         const int status = sx_file_obs_begin(
-                bytes.data(), bytes.size(), maxEntries, forceLimited == JNI_TRUE ? 1 : 0, &handle);
+                ptr, byteCount, maxEntries, forceLimited == JNI_TRUE ? 1 : 0, &handle);
         if (status != 0 || handle == 0 ||
             handle > static_cast<std::uint64_t>(std::numeric_limits<jlong>::max())) {
             if (handle != 0) sx_file_obs_release(handle);
@@ -150,6 +157,7 @@ Java_com_suixing_agent_tools_NativeFilePathOpsJni_nativeExtractObservedLiterals(
         jobjectArray result = env->NewObjectArray(static_cast<jsize>(count), stringClass, nullptr);
         env->DeleteLocalRef(stringClass);
         if (result == nullptr || env->ExceptionCheck()) return nullptr;
+        jchar scratchStack[256];
         std::vector<jchar> scratch;
         for (std::uint32_t i = 0; i < count; ++i) {
             std::uint32_t unitLen = 0;
@@ -167,13 +175,17 @@ Java_com_suixing_agent_tools_NativeFilePathOpsJni_nativeExtractObservedLiterals(
                 const jchar empty = 0;
                 item = env->NewString(&empty, 0);
             } else {
-                scratch.resize(unitLen);
+                jchar* dst = scratchStack;
+                if (unitLen > 256) {
+                    scratch.resize(unitLen);
+                    dst = scratch.data();
+                }
                 for (std::uint32_t u = 0; u < unitLen; ++u) {
-                    scratch[u] = static_cast<jchar>(
+                    dst[u] = static_cast<jchar>(
                         static_cast<std::uint16_t>(buf.data[pos + u * 2]) |
                         (static_cast<std::uint16_t>(buf.data[pos + u * 2 + 1]) << 8));
                 }
-                item = env->NewString(scratch.data(), static_cast<jsize>(unitLen));
+                item = env->NewString(dst, static_cast<jsize>(unitLen));
             }
             pos += byteLen;
             if (item == nullptr || env->ExceptionCheck()) {

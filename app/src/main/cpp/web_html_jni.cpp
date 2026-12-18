@@ -95,6 +95,35 @@ struct HybridUtf16Input {
     HybridUtf16Input& operator=(const HybridUtf16Input&) = delete;
 };
 
+template <std::size_t StackCapacity>
+struct HybridByteInput {
+    JNIEnv* env;
+    jbyteArray source;
+    std::uint8_t stack[StackCapacity];
+    jbyte* pinned = nullptr;
+    const std::uint8_t* dataPtr = nullptr;
+    std::size_t count = 0;
+
+    HybridByteInput(JNIEnv* e, jbyteArray arr, jsize length)
+        : env(e), source(arr), count(length > 0 ? static_cast<std::size_t>(length) : 0) {
+        if (length <= 0) return;
+        if (count <= StackCapacity) {
+            e->GetByteArrayRegion(arr, 0, length, reinterpret_cast<jbyte*>(stack));
+            if (!e->ExceptionCheck()) dataPtr = stack;
+        } else {
+            pinned = e->GetByteArrayElements(arr, nullptr);
+            if (pinned != nullptr && !e->ExceptionCheck()) {
+                dataPtr = reinterpret_cast<const std::uint8_t*>(pinned);
+            }
+        }
+    }
+    ~HybridByteInput() {
+        if (pinned != nullptr) env->ReleaseByteArrayElements(source, pinned, JNI_ABORT);
+    }
+    HybridByteInput(const HybridByteInput&) = delete;
+    HybridByteInput& operator=(const HybridByteInput&) = delete;
+};
+
 jstring runUtf16(
         JNIEnv* env, jstring input,
         int (*fn)(const std::uint16_t*, std::size_t, Utf16Buffer*),
@@ -201,12 +230,12 @@ Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeFetchBytesToText(
         HybridUtf16Input<256> ctUnits(env, contentType, ctLen);
         HybridUtf16Input<128> noticeUnits(env, truncatedNotice, noticeLen);
         if (env->ExceptionCheck()) return nullptr;
-        jbyte* rawPtr = env->GetByteArrayElements(bytes, nullptr);
-        if (rawPtr == nullptr || env->ExceptionCheck()) return nullptr;
+        HybridByteInput<4096> rawBytes(env, bytes, bytesLen);
+        if (rawBytes.dataPtr == nullptr || env->ExceptionCheck()) return nullptr;
         RustUtf16Response response;
         const int status = sx_web_fetch_bytes_u16(
-                reinterpret_cast<const std::uint8_t*>(rawPtr),
-                static_cast<std::size_t>(bytesLen),
+                rawBytes.dataPtr,
+                rawBytes.count,
                 reinterpret_cast<const std::uint16_t*>(ctUnits.dataPtr),
                 ctUnits.count,
                 reinterpret_cast<const std::uint16_t*>(noticeUnits.dataPtr),
@@ -214,7 +243,6 @@ Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeFetchBytesToText(
                 raw == JNI_TRUE ? 1 : 0,
                 maxChars,
                 &response.value);
-        env->ReleaseByteArrayElements(bytes, rawPtr, JNI_ABORT);
         if (status != 0 || response.value.len > kMaxOutputUnits ||
             (response.value.len > 0 && response.value.data == nullptr)) {
             return nullptr;
@@ -247,19 +275,18 @@ Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeParseDuckDuckGoBytes(
         HybridUtf16Input<256> ctUnits(env, contentType, ctLen);
         HybridUtf16Input<128> noticeUnits(env, truncatedNotice, noticeLen);
         if (env->ExceptionCheck()) return nullptr;
-        jbyte* rawPtr = bytesLen > 0 ? env->GetByteArrayElements(bytes, nullptr) : nullptr;
-        if (bytesLen > 0 && (rawPtr == nullptr || env->ExceptionCheck())) return nullptr;
+        HybridByteInput<4096> raw(env, bytes, bytesLen);
+        if (bytesLen > 0 && (raw.dataPtr == nullptr || env->ExceptionCheck())) return nullptr;
         RustResponse response;
         const int status = sx_web_parse_ddg_bytes(
-                reinterpret_cast<const std::uint8_t*>(rawPtr),
-                static_cast<std::size_t>(bytesLen),
+                raw.dataPtr,
+                raw.count,
                 reinterpret_cast<const std::uint16_t*>(ctUnits.dataPtr),
                 ctUnits.count,
                 reinterpret_cast<const std::uint16_t*>(noticeUnits.dataPtr),
                 noticeUnits.count,
                 count,
                 &response.value);
-        if (rawPtr != nullptr) env->ReleaseByteArrayElements(bytes, rawPtr, JNI_ABORT);
         if (status != 0 || response.value.len > kMaxOutputBytes ||
             (response.value.len > 0 && response.value.data == nullptr)) {
             return nullptr;
@@ -284,15 +311,14 @@ Java_com_suixing_agent_tools_NativeWebHtmlJni_nativeFormatTavilyBytes(
     const jsize arrLen = env->GetArrayLength(bytes);
     if (env->ExceptionCheck() || bytesLen > arrLen || bytesLen > kMaxInputUnits) return nullptr;
     try {
-        jbyte* rawPtr = bytesLen > 0 ? env->GetByteArrayElements(bytes, nullptr) : nullptr;
-        if (bytesLen > 0 && (rawPtr == nullptr || env->ExceptionCheck())) return nullptr;
+        HybridByteInput<4096> raw(env, bytes, bytesLen);
+        if (bytesLen > 0 && (raw.dataPtr == nullptr || env->ExceptionCheck())) return nullptr;
         RustUtf16Response response;
         const int status = sx_web_format_tavily_bytes_u16(
-                reinterpret_cast<const std::uint8_t*>(rawPtr),
-                static_cast<std::size_t>(bytesLen),
+                raw.dataPtr,
+                raw.count,
                 count,
                 &response.value);
-        if (rawPtr != nullptr) env->ReleaseByteArrayElements(bytes, rawPtr, JNI_ABORT);
         if (status != 0 || response.value.len > kMaxOutputUnits ||
             (response.value.len > 0 && response.value.data == nullptr)) {
             return nullptr;

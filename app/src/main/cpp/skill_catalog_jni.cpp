@@ -51,12 +51,22 @@ struct RustResponse {
 struct StringChars {
     JNIEnv* env;
     jstring text;
-    const jchar* chars;
-    StringChars(JNIEnv* env, jstring text, jsize length)
-        : env(env), text(text), chars(length == 0 ? nullptr : env->GetStringChars(text, nullptr)) {}
+    jchar stack[512];
+    const jchar* pinned = nullptr;
+    const jchar* chars = nullptr;
+    StringChars(JNIEnv* env, jstring text, jsize length) : env(env), text(text) {
+        if (length <= 0) return;
+        if (length <= 512) {
+            env->GetStringRegion(text, 0, length, stack);
+            if (!env->ExceptionCheck()) chars = stack;
+        } else {
+            pinned = env->GetStringChars(text, nullptr);
+            if (!env->ExceptionCheck()) chars = pinned;
+        }
+    }
     StringChars(const StringChars&) = delete;
     StringChars& operator=(const StringChars&) = delete;
-    ~StringChars() { if (chars != nullptr) env->ReleaseStringChars(text, chars); }
+    ~StringChars() { if (pinned != nullptr) env->ReleaseStringChars(text, pinned); }
 };
 
 bool statusOk(JNIEnv* env, int status) {
@@ -76,13 +86,22 @@ jstring stringResult(JNIEnv* env, const SearchBuffer& result) {
     }
     // Decode raw UTF-16 units; neither valid pairs nor isolated surrogates are replaced.
     const std::size_t count = result.len / 2;
-    std::vector<jchar> units(count);
+    if (count == 0) {
+        const jchar empty = 0;
+        return env->NewString(&empty, 0);
+    }
+    jchar stack[512];
+    std::vector<jchar> heap;
+    jchar* dst = stack;
+    if (count > 512) {
+        heap.resize(count);
+        dst = heap.data();
+    }
     for (std::size_t index = 0; index < count; ++index) {
-        units[index] = static_cast<jchar>(result.data[index * 2] |
+        dst[index] = static_cast<jchar>(result.data[index * 2] |
             (static_cast<std::uint16_t>(result.data[index * 2 + 1]) << 8));
     }
-    const jchar empty = 0;
-    return env->NewString(count == 0 ? &empty : units.data(), static_cast<jsize>(count));
+    return env->NewString(dst, static_cast<jsize>(count));
 }
 
 void allocationFailure(JNIEnv* env) {
@@ -159,11 +178,18 @@ Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativeCatalog(
         return nullptr;
     }
     try {
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        const auto byteLen = static_cast<std::size_t>(length);
+        std::uint8_t stack[4096];
+        std::vector<std::uint8_t> heap;
+        std::uint8_t* ptr = stack;
+        if (byteLen > sizeof(stack)) {
+            heap.resize(byteLen);
+            ptr = heap.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
-        const int status = sx_skill_catalog(bytes.data(), bytes.size(), &response.value);
+        const int status = sx_skill_catalog(ptr, byteLen, &response.value);
         if (!statusOk(env, status)) return nullptr;
         return stringResult(env, response.value);
     } catch (const std::bad_alloc&) { allocationFailure(env); }
@@ -273,11 +299,18 @@ Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativePruneSkillState(
         return nullptr;
     }
     try {
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        const auto byteLen = static_cast<std::size_t>(length);
+        std::uint8_t stack[4096];
+        std::vector<std::uint8_t> heap;
+        std::uint8_t* ptr = stack;
+        if (byteLen > sizeof(stack)) {
+            heap.resize(byteLen);
+            ptr = heap.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
-        const int status = sx_skill_prune_state(bytes.data(), bytes.size(), &response.value);
+        const int status = sx_skill_prune_state(ptr, byteLen, &response.value);
         if (!statusOk(env, status)) return nullptr;
         if (response.value.data == nullptr || response.value.len < 8 ||
                 response.value.len % 4 != 0 || response.value.len > kMaxMetadataBytes) {
@@ -285,7 +318,13 @@ Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativePruneSkillState(
             return nullptr;
         }
         const std::size_t count = response.value.len / 4;
-        std::vector<jint> words(count);
+        jint wordStack[256];
+        std::vector<jint> wordHeap;
+        jint* words = wordStack;
+        if (count > 256) {
+            wordHeap.resize(count);
+            words = wordHeap.data();
+        }
         for (std::size_t i = 0; i < count; ++i) {
             const std::uint32_t rawWord =
                 static_cast<std::uint32_t>(response.value.data[i * 4]) |
@@ -296,7 +335,7 @@ Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativePruneSkillState(
         }
         jintArray result = env->NewIntArray(static_cast<jsize>(count));
         if (result == nullptr || env->ExceptionCheck()) return nullptr;
-        env->SetIntArrayRegion(result, 0, static_cast<jsize>(count), words.data());
+        env->SetIntArrayRegion(result, 0, static_cast<jsize>(count), words);
         if (env->ExceptionCheck()) { env->DeleteLocalRef(result); return nullptr; }
         return result;
     } catch (const std::bad_alloc&) { allocationFailure(env); }
@@ -334,11 +373,18 @@ Java_com_suixing_agent_skills_NativeSkillCatalogJni_nativeSkillIdFromUrl(
     const jsize length = env->GetArrayLength(request);
     if (env->ExceptionCheck() || length < 12 || length > kMaxMetadataBytes) return nullptr;
     try {
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        const auto byteLen = static_cast<std::size_t>(length);
+        std::uint8_t stack[1024];
+        std::vector<std::uint8_t> heap;
+        std::uint8_t* ptr = stack;
+        if (byteLen > sizeof(stack)) {
+            heap.resize(byteLen);
+            ptr = heap.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
-        const int status = sx_skill_id_from_url(bytes.data(), bytes.size(), &response.value);
+        const int status = sx_skill_id_from_url(ptr, byteLen, &response.value);
         if (!statusOk(env, status)) return nullptr;
         return stringResult(env, response.value);
     } catch (const std::bad_alloc&) { allocationFailure(env); }

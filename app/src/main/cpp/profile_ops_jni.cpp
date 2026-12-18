@@ -44,21 +44,31 @@ struct RustResponse {
 struct JStringChars {
     JNIEnv* env;
     jstring source;
-    const jchar* chars;
-    jsize len;
+    jchar stack[2048];
+    const jchar* pinned = nullptr;
+    const jchar* chars = nullptr;
+    jsize len = 0;
 
     JStringChars(JNIEnv* e, jstring s)
         : env(e),
           source(s),
-          chars(s != nullptr ? e->GetStringChars(s, nullptr) : nullptr),
-          len(s != nullptr ? e->GetStringLength(s) : 0) {}
+          len(s != nullptr ? e->GetStringLength(s) : 0) {
+        if (s == nullptr || len <= 0 || e->ExceptionCheck()) return;
+        if (len <= 2048) {
+            e->GetStringRegion(s, 0, len, stack);
+            if (!e->ExceptionCheck()) chars = stack;
+        } else {
+            pinned = e->GetStringChars(s, nullptr);
+            if (!e->ExceptionCheck()) chars = pinned;
+        }
+    }
 
     JStringChars(const JStringChars&) = delete;
     JStringChars& operator=(const JStringChars&) = delete;
 
     ~JStringChars() {
-        if (chars != nullptr && source != nullptr) {
-            env->ReleaseStringChars(source, chars);
+        if (pinned != nullptr && source != nullptr) {
+            env->ReleaseStringChars(source, pinned);
         }
     }
 };
@@ -81,11 +91,18 @@ Java_com_suixing_agent_data_NativeProfileOpsJni_nativeExecute(
         if (static_cast<std::size_t>(length) > kMaxRequestBytes) {
             return nullptr;
         }
-        std::vector<std::uint8_t> input(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(input.data()));
+        const auto byteLen = static_cast<std::size_t>(length);
+        std::uint8_t stack[4096];
+        std::vector<std::uint8_t> heap;
+        std::uint8_t* ptr = stack;
+        if (byteLen > sizeof(stack)) {
+            heap.resize(byteLen);
+            ptr = heap.data();
+        }
+        env->GetByteArrayRegion(request, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         RustResponse response;
-        const auto status = sx_profile_ops(input.data(), input.size(), &response.value);
+        const auto status = sx_profile_ops(ptr, byteLen, &response.value);
         if (status == 4) return nullptr;
         if (status != 0) {
             fail(env, "java/io/IOException", "Native profile ops execution failed.");

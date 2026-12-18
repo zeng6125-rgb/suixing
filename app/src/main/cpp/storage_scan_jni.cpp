@@ -62,19 +62,27 @@ Java_com_suixing_agent_data_NativeStorageScanJni_nativeMeasureCleanable(
         std::uint8_t pathBuf[kMaxPathBytes];
         env->GetByteArrayRegion(pathUtf8, 0, pathLen, reinterpret_cast<jbyte*>(pathBuf));
         if (env->ExceptionCheck()) return nullptr;
-        std::vector<std::uint8_t> protBuf;
+        std::uint8_t protStack[4096];
+        std::vector<std::uint8_t> protHeap;
+        const std::uint8_t* protPtr = nullptr;
         if (protLen > 0) {
-            protBuf.resize(static_cast<std::size_t>(protLen));
+            const auto protSize = static_cast<std::size_t>(protLen);
+            std::uint8_t* dst = protStack;
+            if (protSize > sizeof(protStack)) {
+                protHeap.resize(protSize);
+                dst = protHeap.data();
+            }
             env->GetByteArrayRegion(
-                    protectedPacked, 0, protLen, reinterpret_cast<jbyte*>(protBuf.data()));
+                    protectedPacked, 0, protLen, reinterpret_cast<jbyte*>(dst));
             if (env->ExceptionCheck()) return nullptr;
+            protPtr = dst;
         }
         std::array<std::uint64_t, 4> stats{};
         const int status = sx_storage_measure_cleanable(
                 pathBuf,
                 static_cast<std::size_t>(pathLen),
-                protBuf.empty() ? nullptr : protBuf.data(),
-                protBuf.size(),
+                protPtr,
+                static_cast<std::size_t>(protLen),
                 canUseRoot == JNI_TRUE ? 1u : 0u,
                 stats.data());
         if (status != 0) return nullptr;

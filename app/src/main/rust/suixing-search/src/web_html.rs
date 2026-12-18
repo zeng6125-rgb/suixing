@@ -892,8 +892,7 @@ impl CollapseWriter {
                     }
                     i += 1;
                 }
-                self.out
-                    .push_str(unsafe { std::str::from_utf8_unchecked(&bytes[run_start..i]) });
+                self.out.push_str(&text[run_start..i]);
                 self.last_non_ws_len = self.out.len();
                 continue;
             }

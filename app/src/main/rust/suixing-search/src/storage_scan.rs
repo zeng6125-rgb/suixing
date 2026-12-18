@@ -275,6 +275,22 @@ fn measure_cleanable_path(
                 if d_type == libc::DT_LNK {
                     continue;
                 }
+                if d_type == libc::DT_DIR {
+                    let name_os = std::ffi::OsStr::from_bytes(name_bytes);
+                    let child_canon = current_canon.as_ref().map(|c| c.join(name_os));
+                    let child_protected = child_canon
+                        .as_ref()
+                        .is_some_and(|c| protected.contains(c));
+                    let child_path = current.join(name_os);
+                    let sub_writable = !child_protected
+                        && dir_writable
+                        && (can_use_root || is_path_writable(&child_path));
+                    stack.push((child_path, child_canon, sub_writable));
+                    continue;
+                }
+                if d_type != libc::DT_REG && d_type != libc::DT_UNKNOWN {
+                    continue;
+                }
                 let mut st: libc::stat = unsafe { std::mem::zeroed() };
                 if unsafe {
                     libc::fstatat(dirfd, (*dent).d_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)

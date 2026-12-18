@@ -145,13 +145,14 @@ internal object SecretBox {
 
         override fun decrypt(stored: String): String = runCatching {
             val raw = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+            if (raw.size <= IV_BYTES) return@runCatching ""
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(
                 Cipher.DECRYPT_MODE,
                 key(),
-                GCMParameterSpec(GCM_TAG_BITS, raw.copyOfRange(0, IV_BYTES)),
+                GCMParameterSpec(GCM_TAG_BITS, raw, 0, IV_BYTES),
             )
-            String(cipher.doFinal(raw.copyOfRange(IV_BYTES, raw.size)), Charsets.UTF_8)
+            String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8)
         }.getOrElse {
             cachedKey = null
             ""

@@ -61,6 +61,16 @@ int resolve(void* opaque, std::uint32_t index, Consume consume, void* leaf) noex
     if (pool.env->ExceptionCheck()) return -1;
     // Reject a bounded-response leaf before GetStringChars can copy an oversized String.
     if (static_cast<std::size_t>(length) > kMaxResponse / sizeof(jchar)) return 4;
+    if (length == 0) {
+        static const std::uint16_t kEmpty = 0;
+        return consume(leaf, &kEmpty, 0);
+    }
+    if (length <= 2048) {
+        jchar stack[2048];
+        pool.env->GetStringRegion(value.source, 0, length, stack);
+        if (pool.env->ExceptionCheck()) return -1;
+        return consume(leaf, reinterpret_cast<const std::uint16_t*>(stack), static_cast<std::size_t>(length));
+    }
     value.units = pool.env->GetStringChars(value.source, nullptr);
     if (value.units == nullptr || pool.env->ExceptionCheck()) return -1;
     return consume(leaf, reinterpret_cast<const std::uint16_t*>(value.units), static_cast<std::size_t>(length));
@@ -84,12 +94,19 @@ Java_com_suixing_agent_agent_NativeWireTextJni_nativeBuild(
         const auto get = env->GetMethodID(type, "get", "(I)Ljava/lang/String;");
         env->DeleteLocalRef(type);
         if (get == nullptr || env->ExceptionCheck()) return nullptr;
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
-        env->GetByteArrayRegion(protocol, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        const auto byteLen = static_cast<std::size_t>(length);
+        std::uint8_t stack[4096];
+        std::vector<std::uint8_t> heap;
+        std::uint8_t* ptr = stack;
+        if (byteLen > sizeof(stack)) {
+            heap.resize(byteLen);
+            ptr = heap.data();
+        }
+        env->GetByteArrayRegion(protocol, 0, length, reinterpret_cast<jbyte*>(ptr));
         if (env->ExceptionCheck()) return nullptr;
         Pool pool{env, strings, get, count};
         RustResponse response;
-        const auto status = sx_wire_text(bytes.data(), bytes.size(), static_cast<std::uint32_t>(count), resolve, &pool, &response.value);
+        const auto status = sx_wire_text(ptr, byteLen, static_cast<std::uint32_t>(count), resolve, &pool, &response.value);
         if (env->ExceptionCheck()) return nullptr;
         if (status == 4) return nullptr;  // Kotlin prepares the complete affected batch via fallback.
         if (status != 0) { ioFailure(env, "Native wire text assembly failed."); return nullptr; }

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <exception>
 #include <new>
+#include <vector>
 
 extern "C" {
 struct SearchBuffer {
@@ -85,6 +86,28 @@ struct HybridUtf16Input {
     HybridUtf16Input& operator=(const HybridUtf16Input&) = delete;
 };
 
+template <std::size_t StackCapacity>
+struct SmallByteInput {
+    std::uint8_t stack[StackCapacity];
+    std::vector<std::uint8_t> heap;
+    const std::uint8_t* dataPtr = nullptr;
+    std::size_t count = 0;
+
+    SmallByteInput(JNIEnv* env, jbyteArray array, jsize length)
+        : count(length > 0 ? static_cast<std::size_t>(length) : 0) {
+        if (length <= 0) return;
+        std::uint8_t* dst = stack;
+        if (count > StackCapacity) {
+            heap.resize(count);
+            dst = heap.data();
+        }
+        env->GetByteArrayRegion(array, 0, length, reinterpret_cast<jbyte*>(dst));
+        if (!env->ExceptionCheck()) dataPtr = dst;
+    }
+    SmallByteInput(const SmallByteInput&) = delete;
+    SmallByteInput& operator=(const SmallByteInput&) = delete;
+};
+
 jbyteArray runUtf16(
         JNIEnv* env, jstring input,
         int (*fn)(const std::uint16_t*, std::size_t, SearchBuffer*),
@@ -147,14 +170,13 @@ Java_com_suixing_agent_tools_NativeUiDumpJni_nativeParseFile(
     const jsize statusLen = env->GetArrayLength(outStatus);
     if (env->ExceptionCheck() || pathLen <= 0 || pathLen > 16384 || statusLen < 1) return nullptr;
     try {
-        jbyte* pathPtr = env->GetByteArrayElements(pathBytes, nullptr);
-        if (pathPtr == nullptr || env->ExceptionCheck()) return nullptr;
+        SmallByteInput<512> path(env, pathBytes, pathLen);
+        if (path.dataPtr == nullptr || env->ExceptionCheck()) return nullptr;
         RustResponse response;
         const int status = sx_ui_dump_parse_file(
-                reinterpret_cast<const std::uint8_t*>(pathPtr),
-                static_cast<std::size_t>(pathLen),
+                path.dataPtr,
+                path.count,
                 &response.value);
-        env->ReleaseByteArrayElements(pathBytes, pathPtr, JNI_ABORT);
         jint statusVal = status;
         env->SetIntArrayRegion(outStatus, 0, 1, &statusVal);
         if (env->ExceptionCheck() || status != 0) return nullptr;
@@ -185,15 +207,14 @@ Java_com_suixing_agent_tools_NativeUiDumpJni_nativeRenderFile(
     const jsize statusLen = env->GetArrayLength(outStatus);
     if (env->ExceptionCheck() || pathLen <= 0 || pathLen > 16384 || statusLen < 1) return nullptr;
     try {
-        jbyte* pathPtr = env->GetByteArrayElements(pathBytes, nullptr);
-        if (pathPtr == nullptr || env->ExceptionCheck()) return nullptr;
+        SmallByteInput<512> path(env, pathBytes, pathLen);
+        if (path.dataPtr == nullptr || env->ExceptionCheck()) return nullptr;
         RustUtf16Response response;
         const int status = sx_ui_dump_render_file_u16(
-                reinterpret_cast<const std::uint8_t*>(pathPtr),
-                static_cast<std::size_t>(pathLen),
+                path.dataPtr,
+                path.count,
                 maxNodes,
                 &response.value);
-        env->ReleaseByteArrayElements(pathBytes, pathPtr, JNI_ABORT);
         jint statusVal = status;
         env->SetIntArrayRegion(outStatus, 0, 1, &statusVal);
         if (env->ExceptionCheck() || status != 0) return nullptr;

@@ -104,10 +104,20 @@ int termcap(void* context, const std::uint16_t* name, std::size_t count, bool cu
     env->DeleteLocalRef(input);
     if (result && !env->ExceptionCheck()) {
         const auto length = env->GetStringLength(result);
-        const auto units = env->GetStringChars(result, nullptr);
-        if (units) {
-            sx_terminal_text_copy(reinterpret_cast<const std::uint16_t*>(units), length, output);
-            env->ReleaseStringChars(result, units);
+        if (!env->ExceptionCheck() && length > 0) {
+            if (length <= 128) {
+                jchar stack[128];
+                env->GetStringRegion(result, 0, length, stack);
+                if (!env->ExceptionCheck()) {
+                    sx_terminal_text_copy(reinterpret_cast<const std::uint16_t*>(stack), static_cast<std::size_t>(length), output);
+                }
+            } else {
+                const auto units = env->GetStringChars(result, nullptr);
+                if (units) {
+                    sx_terminal_text_copy(reinterpret_cast<const std::uint16_t*>(units), static_cast<std::size_t>(length), output);
+                    env->ReleaseStringChars(result, units);
+                }
+            }
         }
     }
     if (result) env->DeleteLocalRef(result);
@@ -131,17 +141,31 @@ Java_com_termux_terminal_NativeTerminalCore_nativeRelease(JNIEnv*, jclass, jlong
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_termux_terminal_NativeTerminalCore_nativeStep(JNIEnv* env, jclass type, jlong handle, jint op, jbyteArray source, jint count, jint a, jint b, jint c, jint d, jint foreground, jint background, jint cursor) {
-    std::vector<std::uint8_t> input(static_cast<std::size_t>(count));
-    if (count) env->GetByteArrayRegion(source, 0, count, reinterpret_cast<jbyte*>(input.data()));
-    if (env->ExceptionCheck()) return nullptr;
-    const int args[] = {a, b, c, d};
-    const int colors[] = {foreground, background, cursor};
-    Callbacks context{env, type};
-    const TerminalCallbacks callbacks{&context, unicodeTypes, unicodeCategory, termcap};
-    SearchBuffer output{};
-    if (sx_terminal_step(core(handle), op, input.data(), input.size(), args, colors, callbacks, &output) != 0) { failure(env); return nullptr; }
-    if (env->ExceptionCheck()) { sx_search_free(output.data, output.len); return nullptr; }
-    return resultBytes(env, output);
+    if (count < 0 || (count > 0 && source == nullptr)) { failure(env); return nullptr; }
+    try {
+        std::uint8_t stack[4096];
+        std::vector<std::uint8_t> heap;
+        std::uint8_t* data = stack;
+        if (count > 0) {
+            if (static_cast<std::size_t>(count) > sizeof(stack)) {
+                heap.resize(static_cast<std::size_t>(count));
+                data = heap.data();
+            }
+            env->GetByteArrayRegion(source, 0, count, reinterpret_cast<jbyte*>(data));
+            if (env->ExceptionCheck()) return nullptr;
+        }
+        const int args[] = {a, b, c, d};
+        const int colors[] = {foreground, background, cursor};
+        Callbacks context{env, type};
+        const TerminalCallbacks callbacks{&context, unicodeTypes, unicodeCategory, termcap};
+        SearchBuffer output{};
+        if (sx_terminal_step(core(handle), op, data, static_cast<std::size_t>(count), args, colors, callbacks, &output) != 0) { failure(env); return nullptr; }
+        if (env->ExceptionCheck()) { sx_search_free(output.data, output.len); return nullptr; }
+        return resultBytes(env, output);
+    } catch (...) {
+        failure(env);
+        return nullptr;
+    }
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -173,22 +197,42 @@ Java_com_termux_terminal_NativeTerminalCore_nativeValidCursor(JNIEnv*, jclass, j
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_termux_terminal_NativeTerminalCore_nativePaste(JNIEnv* env, jclass, jlong handle, jstring source) {
+    if (source == nullptr) { failure(env); return nullptr; }
     const auto count = env->GetStringLength(source);
-    const auto units = env->GetStringChars(source, nullptr);
-    if (!units) return nullptr;
+    if (env->ExceptionCheck() || count < 0) return nullptr;
     SearchBuffer output{};
-    const auto status = sx_terminal_paste(core(handle), reinterpret_cast<const std::uint16_t*>(units), count, &output);
-    env->ReleaseStringChars(source, units);
+    int status = 0;
+    if (count == 0) {
+        status = sx_terminal_paste(core(handle), nullptr, 0, &output);
+    } else if (count <= 2048) {
+        jchar stack[2048];
+        env->GetStringRegion(source, 0, count, stack);
+        if (env->ExceptionCheck()) return nullptr;
+        status = sx_terminal_paste(core(handle), reinterpret_cast<const std::uint16_t*>(stack), static_cast<std::size_t>(count), &output);
+    } else {
+        const auto units = env->GetStringChars(source, nullptr);
+        if (!units) return nullptr;
+        status = sx_terminal_paste(core(handle), reinterpret_cast<const std::uint16_t*>(units), static_cast<std::size_t>(count), &output);
+        env->ReleaseStringChars(source, units);
+    }
     if (status != 0) { failure(env); return nullptr; }
     return resultBytes(env, output);
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_termux_terminal_NativeTerminalCore_parseColor(JNIEnv* env, jclass, jstring source) {
+    if (source == nullptr) return 0;
     const auto count = env->GetStringLength(source);
+    if (env->ExceptionCheck() || count <= 0) return 0;
+    if (count <= 128) {
+        jchar stack[128];
+        env->GetStringRegion(source, 0, count, stack);
+        if (env->ExceptionCheck()) return 0;
+        return sx_terminal_parse_color(reinterpret_cast<const std::uint16_t*>(stack), static_cast<std::size_t>(count));
+    }
     const auto units = env->GetStringChars(source, nullptr);
     if (!units) return 0;
-    const int result = sx_terminal_parse_color(reinterpret_cast<const std::uint16_t*>(units), count);
+    const int result = sx_terminal_parse_color(reinterpret_cast<const std::uint16_t*>(units), static_cast<std::size_t>(count));
     env->ReleaseStringChars(source, units);
     return result;
 }
