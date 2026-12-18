@@ -367,7 +367,8 @@ internal fun BindConversationViewport(
         }
         // Snap immediately when preparing a target before the drawer starts closing (warm/new
         // chat fast path); when revealing after the drawer has already visually landed (cold
-        // parallel switch), fade the transcript in smoothly under the real TopBar & Composer.
+        // parallel switch), signal presentation before the first visible fade frame so any
+        // switch loading spinner unmounts cleanly without overlapping the emerging transcript.
         scroll.restoring = false
         viewport.presented = true
         val drawerStillOpen = drawerSwitch &&
@@ -378,13 +379,8 @@ internal fun BindConversationViewport(
             Core.startup.contentPresented()
             return@LaunchedEffect
         }
-        var acknowledged = false
-        viewport.entrance.animateTo(1f, ConversationEntrance.SPEC) {
-            if (!acknowledged && value > 0f) {
-                actions.presentViewport(viewport.conversationId)
-                acknowledged = true
-            }
-        }
+        actions.presentViewport(viewport.conversationId)
+        viewport.entrance.animateTo(1f, ConversationEntrance.SPEC)
         Core.startup.contentPresented()
     }
 
