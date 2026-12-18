@@ -26,11 +26,25 @@ class ChatScroll internal constructor(
     var stickToBottom by mutableStateOf(initialFollowing)
     internal var allowBottomResume by mutableStateOf(true)
     internal var restoring by mutableStateOf(true)
+    /** 导航请求编号与目标轮号，旧请求结束时只能清除自己的高亮。 */
+    internal var pendingTurn by mutableStateOf<Pair<Int, Int>?>(null)
     internal var nestedScrolling by mutableStateOf<() -> Boolean>({ false })
     /** Event identity for late selection cleanup; not observed by composition. */
     internal var latestRequestGeneration = 0L
     val atBottom by derivedStateOf { !listState.canScrollForward }
     internal suspend fun toBottom() = listState.pinToBottom()
+
+    internal fun beginLatestGlide(token: Int, latest: Int, reading: Int) {
+        // 末轮轮首到回复末尾只移动正文，保留已亮起的刻度。跨轮时仍跟随列表。
+        pendingTurn = if ((pendingTurn?.second ?: reading) == latest) token to latest else null
+        allowBottomResume = true
+        stickToBottom = true
+        restoring = true
+    }
+
+    internal fun finishTurnNavigation(token: Int) {
+        if (pendingTurn?.first == token) pendingTurn = null
+    }
 }
 
 /** A normal transcript anchors readers at its top; only explicit following seeks the end. */

@@ -16,10 +16,47 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JumpToLatestButtonTest {
+    @Test
+    fun `latest glide keeps the last rail selection when its original jump is cancelled`() {
+        val scroll = ChatScroll(LazyListState(), "chat", initialFollowing = false)
+        scroll.pendingTurn = 1 to 24
+        scroll.beginLatestGlide(token = 2, latest = 24, reading = 17)
+        scroll.finishTurnNavigation(1)
+
+        assertEquals(24, scroll.pendingTurn?.second)
+        assertTrue(scroll.stickToBottom)
+        scroll.finishTurnNavigation(2)
+        assertNull(scroll.pendingTurn)
+    }
+
+    @Test
+    fun `latest glide holds an already reached last turn but leaves earlier turns tracking the list`() {
+        val scroll = ChatScroll(LazyListState(), "chat", initialFollowing = false)
+        scroll.beginLatestGlide(token = 1, latest = 24, reading = 24)
+        assertEquals(24, scroll.pendingTurn?.second)
+        scroll.finishTurnNavigation(1)
+
+        scroll.beginLatestGlide(token = 2, latest = 24, reading = 11)
+        assertNull(scroll.pendingTurn)
+    }
+
+    @Test
+    fun `interrupted glide cannot clear a subsequent rail tap`() {
+        val scroll = ChatScroll(LazyListState(), "chat", initialFollowing = false)
+        scroll.beginLatestGlide(token = 1, latest = 24, reading = 24)
+        scroll.pendingTurn = 2 to 11
+        scroll.finishTurnNavigation(1)
+        assertEquals(11, scroll.pendingTurn?.second)
+
+        scroll.beginLatestGlide(token = 3, latest = 24, reading = 24)
+        assertNull(scroll.pendingTurn)
+    }
+
     @Test
     fun `jumpToLatestBottomSpacePx matches composer and IME bottom inset math`() {
         // IME closed: navigation bar inset + composer height + 8dp gap - 18dp shadow inset.

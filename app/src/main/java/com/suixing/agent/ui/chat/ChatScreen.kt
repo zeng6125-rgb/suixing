@@ -224,7 +224,6 @@ fun ChatScreen(
         val conversationId = scroll.conversationId
         val currentTranscript = latestTranscript.value
         val token = ++currentTranscript.navigationToken[0]
-        currentTranscript.navigationJob[0]?.cancel()
         val totalItems = maxOf(listState.layoutInfo.totalItemsCount, currentTranscript.itemCount)
         val mode = chooseLatestNavigationMode(
             presented = viewport.presented,
@@ -232,6 +231,10 @@ fun ChatScreen(
             canScrollForward = listState.canScrollForward,
             totalItemsCount = totalItems,
         )
+        if (mode == LatestNavigationMode.SmoothGlide) {
+            scroll.beginLatestGlide(token, currentTranscript.page.turns, currentTranscript.currentReadingTurn.value)
+        }
+        currentTranscript.navigationJob[0]?.cancel()
         if (mode == LatestNavigationMode.ImmediatePin) {
             scroll.allowBottomResume = true
             scroll.stickToBottom = true
@@ -266,12 +269,9 @@ fun ChatScreen(
             return
         }
 
-        scroll.allowBottomResume = true
-        scroll.stickToBottom = true
-        scroll.restoring = true
         transcriptPosition.rebaseAfterNavigation()
         val tailRows = openingViewportRows(currentTranscript.visible, currentTranscript.visible.lastIndex)
-        currentTranscript.navigationJob[0] = scope.launch {
+        val glide = scope.launch {
             try {
                 navigateTranscriptToLatest(
                     listState = listState,
@@ -320,6 +320,9 @@ fun ChatScreen(
                 }
             }
         }
+        currentTranscript.navigationJob[0] = glide
+        // 触摸可能在协程开始前就取消追底。
+        glide.invokeOnCompletion { scroll.finishTurnNavigation(token) }
     }
     val onComposerHeightChanged: (Dp) -> Unit = remember {
         { if (composerH != it) composerH = it }

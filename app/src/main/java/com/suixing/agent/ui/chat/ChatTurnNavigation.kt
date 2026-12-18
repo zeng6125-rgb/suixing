@@ -8,10 +8,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,9 +62,6 @@ internal fun BoxScope.ChatTurnNavigation(
     // 起点偏一轮 ⇒ 标签念错一句、点最新那条还会越界（`getOrNull` 拿到 null，
     // 于是一下都不动 —— 用户说的「点不中 / 对应不上」）。全局轮号才是真坐标。
     val firstDrawnTurn = page.earlier + 1
-    // **点击后立刻高亮目标轮**：导航按距离播放动画，若等滚动经过再更新高亮，
-    // 观感就是"点了没反应"。这里先乐观置位，导航结束时清掉（用户要求实时响应）。
-    var pendingTurn by remember(state.conversationId) { mutableStateOf<Pair<Int, Int>?>(null) }
     val navigationTargetNow = rememberUpdatedState { targetKey: String ->
         navigationTargetIndex(
             targetKey, rowKeyIndices, rowOffset,
@@ -80,7 +75,7 @@ internal fun BoxScope.ChatTurnNavigation(
             scrubberHighlightSettling(
                 // A rail jump pauses reading-anchor repair, but should retain
                 // the tick's own animation. Only restoration/entrance snaps it.
-                restoring = scroll.restoring && pendingTurn == null,
+                restoring = scroll.restoring && scroll.pendingTurn == null,
                 presented = viewport.presented,
                 entrance = viewport.entrance.value,
             )
@@ -93,7 +88,8 @@ internal fun BoxScope.ChatTurnNavigation(
             conversationId = state.conversationId,
             totalTurns = page.turns,
             drawnTurns = page.drawn,
-            current = { pendingTurn?.second ?: currentReadingTurn.value },
+            // 跳转期间立即高亮目标轮，结束后再跟随正文阅读位置。
+            current = { scroll.pendingTurn?.second ?: currentReadingTurn.value },
             settling = scrubberSettling,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -122,7 +118,7 @@ internal fun BoxScope.ChatTurnNavigation(
                 previousNavigation?.cancel()
                 val jumpingToOldestDrawn = inWindow == 0
                 navigationJob[0] = scope.launch {
-                    pendingTurn = token to turn
+                    scroll.pendingTurn = token to turn
                     try {
                         if (withTimeoutOrNull(NAVIGATION_PRESENT_TIMEOUT_MS) {
                                 snapshotFlow { viewport.presented }.first { it }
@@ -152,7 +148,7 @@ internal fun BoxScope.ChatTurnNavigation(
                         }
                     } finally {
                         // Jump-to-latest also advances navigationToken, without starting a new rail jump.
-                        if (pendingTurn?.first == token) pendingTurn = null
+                        scroll.finishTurnNavigation(token)
                         if (token == navigationToken[0] && scroll.conversationId == state.conversationId) {
                             scroll.restoring = false
                             transcriptPosition.rebaseAfterNavigation()
