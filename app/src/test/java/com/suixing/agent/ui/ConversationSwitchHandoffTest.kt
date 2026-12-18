@@ -255,4 +255,109 @@ class ConversationSwitchHandoffTest {
         assertTrue(cache.clear())
         assertFalse(cache.hasFrame())
     }
+
+    @Test fun `markStale blocks freeze reuse while keeping clear true for GPU release`() {
+        val cache = DrawerFreezeCache()
+        val intents = ConversationSwitchIntents()
+        val size = Size(1080f, 2400f)
+        cache.record(size)
+        assertTrue(cache.hasFrame())
+        cache.markStale()
+        assertFalse(cache.hasFrame())
+        assertFalse(cache.takeForFreeze(size, intents))
+        assertTrue(cache.clear())
+        assertFalse(cache.clear())
+    }
+
+    @Test fun `parallel cold switch starts drawer close immediately before reveal completes`() = runBlocking {
+        val handoff = ConversationSwitchHandoff()
+        val steps = ArrayList<String>()
+        val drawerClosed = CompletableDeferred<Unit>()
+        val targetRevealed = CompletableDeferred<Unit>()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            handoff.closeParallel(
+                startLoad = { steps.add("load") },
+                closeDrawer = {
+                    steps.add("close-start")
+                    drawerClosed.await()
+                    steps.add("close-end")
+                },
+                awaitReveal = {
+                    steps.add("reveal-start")
+                    targetRevealed.await()
+                    steps.add("reveal-end")
+                },
+            )
+        }
+        try {
+            assertEquals(listOf("load", "close-start"), steps)
+            drawerClosed.complete(Unit)
+            targetRevealed.complete(Unit)
+            withTimeout(5_000) { job.join() }
+            assertEquals(listOf("load", "close-start", "close-end", "reveal-start", "reveal-end"), steps)
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test fun `budgeted switch closes prepared when target finishes inside budget`() = runBlocking {
+        val handoff = ConversationSwitchHandoff()
+        val steps = ArrayList<String>()
+        handoff.closeWithBudget(
+            budgetMs = 200L,
+            start = {
+                steps.add("start")
+                true
+            },
+            awaitReady = {
+                steps.add("ready")
+                true
+            },
+            closePrepared = { steps.add("close-prepared") },
+            closeDeferred = { steps.add("close-deferred") },
+            awaitReveal = { steps.add("reveal") },
+        )
+        assertEquals(listOf("start", "ready", "close-prepared"), steps)
+    }
+
+    @Test fun `budgeted switch falls back to deferred close and reveal when budget expires`() = runBlocking {
+        val handoff = ConversationSwitchHandoff()
+        val neverReady = CompletableDeferred<Boolean>()
+        val steps = ArrayList<String>()
+        handoff.closeWithBudget(
+            budgetMs = 20L,
+            start = {
+                steps.add("start")
+                true
+            },
+            awaitReady = {
+                steps.add("await-ready")
+                neverReady.await()
+            },
+            closePrepared = { steps.add("close-prepared") },
+            closeDeferred = { steps.add("close-deferred") },
+            awaitReveal = { steps.add("reveal") },
+        )
+        assertEquals(listOf("start", "await-ready", "close-deferred", "reveal"), steps)
+    }
+
+    @Test fun `budgeted switch aborts without closing when superseded`() = runBlocking {
+        val handoff = ConversationSwitchHandoff()
+        val steps = ArrayList<String>()
+        handoff.closeWithBudget(
+            budgetMs = 200L,
+            start = {
+                steps.add("start")
+                true
+            },
+            awaitReady = {
+                steps.add("superseded")
+                false
+            },
+            closePrepared = { steps.add("close-prepared") },
+            closeDeferred = { steps.add("close-deferred") },
+            awaitReveal = { steps.add("reveal") },
+        )
+        assertEquals(listOf("start", "superseded"), steps)
+    }
 }

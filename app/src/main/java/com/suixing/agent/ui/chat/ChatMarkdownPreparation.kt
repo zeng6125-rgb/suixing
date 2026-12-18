@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import com.suixing.agent.ui.chat.markdown.MdBlock
 import com.suixing.agent.ui.chat.markdown.MessageSegment
 import com.suixing.agent.ui.chat.markdown.SettledBlocks
+import com.suixing.agent.ui.chat.markdown.peekPreparedMarkdown
 import com.suixing.agent.ui.chat.markdown.prepareMarkdownTexts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -77,7 +78,9 @@ internal fun rememberChatMarkdownPreparation(
                 val documents = rowDocuments.peek(id)
                 val cachedSegments = rowDocuments.peekImageSegments(id)
                 if (row.parts.isEmpty() && documents == null && cachedSegments.isEmpty()) continue
-                when (val plan = planRowMarkdown(row.parts, documents, cachedSegments, SettledBlocks::get)) {
+                when (val plan = planRowMarkdown(row.parts, documents, cachedSegments) { text ->
+                    SettledBlocks.get(text) ?: peekPreparedMarkdown(text)
+                }) {
                     RowMarkdownPlan.Cached -> Unit
                     is RowMarkdownPlan.Ready -> {
                         val target = readyToPublish

@@ -180,6 +180,8 @@ internal fun ChatRuntime.dispose() {
     // viewModelScope cancels its children on clear; these two are the explicit
     // belt to that pair of braces.
     stateWatcher?.cancel()
+    prewarmJob?.cancel()
+    prewarmJob = null
     jobs.values.forEach { it.cancel() }
     jobs.clear()
     attachmentCache.clear()

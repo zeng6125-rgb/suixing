@@ -82,7 +82,7 @@ internal class ChatRuntime(
 
     /** Shared per-chat totals; token deltas never enter this subscription. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val sessionStats: Flow<SessionStats?> = combine(screenState, environment.settings.flow, conversations) { snapshot, settings, chats ->
+    val sessionStats: StateFlow<SessionStats?> = combine(screenState, environment.settings.flow, conversations) { snapshot, settings, chats ->
         // The window of the model this conversation would send with, not the app-wide
         // default's: a chat that picked a smaller-window endpoint must not read its own
         // usage against the wrong denominator.
@@ -293,6 +293,9 @@ internal class ChatRuntime(
 
     /** Only the latest cold-open read can occupy the repository queue. */
     internal var openingJob: Job? = null
+
+    /** Cancellable background Markdown pre-warm launched during parallel cold switches. */
+    internal var prewarmJob: Job? = null
 
     internal var approvalSaveJob: Job? = null
     // 切走再立即切回时也使用最新选择，不能等待异步元数据写入后才隔离。

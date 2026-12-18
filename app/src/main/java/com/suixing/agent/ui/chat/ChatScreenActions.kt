@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.chat
 
 import com.suixing.agent.core.Core
+import kotlinx.coroutines.flow.StateFlow
 
 /** Screen boundary: children receive immutable streams and bound events, not a ViewModel. */
 @androidx.compose.runtime.Stable
@@ -12,7 +13,7 @@ internal class ChatScreenActions(viewModel: ChatViewModel) {
     val liveStats = viewModel.liveStats
     val liveActive = viewModel.liveActive
     val conversations = viewModel.conversations
-    val sessionStats = viewModel.sessionStats
+    val sessionStats: StateFlow<SessionStats?> = viewModel.sessionStats
     val drafts = viewModel.drafts
     val goal = viewModel.goal
     val draftFor = viewModel::draftFor

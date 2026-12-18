@@ -139,7 +139,7 @@ internal fun rememberChatContextReadout(
     val transcriptTokens = transcriptEstimate ?: 0
     // The engine's provisional request stats change as it prepares each round. Use the report
     // published with the assistant message, so starting or ending a run cannot change the source.
-    val session = actions.sessionStats.collectAsStateWithLifecycle(initialValue = null).value
+    val session = actions.sessionStats.collectAsStateWithLifecycle().value
         ?.forConversation(state.conversationId)
     val overhead = state.contextOverhead
     val estimate = transcriptEstimate?.let { history ->

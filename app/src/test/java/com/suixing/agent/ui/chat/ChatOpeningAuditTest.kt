@@ -8,6 +8,8 @@ import com.suixing.agent.data.Conversation
 import com.suixing.agent.data.GoalStore
 import com.suixing.agent.data.SettingsRepository
 import com.suixing.agent.data.StoredMessage
+import com.suixing.agent.data.ViewportBookmark
+import com.suixing.agent.ui.chat.markdown.peekPreparedMarkdown
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -113,5 +115,58 @@ class ChatOpeningAuditTest {
         }
         fun List<Long>.medianMs() = sorted()[size / 2] / 1_000_000.0
         println("transcript_messages=128 tail_messages=24 cold_state_ms=${cold.medianMs()} warm_state_ms=${warm.medianMs()}")
+    }
+
+    @Test fun cold_open_with_prewarm_loads_historical_bookmark_page_and_warms_markdown() = runBlocking {
+        val context = mockk<Context> { every { filesDir } returns temp.root }
+        val repository = ChatRepository(context)
+        val chat = transcript("bookmarked")
+        repository.save(chat)
+        val meta = repository.conversations.value.single { it.id == chat.id }
+        val bookmarkMessage = chat.messages[chat.messages.size - 30]
+        val bookmark = ViewportBookmark(
+            conversationId = chat.id,
+            messageId = bookmarkMessage.id,
+            followLatest = false,
+            shownTurns = 24,
+            totalTurns = 64,
+        )
+        val scope = CoroutineScope(SupervisorJob() + checkNotNull(coroutineContext[ContinuationInterceptor]))
+        try {
+            val settings = mockk<SettingsRepository>(relaxed = true) {
+                every { flow } returns MutableStateFlow(AppSettings())
+            }
+            val goals = mockk<GoalStore>(relaxed = true) {
+                every { changes } returns MutableStateFlow(null)
+            }
+            val environment = mockk<ChatRuntimeEnvironment>(relaxed = true) {
+                every { chats } returns repository
+                every { this@mockk.settings } returns settings
+                every { this@mockk.goals } returns goals
+                every { appScope } returns scope
+            }
+            every { environment.engine.stateOf(any()) } returns MutableStateFlow<RunState>(RunState.Idle)
+            val runtime = ChatRuntime(scope, environment)
+
+            assertFalse(runtime.isConversationWarm(chat.id))
+            runtime.openConversation(meta, prewarm = true, bookmark = bookmark)
+            val opened = withTimeout(5_000) {
+                runtime.state.first { it.conversationId == chat.id && !it.loading }
+            }
+            withTimeout(5_000) { runtime.prewarmJob?.join() }
+
+            assertTrue(runtime.isConversationWarm(chat.id))
+            assertTrue(
+                "Prewarm cold open must fetch historical bookmark page in background",
+                opened.messages.any { it.id == bookmarkMessage.id },
+            )
+            val expectedMarkdown = chat.messages[chat.messages.size - 29].text
+            assertTrue(
+                "Prewarm cold open must populate preparedMarkdownCache for opening rows",
+                peekPreparedMarkdown(expectedMarkdown) != null,
+            )
+        } finally {
+            scope.cancel()
+        }
     }
 }

@@ -3,11 +3,18 @@ package com.suixing.agent.ui.chat
 import android.util.Log
 import com.suixing.agent.data.Conversation
 import com.suixing.agent.data.StoredMessage
+import com.suixing.agent.data.ViewportBookmark
+import com.suixing.agent.ui.chat.markdown.MessageSegment
+import com.suixing.agent.ui.chat.markdown.SettledBlocks
+import com.suixing.agent.ui.chat.markdown.prepareMarkdownTexts
+import com.suixing.agent.ui.chat.markdown.splitImageSegments
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+private const val MAX_PREWARM_BOOKMARK_PAGES = 8
 
 /** Returns whether a page request was accepted; [onComplete] reports the actual merge. */
 internal fun ChatRuntime.loadEarlier(turns: Int = environment.chats.openTurns(), onComplete: (Boolean) -> Unit = {}): Boolean {
@@ -154,6 +161,8 @@ internal fun ChatRuntime.newConversation() {
     val token = navIntents.begin()
     openingJob?.cancel()
     openingJob = null
+    prewarmJob?.cancel()
+    prewarmJob = null
     // 上一轮的实时统计挂在这个 ViewModel 上、全局共享：不清掉的话，新建的空会话在第一次
     // stats tick 之前仍会显示**上一个会话**的圆环读数（用户实测：新会话显示 40% / 409.5K）。
     _liveStats.value = null
@@ -214,12 +223,73 @@ internal fun ChatRuntime.rememberOpened(chatId: String) {
 }
 
 
-internal fun ChatRuntime.openConversation(conversation: Conversation) {
+internal fun ChatRuntime.isConversationWarm(chatId: String): Boolean =
+    !needsColdRead(
+        hasLiveSession = sessions.containsKey(chatId),
+        cachedIsPresent = cachedMessages(chatId) != null,
+    )
+
+private fun bookmarkPresentIn(messages: List<StoredMessage>, bookmark: ViewportBookmark): Boolean {
+    if (bookmark.messageId == null && bookmark.runId == null && bookmark.nearbyMessageIds.isEmpty()) return true
+    for (index in messages.indices) {
+        val message = messages[index]
+        if (bookmark.messageId != null && message.id == bookmark.messageId) return true
+        if (bookmark.runId != null && message.runId == bookmark.runId) return true
+        if (message.id in bookmark.nearbyMessageIds) return true
+    }
+    return false
+}
+
+internal fun collectPrewarmMarkdownTexts(
+    messages: List<StoredMessage>,
+    bookmark: ViewportBookmark?,
+): List<String> {
+    if (messages.isEmpty()) return emptyList()
+    var anchor = messages.lastIndex
+    if (bookmark != null && !bookmark.followLatest) {
+        for (index in messages.indices.reversed()) {
+            val message = messages[index]
+            if (bookmark.messageId != null && message.id == bookmark.messageId ||
+                bookmark.runId != null && message.runId == bookmark.runId ||
+                message.id in bookmark.nearbyMessageIds
+            ) {
+                anchor = index
+                break
+            }
+        }
+    }
+    val from = (anchor - 5).coerceAtLeast(0)
+    val to = (anchor + 5).coerceAtMost(messages.lastIndex)
+    var texts: ArrayList<String>? = null
+    for (index in from..to) {
+        val content = messages[index].text
+        if (content.length < SettledBlocks.MIN_CHARS) continue
+        if (content.contains("![")) {
+            val segments = splitImageSegments(content)
+            for (segment in segments) {
+                if (segment is MessageSegment.Text && segment.text.length >= SettledBlocks.MIN_CHARS) {
+                    (texts ?: ArrayList<String>(8).also { texts = it }).add(segment.text)
+                }
+            }
+        } else {
+            (texts ?: ArrayList<String>(8).also { texts = it }).add(content)
+        }
+    }
+    return texts ?: emptyList()
+}
+
+internal fun ChatRuntime.openConversation(
+    conversation: Conversation,
+    prewarm: Boolean = false,
+    bookmark: ViewportBookmark? = null,
+) {
     if (_state.value.conversationId == conversation.id) {
         if (!_state.value.loading) {
             navIntents.begin()
             openingJob?.cancel()
             openingJob = null
+            prewarmJob?.cancel()
+            prewarmJob = null
         }
         return
     }
@@ -228,6 +298,8 @@ internal fun ChatRuntime.openConversation(conversation: Conversation) {
     val navToken = navIntents.begin()
     openingJob?.cancel()
     openingJob = null
+    prewarmJob?.cancel()
+    prewarmJob = null
     fun publish(opened: ChatUiState) {
         flushDeltas(_state.value.conversationId)
         leaveViewport()
@@ -338,21 +410,67 @@ internal fun ChatRuntime.openConversation(conversation: Conversation) {
         // A run may have started or finished during I/O. Its in-memory transcript wins.
         if (sessions[conversation.id] != null || cachedMessages(conversation.id) != null) {
             openingJob = null
-            openConversation(conversation)
+            openConversation(conversation, prewarm = prewarm, bookmark = bookmark)
             return@launch
         }
-        tail?.let { (_, startOffset, gen) -> windowStarts[conversation.id] = gen to startOffset }
+        var loadedMessages = opened?.messages.orEmpty()
+        var startOffset = tail?.second ?: 0L
+        val windowGen = tail?.third ?: 0
+        // 并行冷切时趁抽屉正在关闭，把不在尾部窗口内的历史书签页一并在后台 IO 补齐，
+        // 避免抽屉落地后 BindConversationViewport 再串行补页。
+        if (prewarm && opened != null && tail != null && bookmark != null && !bookmark.followLatest) {
+            var pages = 0
+            while (pages < MAX_PREWARM_BOOKMARK_PAGES &&
+                startOffset > 0L &&
+                loadedMessages.isNotEmpty() &&
+                (opened.messageCount <= 0 || loadedMessages.size < opened.messageCount) &&
+                !bookmarkPresentIn(loadedMessages, bookmark)
+            ) {
+                val earlier = environment.chats.readEarlier(
+                    conversation.id,
+                    startOffset,
+                    environment.chats.openTurns(),
+                    expectGen = windowGen,
+                ) ?: break
+                if (!navIntents.isCurrent(navToken)) return@launch
+                if (earlier.messages.isEmpty()) break
+                loadedMessages = prependEarlierPage(loadedMessages, loadedMessages.first(), earlier.messages)
+                    ?: break
+                startOffset = earlier.startOffset
+                pages++
+            }
+            if (sessions[conversation.id] != null || cachedMessages(conversation.id) != null) {
+                openingJob = null
+                openConversation(conversation, prewarm = prewarm, bookmark = bookmark)
+                return@launch
+            }
+        }
+        if (tail != null) windowStarts[conversation.id] = windowGen to startOffset
         if (opened != null) {
-            cacheMessages(conversation.id, opened.messages, diskBacked = true)
+            cacheMessages(conversation.id, loadedMessages, diskBacked = true)
             publish(
                 openedState.copy(
-                    messages = opened.messages,
+                    messages = loadedMessages,
                     checkpoints = opened.checkpoints,
                     messageCount = opened.messageCount,
                     turnCount = opened.turnCount,
                     loading = false,
                 ),
             )
+            if (prewarm) {
+                val texts = collectPrewarmMarkdownTexts(loadedMessages, bookmark)
+                if (texts.isNotEmpty()) {
+                    prewarmJob?.cancel()
+                    prewarmJob = viewModelScope.launch {
+                        try {
+                            prepareMarkdownTexts(texts)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
         } else {
             publish(openedState.copy(loading = false))
         }

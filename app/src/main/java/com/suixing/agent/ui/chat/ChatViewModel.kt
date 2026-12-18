@@ -7,6 +7,8 @@ import com.suixing.agent.core.Core
 import com.suixing.agent.data.ApprovalMode
 import com.suixing.agent.data.Assistant
 import com.suixing.agent.data.Conversation
+import com.suixing.agent.data.ViewportBookmark
+import kotlinx.coroutines.flow.StateFlow
 
 /** Lifecycle facade: focused runtime modules own conversation, input, run and persistence work. */
 @Stable
@@ -24,7 +26,7 @@ class ChatViewModel : ViewModel() {
     val liveActive = runtime.liveActive
     val conversations = runtime.conversations
     internal val presentedConversation = runtime.presentedConversation
-    val sessionStats = runtime.sessionStats
+    val sessionStats: StateFlow<SessionStats?> = runtime.sessionStats
     internal val drafts = runtime.drafts
     internal val goal = runtime.goal
 
@@ -64,7 +66,14 @@ class ChatViewModel : ViewModel() {
 
     fun newConversation() = runtime.newConversation()
 
+    fun isConversationWarm(chatId: String): Boolean = runtime.isConversationWarm(chatId)
+
     fun openConversation(conversation: Conversation) = runtime.openConversation(conversation)
+
+    internal fun openConversationPrewarm(
+        conversation: Conversation,
+        bookmark: ViewportBookmark? = null,
+    ) = runtime.openConversation(conversation, prewarm = true, bookmark = bookmark)
 
     fun chooseModel(providerId: String, model: String) = runtime.chooseModel(providerId, model)
 
