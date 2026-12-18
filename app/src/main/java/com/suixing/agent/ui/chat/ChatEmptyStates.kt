@@ -91,16 +91,9 @@ import java.util.Locale
 
 @Composable
 internal fun LoadingSkeleton() {
-    val variant = MaterialTheme.colorScheme.onSurfaceVariant
-    val mutedColor = remember(variant) { variant.copy(alpha = 0.6f) }
-    Box(Modifier.fillMaxSize().semantics(mergeDescendants = true) {
-        liveRegion = LiveRegionMode.Polite
-        progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
-    }, contentAlignment = Alignment.Center) {
-        Text(
-            text = "加载会话中…",
-            style = MaterialTheme.typography.bodyMedium,
-            color = mutedColor,
-        )
-    }
+    TranscriptShimmerSkeleton(
+        modifier = Modifier.fillMaxSize(),
+        topOffset = 108.dp,
+        bottomOffset = 96.dp,
+    )
 }

@@ -6,10 +6,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val WARM_SWITCH_BUDGET_MS = 72L
-internal const val REVEAL_CROSSFADE_MS = 110
+internal const val SWITCH_SOURCE_FADE_MS = 140
+internal const val REVEAL_CROSSFADE_MS = 180
+/**
+ * Critically damped `DRAWER_CLOSE_SPEC` (`visibilityThreshold = 0.0005f`) visually lands around
+ * ~230ms (`progress <= 0.02f`, < 6dp) but spends another ~200ms in its subpixel tail. Waking the
+ * hidden ChatScreen behind the loading overlay at this threshold removes that ~200ms dead wait
+ * while keeping the entire visible slide locked at 120fps.
+ */
+internal const val DRAWER_WAKE_PROGRESS = 0.02f
 
 /** Only the newest drawer/navigation intent may publish a conversation switch. */
 internal class ConversationSwitchIntents {
@@ -81,22 +92,27 @@ internal class ConversationSwitchHandoff {
 
     /**
      * Parallel cold-switch path: start background loading and close the drawer immediately at
-     * 120fps, then crossfade the target in once the drawer lands.
+     * 120fps; once the drawer visually settles ([awaitDrawerNearSettled]), wake and reveal the
+     * target behind the loading animation while any remaining subpixel tail finishes in parallel.
      */
     suspend fun closeParallel(
         startLoad: () -> Unit,
         closeDrawer: suspend () -> Unit,
+        awaitDrawerNearSettled: suspend () -> Boolean = { true },
         awaitReveal: suspend () -> Unit,
-    ) {
+    ) = coroutineScope {
         startLoad()
-        closeDrawer()
-        awaitReveal()
+        val closeJob = launch(start = CoroutineStart.UNDISPATCHED) { closeDrawer() }
+        if (awaitDrawerNearSettled()) {
+            awaitReveal()
+        }
+        closeJob.join()
     }
 
     /**
      * Fast-budget switch path (warm chats & new conversation): try to prepare the target inside
      * [budgetMs] so the drawer glides shut already showing it; if preparation exceeds the budget,
-     * close immediately without stalling and crossfade to the target on landing.
+     * close immediately without stalling and crossfade through the loading stage on landing.
      */
     suspend fun closeWithBudget(
         budgetMs: Long = WARM_SWITCH_BUDGET_MS,
@@ -104,15 +120,19 @@ internal class ConversationSwitchHandoff {
         awaitReady: suspend () -> Boolean,
         closePrepared: suspend () -> Unit,
         closeDeferred: suspend () -> Unit,
+        awaitDrawerNearSettled: suspend () -> Boolean = { true },
         awaitReveal: suspend () -> Unit,
     ) {
         if (!start()) return
         when (withTimeoutOrNull(budgetMs) { awaitReady() }) {
             false -> Unit
             true -> closePrepared()
-            null -> {
-                closeDeferred()
-                awaitReveal()
+            null -> coroutineScope {
+                val closeJob = launch(start = CoroutineStart.UNDISPATCHED) { closeDeferred() }
+                if (awaitDrawerNearSettled()) {
+                    awaitReveal()
+                }
+                closeJob.join()
             }
         }
     }

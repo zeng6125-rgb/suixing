@@ -269,18 +269,23 @@ class ConversationSwitchHandoffTest {
         assertFalse(cache.clear())
     }
 
-    @Test fun `parallel cold switch starts drawer close immediately before reveal completes`() = runBlocking {
+    @Test fun `parallel cold switch starts drawer close immediately and wakes reveal before subpixel tail ends`() = runBlocking {
         val handoff = ConversationSwitchHandoff()
         val steps = ArrayList<String>()
-        val drawerClosed = CompletableDeferred<Unit>()
+        val drawerNearSettled = CompletableDeferred<Boolean>()
+        val drawerSubpixelTailDone = CompletableDeferred<Unit>()
         val targetRevealed = CompletableDeferred<Unit>()
         val job = launch(start = CoroutineStart.UNDISPATCHED) {
             handoff.closeParallel(
                 startLoad = { steps.add("load") },
                 closeDrawer = {
                     steps.add("close-start")
-                    drawerClosed.await()
-                    steps.add("close-end")
+                    drawerSubpixelTailDone.await()
+                    steps.add("close-tail-end")
+                },
+                awaitDrawerNearSettled = {
+                    steps.add("wait-near-settled")
+                    drawerNearSettled.await()
                 },
                 awaitReveal = {
                     steps.add("reveal-start")
@@ -290,14 +295,31 @@ class ConversationSwitchHandoffTest {
             )
         }
         try {
-            assertEquals(listOf("load", "close-start"), steps)
-            drawerClosed.complete(Unit)
+            assertEquals(listOf("load", "close-start", "wait-near-settled"), steps)
+            // Waking at near-settled must start reveal even while closeDrawer is still in its subpixel tail.
+            drawerNearSettled.complete(true)
             targetRevealed.complete(Unit)
+            drawerSubpixelTailDone.complete(Unit)
             withTimeout(5_000) { job.join() }
-            assertEquals(listOf("load", "close-start", "close-end", "reveal-start", "reveal-end"), steps)
+            assertEquals(
+                listOf("load", "close-start", "wait-near-settled", "reveal-start", "reveal-end", "close-tail-end"),
+                steps,
+            )
         } finally {
             job.cancelAndJoin()
         }
+    }
+
+    @Test fun `parallel cold switch skips reveal if superseded before drawer settles`() = runBlocking {
+        val handoff = ConversationSwitchHandoff()
+        val steps = ArrayList<String>()
+        handoff.closeParallel(
+            startLoad = { steps.add("load") },
+            closeDrawer = { steps.add("close") },
+            awaitDrawerNearSettled = { false },
+            awaitReveal = { steps.add("reveal") },
+        )
+        assertEquals(listOf("load", "close"), steps)
     }
 
     @Test fun `budgeted switch closes prepared when target finishes inside budget`() = runBlocking {
