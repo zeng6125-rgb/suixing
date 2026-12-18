@@ -117,11 +117,10 @@ import com.suixing.agent.ui.browser.browserOpenRequests
 import com.suixing.agent.ui.automation.UI_AUTOMATION_ROUTE
 import com.suixing.agent.ui.automation.UiAutomationScreen
 import com.suixing.agent.ui.chat.ChatScreen
-import com.suixing.agent.ui.chat.ConversationSwitchLoadingHost
 import com.suixing.agent.ui.chat.REVEAL_EASING
 import com.suixing.agent.ui.chat.SubagentListScreen
 import com.suixing.agent.ui.chat.SubagentConversationScreen
-import com.suixing.agent.ui.chat.SwitchLoadingState
+import com.suixing.agent.ui.chat.SwitchLoadingIndicatorHost
 import com.suixing.agent.ui.chat.ChatViewModel
 import com.suixing.agent.ui.chat.ObserveConversationRead
 import com.suixing.agent.ui.terminal.TerminalScreen
@@ -164,6 +163,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 /**
@@ -203,7 +203,7 @@ private val NavHostCoveredModifier = FullSizeModifier.then(
     OverlayTapShieldModifier.preferredFrameRate(FrameRateCategory.High),
 )
 private val OnboardingRevealSpec = tween<Float>(420, easing = REVEAL_EASING)
-private val SwitchSourceFadeSpec = tween<Float>(SWITCH_SOURCE_FADE_MS, easing = FastOutSlowInEasing)
+private val LoadingIndicatorFadeSpec = tween<Float>(LOADING_INDICATOR_FADE_MS, easing = FastOutSlowInEasing)
 private val RevealCrossfadeSpec = tween<Float>(REVEAL_CROSSFADE_MS, easing = FastOutSlowInEasing)
 private val NavEnterSlide = slideInHorizontally(animationSpec = PageMotion.intOffsetSpec(entering = true)) { fullWidth -> fullWidth }
 private val NavExitSlide = slideOutHorizontally(animationSpec = PageMotion.intOffsetSpec(entering = true)) { fullWidth ->
@@ -295,18 +295,16 @@ fun SuixingApp() {
     val revealOverlayToken = remember { mutableStateOf<Int?>(null) }
     val revealOverlayAlpha = remember { Animatable(1f) }
     val revealOverlayAlphaProvider = remember(revealOverlayAlpha) { { revealOverlayAlpha.value } }
-    val switchLoadingState = remember { mutableStateOf<SwitchLoadingState?>(null) }
-    val switchOverlayAlpha = remember { Animatable(0f) }
-    val sourceFadeAlpha = remember { Animatable(1f) }
-    val switchOverlayAlphaProvider = remember(switchOverlayAlpha) { { switchOverlayAlpha.value } }
-    val sourceFadeAlphaProvider = remember(sourceFadeAlpha) { { sourceFadeAlpha.value } }
+    val switchLoadingToken = remember { mutableStateOf<Int?>(null) }
+    val switchLoadingAlpha = remember { Animatable(0f) }
+    val switchLoadingAlphaProvider = remember(switchLoadingAlpha) { { switchLoadingAlpha.value } }
     val conversationSwitchJob = remember { mutableStateOf<Job?>(null) }
     val capturingFrozenToken = remember { mutableStateOf<Int?>(null) }
-    val cancelPendingSwitch: () -> Unit = remember(switchIntents, conversationSwitchJob, pendingDrawerConversationId, switchLoadingState) { {
+    val cancelPendingSwitch: () -> Unit = remember(switchIntents, conversationSwitchJob, pendingDrawerConversationId, switchLoadingToken) { {
         switchIntents.invalidate()
         conversationSwitchJob.value?.cancel()
         pendingDrawerConversationId.value = null
-        switchLoadingState.value = null
+        switchLoadingToken.value = null
     } }
     LaunchedEffect(drawerState) {
         snapshotFlow { drawerState.gestureSession }.filterNotNull().collect {
@@ -449,22 +447,21 @@ fun SuixingApp() {
         }
     }
     val homeFreezeLayer = rememberGraphicsLayer()
-    val homeFreezeLayerProvider = remember(homeFreezeLayer) { { homeFreezeLayer } }
-    // Warm & new-chat switches try a short 72ms budget so the drawer slides back already showing
-    // the new page; cold switches and over-budget warm switches close immediately at 120fps while
-    // loading/prewarming in parallel on background threads, then crossfade cleanly on landing.
+    // Warm & new-chat switches try a short 72ms budget so the drawer glides shut already showing
+    // the new page; cold switches keep the real TopBar & Composer intact, show a minimal centered
+    // loading indicator during the 120fps drawer slide, and wake ChatScreen as soon as the drawer
+    // visually lands (visualProgress <= 0.02f) for a soft transcript fade-in.
     val launchBudgetedSwitch: (
         highlightId: String,
-        targetTitle: String,
         trigger: () -> Unit,
         matchesPresented: (String?) -> Boolean,
     ) -> Unit = remember(
         chat, switchIntents, scope, conversationHandoff, conversationLayer, showChat, drawerState,
         freezeCache, heldImeState, homeFreezeLayer, frozenConversation, pendingDrawerConversationId,
-        revealOverlayToken, revealOverlayAlpha, switchLoadingState, switchOverlayAlpha,
-        sourceFadeAlpha, capturingFrozenToken, conversationSwitchJob,
+        revealOverlayToken, revealOverlayAlpha, switchLoadingToken, switchLoadingAlpha,
+        capturingFrozenToken, conversationSwitchJob,
     ) {
-        { highlightId, targetTitle, trigger, matchesPresented ->
+        { highlightId, trigger, matchesPresented ->
             val previousImage = frozenConversation.value?.second
             val canReuseHomeFreeze = previousImage == null &&
                 drawerState.freezesChat(drawerBusyState.value) &&
@@ -477,7 +474,7 @@ fun SuixingApp() {
             frozenConversation.value = previousImage?.let { token to it }
             conversationSwitchJob.value?.cancel()
             conversationSwitchJob.value = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                var fadeJob: Job? = null
+                var indicatorFadeJob: Job? = null
                 try {
                     conversationHandoff.closeWithBudget(
                         budgetMs = WARM_SWITCH_BUDGET_MS,
@@ -516,17 +513,10 @@ fun SuixingApp() {
                             drawerState.animateTo(DrawerValue.Closed, DRAWER_CLOSE_SPEC)
                         },
                         closeDeferred = {
-                            // Over-budget warm switch: dissolve frozen snapshot into shimmer skeleton while closing.
-                            sourceFadeAlpha.snapTo(0f)
-                            switchOverlayAlpha.snapTo(1f)
-                            switchLoadingState.value = SwitchLoadingState(
-                                token = token,
-                                title = targetTitle,
-                                hasFrozenSource = false,
-                            )
-                            fadeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                revealOverlayAlpha.animateTo(0f, SwitchSourceFadeSpec)
-                                if (frozenConversation.value?.first == token) frozenConversation.value = null
+                            indicatorFadeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                switchLoadingAlpha.snapTo(0f)
+                                switchLoadingToken.value = token
+                                switchLoadingAlpha.animateTo(1f, LoadingIndicatorFadeSpec)
                             }
                             drawerState.animateTo(DrawerValue.Closed, DRAWER_CLOSE_SPEC)
                         },
@@ -545,16 +535,22 @@ fun SuixingApp() {
                             ) { presented, obsolete -> obsolete || matchesPresented(presented) }.first { it }
                             if (!switchIntents.isCurrent(token)) return@awaitReveal
                             conversationHandoff.awaitDraw()
-                            fadeJob?.join()
+                            indicatorFadeJob?.cancel()
                             if (!switchIntents.isCurrent(token)) return@awaitReveal
-                            switchOverlayAlpha.animateTo(0f, RevealCrossfadeSpec)
-                            if (switchLoadingState.value?.token == token) switchLoadingState.value = null
+                            if (switchLoadingToken.value == token) {
+                                switchLoadingAlpha.animateTo(0f, LoadingIndicatorFadeSpec)
+                                if (switchLoadingToken.value == token) switchLoadingToken.value = null
+                            }
+                            if (frozenConversation.value?.first == token) {
+                                revealOverlayAlpha.animateTo(0f, RevealCrossfadeSpec)
+                                if (frozenConversation.value?.first == token) frozenConversation.value = null
+                            }
                         },
                     )
                 } finally {
-                    fadeJob?.cancel()
+                    indicatorFadeJob?.cancel()
                     if (capturingFrozenToken.value == token) capturingFrozenToken.value = null
-                    if (switchLoadingState.value?.token == token) switchLoadingState.value = null
+                    if (switchLoadingToken.value == token) switchLoadingToken.value = null
                     if (revealOverlayToken.value == token) {
                         freezeCache.markStale()
                         revealOverlayToken.value = null
@@ -569,7 +565,7 @@ fun SuixingApp() {
     val switchFromDrawer: (Conversation) -> Unit = remember(
         chat, chatFromDrawer, switchIntents, scope, conversationHandoff, showChat, drawerState,
         freezeCache, heldImeState, frozenConversation, pendingDrawerConversationId,
-        revealOverlayToken, switchLoadingState, switchOverlayAlpha, sourceFadeAlpha,
+        revealOverlayToken, switchLoadingToken, switchLoadingAlpha,
         conversationSwitchJob, launchBudgetedSwitch,
     ) {
         switch@{ conversation ->
@@ -578,62 +574,64 @@ fun SuixingApp() {
             ) {
                 conversationSwitchJob.value?.cancel()
                 frozenConversation.value = null
-                switchLoadingState.value = null
+                switchLoadingToken.value = null
                 pendingDrawerConversationId.value = null
                 chat.openConversation(conversation)
                 chatFromDrawer()
                 return@switch
             }
-            val targetTitle = conversation.title.ifBlank { "新对话" }
             if (chat.isConversationWarm(conversation.id)) {
                 launchBudgetedSwitch(
                     conversation.id,
-                    targetTitle,
                     { chat.openConversation(conversation) },
                     { presented -> presented == conversation.id },
                 )
                 return@switch
             }
-            // Cold switch: immediately close the drawer at 120fps while dissolving the old page into
-            // a GPU-shimmering loading skeleton with the target title, running disk IO + bookmark
-            // paging + Rust Markdown prewarm in parallel, and waking ChatScreen once the drawer
-            // visually lands (visualProgress <= 0.02f) instead of waiting on the ~200ms subpixel tail.
-            val alreadyShowingSkeleton = switchLoadingState.value != null
-            val hasFrozen = !alreadyShowingSkeleton && freezeCache.hasFrame() && heldImeState.value == 0
+            // Cold switch: publish the target's real TopBar & Composer immediately, capture 1
+            // clean frame (<=48ms cap) into homeFreezeLayer, close the drawer at 120fps with a
+            // small centered loading spinner while disk IO + bookmark paging + Markdown prewarm
+            // run in parallel, then wake ChatScreen at visualProgress <= 0.02f so the transcript
+            // fades in softly under the untouched real TopBar & Composer.
             val token = switchIntents.begin()
             pendingDrawerConversationId.value = token to conversation.id
             conversationSwitchJob.value?.cancel()
             conversationSwitchJob.value = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                var fadeJob: Job? = null
+                var indicatorFadeJob: Job? = null
                 try {
                     conversationHandoff.closeParallel(
                         startLoad = {
-                            fadeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                switchOverlayAlpha.snapTo(1f)
-                                if (hasFrozen) {
-                                    sourceFadeAlpha.snapTo(1f)
-                                    switchLoadingState.value = SwitchLoadingState(
-                                        token = token,
-                                        title = targetTitle,
-                                        hasFrozenSource = true,
-                                    )
-                                    sourceFadeAlpha.animateTo(0f, SwitchSourceFadeSpec)
-                                } else {
-                                    sourceFadeAlpha.snapTo(0f)
-                                    switchLoadingState.value = SwitchLoadingState(
-                                        token = token,
-                                        title = targetTitle,
-                                        hasFrozenSource = false,
-                                    )
-                                }
-                            }
                             showChat()
                             val bookmark = if (Core.conversationViewports.ready.value) {
                                 Core.conversationViewports.get(conversation.id)
                             } else {
                                 null
                             }
-                            chat.openConversationPrewarm(conversation, bookmark = bookmark)
+                            chat.openConversationPrewarm(
+                                conversation,
+                                bookmark = bookmark,
+                                publishLoading = true,
+                            )
+                        },
+                        prepareChrome = prepareChrome@{
+                            withTimeoutOrNull(SWITCH_CHROME_CAPTURE_BUDGET_MS) {
+                                combine(
+                                    chat.composedConversation,
+                                    snapshotFlow { !switchIntents.isCurrent(token) },
+                                ) { composed, obsolete -> obsolete || composed == conversation.id }.first { it }
+                                if (switchIntents.isCurrent(token)) {
+                                    conversationHandoff.awaitDraw(closeToken = token)
+                                }
+                            }
+                            if (!switchIntents.isCurrent(token)) return@prepareChrome false
+                            if (chat.presentedConversation.value != conversation.id) {
+                                indicatorFadeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    switchLoadingAlpha.snapTo(0f)
+                                    switchLoadingToken.value = token
+                                    switchLoadingAlpha.animateTo(1f, LoadingIndicatorFadeSpec)
+                                }
+                            }
+                            true
                         },
                         closeDrawer = {
                             drawerState.animateTo(DrawerValue.Closed, DRAWER_CLOSE_SPEC)
@@ -646,22 +644,25 @@ fun SuixingApp() {
                         },
                         awaitReveal = awaitReveal@{
                             if (!switchIntents.isCurrent(token)) return@awaitReveal
+                            if (chat.presentedConversation.value == conversation.id && switchLoadingToken.value != token) {
+                                return@awaitReveal
+                            }
                             revealOverlayToken.value = token
                             combine(
                                 chat.presentedConversation,
                                 snapshotFlow { !switchIntents.isCurrent(token) },
                             ) { presented, obsolete -> obsolete || presented == conversation.id }.first { it }
+                            indicatorFadeJob?.cancel()
                             if (!switchIntents.isCurrent(token)) return@awaitReveal
-                            conversationHandoff.awaitDraw()
-                            fadeJob?.join()
-                            if (!switchIntents.isCurrent(token)) return@awaitReveal
-                            switchOverlayAlpha.animateTo(0f, RevealCrossfadeSpec)
-                            if (switchLoadingState.value?.token == token) switchLoadingState.value = null
+                            if (switchLoadingToken.value == token) {
+                                switchLoadingAlpha.animateTo(0f, LoadingIndicatorFadeSpec)
+                                if (switchLoadingToken.value == token) switchLoadingToken.value = null
+                            }
                         },
                     )
                 } finally {
-                    fadeJob?.cancel()
-                    if (switchLoadingState.value?.token == token) switchLoadingState.value = null
+                    indicatorFadeJob?.cancel()
+                    if (switchLoadingToken.value == token) switchLoadingToken.value = null
                     if (revealOverlayToken.value == token) {
                         freezeCache.markStale()
                         revealOverlayToken.value = null
@@ -678,7 +679,6 @@ fun SuixingApp() {
             val previousId = chat.state.value.conversationId
             launchBudgetedSwitch(
                 "",
-                "新对话",
                 { chat.newConversation() },
                 { presented -> presented != null && presented != previousId },
             )
@@ -686,7 +686,7 @@ fun SuixingApp() {
     }
     val chatDrawing = remember(
         chatFrozen, homeFreezeLayer, freezeCache, conversationLayer, conversationHandoff,
-        homeView, heldImeState, switchIntents, revealOverlayToken, switchLoadingState,
+        homeView, heldImeState, switchIntents, revealOverlayToken,
     ) {
         Modifier.drawWithContent {
             fun recordFrozenFrame(closeToken: Int? = null) {
@@ -706,7 +706,7 @@ fun SuixingApp() {
                 }
                 drawLayer(homeFreezeLayer)
             } else {
-                val keepFrozenForReveal = revealOverlayToken.value != null || switchLoadingState.value != null
+                val keepFrozenForReveal = revealOverlayToken.value != null
                 conversationHandoff.draw(
                     content = {
                         if (!keepFrozenForReveal) releaseFrozenFrame()
@@ -1044,13 +1044,11 @@ fun SuixingApp() {
                                 }
                             }
                         }
-                        ConversationSwitchLoadingHost(
-                            state = switchLoadingState,
-                            overlayAlpha = switchOverlayAlphaProvider,
-                            sourceFadeAlpha = sourceFadeAlphaProvider,
-                            homeFreezeLayer = homeFreezeLayerProvider,
-                        )
                         FrozenConversation(frozenConversation, revealOverlayAlphaProvider)
+                        SwitchLoadingIndicatorHost(
+                            activeToken = switchLoadingToken,
+                            alphaProvider = switchLoadingAlphaProvider,
+                        )
                         if (darkShell) {
                             DrawerHomeCardRim(
                                 state = drawerState,

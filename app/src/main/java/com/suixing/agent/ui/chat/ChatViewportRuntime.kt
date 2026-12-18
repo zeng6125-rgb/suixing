@@ -5,6 +5,7 @@ package com.suixing.agent.ui.chat
 internal fun ChatRuntime.bindViewport(chatId: String, capture: () -> Unit) {
     viewportOwner = chatId
     viewportCapture = capture
+    _composedConversation.value = chatId
 }
 
 

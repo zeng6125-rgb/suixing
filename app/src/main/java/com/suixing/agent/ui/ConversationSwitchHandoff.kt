@@ -12,8 +12,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val WARM_SWITCH_BUDGET_MS = 72L
-internal const val SWITCH_SOURCE_FADE_MS = 140
-internal const val REVEAL_CROSSFADE_MS = 180
+internal const val SWITCH_CHROME_CAPTURE_BUDGET_MS = 64L
+internal const val LOADING_INDICATOR_FADE_MS = 120
+internal const val REVEAL_CROSSFADE_MS = 140
 /**
  * Critically damped `DRAWER_CLOSE_SPEC` (`visibilityThreshold = 0.0005f`) visually lands around
  * ~230ms (`progress <= 0.02f`, < 6dp) but spends another ~200ms in its subpixel tail. Waking the
@@ -91,17 +92,20 @@ internal class ConversationSwitchHandoff {
     }
 
     /**
-     * Parallel cold-switch path: start background loading and close the drawer immediately at
-     * 120fps; once the drawer visually settles ([awaitDrawerNearSettled]), wake and reveal the
-     * target behind the loading animation while any remaining subpixel tail finishes in parallel.
+     * Parallel cold-switch path: start background loading and optionally capture 1 lightweight
+     * frame of the real TopBar & Composer ([prepareChrome]), then close the drawer at 120fps;
+     * once the drawer visually settles ([awaitDrawerNearSettled]), wake and reveal the transcript
+     * while any remaining subpixel tail finishes in parallel.
      */
     suspend fun closeParallel(
         startLoad: () -> Unit,
+        prepareChrome: suspend () -> Boolean = { true },
         closeDrawer: suspend () -> Unit,
         awaitDrawerNearSettled: suspend () -> Boolean = { true },
         awaitReveal: suspend () -> Unit,
     ) = coroutineScope {
         startLoad()
+        if (!prepareChrome()) return@coroutineScope
         val closeJob = launch(start = CoroutineStart.UNDISPATCHED) { closeDrawer() }
         if (awaitDrawerNearSettled()) {
             awaitReveal()

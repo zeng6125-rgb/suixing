@@ -77,6 +77,8 @@ internal class ChatRuntime(
 
     internal var viewportOwner = ""
     internal var viewportCapture: (() -> Unit)? = null
+    internal val _composedConversation = MutableStateFlow("")
+    internal val composedConversation = _composedConversation.asStateFlow()
     internal val _presentedConversation = MutableStateFlow<String?>(null)
     internal val presentedConversation = _presentedConversation.asStateFlow()
 

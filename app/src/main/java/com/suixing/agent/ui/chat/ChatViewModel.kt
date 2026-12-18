@@ -25,6 +25,7 @@ class ChatViewModel : ViewModel() {
     val liveStats = runtime.liveStats
     val liveActive = runtime.liveActive
     val conversations = runtime.conversations
+    internal val composedConversation = runtime.composedConversation
     internal val presentedConversation = runtime.presentedConversation
     val sessionStats: StateFlow<SessionStats?> = runtime.sessionStats
     internal val drafts = runtime.drafts
@@ -73,7 +74,13 @@ class ChatViewModel : ViewModel() {
     internal fun openConversationPrewarm(
         conversation: Conversation,
         bookmark: ViewportBookmark? = null,
-    ) = runtime.openConversation(conversation, prewarm = true, bookmark = bookmark)
+        publishLoading: Boolean = false,
+    ) = runtime.openConversation(
+        conversation,
+        prewarm = true,
+        bookmark = bookmark,
+        publishLoading = publishLoading,
+    )
 
     fun chooseModel(providerId: String, model: String) = runtime.chooseModel(providerId, model)
 

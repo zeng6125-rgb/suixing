@@ -365,11 +365,14 @@ internal fun BindConversationViewport(
                 }
             }
         }
-        // The drawer already moves the entire page. Reveal its restored target as part
-        // of that motion, including when disk loading finishes after the close.
+        // Snap immediately when preparing a target before the drawer starts closing (warm/new
+        // chat fast path); when revealing after the drawer has already visually landed (cold
+        // parallel switch), fade the transcript in smoothly under the real TopBar & Composer.
         scroll.restoring = false
         viewport.presented = true
-        if (drawerSwitch) {
+        val drawerStillOpen = drawerSwitch &&
+            drawer?.visualProgress?.value?.let { it > com.suixing.agent.ui.DRAWER_WAKE_PROGRESS } == true
+        if (drawerStillOpen) {
             viewport.entrance.snapTo(1f)
             actions.presentViewport(viewport.conversationId)
             Core.startup.contentPresented()

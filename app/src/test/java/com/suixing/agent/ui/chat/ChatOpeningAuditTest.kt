@@ -149,7 +149,9 @@ class ChatOpeningAuditTest {
             val runtime = ChatRuntime(scope, environment)
 
             assertFalse(runtime.isConversationWarm(chat.id))
-            runtime.openConversation(meta, prewarm = true, bookmark = bookmark)
+            runtime.openConversation(meta, prewarm = true, bookmark = bookmark, publishLoading = true)
+            assertEquals(chat.id, runtime._state.value.conversationId)
+            assertTrue(runtime._state.value.loading)
             val opened = withTimeout(5_000) {
                 runtime.state.first { it.conversationId == chat.id && !it.loading }
             }

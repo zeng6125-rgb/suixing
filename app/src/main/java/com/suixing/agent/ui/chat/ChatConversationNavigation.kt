@@ -282,6 +282,7 @@ internal fun ChatRuntime.openConversation(
     conversation: Conversation,
     prewarm: Boolean = false,
     bookmark: ViewportBookmark? = null,
+    publishLoading: Boolean = false,
 ) {
     if (_state.value.conversationId == conversation.id) {
         if (!_state.value.loading) {
@@ -301,19 +302,22 @@ internal fun ChatRuntime.openConversation(
     prewarmJob?.cancel()
     prewarmJob = null
     fun publish(opened: ChatUiState) {
-        flushDeltas(_state.value.conversationId)
-        leaveViewport()
-        _liveStats.value = null
-        val leaving = _state.value
-        if (mayBeUntouchedEmpty(leaving)) {
-            viewModelScope.launch { discardIfUntouched(leaving.conversationId, leaving) }
+        val switchingChat = _state.value.conversationId != conversation.id
+        if (switchingChat) {
+            flushDeltas(_state.value.conversationId)
+            leaveViewport()
+            _liveStats.value = null
+            val leaving = _state.value
+            if (mayBeUntouchedEmpty(leaving)) {
+                viewModelScope.launch { discardIfUntouched(leaving.conversationId, leaving) }
+            }
         }
         _state.value = opened.copy(
             error = lastErrors.remove(conversation.id) ?: opened.error,
             pendingTurns = pendingTurnsOf(conversation.id),
             todos = todosOf(conversation.id),
         )
-        rememberOpened(conversation.id)
+        if (switchingChat) rememberOpened(conversation.id)
     }
     // 后台会话按上面的规则只缓冲不发布 ⇒ 切回来时要先把它攒的 delta 冲进 `sessions`，
     // 否则刚建的界面缺最后一截（而且下一条事件又会把它叠在旧内容后面）。
@@ -390,7 +394,7 @@ internal fun ChatRuntime.openConversation(
     // 排队输入属于会话。后台运行结束时只保留队列，重新打开必须把它放回屏幕；
     // 不能因为没有新 Running→terminal 事件就把用户输入永久留在不可见的表里。
     val cold = needsColdRead(hasLiveSession = live != null, cachedIsPresent = cached != null)
-    if (!cold) publish(openedState)
+    if (!cold || publishLoading) publish(openedState)
     // **补读正文**（#30 + LRU 缓存）：上面只按 meta 建了状态，这里把最近 N 轮读进来。
     // 先查缓存：「切走再切回」在几个会话之间来回看是极常见的操作，不该每次都读盘。
     //
@@ -410,7 +414,7 @@ internal fun ChatRuntime.openConversation(
         // A run may have started or finished during I/O. Its in-memory transcript wins.
         if (sessions[conversation.id] != null || cachedMessages(conversation.id) != null) {
             openingJob = null
-            openConversation(conversation, prewarm = prewarm, bookmark = bookmark)
+            openConversation(conversation, prewarm = prewarm, bookmark = bookmark, publishLoading = publishLoading)
             return@launch
         }
         var loadedMessages = opened?.messages.orEmpty()
@@ -441,7 +445,7 @@ internal fun ChatRuntime.openConversation(
             }
             if (sessions[conversation.id] != null || cachedMessages(conversation.id) != null) {
                 openingJob = null
-                openConversation(conversation, prewarm = prewarm, bookmark = bookmark)
+                openConversation(conversation, prewarm = prewarm, bookmark = bookmark, publishLoading = publishLoading)
                 return@launch
             }
         }

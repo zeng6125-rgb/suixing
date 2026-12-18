@@ -91,9 +91,5 @@ import java.util.Locale
 
 @Composable
 internal fun LoadingSkeleton() {
-    TranscriptShimmerSkeleton(
-        modifier = Modifier.fillMaxSize(),
-        topOffset = 108.dp,
-        bottomOffset = 96.dp,
-    )
+    ConversationLoadingIndicator()
 }
