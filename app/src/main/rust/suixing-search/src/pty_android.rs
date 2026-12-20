@@ -408,7 +408,8 @@ fn open(request: &[u8]) -> Result<(i32, i32), i32> {
         unsafe {
             libc::close(read_end.as_raw_fd());
             if libc::chdir(cwd.as_ptr()) == 0 {
-                libc::execve(args[0].as_ptr(), argv.as_ptr(), envp.as_ptr());
+                // libc 1.0 declares char *const[], but execve does not modify the strings.
+                libc::execve(args[0].as_ptr(), argv.as_ptr().cast(), envp.as_ptr().cast());
             }
             let error = *libc::__errno();
             let bytes = (&error as *const i32).cast::<u8>();

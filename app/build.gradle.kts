@@ -73,7 +73,7 @@ android {
     }
 
     // **Kotlin 2.4 起 `kotlinOptions` 已被移除**（报 "Using 'jvmTarget: String' is an error"），
-    // 迁移到 compilerOptions DSL（现已升级至 Compose BOM 2026.12.00 + Kotlin 2.5.0）。
+    // 迁移到 compilerOptions DSL（现已升级至 Compose BOM 2026.12.01 + Kotlin 2.5.0）。
     kotlin {
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -130,23 +130,23 @@ android {
 
 dependencies {
     // #61: device-only PTY tests; CI without an emulator still compiles the app.
-    androidTestImplementation("androidx.test.ext:junit:1.3.0")
-    androidTestImplementation("androidx.test:runner:1.7.0")
-    androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.53.0")
-    implementation("androidx.core:core-ktx:1.20.0-rc01")
+    androidTestImplementation("androidx.test.ext:junit:1.4.0-alpha04")
+    androidTestImplementation("androidx.test:runner:1.8.0-alpha04")
+    androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.54.0")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.activity:activity-compose:1.14.0-alpha03")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.12.0-alpha07")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.12.0-alpha07")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.12.0-alpha07")
-    implementation("androidx.lifecycle:lifecycle-process:2.12.0-alpha07")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.12.0-rc01")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.12.0-rc01")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.12.0-rc01")
+    implementation("androidx.lifecycle:lifecycle-process:2.12.0-rc01")
     implementation("androidx.navigation:navigation-compose:2.10.2")
-    implementation("androidx.datastore:datastore-preferences:1.3.0")
+    implementation("androidx.datastore:datastore-preferences:1.4.0-alpha01")
     implementation("androidx.documentfile:documentfile:1.1.0")
-    implementation("androidx.webkit:webkit:1.18.0")
+    implementation("androidx.webkit:webkit:1.19.0-alpha04")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
-    implementation(platform("androidx.compose:compose-bom-alpha:2026.12.00"))
+    implementation(platform("androidx.compose:compose-bom-alpha:2026.12.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
@@ -177,7 +177,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.12.0-rc01")
     // MockK stands in for the Android-bound collaborators (CapabilityHub hooks Shizuku in
     // its init, SkillStore/MemoryStore want a Context) without ever running their
     // constructors, which is what makes engine-level tests possible on the JVM.
