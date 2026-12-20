@@ -219,9 +219,13 @@ internal fun rememberChatTranscriptProjection(
         for (i in 0 until visible.size) ids.add(visible[i].message.id)
         ids
     }
+    val lastSyncedProjected = remember(viewport) { arrayOfNulls<ViewportTranscriptRows>(1) }
     SideEffect {
-        viewport.transcriptRows = projected
-        rowDocuments.retainRows(visibleIds)
+        if (lastSyncedProjected[0] !== projected) {
+            lastSyncedProjected[0] = projected
+            viewport.transcriptRows = projected
+            rowDocuments.retainRows(visibleIds)
+        }
     }
     val navigationToken = remember(state.conversationId) { intArrayOf(0) }
     val navigationJob = remember(state.conversationId) { arrayOfNulls<Job>(1) }
@@ -332,28 +336,50 @@ internal fun rememberChatTranscriptProjection(
         runElapsedById(state.messages.subList(page.from.coerceIn(0, state.messages.size), state.messages.size))
     }
 
-    return ChatTranscriptProjection(
-        displayedChat = displayedChat,
-        windowState = windowState,
-        heldEarlierHead = heldEarlierHead,
-        messagePositions = messagePositions,
-        shownTurns = shownTurns,
-        rowsKey = rowsKey,
-        page = page,
-        visibleShape = visibleShape,
-        visible = visible,
-        rowKeys = rowKeys,
-        rowKeyIndices = rowKeyIndices,
-        viewport = viewport,
-        rowDocuments = rowDocuments,
-        navigationToken = navigationToken,
-        navigationJob = navigationJob,
-        errorLine = errorLine,
-        rowOffset = rowOffset,
-        slots = slots,
-        turnIndices = turnIndices,
-        currentReadingTurn = currentReadingTurn,
-        checkpointsByRow = checkpointsByRow,
-        runElapsed = runElapsed,
-    )
+    return remember(
+        displayedChat,
+        windowState,
+        heldEarlierHead,
+        IdentityKey(messagePositions),
+        shownTurns,
+        rowsKey,
+        page,
+        visibleShape,
+        viewport,
+        rowDocuments,
+        navigationToken,
+        navigationJob,
+        errorLine,
+        rowOffset,
+        slots,
+        IdentityKey(turnIndices),
+        currentReadingTurn,
+        IdentityKey(checkpointsByRow),
+        IdentityKey(runElapsed),
+    ) {
+        ChatTranscriptProjection(
+            displayedChat = displayedChat,
+            windowState = windowState,
+            heldEarlierHead = heldEarlierHead,
+            messagePositions = messagePositions,
+            shownTurns = shownTurns,
+            rowsKey = rowsKey,
+            page = page,
+            visibleShape = visibleShape,
+            visible = visible,
+            rowKeys = rowKeys,
+            rowKeyIndices = rowKeyIndices,
+            viewport = viewport,
+            rowDocuments = rowDocuments,
+            navigationToken = navigationToken,
+            navigationJob = navigationJob,
+            errorLine = errorLine,
+            rowOffset = rowOffset,
+            slots = slots,
+            turnIndices = turnIndices,
+            currentReadingTurn = currentReadingTurn,
+            checkpointsByRow = checkpointsByRow,
+            runElapsed = runElapsed,
+        )
+    }
 }

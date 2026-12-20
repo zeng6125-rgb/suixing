@@ -82,14 +82,23 @@ internal fun rememberChatRunPresentation(state: ChatUiState): ChatRunPresentatio
     }
 
 
-    return ChatRunPresentation(
-        liveStatusText = liveStatusText,
-        runStartedAt = runStartedAt,
-        runKey = runKey,
-        runElapsedClock = runElapsedClock,
-        reasoningExpanded = reasoningExpanded,
-        reasoningExpansion = reasoningExpansion,
-    )
+    return remember(
+        liveStatusText,
+        runStartedAt,
+        runKey,
+        runElapsedClock,
+        reasoningExpanded,
+        reasoningExpansion,
+    ) {
+        ChatRunPresentation(
+            liveStatusText = liveStatusText,
+            runStartedAt = runStartedAt,
+            runKey = runKey,
+            runElapsedClock = runElapsedClock,
+            reasoningExpanded = reasoningExpanded,
+            reasoningExpansion = reasoningExpansion,
+        )
+    }
 }
 
 @Composable

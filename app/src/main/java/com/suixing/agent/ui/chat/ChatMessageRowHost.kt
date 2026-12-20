@@ -94,14 +94,6 @@ internal fun ChatMessageRowHost(
             // 所以两边一起变，正好也保证同一条转录里两处抬头间距一致。
             Spacer(TimeLabelSpacerModifier)
         }
-        // 稳定引用（issue #5）：每次重组新建 lambda ⇒ `MessageRow` 的 equals
-        // 恒为 false ⇒ Compose 的跳过优化失效，每个可见项每帧都重组。
-        val onBranch = remember(actions) {
-            { turnId: String, runId: String -> actions.switchBranch(turnId, runId) }
-        }
-        val onRegenerate = remember(actions) {
-            { actions.regenerate() }
-        }
         // 「提供方 / 模型」也按模型缓存：原来每帧每个可见项都新建一个 String。
         // **第二个键必须包 IdentityKey**（`providerOfModel` 是普通 Map）：
         // 直接拿 Map 当 remember 键 = 每行每拍对它做整表深比较
@@ -123,8 +115,8 @@ internal fun ChatMessageRowHost(
                     runElapsedMs = runElapsedMs,
                     engineLabel = engineLabel,
                     reasoningExpansion = reasoningExpansion,
-                    onBranch = onBranch,
-                    onRegenerate = onRegenerate,
+                    onBranch = actions.switchBranch,
+                    onRegenerate = actions.regenerate,
                     onEdit = onEdit,
                 )
             }
@@ -143,8 +135,8 @@ internal fun ChatMessageRowHost(
                     runElapsedMs = runElapsedMs,
                     engineLabel = engineLabel,
                     reasoningExpansion = reasoningExpansion,
-                    onBranch = onBranch,
-                    onRegenerate = onRegenerate,
+                    onBranch = actions.switchBranch,
+                    onRegenerate = actions.regenerate,
                     onEdit = onEdit,
                 )
             }

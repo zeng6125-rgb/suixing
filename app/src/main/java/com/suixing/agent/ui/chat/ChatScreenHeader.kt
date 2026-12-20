@@ -22,7 +22,7 @@ private val HeaderScrimWidthModifier = Modifier.fillMaxWidth()
 /** Existing floating controls and context readout; idle access to child conversations stays in overflow. */
 @Composable
 internal fun ChatScreenHeader(
-    state: ChatUiState,
+    title: String,
     actions: ChatScreenActions,
     contextReadout: ChatContextReadout,
     subagentUi: SubagentUiState,
@@ -48,7 +48,6 @@ internal fun ChatScreenHeader(
             ),
         )
     }
-    val onNewConversation = remember(actions) { { actions.newConversation() } }
     val onViewSubagents = remember(subagentUi) { { subagentUi.show() } }
     val contextEntry: @Composable RowScope.() -> Unit = remember(latestReadout) {
         { TopBarContextEntry(readoutState = latestReadout) }
@@ -63,8 +62,8 @@ internal fun ChatScreenHeader(
     // 那张红色回执卡上（RunReasonLine / FailureReceiptRow），不再浮一条会自己消失的横幅。
     // The floating header: two discs and the title capsule, no bar of its own.
     ChatTopBar(
-        title = state.title,
-        onNew = onNewConversation,
+        title = title,
+        onNew = actions.newConversation,
         onOpenBrowser = onOpenBrowser,
         onOpenTerminal = onOpenTerminal,
         onViewSubagents = onViewSubagents,

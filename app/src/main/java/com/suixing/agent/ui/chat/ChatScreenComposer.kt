@@ -83,7 +83,6 @@ internal fun BoxScope.ChatComposerPanel(
     val attachments = inputBindings.controller.attachments
     val imeReserve = LocalComposerImeReservePx.current
     val setSelectionActive = com.suixing.agent.ui.components.LocalSetSelectionActive.current
-    var todoSheetOpen by dialogs.todoSheetOpenState
     fun currentInput(): String = inputBindings.controller.currentInput()
     fun setDraft(
         text: String = currentInput(),
@@ -198,7 +197,7 @@ internal fun BoxScope.ChatComposerPanel(
                 actions.retractTurn(state.conversationId, id)
             },
             todos = state.todos,
-            onOpenTodos = rememberStableCallback0 { todoSheetOpen = true },
+            onOpenTodos = rememberStableCallback0 { dialogs.todoSheetOpen = true },
             onPromoteSteer = rememberStableCallback1 { actions.promoteSteer(it) },
             onRetractSteer = rememberStableCallback1 { actions.retractSteer(it) },
             attachments = attachments,

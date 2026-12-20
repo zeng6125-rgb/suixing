@@ -109,10 +109,9 @@ fun ChatScreen(
 
     val dialogs = rememberChatDialogState(state)
     val inputBindings = rememberChatInputBindings(state, actions, scope, snackbarHostState, dialogs)
-    var editing by dialogs.editingState
-    val editMessage = rememberStableCallback1<StoredMessage> { editing = it }
+    val editMessage = remember(dialogs) { { message: StoredMessage -> dialogs.editing = message } }
     val composerHState = remember { mutableStateOf(0.dp) }
-    var composerH by composerHState
+    val composerH by composerHState
     val composerHeightProvider = remember(composerHState) { { composerHState.value } }
     // Pass IME height as State so bottom-avoiding layout/draw nodes read it without recomposing ChatScreen.
     val imePxState = LocalHeldImePx.current
@@ -324,8 +323,8 @@ fun ChatScreen(
         // 触摸可能在协程开始前就取消追底。
         glide.invokeOnCompletion { scroll.finishTurnNavigation(token) }
     }
-    val onComposerHeightChanged: (Dp) -> Unit = remember {
-        { if (composerH != it) composerH = it }
+    val onComposerHeightChanged: (Dp) -> Unit = remember(composerHState) {
+        { if (composerHState.value != it) composerHState.value = it }
     }
     val onJumpToLatest: () -> Unit = remember(scroll, viewport, transcriptPosition, listState, scope) {
         { jumpToLatest() }
@@ -333,11 +332,10 @@ fun ChatScreen(
 
     // 顶部提示条已移除，这里不再需要倒计时收起它的定时器（失败原因画在转录里的红色回执卡上）。
     // HTML 路径进入内置浏览器，其余路径保留文件菜单。回调稳定，流式文本不因路由重排。
-    var pathMenuPath by dialogs.pathMenuPathState
     val openBrowser = LocalOpenBrowser.current
-    val onPathMenu = remember(openBrowser) { { path: String ->
+    val onPathMenu = remember(openBrowser, dialogs) { { path: String ->
         val document = browserDocument(path)
-        if (document != null && openBrowser != null) openBrowser(document) else pathMenuPath = path
+        if (document != null && openBrowser != null) openBrowser(document) else dialogs.pathMenuPath = path
     } }
     val onOpenSubagent = remember(subagentUi) { { id: String -> subagentUi.show(id) } }
     CompositionLocalProvider(
@@ -395,9 +393,9 @@ fun ChatScreen(
                 }
             }
             val renderOverlays: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {
-                ChatScreenHeader(state, actions, contextReadout, subagentUi, canvasColor, onOpenBrowser, onOpenTerminal)
+                ChatScreenHeader(state.title, actions, contextReadout, subagentUi, canvasColor, onOpenBrowser, onOpenTerminal)
 
-                ChatTurnNavigation(state, transcript, live, actions, scope, scroll,
+                ChatTurnNavigation(state.conversationId, state.runningHere, state.liveRunId, transcript, live, actions, scope, scroll,
                     transcriptPosition, prepareRows, imePxState)
 
                 ChatComposerPanel(
@@ -426,7 +424,7 @@ fun ChatScreen(
                 renderOverlays()
             }
         }
-        ChatInlineOverlays(state, settings, dialogs, inputBindings, composerH, onOpenSettings)
+        ChatInlineOverlays(state.todos, settings, dialogs, inputBindings, composerH, onOpenSettings)
     }
     }
 

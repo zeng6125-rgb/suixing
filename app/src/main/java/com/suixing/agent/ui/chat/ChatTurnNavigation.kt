@@ -27,7 +27,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Turn rail navigation resolves stable row identity again after every suspension. */
 @Composable
 internal fun BoxScope.ChatTurnNavigation(
-    state: ChatUiState,
+    conversationId: String,
+    runningHere: Boolean,
+    liveRunId: String,
     transcript: ChatTranscriptProjection,
     live: Boolean,
     actions: ChatScreenActions,
@@ -65,7 +67,7 @@ internal fun BoxScope.ChatTurnNavigation(
     val navigationTargetNow = rememberUpdatedState { targetKey: String ->
         navigationTargetIndex(
             targetKey, rowKeyIndices, rowOffset,
-            if (live || state.runningHere) liveRowKey(state.conversationId, state.liveRunId) else null,
+            if (live || runningHere) liveRowKey(conversationId, liveRunId) else null,
             itemCount - 1,
         )?.let { index -> index to visible.getOrNull(index - rowOffset) }
     }
@@ -81,11 +83,11 @@ internal fun BoxScope.ChatTurnNavigation(
             )
         }
     }
-    ScrubberPresentation(state.conversationId,
+    ScrubberPresentation(conversationId,
         presented = { viewport.presented },
         entrance = { switchEntrance.value }) { entranceModifier ->
         TurnScrubber(
-            conversationId = state.conversationId,
+            conversationId = conversationId,
             totalTurns = page.turns,
             drawnTurns = page.drawn,
             // 跳转期间立即高亮目标轮，结束后再跟随正文阅读位置。
@@ -109,8 +111,8 @@ internal fun BoxScope.ChatTurnNavigation(
                 val inWindow = turn - firstDrawnTurn
                 val index = turnIndices.getOrNull(inWindow)
                 val targetKey = index?.let { rowKeys.getOrNull(it - rowOffset) }
-                    ?: if (turn == page.turns && (live || state.runningHere)) {
-                        liveRowKey(state.conversationId, state.liveRunId)
+                    ?: if (turn == page.turns && (live || runningHere)) {
+                        liveRowKey(conversationId, liveRunId)
                     } else null
                 if (targetKey == null) return@jump
                 val token = ++navigationToken[0]
@@ -123,14 +125,14 @@ internal fun BoxScope.ChatTurnNavigation(
                         if (withTimeoutOrNull(NAVIGATION_PRESENT_TIMEOUT_MS) {
                                 snapshotFlow { viewport.presented }.first { it }
                             } == null) return@launch
-                        if (token != navigationToken[0] || actions.state.value.conversationId != state.conversationId) return@launch
+                        if (token != navigationToken[0] || actions.state.value.conversationId != conversationId) return@launch
                         scroll.allowBottomResume = false
                         scroll.stickToBottom = false
                         scroll.restoring = true
                         transcriptPosition.rebaseAfterNavigation()
                         var target = navigationTargetNow.value(targetKey) ?: return@launch
                         target.second?.let { prepareForNavigation.value(listOf(it)) }
-                        if (token != navigationToken[0] || actions.state.value.conversationId != state.conversationId) return@launch
+                        if (token != navigationToken[0] || actions.state.value.conversationId != conversationId) return@launch
                         target = navigationTargetNow.value(targetKey) ?: return@launch
                         if (target.second != null) {
                             val layout = listState.layoutInfo
@@ -149,7 +151,7 @@ internal fun BoxScope.ChatTurnNavigation(
                     } finally {
                         // Jump-to-latest also advances navigationToken, without starting a new rail jump.
                         scroll.finishTurnNavigation(token)
-                        if (token == navigationToken[0] && scroll.conversationId == state.conversationId) {
+                        if (token == navigationToken[0] && scroll.conversationId == conversationId) {
                             scroll.restoring = false
                             transcriptPosition.rebaseAfterNavigation()
                         }

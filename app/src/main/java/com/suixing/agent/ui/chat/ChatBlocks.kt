@@ -954,6 +954,13 @@ internal fun thinkingStyle(): TextStyle {
  * arguments and output. Arguments are the noisy part, so they stay behind the second tap
  * even once the list is open.
  */
+private class ToolBundleSummary(
+    val failures: Int,
+    val preparing: Boolean,
+    val title: String,
+    val preview: String?,
+)
+
 @Composable
 internal fun ToolBundle(
     tools: List<ToolLine>,
@@ -974,23 +981,29 @@ internal fun ToolBundle(
     // **键要包 IdentityKey**：`tools: List<ToolLine>` 里挂着 `StoredMessage.toolOutput`
     // 与 `imagesBase64`（截图 base64），裸 List 当键会逐字符深比较这些内容。
     // 本仓库已有 6 处这么用，这里漏了。重算本体只是 count + 取首行，O(calls)。
-    val failures = remember(IdentityKey(tools)) { tools.count { it.done && !it.ok } }
-    val preparing = remember(IdentityKey(tools)) { tools.any { it.preparing } }
-    val isRunningTool = remember(IdentityKey(tools), runningTool) {
-        runningTool != null && tools.any { it.name == runningTool && !it.done && !it.preparing }
-    }
-    val (title, preview) = remember(IdentityKey(tools)) {
-        // One call is its own name; several are a count, because the names are what the
-        // expanded list is for.
-        val t = if (tools.size == 1) {
-            tools.first().name.ifBlank { "调用 1 个工具" }
+    val toolsIdentity = IdentityKey(tools)
+    val summary = remember(toolsIdentity) {
+        var failCount = 0
+        var anyPreparing = false
+        for (i in tools.indices) {
+            val item = tools[i]
+            if (item.done && !item.ok) failCount++
+            if (item.preparing) anyPreparing = true
+        }
+        val titleText = if (tools.size == 1) {
+            tools[0].name.ifBlank { "调用 1 个工具" }
         } else {
             "调用 ${tools.size} 个工具"
         }
-        // Folded, the header still says what the call is doing: the first argument line of
-        // the newest call (a shell command, a path), which is the row's own content anyway.
-        val p = tools.lastOrNull()?.let { toolArgumentPreview(it.name, it.args) }
-        t to p
+        val previewText = tools.lastOrNull()?.let { toolArgumentPreview(it.name, it.args) }
+        ToolBundleSummary(failCount, anyPreparing, titleText, previewText)
+    }
+    val failures = summary.failures
+    val preparing = summary.preparing
+    val title = summary.title
+    val preview = summary.preview
+    val isRunningTool = remember(toolsIdentity, runningTool) {
+        runningTool != null && tools.any { it.name == runningTool && !it.done && !it.preparing }
     }
     val latestStartExpanded = rememberUpdatedState(startExpanded)
     val onToggle = remember(expansion, blockId) {
@@ -1103,7 +1116,7 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
     // remember 的 lambda 里（编译器报 “@Composable invocations can only happen from …”）。
     // 先取出 typography，再 remember 派生值；下面逐行复用它。
     val bodySmall = MaterialTheme.typography.bodySmall
-    val monoStyle = remember(bodySmall) { bodySmall.copy(fontSize = 12.sp) }
+    val monoStyle = remember(bodySmall) { bodySmall.copy(fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
     val outputLineModifier = if (line.ok) FillMaxWidthModifier else FailedToolOutputLineModifier
     val outputListModifier = remember(maxHeight) { FillMaxWidthModifier.heightIn(max = maxHeight) }
     LazyColumn(
@@ -1116,7 +1129,6 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
                 Text(
                     text = args,
                     style = monoStyle,
-                    fontFamily = FontFamily.Monospace,
                     color = scheme.onSurfaceVariant,
                     // 上 6dp：卡片内容区顶部现在是 0，命令直接贴着折叠条分割线太挤
                     // （用户：「输入那个指令就相当于贴边了」）。只给 args 自己留，不给整块内容区留 ——
@@ -1183,7 +1195,6 @@ internal fun ToolDetail(line: ToolLine, maxHeight: Dp = 180.dp, listState: LazyL
                 Text(
                     text = rows[index],
                     style = monoStyle,
-                    fontFamily = FontFamily.Monospace,
                     color = scheme.onSurfaceVariant,
                     modifier = outputLineModifier,
                 )

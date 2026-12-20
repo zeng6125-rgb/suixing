@@ -19,6 +19,7 @@ import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.Assistant
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
+import com.suixing.agent.data.TodoItem
 import com.suixing.agent.ui.assistant.AssistantEditor
 import com.suixing.agent.ui.assistant.AssistantSheet
 import com.suixing.agent.ui.components.FullScreenOverlay
@@ -62,19 +63,14 @@ internal fun rememberChatDialogState(state: ChatUiState): ChatDialogState {
 
 @Composable
 internal fun ChatInlineOverlays(
-    state: ChatUiState,
+    todos: List<TodoItem>,
     settings: AppSettings,
     dialogs: ChatDialogState,
     input: ChatInputBindings,
     composerH: Dp,
     onOpenSettings: () -> Unit,
 ) {
-
     var voiceOpen by dialogs.voiceOpenState
-    var assistantsOpen by dialogs.assistantsOpenState
-    var editorAssistantId by dialogs.editorAssistantIdState
-    var pathMenuPath by dialogs.pathMenuPathState
-    var editing by dialogs.editingState
     var todoSheetOpen by dialogs.todoSheetOpenState
 
     fun currentInput(): String = input.controller.currentInput()
@@ -96,9 +92,8 @@ internal fun ChatInlineOverlays(
     }
     // 任务清单的完整版：点输入框上方那一行打开。清单在跑完/清空时自己为空，所以这里不需要
     // 额外的开关——内容没了，表也就没什么可显示。
-    if (todoSheetOpen && state.todos.isNotEmpty()) {
-        // `state.todos`，不是 `todos`：那个名字是 Composer 的参数，在这一层不存在。
-        TodoSheet(todos = state.todos, onDismiss = { todoSheetOpen = false })
+    if (todoSheetOpen && todos.isNotEmpty()) {
+        TodoSheet(todos = todos, onDismiss = { todoSheetOpen = false })
     }
 
 }
@@ -114,12 +109,10 @@ internal fun ChatDialogs(
 ) {
     val clipboard = LocalClipboard.current
 
-    var voiceOpen by dialogs.voiceOpenState
     var assistantsOpen by dialogs.assistantsOpenState
     var editorAssistantId by dialogs.editorAssistantIdState
     var pathMenuPath by dialogs.pathMenuPathState
     var editing by dialogs.editingState
-    var todoSheetOpen by dialogs.todoSheetOpenState
     // 文件路径菜单（LINK-CLICK-SPEC §3.2 一期）：复制路径、让JAgent读取。一期不碰 FileProvider
     // （那是二期「文件管理器打开 / 分享」）。「让JAgent读取」＝往会话发一条带该路径的用户消息，
     // agent 有 read_file/run_shell，能自己读；文件已在上一轮作为附件落进 inbox 的也照此办理。

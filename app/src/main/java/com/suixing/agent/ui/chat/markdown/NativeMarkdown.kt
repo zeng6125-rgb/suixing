@@ -84,13 +84,23 @@ internal object NativeMarkdown {
         }
         if (candidates.isEmpty()) return
         val missing = ArrayList<String>(candidates.size)
-        synchronized(inlineLock) {
+        if (available) {
+            synchronized(inlineLock) {
+                for (text in candidates) {
+                    if (!inline.containsKey(text)) missing.add(text)
+                }
+            }
+        } else {
             for (text in candidates) {
-                if (!inline.containsKey(text)) missing.add(text)
+                if (inlineRuns(text) == null) missing.add(text)
             }
         }
         if (missing.isEmpty()) return
-        warmInlineBatch(missing)
+        if (!available || !warmInlineBatch(missing)) {
+            for (text in missing) {
+                parseInline(text)
+            }
+        }
     }
 
     private fun collectInlineCandidates(block: MdBlock, out: LinkedHashSet<String>) {
@@ -124,7 +134,7 @@ internal object NativeMarkdown {
         }
     }
 
-    private fun warmInlineBatch(texts: List<String>) {
+    private fun warmInlineBatch(texts: List<String>): Boolean {
         val candidateTexts = ArrayList<String>(texts.size)
         val candidateBytes = ArrayList<ByteArray>(texts.size)
         for (text in texts) {
@@ -135,7 +145,7 @@ internal object NativeMarkdown {
                 candidateBytes.add(bytes)
             }
         }
-        if (candidateTexts.isEmpty()) return
+        if (candidateTexts.isEmpty()) return true
         var from = 0
         while (from < candidateTexts.size) {
             var to = from
@@ -157,7 +167,11 @@ internal object NativeMarkdown {
                 val bytes = candidateBytes[i]
                 request.putInt(bytes.size).put(bytes)
             }
-            val response = NativeMarkdownJni.nativeInlineBatch(request.array())
+            val response = try {
+                NativeMarkdownJni.nativeInlineBatch(request.array())
+            } catch (_: UnsatisfiedLinkError) {
+                return false
+            }
             if (response != null && response.size in 4..MAX_RESPONSE_BYTES) {
                 val reader = Reader(ByteBuffer.wrap(response).order(ByteOrder.LITTLE_ENDIAN))
                 if (reader.integer() == to - from) {
@@ -182,6 +196,7 @@ internal object NativeMarkdown {
             }
             from = to
         }
+        return true
     }
     fun imageSegments(source: String, streaming: Boolean): List<MessageSegment>? {
         val reader = runtime(3, source, flag = streaming) ?: return null

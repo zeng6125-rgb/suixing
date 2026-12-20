@@ -32,22 +32,30 @@ import kotlinx.coroutines.withContext
 
 /** Input I/O and queued attachment restoration stay outside rendering. */
 internal class ChatInputController(
-    private val state: ChatUiState,
+    private val conversationId: String,
     private val actions: ChatScreenActions,
     private val scope: CoroutineScope,
     private val context: Context,
     private val snackbarHostState: SnackbarHostState,
     val attachments: List<Attachment>,
 ) {
-    private val draft = state.draft
-    fun currentInput(): String = actions.draftFor(state.conversationId).text
+    fun currentInput(): String = actions.draftFor(conversationId).text
     fun setDraft(
-        text: String = currentInput(),
-        uri: String? = draft.attachmentUri,
-        name: String? = draft.attachmentName,
-        imageNames: List<String> = draft.imageNames,
+        text: String? = null,
+        uri: String? = null,
+        name: String? = null,
+        imageNames: List<String>? = null,
     ) {
-        actions.onDraftChange(state.conversationId, Draft(text, uri, name, imageNames))
+        val current = actions.draftFor(conversationId)
+        actions.onDraftChange(
+            conversationId,
+            Draft(
+                text = text ?: current.text,
+                attachmentUri = uri ?: current.attachmentUri,
+                attachmentName = name ?: current.attachmentName,
+                imageNames = imageNames ?: current.imageNames,
+            ),
+        )
     }
 
     /**
@@ -74,7 +82,7 @@ internal class ChatInputController(
     suspend fun restoreQueuedSteer(steer: PendingSteer): Int? {
         // Captured before decoding: the write below must land in the conversation the user
         // tapped in, never in whatever happens to be on screen when the decode finishes.
-        val chatId = state.conversationId
+        val chatId = conversationId
         // 多附件：排队行的图逐张解回缓存列；一张解不开就跳过它（丢一张图比丢整句话小）。
         // 解码并行（顺序 decodeAttachment 会在多图时串行等待），且 **bitmapAttachment 必须
         // 在 Default 上跑**：JPEG 压缩 + Base64 编码是主线程杀手（cameraLauncher 路径早就
@@ -112,7 +120,7 @@ internal class ChatInputController(
 
     fun attach(uri: Uri?, kind: AttachKind) {
         if (uri == null) return
-        val chatId = state.conversationId
+        val chatId = conversationId
         scope.launch {
             val picked = withContext(Dispatchers.IO) { readAttachment(context, uri, kind) }
             if (picked == null) {
@@ -160,8 +168,8 @@ internal fun rememberChatInputBindings(
         actions.attachmentsFor(state.conversationId)
     }
 
-    val controller = remember(state.conversationId, IdentityKey(draft), actions, scope, context, snackbarHostState, IdentityKey(attachments)) {
-        ChatInputController(state, actions, scope, context, snackbarHostState, attachments)
+    val controller = remember(state.conversationId, actions, scope, context, snackbarHostState, IdentityKey(attachments)) {
+        ChatInputController(state.conversationId, actions, scope, context, snackbarHostState, attachments)
     }
     val micPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),

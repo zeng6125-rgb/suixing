@@ -28,7 +28,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +47,7 @@ import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.AppUpdateCoordinator
@@ -67,6 +67,7 @@ import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.navBarPaddingExcludingIme
 import com.suixing.agent.ui.components.suixingIcon
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -161,8 +162,10 @@ internal fun StorageAnalysisScreen(
     var confirmCleanAll by remember { mutableStateOf(false) }
 
     val downloading by remember {
-        AppUpdateCoordinator.state.map { it.download is AppUpdateDownloadState.Downloading }
-    }.collectAsState(initial = downloadingUpdate())
+        AppUpdateCoordinator.state
+            .map { it.download is AppUpdateDownloadState.Downloading }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember { downloadingUpdate() })
 
     LaunchedEffect(scanEpoch, busy, downloading) {
         if (busy) return@LaunchedEffect
