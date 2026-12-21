@@ -213,6 +213,7 @@ class ToolRegistry private constructor() {
         add(VirtualScreenTools(context, capabilities))
         add(JobTools(jobs))
         add(TerminalTools { com.suixing.agent.core.Core.terminals })
+        add(SshTools { com.suixing.agent.core.Core.ssh })
         add(TodoTools(todos))
         add(GoalTools(goals))
         add(ScheduleTools(schedules, scheduleWriter))

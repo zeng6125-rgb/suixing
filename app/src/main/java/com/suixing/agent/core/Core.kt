@@ -101,8 +101,11 @@ object Core {
     internal val linux: com.suixing.agent.terminal.LinuxInstaller by lazy {
         com.suixing.agent.terminal.LinuxInstaller(appContext, appScope)
     }
+    internal val ssh: com.suixing.agent.ssh.SshStore by lazy {
+        com.suixing.agent.ssh.SshStore(File(appContext.noBackupFilesDir, "ssh-config.json"))
+    }
     internal val terminals: com.suixing.agent.terminal.TerminalSessionManager by lazy {
-        com.suixing.agent.terminal.TerminalSessionManager(appContext, appScope, linux)
+        com.suixing.agent.terminal.TerminalSessionManager(appContext, appScope, linux, ssh = ssh)
     }
 
     /** The task board: `filesDir/todos.json`, shared with the UI. */

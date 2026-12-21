@@ -3,6 +3,8 @@ package com.suixing.agent.terminal
 import android.content.Context
 import com.suixing.agent.core.AtomicFiles
 import com.suixing.agent.data.NativeRuntimeWire
+import com.suixing.agent.ssh.SshClient
+import com.suixing.agent.ssh.SshStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +38,7 @@ internal class TerminalSessionManager(
     appScope: CoroutineScope,
     private val linux: LinuxInstaller,
     private val runtime: TerminalSessionRuntime = AndroidTerminalSessionRuntime,
+    private val ssh: SshStore? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob(appScope.coroutineContext[Job]) + runtime.main)
     private val mutex = Mutex()
@@ -134,6 +137,111 @@ internal class TerminalSessionManager(
             throw failure
         }
       }
+    }
+
+    /** Opens an experimental interactive SSH PTY session reusing the shared 4-session terminal shell. */
+    suspend fun openSsh(hostId: String, caller: TerminalCaller? = null): TerminalEntry = mutex.withLock {
+        withContext(NonCancellable) {
+            loadLocked()
+            check(_entries.value.count { it.info.phase == "running" } < 4) { "最多同时运行 4 个终端会话，请先停止一个" }
+            val store = ssh ?: error("SSH 模块未初始化")
+            val config = store.load()
+            check(config.enabled) { "请先在「设置 → SSH 远程连接」开启实验性 SSH 功能" }
+            val host = config.hosts.firstOrNull { it.id == hostId } ?: error("找不到指定的 SSH 主机")
+            val connection = SshClient.openShell(
+                host = host,
+                columns = 80,
+                rows = 24,
+                onTrustFingerprint = { fp -> store.recordFingerprint(host.id, fp) },
+            )
+            val transport = SshShellTransport(connection)
+            val retained = _entries.value
+            val previousSelectedId = selectedId
+            var ownedSession: TerminalSession? = null
+            var publishedId: String? = null
+            try {
+                val id = UUID.randomUUID().toString()
+                val label = "SSH · ${host.displayName}"
+                val plan = TerminalLaunch(
+                    argv = listOf("ssh", host.endpointLabel),
+                    cwd = host.endpointLabel,
+                    environment = emptyMap(),
+                    label = label,
+                    note = "实验性 SSH · ${host.endpointLabel}",
+                )
+                val info = TerminalInfo(
+                    id = id,
+                    name = label,
+                    kind = "ssh:${host.id}",
+                    shell = label,
+                    cwd = host.endpointLabel,
+                    pid = null,
+                    ownerChatId = caller?.chatId,
+                    note = plan.note,
+                )
+                val session = withContext(runtime.main) {
+                    TerminalSession(
+                        id = id,
+                        masterFd = -1,
+                        pid = -1,
+                        launch = plan,
+                        policy = TerminalPolicy(caller?.chatId),
+                        scope = scope,
+                        log = TerminalLog(logs, id),
+                        onEnded = { code, failure ->
+                            scope.launch {
+                                mutex.withLock {
+                                    _entries.value = _entries.value.map { entry ->
+                                        if (entry.info.id == id) {
+                                            entry.copy(
+                                                info = entry.info.copy(
+                                                    phase = "exited",
+                                                    pid = null,
+                                                    exitCode = code,
+                                                    note = failure ?: entry.info.note,
+                                                ),
+                                            )
+                                        } else {
+                                            entry
+                                        }
+                                    }
+                                    saveLocked()
+                                }
+                            }
+                        },
+                        remoteTransport = transport,
+                    )
+                }
+                ownedSession = session
+                val entry = TerminalEntry(info, session)
+                publishedId = id
+                _entries.value = (retained.filter { it.info.phase == "running" } +
+                    retained.filter { it.info.phase != "running" }.takeLast(11) + entry).distinctBy { it.info.id }
+                selectedId = id
+                withContext(runtime.main) { session.start() }
+                _backgroundWarning.value = runtime.ensureForeground(context)
+                saveLocked()
+                val activeIds = _entries.value.mapTo(HashSet()) { it.info.id }
+                retained.forEach { if (it.info.id !in activeIds) closeSessionResources(it.session) }
+                entry
+            } catch (failure: Throwable) {
+                if (publishedId != null) {
+                    _entries.value = retained
+                    if (selectedId == publishedId) selectedId = previousSelectedId
+                }
+                withContext(NonCancellable + runtime.io) {
+                    try {
+                        val owner = ownedSession
+                        if (owner == null) transport.close() else {
+                            try { owner.stop() } finally { closeSessionResources(owner) }
+                        }
+                    } catch (cleanup: Throwable) {
+                        if (cleanup !== failure) failure.addSuppressed(cleanup)
+                    }
+                }
+                throw failure
+            }
+        }
     }
 
     fun session(id: String): TerminalSession =

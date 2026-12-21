@@ -272,10 +272,17 @@ internal suspend fun AgentRun.executeOneTool(
             // 不再把 AUTO 升级成「问一次」——它降级为日志（preExecute 里已记）。
             // deny 仍拦（不弹窗，只让那次调用失败并说明原因）；ASK/DENY 档与
             // 「总是允许」照旧。要守卫插件真拦人，把审批档设成「每次询问」。
-            val mode = settings.approvalMode
-            val approvalArgs = if (call.name == "terminal_write") call.arguments else argsPreview
+            val forceSshAsk = call.name == com.suixing.agent.tools.SSH_EXEC_TOOL_NAME &&
+                settings.approvalMode != ApprovalMode.DENY &&
+                runCatching { com.suixing.agent.core.Core.ssh.peek().alwaysAskApproval }.getOrDefault(true)
+            val mode = if (forceSshAsk) ApprovalMode.ASK else settings.approvalMode
+            val approvalArgs = if (call.name == "terminal_write" || call.name == com.suixing.agent.tools.SSH_EXEC_TOOL_NAME) {
+                call.arguments
+            } else {
+                argsPreview
+            }
             if (!gate.request(chatId, call.name, approvalArgs, mode, approvalSourceTitle,
-                    rememberDecisions = childConfig == null)) {
+                    rememberDecisions = childConfig == null && !forceSshAsk)) {
                 ToolResult.failure("用户拒绝了这次调用。")
             } else {
                 val startedAt = System.currentTimeMillis()

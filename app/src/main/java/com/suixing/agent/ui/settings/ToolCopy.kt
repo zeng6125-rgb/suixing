@@ -22,6 +22,9 @@ private val TOOL_COPY_ZH: Map<String, String> = mapOf(
     "run_shell" to "旧版 Shell 命令兼容入口（建议使用 bash）",
     "bash" to "执行原生 Bash 命令（按设置的权限档位执行）",
     "app_action" to "对已装应用做特权操作",
+    // SSH（实验性）
+    "ssh_list_hosts" to "列出已授权给 AI 的 SSH 远程主机（不含凭据）",
+    "ssh_exec" to "通过 SSH 在远端主机执行命令（实验性，默认需确认）",
     // 界面操作
     "ui_dump" to "读取当前界面的控件树",
     "ui_screenshot" to "截屏",

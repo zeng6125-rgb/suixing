@@ -33,4 +33,11 @@
 # @Serializable and @Polymorphic are read at runtime by polymorphic serialization.
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
 
+# JSch resolves KEX, cipher, MAC, signature, and compression implementations by class name.
+-keep class com.jcraft.jsch.** { *; }
+-dontwarn com.jcraft.jsch.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.ietf.jgss.**
+-dontwarn org.newsclub.net.unix.**
+
 -dontwarn org.jetbrains.annotations.**

@@ -26,6 +26,7 @@ internal class TerminalSession(
     private val scope: CoroutineScope,
     val log: TerminalLog,
     private val onEnded: (Int, String?) -> Unit,
+    private val remoteTransport: RemoteTerminalTransport? = null,
 ) {
     enum class SessionStatus { STARTING, RUNNING, EXITED, INTERRUPTED }
     private val _status = MutableStateFlow(SessionStatus.STARTING)
@@ -56,7 +57,10 @@ internal class TerminalSession(
     var onPaste: (() -> Unit)? = null
     val shell: String get() = launch.label
     val cwd: String get() = launch.cwd
-    val historyTruncated: Boolean get() = TerminalNative.nativeOutputTruncated(outputHistory)
+    private val remoteOutput: BoundedRemoteOutput? = if (remoteTransport != null) BoundedRemoteOutput() else null
+    private val outputHistory: Long = if (remoteTransport == null) TerminalNative.nativeCreateOutput() else 0L
+    val historyTruncated: Boolean
+        get() = remoteOutput?.truncated ?: TerminalNative.nativeOutputTruncated(outputHistory)
 
     // The emulator and view share Main; all native calls run on IO.
     val display = TerminalDisplay(object : TerminalDisplay.Host {
@@ -77,7 +81,6 @@ internal class TerminalSession(
         override fun copy(text: String) { onCopy?.invoke(text) }
         override fun paste() { onPaste?.invoke() }
     }, 80, 24)
-    private val outputHistory = TerminalNative.nativeCreateOutput()
 
     fun start() {
         check(_status.value == SessionStatus.STARTING)
@@ -86,7 +89,12 @@ internal class TerminalSession(
             for (size in resizes) synchronized(nativeLock) {
                 if (!closing.get()) {
                     try {
-                        TerminalNative.nativeResize(masterFd, size.columns, size.rows)
+                        val remote = remoteTransport
+                        if (remote != null) {
+                            remote.resize(size.columns, size.rows)
+                        } else {
+                            TerminalNative.nativeResize(masterFd, size.columns, size.rows)
+                        }
                     } catch (_: Throwable) {
                     }
                 }
@@ -130,7 +138,12 @@ internal class TerminalSession(
                 }
                 if (!allowed) continue
                 try {
-                    check(TerminalNative.writeOwned(masterFd, request.bytes, request.ownerJob) == request.bytes.size) { "终端输入未完整写入" }
+                    val remote = remoteTransport
+                    if (remote != null) {
+                        remote.write(request.bytes)
+                    } else {
+                        check(TerminalNative.writeOwned(masterFd, request.bytes, request.ownerJob) == request.bytes.size) { "终端输入未完整写入" }
+                    }
                     request.written.complete(Unit)
                 } catch (cancelled: CancellationException) {
                     request.written.cancel(cancelled)
@@ -146,15 +159,23 @@ internal class TerminalSession(
             try {
                 while (!closing.get() && isActive) {
                     // close waits for this reader before releasing/reusing the fd.
-                    val bytes = TerminalNative.nativeRead(masterFd, 16 * 1024, 200, outputHistory) ?: continue
+                    val remote = remoteTransport
+                    val bytes = if (remote != null) {
+                        remote.read(16 * 1024) ?: continue
+                    } else {
+                        TerminalNative.nativeRead(masterFd, 16 * 1024, 200, outputHistory) ?: continue
+                    }
                     if (bytes.isEmpty()) break
+                    remoteOutput?.append(bytes)
                     log.append(bytes)
                     chunks.send(bytes)
                 }
             } catch (error: Exception) {
                 if (!closing.get()) failure = error.message ?: error.javaClass.simpleName
             } finally {
-                TerminalNative.nativeUpdateOutput(outputHistory, clear = false)
+                if (remoteTransport == null) {
+                    TerminalNative.nativeUpdateOutput(outputHistory, clear = false)
+                }
                 if (!closing.get()) {
                     scope.launch { finish(force = failure != null, failure = failure) }
                 }
@@ -180,14 +201,25 @@ internal class TerminalSession(
     /** The line discipline delivers ^C to the actual foreground process group. */
     suspend fun interrupt(caller: TerminalCaller? = null) = writeBytes(byteArrayOf(3), caller)
     fun read(cursor: Long?, maxBytes: Int): TerminalRead =
-        TerminalNative.nativeReadOutput(outputHistory, cursor != null, cursor ?: 0, maxBytes)
-    fun releaseOutput() = TerminalNative.nativeReleaseOutput(outputHistory)
+        remoteOutput?.read(cursor, maxBytes)
+            ?: TerminalNative.nativeReadOutput(outputHistory, cursor != null, cursor ?: 0, maxBytes)
+    fun releaseOutput() {
+        if (remoteTransport == null) {
+            TerminalNative.nativeReleaseOutput(outputHistory)
+        } else {
+            remoteOutput?.clear()
+        }
+    }
     suspend fun transcript(): String = withContext(Dispatchers.Main.immediate) {
         display.emulator.screen.transcriptText
     }
     fun clearOutput() {
         display.emulator.clearScreenAndHistory()
-        TerminalNative.nativeUpdateOutput(outputHistory, clear = true)
+        if (remoteOutput != null) {
+            remoteOutput.clear()
+        } else {
+            TerminalNative.nativeUpdateOutput(outputHistory, clear = true)
+        }
         _historyLimited.value = false
         publish(android.os.SystemClock.uptimeMillis())
     }
@@ -203,49 +235,69 @@ internal class TerminalSession(
         writes.close()
         resizes.close()
         try {
-            if (force) {
-                try {
-                    TerminalNative.nativeSignalOwned(masterFd, pid, SIGTERM)
-                } catch (_: Throwable) {
+            val remote = remoteTransport
+            if (remote != null) {
+                runCatching { remote.close() }
+                reader?.join()
+                chunks.close()
+                processor?.join()
+                frame?.cancelAndJoin()
+                writer?.cancelAndJoin()
+                resizer?.cancelAndJoin()
+                while (true) {
+                    val pending = writes.tryReceive().getOrNull() ?: break
+                    pending.written.completeExceptionally(IllegalStateException("终端会话已停止"))
                 }
-                delay(200)
-                try {
-                    TerminalNative.nativeSignalOwned(masterFd, pid, SIGKILL)
-                } catch (_: Throwable) {
+                val code = runCatching { remote.exitCode() }.getOrDefault(-1)
+                _ended.value = failure?.let { "SSH 已断开：$it" } ?: "SSH 会话已结束（退出码 $code）"
+                _status.value = SessionStatus.EXITED
+                onEnded(code, failure)
+            } else {
+                if (force) {
+                    try {
+                        TerminalNative.nativeSignalOwned(masterFd, pid, SIGTERM)
+                    } catch (_: Throwable) {
+                    }
+                    delay(200)
+                    try {
+                        TerminalNative.nativeSignalOwned(masterFd, pid, SIGKILL)
+                    } catch (_: Throwable) {
+                    }
                 }
+                reader?.join()
+                chunks.close()
+                processor?.join()
+                frame?.cancelAndJoin()
+                writer?.cancelAndJoin()
+                resizer?.cancelAndJoin()
+                while (true) {
+                    val pending = writes.tryReceive().getOrNull() ?: break
+                    pending.written.completeExceptionally(IllegalStateException("终端会话已停止"))
+                }
+                // EOF only means the slave descriptors closed. A process may close stdio and
+                // keep running; do not leave it in an uninterruptible natural-exit wait.
+                var code = runCatching { TerminalNative.nativeWaitOwned(masterFd, pid, 300) }.getOrDefault(-1)
+                if (code == -2) {
+                    try {
+                        TerminalNative.nativeSignalOwned(masterFd, pid, SIGTERM)
+                    } catch (_: Throwable) {
+                    }
+                    delay(200)
+                    try {
+                        TerminalNative.nativeSignalOwned(masterFd, pid, SIGKILL)
+                    } catch (_: Throwable) {
+                    }
+                    code = runCatching { TerminalNative.nativeWaitOwned(masterFd, pid, -1) }.getOrDefault(-1)
+                }
+                _ended.value = failure?.let { "终端已断开：$it" } ?: "会话已结束（退出码 $code）"
+                _status.value = SessionStatus.EXITED
+                onEnded(code, failure)
             }
-            reader?.join()
-            chunks.close()
-            processor?.join()
-            frame?.cancelAndJoin()
-            writer?.cancelAndJoin()
-            resizer?.cancelAndJoin()
-            while (true) {
-                val pending = writes.tryReceive().getOrNull() ?: break
-                pending.written.completeExceptionally(IllegalStateException("终端会话已停止"))
-            }
-            // EOF only means the slave descriptors closed. A process may close stdio and
-            // keep running; do not leave it in an uninterruptible natural-exit wait.
-            var code = runCatching { TerminalNative.nativeWaitOwned(masterFd, pid, 300) }.getOrDefault(-1)
-            if (code == -2) {
-                try {
-                    TerminalNative.nativeSignalOwned(masterFd, pid, SIGTERM)
-                } catch (_: Throwable) {
-                }
-                delay(200)
-                try {
-                    TerminalNative.nativeSignalOwned(masterFd, pid, SIGKILL)
-                } catch (_: Throwable) {
-                }
-                code = runCatching { TerminalNative.nativeWaitOwned(masterFd, pid, -1) }.getOrDefault(-1)
-            }
-            _ended.value = failure?.let { "终端已断开：$it" } ?: "会话已结束（退出码 $code）"
-            _status.value = SessionStatus.EXITED
-            onEnded(code, failure)
         } finally {
             synchronized(nativeLock) {
                 try {
-                    TerminalNative.nativeClose(masterFd)
+                    val remote = remoteTransport
+                    if (remote != null) remote.close() else TerminalNative.nativeClose(masterFd)
                 } catch (_: Throwable) {
                 }
             }

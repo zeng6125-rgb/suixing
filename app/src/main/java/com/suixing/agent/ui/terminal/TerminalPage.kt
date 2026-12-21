@@ -58,10 +58,15 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
+fun TerminalScreen(
+    onBack: () -> Unit,
+    chatId: String = "",
+    onOpenSshSettings: (() -> Unit)? = null,
+) {
     val manager = Core.terminals
     val entries by manager.entries.collectAsStateWithLifecycle()
     val warning by manager.backgroundWarning.collectAsStateWithLifecycle()
+    val sshConfig by Core.ssh.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var selected by rememberSaveable { mutableStateOf(manager.selectedId) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -70,6 +75,7 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
     var sessions by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf<TerminalEntry?>(null) }
     var preparing by remember { mutableStateOf(true) }
+    var connectingSsh by remember { mutableStateOf<String?>(null) }
     val current = entries.firstOrNull { it.info.id == selected } ?: entries.lastOrNull()
     fun select(entry: TerminalEntry) {
         selected = entry.info.id
@@ -81,6 +87,23 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
             runCatching { manager.open(kind) }.onSuccess {
                 select(it)
             }.onFailure { error = it.message }
+        }
+    }
+    fun openSshHost(hostId: String, label: String) {
+        if (connectingSsh != null) return
+        connectingSsh = label
+        error = null
+        scope.launch {
+            try {
+                val entry = manager.openSsh(hostId)
+                select(entry)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                error = t.message ?: "SSH 连接失败"
+            } finally {
+                connectingSsh = null
+            }
         }
     }
     fun remove(entry: TerminalEntry) {
@@ -99,7 +122,9 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
     LaunchedEffect(manager) {
         manager.load()
         Core.linux.load()
+        Core.ssh.load()
         preparing = false
+        selected = manager.selectedId ?: manager.entries.value.lastOrNull()?.info?.id
         if (manager.entries.value.isEmpty()) open("android")
     }
     BackHandler(onBack = onBack)
@@ -120,6 +145,46 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
                     if (Core.linux.states.value[distro.id]?.available == true) open(distro.id) else environments = true
                 }, modifier = Modifier.fillMaxWidth()) {
                     Text(distro.title + " Linux", modifier = Modifier.fillMaxWidth())
+                }
+                if (sshConfig.enabled && sshConfig.hosts.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    Text(
+                        text = "SSH 远程主机（实验性）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                    for (host in sshConfig.hosts) {
+                        MenuRippleTextButton(
+                            onClick = {
+                                newSession = false
+                                openSshHost(host.id, host.displayName)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "SSH · ${host.displayName}（${host.endpointLabel}）",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                if (onOpenSshSettings != null) {
+                    MenuRippleTextButton(
+                        onClick = {
+                            newSession = false
+                            onOpenSshSettings()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (sshConfig.enabled) "管理 SSH 主机（实验性）" else "配置 SSH 远程连接（实验性）",
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
             }
@@ -180,6 +245,14 @@ fun TerminalScreen(onBack: () -> Unit, chatId: String = "") {
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
+            }
+            connectingSsh?.let { target ->
+                Text(
+                    text = "正在通过 SSH 连接 $target…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
             }
             warning?.let {
                 Text(
