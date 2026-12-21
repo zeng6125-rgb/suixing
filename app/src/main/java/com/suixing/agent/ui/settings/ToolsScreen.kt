@@ -81,8 +81,9 @@ import kotlinx.coroutines.launch
  * 插件排最后：它是将来承载其它能力的壳，形态还没定，把一个空标签放在第一眼的位置只会让
  * 页面看起来是坏的。标签名统一用中文，MCP 是专有名词所以保留（原来写作 "Skill"）。
  */
-private val TABS = listOf("工具", "技能", "MCP", "插件")
+private val TABS = listOf("工具", "MCP")
 
+private const val PLUGIN_GROUP = "插件（扩展）"
 private const val MCP_GROUP = "MCP（外部）"
 private const val OTHER_GROUP = "其它"
 
@@ -90,97 +91,42 @@ private const val OTHER_GROUP = "其它"
  * 分组由**工具包自己声明**（[com.suixing.agent.tools.ToolGroup.group]，经
  * [com.suixing.agent.tools.ToolRegistry.groupOf] 取用）：这一页不再维护「工具名 → 分组」的表，
  * 加一个工具、删一个工具，分组和组头的人数都自动跟着变。
- * MCP 前缀归到 [MCP_GROUP]，没声明分组的归到 [OTHER_GROUP]，两组都排在最后。
+ * 插件工具与 MCP 前缀各自独立成组，没声明分组的归到 [OTHER_GROUP]，排在最后。
  */
-private fun groupOf(name: String): String = when {
+private fun groupOf(name: String, pluginToolNames: Set<String> = emptySet()): String = when {
+    name in pluginToolNames -> PLUGIN_GROUP
     name in com.suixing.agent.agent.SUBAGENT_TOOL_NAMES -> "子任务"
     name.startsWith(McpManager.MCP_PREFIX) -> MCP_GROUP
     else -> Core.tools.groupOf(name).ifBlank { OTHER_GROUP }
 }
 
-/** 组的显示顺序＝工具包的注册顺序；MCP 与「其它」垫底。 */
-// `order` 由调用方 hoist 一次传进来：原来这个函数在**比较器里**被反复调用，
-// 每次 `Core.tools.groupOrder()` 都要 `filter + distinct` 建两个 list。
+/** 组的显示顺序＝工具包的注册顺序；插件、MCP 与「其它」垫底。 */
 private fun groupRank(order: List<String>, group: String): Int {
     val declared = order.indexOf(group)
     return when {
         declared >= 0 -> declared
-        group == MCP_GROUP -> order.size
-        else -> order.size + 1
+        group == PLUGIN_GROUP -> order.size
+        group == MCP_GROUP -> order.size + 1
+        else -> order.size + 2
     }
 }
 
 /**
- * 工具 / Skill / MCP in one place: what the agent can actually reach right now — and the
- * one place where the two runtime extensions are managed.
- *
- * 工具 一栏仍然是只读总览：全局没有「禁用某个工具」的开关，唯一的禁用名单是按助手存的
- * ([com.suixing.agent.data.Assistant.disabledTools]，在 ChatViewModel.kt:1031 生效)，
- * 在这里再发明一个全局名单会让同一个问题有两个出处。Skill 与 MCP 两栏则是可写的：
- * 导入、启停、增删改都收在这一页，扩展页不再提供第二份入口。
+ * 工具与 MCP：内置/插件工具总览 + MCP 服务器管理。
+ * 插件安装与技能管理已独立升格为设置页「插件与技能」专属页面（[PluginsSkillsScreen]）。
  */
 @Composable
 fun ToolsScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var tab by rememberSaveable { mutableStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
 
     var mcpEditorOpen by remember { mutableStateOf(false) }
     var mcpEditing by remember { mutableStateOf<McpServerConfig?>(null) }
     var mcpDeleting by remember { mutableStateOf<McpServerConfig?>(null) }
 
-    var skillViewing by remember { mutableStateOf<Skill?>(null) }
-    var skillDeleting by remember { mutableStateOf<Skill?>(null) }
-    var skillImportMenu by remember { mutableStateOf(false) }
-    var skillUrlImport by remember { mutableStateOf(false) }
-    var skillRefresh by remember { mutableIntStateOf(0) }
-
     fun notify(text: String) {
         scope.launch { snackbar.showSnackbar(text) }
-    }
-
-    val importer = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val count = runCatching { Core.skills.importTree(uri) }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                snackbar.showSnackbar("导入失败：${error.message ?: error::class.java.simpleName}")
-                return@launch
-            }
-            skillRefresh++
-            snackbar.showSnackbar(
-                if (count == 0) {
-                    "没找到技能：需要含 SKILL.md 的文件夹，或一个 .md 文件"
-                } else {
-                    // Says the switch is off before the user goes looking for the skill in the
-                    // model's catalogue: they will not find it there until they open it.
-                    "已导入 $count 个技能，默认关闭，打开开关后生效"
-                },
-            )
-        }
-    }
-
-    // A single SKILL.md shared straight out of a chat or a download has no folder to
-    // pick, so it gets its own launcher; it lands as a single-file skill.
-    val fileImporter = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val skill = runCatching { Core.skills.importFile(uri) }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                snackbar.showSnackbar("导入失败：${error.message ?: error::class.java.simpleName}")
-                return@launch
-            }
-            if (skill == null) {
-                snackbar.showSnackbar("只能导入 .md 文件")
-                return@launch
-            }
-            skillRefresh++
-            snackbar.showSnackbar("已导入技能「${skill.name}」，默认关闭，打开开关后生效")
-        }
     }
 
     val tabStates = remember { List(TABS.size) { LazyListState() } }
@@ -206,83 +152,30 @@ fun ToolsScreen(onBack: () -> Unit) {
     }
 
     PageBackdropScaffold(
-        title = "工具",
+        title = "工具与 MCP",
         onBack = onBack,
         isContentScrolledProvider = isContentScrolledProvider,
         actions = {
-            // 工具页与插件页没有可刷新的东西：工具那栏跟着 MCP 状态与能力状态自己变，
-            // 插件页现在只有一个说明（还没有可装卸的东西）。
-            if (tab == 1 || tab == 2) {
+            if (tab == 1) {
                 PageTopBarAction(
                     icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
                     contentDescription = "刷新",
                     onClick = {
-                        if (tab == 1) {
-                            skillRefresh++
-                        } else {
-                            scope.launch {
-                                Core.mcp.load()
-                                notify("已重新加载 MCP 配置")
-                            }
+                        scope.launch {
+                            Core.mcp.load()
+                            notify("已重新加载 MCP 配置")
                         }
                     },
                 )
-                Box {
-                    PageTopBarAction(
-                        icon = com.suixing.agent.ui.components.suixingIcon(if (tab == 1) R.drawable.ic_download else R.drawable.ic_plus),
-                        contentDescription = if (tab == 1) "导入技能" else "添加服务器",
-                        glyphSize = if (!com.suixing.agent.ui.theme.LocalUseMiuix.current && tab == 1) {
-                            20.dp
-                        } else {
-                            pageTopBarActionGlyphDp(com.suixing.agent.ui.theme.LocalUseMiuix.current).dp
-                        },
-                        onClick = {
-                            if (tab == 1) {
-                                skillImportMenu = true
-                            } else {
-                                mcpEditing = null
-                                mcpEditorOpen = true
-                            }
-                        },
-                    )
-                    // A folder and a lone SKILL.md need different pickers, so the
-                    // import button offers the choice instead of guessing.
-                    ActionMenu(
-                        expanded = skillImportMenu,
-                        onDismissRequest = { skillImportMenu = false },
-                    ) {
-                        ActionMenuItem(
-                            text = { Text("选文件夹（批量）") },
-                            leadingIcon = {
-                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open), null, modifier = ToolsMenuIconModifier)
-                            },
-                            onClick = {
-                                skillImportMenu = false
-                                importer.launch(null)
-                            },
-                        )
-                        ActionMenuItem(
-                            text = { Text("选 .md 文件") },
-                            leadingIcon = {
-                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file_text), null, modifier = ToolsMenuIconModifier)
-                            },
-                            onClick = {
-                                skillImportMenu = false
-                                fileImporter.launch(arrayOf("text/markdown", "text/plain", "*/*"))
-                            },
-                        )
-                        ActionMenuItem(
-                            text = { Text("从链接导入") },
-                            leadingIcon = {
-                                Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_download), null, modifier = ToolsMenuIconModifier)
-                            },
-                            onClick = {
-                                skillImportMenu = false
-                                skillUrlImport = true
-                            },
-                        )
-                    }
-                }
+                PageTopBarAction(
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
+                    contentDescription = "添加服务器",
+                    glyphSize = pageTopBarActionGlyphDp(com.suixing.agent.ui.theme.LocalUseMiuix.current).dp,
+                    onClick = {
+                        mcpEditing = null
+                        mcpEditorOpen = true
+                    },
+                )
             }
         },
         snackbarHost = {
@@ -296,44 +189,20 @@ fun ToolsScreen(onBack: () -> Unit) {
     ) { contentModifier, topPadding ->
         val listPadding = settingsPagePadding(topPadding)
         val activeState = tabStates[tab]
-        when (tab) {
-            0 -> ToolsTab(
+        if (tab == 0) {
+            ToolsTab(
                 listModifier = contentModifier,
                 contentPadding = listPadding,
                 listState = activeState,
                 header = tabStripHeader,
             )
-            1 -> SkillsSection(
-                refresh = skillRefresh,
-                onView = { skillViewing = it },
-                onDelete = { skillDeleting = it },
-                onToggle = { skill, enabled ->
-                    scope.launch {
-                        Core.skills.setEnabled(skill.id, enabled)
-                        skillRefresh++
-                        notify(if (enabled) "已启用 ${skill.name}" else "已停用 ${skill.name}")
-                    }
-                },
-                listModifier = contentModifier,
-                contentPadding = listPadding,
-                listState = activeState,
-                header = tabStripHeader,
-            )
-
-            2 -> McpSection(
+        } else {
+            McpSection(
                 onEdit = {
                     mcpEditing = it
                     mcpEditorOpen = true
                 },
                 onDelete = { mcpDeleting = it },
-                onNotify = ::notify,
-                listModifier = contentModifier,
-                contentPadding = listPadding,
-                listState = activeState,
-                header = tabStripHeader,
-            )
-
-            else -> PluginsSection(
                 onNotify = ::notify,
                 listModifier = contentModifier,
                 contentPadding = listPadding,
@@ -350,8 +219,6 @@ fun ToolsScreen(onBack: () -> Unit) {
             onSave = { config ->
                 mcpEditorOpen = false
                 scope.launch {
-                    // 落盘失败（磁盘满/权限）以前会把协程炸掉，而对话框在 launch 之前就关了：
-                    // 用户既看不到「已保存」也看不到失败原因，只能对着没生效的列表猜。
                     runCatching {
                         Core.mcp.upsert(config)
                         if (config.enabled) Core.mcp.connect(config.name)
@@ -387,57 +254,6 @@ fun ToolsScreen(onBack: () -> Unit) {
             },
         )
     }
-
-    skillViewing?.let { skill ->
-        SkillViewDialog(skill = skill, onDismiss = { skillViewing = null })
-    }
-
-    skillDeleting?.let { target ->
-        SuixingDialog(
-            onDismissRequest = { skillDeleting = null },
-            title = { Text("删除技能") },
-            text = { Text("确定要删除「${target.name}」吗？删除后模型就读不到它了。") },
-            confirmButton = { dialog ->
-                SuixingTextButton(onClick = {
-                    dialog.closeThen {
-                        skillDeleting = null
-                        scope.launch {
-                            // delete 写 state 文件时会抛 IOException：不接住就是协程炸掉 + 没有提示，
-                            // 用户以为删掉了（列表也刷新了），其实磁盘上还在。
-                            runCatching { Core.skills.delete(target.id) }
-                                .onFailure { if (it is CancellationException) throw it }
-                                .onSuccess {
-                                    skillRefresh++
-                                    notify("已删除 ${target.name}")
-                                }
-                                .onFailure { notify("删除失败：${it.message ?: "未知错误"}") }
-                        }
-                    }
-                }) { Text("删除") }
-            },
-            dismissButton = { dialog ->
-                SuixingTextButton(onClick = { dialog.closeThen { skillDeleting = null } }) { Text("取消") }
-            },
-        )
-    }
-
-    if (skillUrlImport) {
-        SkillUrlImportDialog(
-            onDismiss = { skillUrlImport = false },
-            onImport = { url ->
-                skillUrlImport = false
-                scope.launch {
-                    val skill = runCatching { Core.skills.importUrl(url) }.getOrElse { error ->
-                        if (error is CancellationException) throw error
-                        snackbar.showSnackbar("导入失败：${error.message ?: error::class.java.simpleName}")
-                        return@launch
-                    }
-                    skillRefresh++
-                    snackbar.showSnackbar("已下载技能「${skill.name}」，默认关闭，打开开关后生效")
-                }
-            },
-        )
-    }
 }
 
 
@@ -453,11 +269,25 @@ private fun ToolsTab(
     // the MCP state changes; the builtin half never changes after Core.init.
     val servers by Core.mcp.servers.collectAsStateWithLifecycle()
     val capabilities by Core.capabilities.state.collectAsStateWithLifecycle()
-    val tools = remember(servers) {
+    var pluginTools by remember { mutableStateOf<List<com.suixing.agent.tools.Tool>>(emptyList()) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val enabled = com.suixing.agent.plugins.PluginRuntime.enabledPlugins()
+                val builtin = Core.tools.names().toSet()
+                com.suixing.agent.plugins.PluginRuntime.toolSpecs(enabled, builtin).map(::virtualTool)
+            }.getOrDefault(emptyList())
+        }
+        pluginTools = loaded
+    }
+    val pluginToolNames = remember(pluginTools) {
+        pluginTools.mapTo(HashSet(pluginTools.size)) { it.spec.name }
+    }
+    val tools = remember(servers, pluginTools) {
         // 引擎的虚拟工具不在注册表里（compress_context 在分发前被拦截，见 AgentEngine），
         // 但模型看得到它，所以页面上也要有这一行 —— 否则用户会觉得工具列表不全。
         Core.tools.all() + listOf(virtualTool(COMPRESS_CONTEXT_SPEC), virtualTool(ASK_USER_SPEC)) +
-            com.suixing.agent.agent.SUBAGENT_SPECS.map(::virtualTool)
+            com.suixing.agent.agent.SUBAGENT_SPECS.map(::virtualTool) + pluginTools
     }
     var query by rememberSaveable { mutableStateOf("") }
 
@@ -469,11 +299,11 @@ private fun ToolsTab(
             tools.filter { it.spec.name.contains(needle, ignoreCase = true) }
         }
     }
-    val grouped = remember(filtered) {
+    val grouped = remember(filtered, pluginToolNames) {
         // 分组顺序只与工具表有关：每个 filtered 变化只取一次，不再「每次比较取一次」。
         // 并同时缓存中文描述，避免 capability 状态切换时全列表重算文案。
         val groupOrder = Core.tools.groupOrder()
-        filtered.groupBy { groupOf(it.spec.name) }
+        filtered.groupBy { groupOf(it.spec.name, pluginToolNames) }
             .entries
             .map { (group, groupTools) ->
                 group to groupTools.map { tool -> tool to toolCopyZh(tool.spec.name, tool.spec.description) }

@@ -189,6 +189,8 @@ private val SETTINGS_SUBROUTES = listOf(
     "settings/conversation",
     SUBAGENT_SETTINGS_ROUTE,
     "settings/appearance",
+    com.suixing.agent.ui.settings.PLUGINS_SKILLS_ROUTE,
+    com.suixing.agent.ui.settings.SSH_SETTINGS_ROUTE,
     "settings/network",
     "settings/data",
     "settings/chats",
@@ -1172,7 +1174,13 @@ fun SuixingApp() {
                 composable(UI_AUTOMATION_ROUTE) { UiAutomationScreen(onBack = goBack, onOpen = push) }
                 composable("tools") { ToolsScreen(onBack = goBack) }
                 composable("about") { AboutScreen(onBack = goBack) }
-                composable("terminal") { TerminalScreen(onBack = goBack, chatId = activeConversationId) }
+                composable("terminal") {
+                    TerminalScreen(
+                        onBack = goBack,
+                        chatId = activeConversationId,
+                        onOpenSshSettings = { push(com.suixing.agent.ui.settings.SSH_SETTINGS_ROUTE) },
+                    )
+                }
                 composable("extension") { ExtensionScreen(onBack = goBack) }
                 composable("profile") { ProfileScreen(onBack = goBack) }
                 composable("assistants") {

@@ -10,9 +10,20 @@ import android.system.Os
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
+import java.io.OutputStream
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * 插件的唯一写入口（HOST-DEV §3/§4）：安装 / 确认 / 启停 / 卸载 / 写 env。
@@ -43,6 +54,15 @@ class PluginStore(private val baseDir: File) {
 
         /** 0600：只有本应用能读写。 */
         private const val MODE_PRIVATE_RW = 384
+        private const val MAX_REMOTE_ZIP_BYTES = 8L * 1024 * 1024
+        private val downloadClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
     }
 
     private data class CachedEnv(
@@ -132,6 +152,7 @@ class PluginStore(private val baseDir: File) {
     suspend fun install(
         fromZip: File,
         builtinToolNames: Set<String> = emptySet(),
+        replaceExisting: Boolean = false,
     ): InstallResult = withContext(Dispatchers.IO) {
         baseDir.mkdirs()
         val staging = File(baseDir, ".staging-${System.currentTimeMillis()}")
@@ -151,11 +172,20 @@ class PluginStore(private val baseDir: File) {
             val folder = locateManifestFolder(staging)
                 ?: return@withContext failed("SCHEMA_INVALID", "压缩包里找不到 manifest.json")
             val dirName = folder.name
+            val manifestText = File(folder, MANIFEST_FILE).readText()
+            val candidateId = runCatching {
+                PluginJson.decodeCoreValue<PluginSpec>(manifestText).id
+            }.getOrNull()
+            val installedTools = if (replaceExisting && candidateId != null) {
+                installedToolNames(excludingPluginId = candidateId)
+            } else {
+                installedToolNames()
+            }
             val result = ManifestValidator.validate(
-                manifestJson = File(folder, MANIFEST_FILE).readText(),
+                manifestJson = manifestText,
                 dirName = dirName,
                 builtinToolNames = builtinToolNames,
-                installedToolNames = installedToolNames(),
+                installedToolNames = installedTools,
                 hasInstructions = File(folder, INSTRUCTIONS_FILE).exists(),
                 hasScripts = File(folder, "scripts").isDirectory,
                 hasAssets = File(folder, "assets").isDirectory,
@@ -164,21 +194,38 @@ class PluginStore(private val baseDir: File) {
 
             val id = result.spec!!.id
             val target = pluginDir(id)
-            if (target.exists()) {
-                // M1 没有 update：同 id 再装一次会覆盖掉用户填过的 env 与启用位，宁可拒绝。
+            if (target.exists() && !replaceExisting) {
                 return@withContext result.copy(
                     issues = result.issues + PluginIssue(
                         ReasonCode.NAME_CONFLICT, Severity.ERROR,
-                        "「$id」已经装过了：请先卸载，或用更新（M1 还没有更新）",
+                        "「$id」已经装过了：可勾选「覆盖更新」保留 env 配置升级，或先卸载再装",
                     ),
                 )
+            }
+            var preservedEnv: ByteArray? = null
+            var preservedState: ByteArray? = null
+            if (target.exists() && replaceExisting) {
+                val oldEnv = File(target, ENV_FILE)
+                if (oldEnv.isFile) preservedEnv = runCatching { oldEnv.readBytes() }.getOrNull()
+                val oldState = File(target, STATE_FILE)
+                if (oldState.isFile) preservedState = runCatching { oldState.readBytes() }.getOrNull()
+                target.deleteRecursively()
             }
             if (!folder.renameTo(target)) {
                 folder.copyRecursively(target, overwrite = true)
                 folder.deleteRecursively()
             }
+            preservedEnv?.let { bytes ->
+                AtomicFiles.writeBytes(File(target, ENV_FILE), bytes) { temp ->
+                    try { Os.chmod(temp.absolutePath, MODE_PRIVATE_RW) } catch (_: Throwable) {}
+                }
+            }
+            preservedState?.let { bytes ->
+                AtomicFiles.writeBytes(File(target, STATE_FILE), bytes)
+            }
             specCache.remove(id)
             envCache.remove(id)
+            PluginRuntime.invalidateEnabled()
             // 包里带了宿主该写的文件：已经丢掉，但要说出来（§3）。
             if (discarded.isNotEmpty()) {
                 return@withContext result.copy(
@@ -196,11 +243,191 @@ class PluginStore(private val baseDir: File) {
         }
     }
 
-    /** 白盒页确认：写 `state.json`（仍未启用 —— 启用是用户单独的开关）。 */
+    /** Downloads a plugin `.zip`/`.sapkg` over HTTP(S) (max 8 MiB) and runs the standard white-box install gate. */
+    suspend fun installFromUrl(
+        url: String,
+        cacheDir: File,
+        builtinToolNames: Set<String> = emptySet(),
+        replaceExisting: Boolean = false,
+    ): InstallResult = withContext(Dispatchers.IO) {
+        val cleaned = url.trim()
+        val parsed = runCatching { URI(cleaned) }.getOrNull()
+        val scheme = parsed?.scheme?.lowercase()
+        if (parsed == null || (scheme != "http" && scheme != "https") || parsed.host.isNullOrBlank()) {
+            return@withContext failed("SCHEMA_INVALID", "仅支持合法的 http:// 或 https:// 插件包链接")
+        }
+        cacheDir.mkdirs()
+        val tempZip = File(cacheDir, "plugin-url-${System.currentTimeMillis()}.zip")
+        try {
+            val req = Request.Builder()
+                .url(cleaned)
+                .header("Accept", "application/zip, application/octet-stream, */*")
+                .build()
+            downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext failed("SCHEMA_INVALID", "下载插件包失败：HTTP ${resp.code}")
+                }
+                val body = resp.body
+                val contentLength = body.contentLength()
+                if (contentLength > MAX_REMOTE_ZIP_BYTES) {
+                    return@withContext failed("SCHEMA_INVALID", "插件包超过 8 MB 大小限制")
+                }
+                var total = 0L
+                val buf = ByteArray(8192)
+                body.byteStream().use { input ->
+                    tempZip.outputStream().buffered().use { output ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_REMOTE_ZIP_BYTES) {
+                                return@withContext failed("SCHEMA_INVALID", "插件包超过 8 MB 大小限制")
+                            }
+                            output.write(buf, 0, n)
+                        }
+                    }
+                }
+            }
+            install(tempZip, builtinToolNames = builtinToolNames, replaceExisting = replaceExisting)
+        } catch (t: Throwable) {
+            failed("SCHEMA_INVALID", "下载安装失败：${t.message ?: t::class.java.simpleName}")
+        } finally {
+            runCatching { tempZip.delete() }
+        }
+    }
+
+    /** Creates and validates an in-app template plugin (HTTP or Shell) without needing an external zip tool. */
+    suspend fun createTemplatePlugin(
+        id: String,
+        displayName: String,
+        description: String,
+        execType: String,
+        toolName: String,
+        templateValue: String,
+        builtinToolNames: Set<String> = emptySet(),
+    ): InstallResult = withContext(Dispatchers.IO) {
+        val cleanId = id.trim()
+        val cleanTool = toolName.trim()
+        val cleanTitle = displayName.trim().ifBlank { cleanId }
+        val cleanDesc = description.trim().ifBlank { "自定义 $execType 插件" }
+        val cleanTarget = templateValue.trim()
+        if (cleanTarget.isEmpty()) {
+            return@withContext failed("SCHEMA_INVALID", if (execType == "http") "请填写请求 URL 模板" else "请填写 Shell 命令模板")
+        }
+        val params = buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject {
+                put("query", buildJsonObject {
+                    put("type", "string")
+                    put("description", "输入参数")
+                })
+            })
+            put("required", JsonArray(listOf(JsonPrimitive("query"))))
+        }
+        val exec = if (execType == "http") {
+            ExecDecl(
+                type = "http",
+                method = "GET",
+                url = cleanTarget,
+                timeoutSeconds = 15,
+                response = ResponseDecl(format = "text", maxChars = 8000),
+            )
+        } else {
+            ExecDecl(
+                type = "shell",
+                command = cleanTarget,
+                shell = "sh",
+                timeoutSeconds = 15,
+            )
+        }
+        val spec = PluginSpec(
+            schemaVersion = 1,
+            id = cleanId,
+            version = "0.1.0",
+            apiVersion = 1,
+            displayName = I18nText(zh = cleanTitle),
+            description = I18nText(zh = cleanDesc),
+            author = "本地创建",
+            enabledByDefault = false,
+            tools = listOf(
+                ToolDecl(
+                    name = cleanTool,
+                    description = cleanDesc,
+                    parameters = params,
+                    risk = if (execType == "http") "low" else "medium",
+                    exec = exec,
+                ),
+            ),
+        )
+        val manifestJson = PluginJson.encodeToString(PluginSpec.serializer(), spec)
+        val result = ManifestValidator.validate(
+            manifestJson = manifestJson,
+            dirName = cleanId,
+            builtinToolNames = builtinToolNames,
+            installedToolNames = installedToolNames(),
+        )
+        if (!result.ok) return@withContext result
+        val target = pluginDir(cleanId)
+        if (target.exists()) {
+            return@withContext result.copy(
+                issues = result.issues + PluginIssue(
+                    ReasonCode.NAME_CONFLICT, Severity.ERROR,
+                    "「$cleanId」已经存在，请更换插件 id",
+                ),
+            )
+        }
+        baseDir.mkdirs()
+        target.mkdirs()
+        AtomicFiles.writeBytes(File(target, MANIFEST_FILE), manifestJson.toByteArray(Charsets.UTF_8))
+        specCache.remove(cleanId)
+        envCache.remove(cleanId)
+        result
+    }
+
+    /** Exports an installed plugin directory as a clean zip (excluding host-owned state.json & encrypted env.json). */
+    suspend fun exportZip(id: String, output: OutputStream): Int = withContext(Dispatchers.IO) {
+        val dir = pluginDir(id)
+        require(dir.isDirectory) { "插件目录不存在：$id" }
+        var count = 0
+        ZipOutputStream(output.buffered()).use { zip ->
+            val rootPath = dir.canonicalPath + File.separator
+            dir.walkTopDown().forEach { file ->
+                if (!file.isFile) return@forEach
+                val name = file.name
+                if (name == ENV_FILE || name == STATE_FILE || name.startsWith(".")) return@forEach
+                val canonical = file.canonicalPath
+                if (!canonical.startsWith(rootPath)) return@forEach
+                val rel = canonical.removePrefix(rootPath).replace(File.separatorChar, '/')
+                zip.putNextEntry(ZipEntry("$id/$rel"))
+                file.inputStream().buffered().use { it.copyTo(zip) }
+                zip.closeEntry()
+                count++
+            }
+        }
+        count
+    }
+
+    /** Reads the tail of plugin-trace.log for in-app diagnostics. */
+    suspend fun readTraceTail(maxChars: Int = 8000): String = withContext(Dispatchers.IO) {
+        val logFile = File(baseDir.parentFile ?: baseDir, "plugin-trace.log")
+        if (!logFile.isFile) return@withContext ""
+        val text = runCatching { logFile.readText(Charsets.UTF_8) }.getOrDefault("")
+        if (text.length <= maxChars) text else text.takeLast(maxChars)
+    }
+
+    suspend fun clearTrace() = withContext(Dispatchers.IO) {
+        val parent = baseDir.parentFile ?: baseDir
+        runCatching { File(parent, "plugin-trace.log").delete() }
+        runCatching { File(parent, "plugin-trace.log.1").delete() }
+        Unit
+    }
+
+    /** 白盒页确认：写 `state.json`（新装默认停用，覆盖更新保留原启用状态）。 */
     suspend fun confirmInstall(id: String) = withContext(Dispatchers.IO) {
         val dir = pluginDir(id)
         if (!dir.isDirectory) return@withContext
-        writeState(dir, PluginState(enabled = false, installedAt = System.currentTimeMillis()))
+        val current = readState(dir)
+        writeState(dir, current.copy(installedAt = System.currentTimeMillis()))
         PluginRuntime.invalidateEnabled()
     }
 
@@ -319,9 +546,10 @@ class PluginStore(private val baseDir: File) {
     private fun installedIds(): List<String> =
         baseDir.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }.orEmpty().map { it.name }.sorted()
 
-    private fun installedToolNames(): Set<String> {
+    private fun installedToolNames(excludingPluginId: String? = null): Set<String> {
         val names = mutableSetOf<String>()
         for (dir in baseDir.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }.orEmpty()) {
+            if (excludingPluginId != null && dir.name == excludingPluginId) continue
             val manifest = File(dir, MANIFEST_FILE)
             decodeSpecResult(dir.name, manifest)?.getOrNull()
                 ?.tools?.forEach { names += "${dir.name}_${it.name}" }

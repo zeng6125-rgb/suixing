@@ -148,6 +148,8 @@ internal enum class SettingsPage(val title: String, val route: String) {
     CONVERSATION("对话配置", "settings/conversation"),
     SUBAGENT("子任务（Subagent）", SUBAGENT_SETTINGS_ROUTE),
     APPEARANCE("外观", "settings/appearance"),
+    PLUGINS_SKILLS("插件与技能", PLUGINS_SKILLS_ROUTE),
+    SSH("SSH 远程连接", SSH_SETTINGS_ROUTE),
     NETWORK("网络与语音", "settings/network"),
     DATA("数据", "settings/data"),
     CHATS("会话管理", "settings/chats"),
@@ -207,6 +209,8 @@ internal fun SettingsPageRoute(
         SettingsPage.CONVERSATION -> ConversationSettingsPage(onBack = onBack)
         SettingsPage.SUBAGENT -> SubagentSettingsPage(onBack = onBack)
         SettingsPage.APPEARANCE -> AppearanceSettingsPage(onBack = onBack)
+        SettingsPage.PLUGINS_SKILLS -> PluginsSkillsScreen(onBack = onBack)
+        SettingsPage.SSH -> SshSettingsScreen(onBack = onBack, onOpen = onOpen)
         SettingsPage.NETWORK -> NetworkVoiceSettingsPage(onBack = onBack)
         SettingsPage.DATA -> DataSettingsPage(onBack = onBack, onOpen = onOpen)
         SettingsPage.CHATS -> ConversationManagerScreen(
@@ -264,8 +268,14 @@ internal fun SettingsRoot(
             SettingsGroupRow("权限", "无障碍、Shizuku、root 与悬浮窗") {
                 openNow.value("capability")
             },
-            SettingsGroupRow("工具", "工具、Skill 与 MCP 的管理") {
+            SettingsGroupRow("插件与技能", "插件安装、模板、试跑与 Skill 技能库") {
+                openNow.value(SettingsPage.PLUGINS_SKILLS.route)
+            },
+            SettingsGroupRow("工具与 MCP", "内置工具总览与 MCP 服务器") {
                 openNow.value("tools")
+            },
+            SettingsGroupRow("SSH 远程连接", "实验性 · 主机管理、交互终端与 AI 远程工具") {
+                openNow.value(SettingsPage.SSH.route)
             },
             SettingsGroupRow("网络与语音", "搜索走哪里、回复读不读出来") {
                 openNow.value(SettingsPage.NETWORK.route)
