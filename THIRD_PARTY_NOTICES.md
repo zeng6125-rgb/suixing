@@ -65,11 +65,11 @@ packaging { jniLibs { useLegacyPackaging = true } }
 GPL 要求分发二进制时提供对应源码的获取途径。上面的上游链接指向对应源码及构建配方；
 **如需书面提供源码**，请在本仓库开 issue 说明，我们会提供源码包或其获取方式。
 
-本应用自身的代码以 MIT 许可发布（见 `LICENSE`）；各随包组件仍适用上表所列许可。
+本应用自身的代码以 MIT + NO CLAUDE License (MITNC-1.0)（`LicenseRef-MITNC-1.0`）发布（见 `LICENSE`）；各随包组件仍适用上表所列许可。
 
 ## Rust 内核与标准库
 
-本项目的 Rust crate 位于 `app/src/main/rust/suixing-search`，自有源码依本仓库 MIT 许可发布，Termux 终端移植模块沿用上游 Apache-2.0 许可。该 crate 承载文件内容搜索、目录查找、文本读取与编辑、已提交 JSONL 用量只读投影、共享 JSON 解码与文档编码、上下文预算与运行规则、用量聚合、历史重放与摘要组装、Skill 文档与列表顺序、记忆提示词、历史 Markdown 冷解析、Android PTY 与终端仿真等核心模块。CMake 为每种 ABI 构建一个启用 `lto = "fat"` 的 Rust 静态归档，连同终端仿真与全部 C++ JNI 桥接合并链接到单一 `libsuixing_search.so`；C++ 仅提供 JNI 参数、字节与异常桥接。
+本项目的 Rust crate 位于 `app/src/main/rust/suixing-search`，自有源码依本仓库 MITNC-1.0 许可发布，Termux 终端移植模块沿用上游 Apache-2.0 许可。该 crate 承载文件内容搜索、目录查找、文本读取与编辑、已提交 JSONL 用量只读投影、共享 JSON 解码与文档编码、上下文预算与运行规则、用量聚合、历史重放与摘要组装、Skill 文档与列表顺序、记忆提示词、历史 Markdown 冷解析、Android PTY 与终端仿真等核心模块。CMake 为每种 ABI 构建一个启用 `lto = "fat"` 的 Rust 静态归档，连同终端仿真与全部 C++ JNI 桥接合并链接到单一 `libsuixing_search.so`；C++ 仅提供 JNI 参数、字节与异常桥接。
 
 该 JNI 库使用固定 Rust 1.100.0 的标准库。Rust 标准库默认许可为 `Apache-2.0 OR MIT`，版权归 Rust Project Developers 及各原作者。固定上游源码为 https://github.com/rust-lang/rust/tree/1.100.0/library 。
 

@@ -114,7 +114,7 @@ app/src/main/java/com/suixing/agent/
 
 ## 许可与致谢
 
-- 本项目自有代码以 **MIT** 许可开源，见 [LICENSE](LICENSE)。
+- 本项目自有代码采用 **MIT + NO CLAUDE License (MITNC-1.0)**（`LicenseRef-MITNC-1.0`，Source-Available）发布，见 [LICENSE](LICENSE)。
 - 随 APK 分发的 GNU Bash、BusyBox、PRoot、Rust 标准库及锁定 crate、Termux 终端组件等各自适用原开源许可，完整清单与校验来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 图标资源来自 [Lucide](https://lucide.dev)（ISC）与 [lobe-icons](https://github.com/lobehub/lobe-icons)（MIT）。
 - 功能交互与视觉设计致谢 [Operit](https://github.com/AAswordman/Operit) 与 [Aether 扶摇](https://github.com/Zhou-Shilin/Aether)（独立实现，未复制源码）。
