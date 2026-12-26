@@ -20,8 +20,8 @@ android {
         targetSdk = 37
         rustAbi?.let { ndk.abiFilters.add(it) }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 750
-        versionName = "0.9.22"
+        versionCode = 751
+        versionName = "0.9.23"
         resourceConfigurations += listOf("zh", "en")
     }
 
@@ -73,7 +73,7 @@ android {
     }
 
     // **Kotlin 2.4 起 `kotlinOptions` 已被移除**（报 "Using 'jvmTarget: String' is an error"），
-    // 迁移到 compilerOptions DSL（现已升级至 Compose BOM 2026.12.01 + Kotlin 2.5.0）。
+    // 迁移到 compilerOptions DSL（现已升级至 Compose BOM 2026.12.01 + Kotlin 2.5.20-Beta1）。
     kotlin {
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -164,7 +164,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("org.tukaani:xz:1.13")
-    implementation("com.github.mwiede:jsch:2.28.9")
+    implementation("com.github.mwiede:jsch:2.28.10")
 
     // **图片加载换 Coil 3**（issue #44 第 10 项）：替代手写的 BitmapFactory 降采样 +
     // 容量 4 的 LRU。Coil 提供内存/磁盘双缓存、按目标尺寸自动采样、生命周期感知，
