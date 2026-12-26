@@ -89,7 +89,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 }
                 Spacer(AboutSectionGap)
                 Text(
-                    text = "跟着你走的手机智能体：说一句话，它就能读屏、点按、跑命令、翻文件。",
+                    text = "纯本地手机端 AI Agent：支持多轮对话、屏幕理解与 UI 自动化、文件读写、交互终端与实验性 SSH，并可通过插件、技能与 MCP 自由扩展。",
                     style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -188,19 +188,25 @@ fun AboutScreen(onBack: () -> Unit) {
             // 说明文字保留 16dp 缩进；下面的链接行铺满卡片，涟漪不再停在左右内边距里。
             SuixingCard(contentPadding = AboutCardVerticalPadding) {
                 Text(
-                    "开源与致谢",
+                    "许可协议与致谢",
                     style = SettingsStyle.cardTitle,
                     modifier = AboutHorizontalTextModifier,
                 )
                 Spacer(AboutParagraphGap)
                 Text(
-                    // Lucide 是 ISC 许可：它要求保留版权与许可声明，这一页是 App 唯一的出处说明。
-                    text = "图标：Lucide（ISC License）",
+                    text = "自有代码：MITNC-1.0（MIT + NO CLAUDE License，Source-Available）\n" +
+                        "图标：Lucide（ISC License） · lobe-icons（MIT License）",
                     style = SettingsStyle.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = AboutHorizontalTextModifier,
                 )
                 Spacer(AboutSectionFooterGap)
+                SuixingHorizontalDivider(modifier = AboutDividerModifier)
+                AboutLink(
+                    title = "许可协议原文（MITNC-1.0）",
+                    subtitle = "LicenseRef-MITNC-1.0 · 查看完整条款",
+                    url = "${AppLinks.REPOSITORY}/blob/main/LICENSE",
+                )
                 SuixingHorizontalDivider(modifier = AboutDividerModifier)
                 AboutLink(
                     title = "Aether 扶摇",

@@ -310,7 +310,7 @@ internal fun SettingsRoot(
                 if (availableUpdateVersion != null) {
                     "发现新版本 $availableUpdateVersion · 版本与更新"
                 } else {
-                    "版本、更新与开源许可"
+                    "版本、更新与许可协议（MITNC-1.0）"
                 },
             ) {
                 openNow.value("about")
