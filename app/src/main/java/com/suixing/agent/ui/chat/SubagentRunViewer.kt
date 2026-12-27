@@ -589,9 +589,11 @@ private fun SubagentFooter(
             Text("等待审批：${request.toolName}", style = MaterialTheme.typography.bodyMedium)
             val argsPreview = request.args.trim()
             if (argsPreview.isNotEmpty() && argsPreview != "{}") {
+                val baseBodySmall = MaterialTheme.typography.bodySmall
+                val monoBodySmall = remember(baseBodySmall) { baseBodySmall.copy(fontFamily = FontFamily.Monospace) }
                 Text(
                     argsPreview,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    style = monoBodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis,

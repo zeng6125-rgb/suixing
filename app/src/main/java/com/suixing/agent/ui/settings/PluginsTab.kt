@@ -150,7 +150,9 @@ internal fun PluginsSection(
     var entries by remember { mutableStateOf<List<PluginEntry>>(emptyList()) }
     var missingEnvById by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var loaded by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
     var detail by remember { mutableStateOf<PluginSpec?>(null) }
+    var uninstalling by remember { mutableStateOf<PluginSpec?>(null) }
     var pending by remember { mutableStateOf<InstallResult?>(null) }
     var pendingWasReplace by remember { mutableStateOf(false) }
     var envFor by remember { mutableStateOf<PluginSpec?>(null) }
@@ -237,6 +239,20 @@ internal fun PluginsSection(
 
     val enabledCount = remember(entries) { entries.count { it.state.enabled } }
     val pluginRootPath = remember(context) { File(context.filesDir, "plugins").absolutePath }
+    val filteredEntries = remember(entries, query) {
+        val q = query.trim()
+        if (q.isEmpty()) entries else entries.filter { entry ->
+            val spec = entry.spec
+            entry.id.contains(q, ignoreCase = true) ||
+                spec?.displayName?.zh?.contains(q, ignoreCase = true) == true ||
+                spec?.description?.zh?.contains(q, ignoreCase = true) == true ||
+                spec?.tools?.any { it.name.contains(q, ignoreCase = true) } == true
+        }
+    }
+    val onPickLocalZip = remember(controller) { { controller.pickLocalZip(replace = false) } }
+    val onOpenUrlDialog = remember(controller) { { controller.urlDialogOpen = true } }
+    val onOpenTemplateDialog = remember(controller) { { controller.templateDialogOpen = true } }
+    val onOpenTraceDialog = remember(controller) { { controller.traceDialogOpen = true } }
 
     LazyColumn(
         state = listState,
@@ -274,7 +290,7 @@ internal fun PluginsSection(
                     verticalArrangement = PluginActionRowSpacing,
                 ) {
                     SuixingOutlinedButton(
-                        onClick = { controller.pickLocalZip(replace = false) },
+                        onClick = onPickLocalZip,
                         modifier = PluginActionButtonModifier,
                         contentPadding = PluginActionButtonPadding,
                     ) {
@@ -283,7 +299,7 @@ internal fun PluginsSection(
                         Text("安装本地包", style = SettingsStyle.metadata)
                     }
                     SuixingOutlinedButton(
-                        onClick = { controller.urlDialogOpen = true },
+                        onClick = onOpenUrlDialog,
                         modifier = PluginActionButtonModifier,
                         contentPadding = PluginActionButtonPadding,
                     ) {
@@ -292,7 +308,7 @@ internal fun PluginsSection(
                         Text("链接导入", style = SettingsStyle.metadata)
                     }
                     SuixingOutlinedButton(
-                        onClick = { controller.templateDialogOpen = true },
+                        onClick = onOpenTemplateDialog,
                         modifier = PluginActionButtonModifier,
                         contentPadding = PluginActionButtonPadding,
                     ) {
@@ -301,7 +317,7 @@ internal fun PluginsSection(
                         Text("新建模板", style = SettingsStyle.metadata)
                     }
                     SuixingOutlinedButton(
-                        onClick = { controller.traceDialogOpen = true },
+                        onClick = onOpenTraceDialog,
                         modifier = PluginActionButtonModifier,
                         contentPadding = PluginActionButtonPadding,
                     ) {
@@ -310,6 +326,20 @@ internal fun PluginsSection(
                         Text("运行日志", style = SettingsStyle.metadata)
                     }
                 }
+            }
+        }
+
+        if (entries.size >= 4 || query.isNotBlank()) {
+            item(key = "plugins-search", contentType = "plugins-search") {
+                OutlinedTextField(
+                    textStyle = SettingsStyle.fieldText,
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = PluginFillWidthModifier,
+                    singleLine = true,
+                    label = { Text("搜索插件") },
+                    placeholder = { Text("按名称、ID 或工具名过滤") },
+                )
             }
         }
 
@@ -325,8 +355,16 @@ internal fun PluginsSection(
                     )
                 }
             }
+        } else if (filteredEntries.isEmpty()) {
+            item(key = "plugins-no-match", contentType = "plugins-empty") {
+                EmptyState(
+                    title = "没有匹配的插件",
+                    subtitle = "试试换一个插件名、ID 或工具关键字。",
+                    modifier = PluginEmptyPaddingModifier,
+                )
+            }
         } else {
-            items(entries, key = { it.id }, contentType = { "plugin-row" }) { entry ->
+            items(filteredEntries, key = { it.id }, contentType = { "plugin-row" }) { entry ->
                 val missingCount = missingEnvById[entry.id] ?: 0
                 val onOpenEntry = remember(entry.id, scope) {
                     {
@@ -363,6 +401,7 @@ internal fun PluginsSection(
                     onOpen = onOpenEntry,
                     onToggle = onToggleEntry,
                     onOpenEnv = onQuickEnv,
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -386,12 +425,8 @@ internal fun PluginsSection(
                 zipExporter.launch("${spec.id}.zip")
             },
             onUninstall = {
-                scope.launch {
-                    Core.plugins.uninstall(spec.id)
-                    detail = null
-                    controller.refresh()
-                    onNotify("已卸载 ${spec.displayName.zh}")
-                }
+                detail = null
+                uninstalling = spec
             },
             onToggle = { wanted ->
                 scope.launch {
@@ -403,6 +438,35 @@ internal fun PluginsSection(
                     detail = null
                     controller.refresh()
                 }
+            },
+        )
+    }
+
+    uninstalling?.let { target ->
+        SuixingDialog(
+            onDismissRequest = { uninstalling = null },
+            title = { Text("卸载插件？") },
+            text = { Text("将删除「${target.displayName.zh}」（${target.id}）及其本地文件与配置，此操作不可撤销。") },
+            confirmButton = { dialog ->
+                SuixingTextButton(onClick = {
+                    dialog.closeThen {
+                        uninstalling = null
+                        scope.launch {
+                            runCatching { Core.plugins.uninstall(target.id) }
+                                .onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    onNotify("卸载失败：${err.message ?: err.javaClass.simpleName}")
+                                }
+                                .onSuccess {
+                                    controller.refresh()
+                                    onNotify("已卸载 ${target.displayName.zh}")
+                                }
+                        }
+                    }
+                }) { Text("卸载", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { dialog ->
+                SuixingTextButton(onClick = { dialog.closeThen { uninstalling = null } }) { Text("取消") }
             },
         )
     }
@@ -536,6 +600,7 @@ private fun PluginRow(
     onOpen: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onOpenEnv: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val spec = entry.spec
     val subtitle = remember(spec?.version, spec?.author) {
@@ -552,7 +617,7 @@ private fun PluginRow(
             if (spec.env.isNotEmpty()) add("${spec.env.size} 项 env")
         }.joinToString(" · ")
     }
-    SuixingCard {
+    SuixingCard(modifier = modifier, onClick = onOpen) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -663,6 +728,11 @@ private fun PluginDetailDialog(
     onToggle: (Boolean) -> Unit,
 ) {
     var env by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val clipboard = LocalClipboard.current
+    val clipboardScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val baseDescStyle = SettingsStyle.description
+    val monoDescStyle = remember(baseDescStyle) { baseDescStyle.copy(fontFamily = FontFamily.Monospace) }
     LaunchedEffect(spec.id) {
         env = runCatching { Core.plugins.env(spec.id) }
             .onFailure { if (it is CancellationException) throw it }
@@ -674,16 +744,13 @@ private fun PluginDetailDialog(
         text = {
             SelectionContainer {
                 Column(pluginDetailsScrollModifier()) {
-                    Text(spec.description.zh, style = SettingsStyle.description)
+                    Text(spec.description.zh, style = baseDescStyle)
                     if (dir.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
                         Text("目录", style = SettingsStyle.sectionTitle)
-                        val clipboard = LocalClipboard.current
-                        val clipboardScope = rememberCoroutineScope()
-                        val context = LocalContext.current
                         Text(
                             text = dir,
-                            style = SettingsStyle.description.copy(fontFamily = FontFamily.Monospace),
+                            style = monoDescStyle,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.clickable {
@@ -713,12 +780,12 @@ private fun PluginDetailDialog(
                             ) { Text("试跑") }
                         }
                         if (tool.description.isNotBlank()) {
-                            Text(tool.description, style = SettingsStyle.description)
+                            Text(tool.description, style = baseDescStyle)
                         }
                         val template = tool.exec.command ?: tool.exec.url ?: tool.exec.type
                         Text(
                             text = template,
-                            style = SettingsStyle.description.copy(fontFamily = FontFamily.Monospace),
+                            style = monoDescStyle,
                         )
                     }
                     if (spec.hooks.isNotEmpty()) {
@@ -809,6 +876,8 @@ private fun InstallConfirmDialog(
     onConfirm: () -> Unit,
 ) {
     val summary = result.summary
+    val baseDescStyle = SettingsStyle.description
+    val monoDescStyle = remember(baseDescStyle) { baseDescStyle.copy(fontFamily = FontFamily.Monospace) }
     SuixingDialog(
         onDismissRequest = onCancel,
         title = {
@@ -851,7 +920,7 @@ private fun InstallConfirmDialog(
                         result.execTemplates.forEach { template ->
                             Text(
                                 text = template,
-                                style = SettingsStyle.description.copy(fontFamily = FontFamily.Monospace),
+                                style = monoDescStyle,
                             )
                         }
                     }
@@ -985,6 +1054,10 @@ private fun PluginToolTestDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
+    val context = LocalContext.current
+    val baseBadgeStyle = SettingsStyle.badge
+    val monoBadgeStyle = remember(baseBadgeStyle) { baseBadgeStyle.copy(fontFamily = FontFamily.Monospace) }
     val defaultArgs = remember(tool) { buildDefaultArgsJson(tool) }
     var argsText by remember(tool) { mutableStateOf(defaultArgs) }
     var running by remember { mutableStateOf(false) }
@@ -1001,7 +1074,7 @@ private fun PluginToolTestDialog(
             ) {
                 Text(
                     text = "输入 JSON 参数并直接执行一次插件工具（走完整 env 注入与输出裁剪）：",
-                    style = SettingsStyle.badge,
+                    style = baseBadgeStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
@@ -1016,15 +1089,30 @@ private fun PluginToolTestDialog(
                     Text("正在执行…", style = SettingsStyle.description, color = MaterialTheme.colorScheme.primary)
                 }
                 output?.let { text ->
-                    Text(
-                        text = if (lastOk == true) "执行成功" else "执行失败",
-                        style = SettingsStyle.sectionTitle,
-                        color = if (lastOk == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    )
+                    Row(
+                        modifier = PluginFillWidthModifier,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (lastOk == true) "执行成功" else "执行失败",
+                            style = SettingsStyle.sectionTitle,
+                            color = if (lastOk == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SuixingTextButton(
+                            onClick = {
+                                scope.launch {
+                                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("plugin_tool_output", text)))
+                                }
+                                Toast.makeText(context, "已复制结果", Toast.LENGTH_SHORT).show()
+                            },
+                            contentPadding = PluginDetailButtonPadding,
+                        ) { Text("复制结果") }
+                    }
                     SelectionContainer {
                         Text(
                             text = text,
-                            style = SettingsStyle.badge.copy(fontFamily = FontFamily.Monospace),
+                            style = monoBadgeStyle,
                         )
                     }
                 }
@@ -1224,6 +1312,8 @@ private fun PluginTraceDialog(
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
+    val baseBadgeStyle = SettingsStyle.badge
+    val monoBadgeStyle = remember(baseBadgeStyle) { baseBadgeStyle.copy(fontFamily = FontFamily.Monospace) }
     var logText by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableIntStateOf(0) }
 
@@ -1247,7 +1337,7 @@ private fun PluginTraceDialog(
                     else -> SelectionContainer {
                         Text(
                             text = text,
-                            style = SettingsStyle.badge.copy(fontFamily = FontFamily.Monospace),
+                            style = monoBadgeStyle,
                         )
                     }
                 }

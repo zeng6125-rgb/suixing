@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -55,10 +56,10 @@ class SshShellConnection internal constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        runCatching { output.close() }
-        runCatching { input.close() }
-        runCatching { channel.disconnect() }
-        runCatching { session.disconnect() }
+        try { output.close() } catch (_: Throwable) {}
+        try { input.close() } catch (_: Throwable) {}
+        try { channel.disconnect() } catch (_: Throwable) {}
+        try { session.disconnect() } catch (_: Throwable) {}
     }
 }
 
@@ -110,7 +111,7 @@ object SshClient {
                 elapsedMs = (System.currentTimeMillis() - started).coerceAtLeast(0L),
             )
         } finally {
-            runCatching { session?.disconnect() }
+            try { session?.disconnect() } catch (_: Throwable) {}
         }
     }
 
@@ -145,7 +146,7 @@ object SshClient {
                 elapsedMs = (System.currentTimeMillis() - started).coerceAtLeast(0L),
             )
         } finally {
-            runCatching { session?.disconnect() }
+            try { session?.disconnect() } catch (_: Throwable) {}
         }
     }
 
@@ -179,8 +180,8 @@ object SshClient {
                 fingerprint = opened.fingerprint,
             )
         } catch (t: Throwable) {
-            runCatching { channel?.disconnect() }
-            runCatching { opened.session.disconnect() }
+            try { channel?.disconnect() } catch (_: Throwable) {}
+            try { opened.session.disconnect() } catch (_: Throwable) {}
             if (t is CancellationException) throw t
             throw IllegalStateException(describeSshError(t), t)
         }
@@ -251,16 +252,16 @@ object SshClient {
             val completed = withTimeoutOrNull(timeoutSec * 1000L) {
                 val out = stdoutTask.await()
                 val err = stderrTask.await()
-                // Wait briefly for JSch to populate exit status after EOF.
+                // Wait briefly for JSch to populate exit status after EOF without blocking the thread.
                 var waited = 0
                 while (!channel.isClosed && waited < 50) {
-                    Thread.sleep(20)
+                    delay(20)
                     waited++
                 }
                 Triple(out, err, channel.exitStatus)
             }
             if (completed == null) {
-                runCatching { channel.disconnect() }
+                try { channel.disconnect() } catch (_: Throwable) {}
                 stdoutTask.cancel()
                 stderrTask.cancel()
                 return@coroutineScope SshExecResult(
@@ -281,7 +282,7 @@ object SshClient {
                 truncated = out.truncated || err.truncated,
             )
         } finally {
-            runCatching { channel.disconnect() }
+            try { channel.disconnect() } catch (_: Throwable) {}
         }
     }
 

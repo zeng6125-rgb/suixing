@@ -1,5 +1,7 @@
 package com.suixing.agent.ui.extension
 
+import android.content.ClipData
+import android.widget.Toast
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.settingsPagePadding
 import androidx.compose.animation.core.VisibilityThreshold
@@ -7,6 +9,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -88,6 +94,7 @@ fun MemorySection(
 ) {
     val scope = rememberCoroutineScope()
     val entries by Core.memory.entries.collectAsStateWithLifecycle()
+    var query by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<MemoryDraft?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
 
@@ -97,6 +104,12 @@ fun MemorySection(
     }
 
     val rows = remember(entries) { entries.entries.sortedByDescending { it.value.updatedAt } }
+    val filteredRows = remember(rows, query) {
+        val q = query.trim()
+        if (q.isEmpty()) rows else rows.filter { (key, item) ->
+            key.contains(q, ignoreCase = true) || item.value.contains(q, ignoreCase = true)
+        }
+    }
 
     val infoCardColor = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         MaterialTheme.colorScheme.surfaceContainer
@@ -133,6 +146,31 @@ fun MemorySection(
                 }
             }
 
+            if (rows.size >= 5 || query.isNotBlank()) {
+                item(key = "memory-search", contentType = "memory-search") {
+                    OutlinedTextField(
+                        textStyle = SettingsStyle.fieldText,
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = MemoryRowHeaderModifier,
+                        singleLine = true,
+                        label = { Text("搜索记忆") },
+                        placeholder = { Text("按名称或内容关键字过滤（共 ${rows.size} 条）") },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                SuixingIconButton(onClick = { query = "" }) {
+                                    Icon(
+                                        com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
+                                        contentDescription = "清除搜索",
+                                        modifier = MemoryDeleteIconModifier,
+                                    )
+                                }
+                            }
+                        } else null,
+                    )
+                }
+            }
+
             if (rows.isEmpty()) {
                 item(key = "memory-empty", contentType = "memory-empty") {
                     SuixingCard(
@@ -153,10 +191,29 @@ fun MemorySection(
                         )
                     }
                 }
+            } else if (filteredRows.isEmpty()) {
+                item(key = "memory-no-match", contentType = "memory-empty") {
+                    SuixingCard(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = MemoryItemFadeInSpec,
+                            placementSpec = MemoryItemPlacementSpec,
+                            fadeOutSpec = MemoryItemFadeOutSpec,
+                        ),
+                        containerColor = infoCardColor,
+                    ) {
+                        Text("没有匹配的记忆", style = SettingsStyle.sectionTitle)
+                        Spacer(MemoryGapSmallModifier)
+                        Text(
+                            text = "换一个名称或内容关键字试试。",
+                            style = SettingsStyle.description,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
 
             items(
-                rows,
+                filteredRows,
                 key = { it.key },
                 contentType = { "memory-row" },
             ) { row ->
@@ -291,6 +348,9 @@ private fun MemoryEditorDialog(
     var failure by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
+    val context = LocalContext.current
+    val overLimit = value.length > MemoryStore.MAX_VALUE_LENGTH
 
     SuixingDialog(
         onDismissRequest = onDismiss,
@@ -300,7 +360,7 @@ private fun MemoryEditorDialog(
                 OutlinedTextField(
                     textStyle = SettingsStyle.fieldText,
                     value = key,
-                    onValueChange = { key = it },
+                    onValueChange = { key = it; failure = null },
                     label = { Text("名称") },
                     placeholder = { Text("例如：常用编程语言 / 居住城市") },
                     singleLine = true,
@@ -311,9 +371,20 @@ private fun MemoryEditorDialog(
                 OutlinedTextField(
                     textStyle = SettingsStyle.fieldText,
                     value = value,
-                    onValueChange = { value = it },
+                    onValueChange = { value = it; failure = null },
                     label = { Text("内容") },
                     placeholder = { Text("输入需要长期记住的信息") },
+                    isError = overLimit,
+                    supportingText = {
+                        Text(
+                            text = "${value.length} / ${MemoryStore.MAX_VALUE_LENGTH} 字",
+                            color = if (overLimit) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    },
                     minLines = 3,
                     modifier = MemoryFieldValueModifier,
                 )
@@ -329,7 +400,7 @@ private fun MemoryEditorDialog(
         },
         confirmButton = { dialog ->
             SuixingTextButton(
-                enabled = key.isNotBlank() && !saving,
+                enabled = key.isNotBlank() && !overLimit && !saving,
                 onClick = {
                     saving = true
                     scope.launch {
@@ -339,7 +410,20 @@ private fun MemoryEditorDialog(
                 },
             ) { Text("保存") }
         },
-        dismissButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("取消") } },
+        dismissButton = { dialog ->
+            Row {
+                if (value.isNotEmpty()) {
+                    SuixingTextButton(onClick = {
+                        val copyText = value
+                        scope.launch {
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("memory", copyText)))
+                        }
+                        Toast.makeText(context, "已复制内容", Toast.LENGTH_SHORT).show()
+                    }) { Text("复制") }
+                }
+                SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("取消") }
+            }
+        },
     )
 }
 

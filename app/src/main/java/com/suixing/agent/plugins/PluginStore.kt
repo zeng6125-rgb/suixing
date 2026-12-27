@@ -292,7 +292,7 @@ class PluginStore(private val baseDir: File) {
         } catch (t: Throwable) {
             failed("SCHEMA_INVALID", "下载安装失败：${t.message ?: t::class.java.simpleName}")
         } finally {
-            runCatching { tempZip.delete() }
+            try { tempZip.delete() } catch (_: Throwable) {}
         }
     }
 
@@ -417,8 +417,8 @@ class PluginStore(private val baseDir: File) {
 
     suspend fun clearTrace() = withContext(Dispatchers.IO) {
         val parent = baseDir.parentFile ?: baseDir
-        runCatching { File(parent, "plugin-trace.log").delete() }
-        runCatching { File(parent, "plugin-trace.log.1").delete() }
+        try { File(parent, "plugin-trace.log").delete() } catch (_: Throwable) {}
+        try { File(parent, "plugin-trace.log.1").delete() } catch (_: Throwable) {}
         Unit
     }
 

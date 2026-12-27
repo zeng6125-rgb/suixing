@@ -237,7 +237,7 @@ internal class TerminalSession(
         try {
             val remote = remoteTransport
             if (remote != null) {
-                runCatching { remote.close() }
+                try { remote.close() } catch (_: Throwable) {}
                 reader?.join()
                 chunks.close()
                 processor?.join()

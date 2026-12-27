@@ -1,5 +1,9 @@
 package com.suixing.agent.ui.extension
 
+import android.content.ClipData
+import android.widget.Toast
+import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
+import com.suixing.agent.ui.components.EmptyState
 import com.suixing.agent.ui.components.SettingsStyle
 import com.suixing.agent.ui.components.settingsPagePadding
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import com.suixing.agent.ui.components.SuixingIconButton
@@ -29,11 +34,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.suixing.agent.R
 import com.suixing.agent.core.Core
 import com.suixing.agent.skills.Skill
@@ -58,6 +70,15 @@ private val SKILL_DATE_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
 private val SKILL_DATE = object : ThreadLocal<Date>() {
     override fun initialValue(): Date = Date(0L)
 }
+private val SkillListSpacing = Arrangement.spacedBy(10.dp)
+private val SkillListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val SkillFillWidthModifier = Modifier.fillMaxWidth()
+private val SkillPillGap = Arrangement.spacedBy(6.dp)
+private val SkillTrashIconModifier = Modifier.size(20.dp)
+private val SkillViewScrollModifier = Modifier
+    .fillMaxWidth()
+    .heightIn(max = 420.dp)
+    .preferredFrameRate(FrameRateCategory.High)
 
 /**
  * Skills are instruction documents. Only their names and one-line descriptions
@@ -77,6 +98,7 @@ fun SkillsSection(
 ) {
     var skills by remember { mutableStateOf<List<Skill>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
     val rootPath = remember { Core.skills.root.absolutePath }
 
     LaunchedEffect(refresh) {
@@ -94,9 +116,18 @@ fun SkillsSection(
 
     val loaded = skills
     val failure = error
-    // 分组结果与 `loaded` 一一对应：`LazyListScope` 里不能 remember，所以在这里取一次
+    val filtered = remember(loaded, query) {
+        val list = loaded ?: return@remember emptyList()
+        val q = query.trim()
+        if (q.isEmpty()) list else list.filter { skill ->
+            skill.name.contains(q, ignoreCase = true) ||
+                skill.description.contains(q, ignoreCase = true) ||
+                skill.id.contains(q, ignoreCase = true)
+        }
+    }
+    // 分组结果与 `filtered` 一一对应：`LazyListScope` 里不能 remember，所以在这里取一次
     // （原来在列表内容 lambda 里每次重组都跑 2 次 filter + 建 2 个 List）。
-    val groups = remember(loaded) { loaded?.let { groupSkills(it) }.orEmpty() }
+    val groups = remember(filtered) { if (filtered.isEmpty()) emptyList() else groupSkills(filtered) }
     val infoCardColor = if (com.suixing.agent.ui.theme.LocalUseMiuix.current) {
         MaterialTheme.colorScheme.surfaceContainer
     } else {
@@ -105,15 +136,28 @@ fun SkillsSection(
 
     LazyColumn(
         state = listState,
-        modifier = listModifier,
+        modifier = listModifier.then(SkillListFrameRateModifier),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = SkillListSpacing,
         cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
     ) {
         if (header != null) {
             item(key = "tools-tabs", contentType = "tools-tabs") { header() }
         }
         item(key = "skill-intro", contentType = "skill-intro") { SkillIntroCard(rootPath) }
+        if ((loaded?.size ?: 0) >= 4 || query.isNotBlank()) {
+            item(key = "skill-search", contentType = "skill-search") {
+                OutlinedTextField(
+                    textStyle = SettingsStyle.fieldText,
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = SkillFillWidthModifier,
+                    singleLine = true,
+                    label = { Text("搜索技能") },
+                    placeholder = { Text("按名称、描述或 ID 过滤") },
+                )
+            }
+        }
 
         when {
             failure != null -> item(key = "skill-error", contentType = "skill-status") {
@@ -145,6 +189,13 @@ fun SkillsSection(
                 }
             }
 
+            groups.isEmpty() -> item(key = "skill-no-match", contentType = "skill-status") {
+                EmptyState(
+                    title = "没有匹配的技能",
+                    subtitle = "试试换一个技能名或用途关键字。",
+                )
+            }
+
             else -> {
                 // Grouped by where the skill came from. The switch is a badge on the card, not
                 // a group of its own: a switched-off download is still a download, and a user
@@ -166,6 +217,7 @@ fun SkillsSection(
                             onView = handleView,
                             onDelete = handleDelete,
                             onToggle = handleToggle,
+                            modifier = Modifier.animateItem(),
                         )
                     }
                 }
@@ -283,11 +335,12 @@ private fun SkillCard(
     onView: () -> Unit,
     onDelete: () -> Unit,
     onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     // 「来源：链接 · 日期」要一次 SimpleDateFormat.format。只跟这两项有关，按它们记住即可：
     // 开关、正文长度之类变化引起的重组不必再格式化一遍。文案与分隔符完全不变。
     val downloaded = remember(skill.sourceUrl, skill.sourceAt) { downloadedLine(skill) }
-    SuixingCard {
+    SuixingCard(modifier = modifier, onClick = onView) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SoftIcon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_book_open), tint = MaterialTheme.colorScheme.tertiary)
             Spacer(Modifier.width(12.dp))
@@ -315,13 +368,13 @@ private fun SkillCard(
                 Icon(
                     com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_trash),
                     contentDescription = "删除",
-                    modifier = Modifier.size(20.dp),
+                    modifier = SkillTrashIconModifier,
                 )
             }
         }
 
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = SkillPillGap) {
             StatusPill(
                 text = sourceLabel(skill.source),
                 tone = if (skill.source == SkillSource.DOWNLOADED) Tone.WARN else Tone.INFO,
@@ -369,6 +422,9 @@ private fun SkillCard(
 
 @Composable
 fun SkillViewDialog(skill: Skill, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
+    val context = LocalContext.current
     var loaded by remember(skill.id, skill.body) {
         mutableStateOf(skill.takeIf { it.body.isNotEmpty() })
     }
@@ -403,19 +459,30 @@ fun SkillViewDialog(skill: Skill, onDismiss: () -> Unit) {
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainer,
             ) {
-                Text(
-                    text = loaded?.body ?: failure ?: "正在读取…",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(12.dp),
-                    style = SettingsStyle.body,
-                )
+                SelectionContainer {
+                    Text(
+                        text = loaded?.body ?: failure ?: "正在读取…",
+                        modifier = SkillViewScrollModifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                        style = SettingsStyle.body,
+                    )
+                }
             }
         },
-        confirmButton = { scope ->
-            SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") }
+        confirmButton = { dialog ->
+            Row {
+                val body = loaded?.body
+                if (!body.isNullOrEmpty()) {
+                    SuixingTextButton(onClick = {
+                        scope.launch {
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("skill", body)))
+                        }
+                        Toast.makeText(context, "已复制技能全文", Toast.LENGTH_SHORT).show()
+                    }) { Text("复制全文") }
+                }
+                SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("关闭") }
+            }
         },
     )
 }

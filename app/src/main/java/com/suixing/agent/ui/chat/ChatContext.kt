@@ -460,14 +460,19 @@ internal fun SteerQueue(
     onDelete: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val queueScope = rememberCoroutineScope()
     Surface(shape = QueueRowShape, color = scheme.surfaceContainerHigh, modifier = SteerQueueModifier) {
         val head = lines.first()
         if (lines.size == 1) {
+            val onHeadPromote = remember(head.id, onPromote) { { onPromote(head.id) } }
+            val onHeadEdit = remember(head, onEdit) { { onEdit(head) } }
+            val onHeadDelete = remember(head.id, onDelete) { { onDelete(head.id) } }
             SteerQueueRow(
                 head, undelivered, nextTurn,
-                onPromote = { onPromote(head.id) },
-                onEdit = { onEdit(head) },
-                onDelete = { onDelete(head.id) },
+                previewScope = queueScope,
+                onPromote = onHeadPromote,
+                onEdit = onHeadEdit,
+                onDelete = onHeadDelete,
             )
         } else {
             var expanded by remember { mutableStateOf(false) }
@@ -527,21 +532,33 @@ internal fun SteerQueue(
                                 key = { _, line -> line.id },
                                 contentType = { _, _ -> "steer-queue-row" },
                             ) { index, line ->
+                                val prevId = if (index > 0) lines[index - 1].id else null
+                                val nextId = if (index < lines.lastIndex) lines[index + 1].id else null
+                                val onRowPromote = remember(line.id, onPromote) { { onPromote(line.id) } }
+                                val onRowEdit = remember(line, onEdit) { { onEdit(line) } }
+                                val onRowDelete = remember(line.id, onDelete) { { onDelete(line.id) } }
+                                val onRowMoveUp = remember(prevId, line.id, index, onSwap, listState) {
+                                    if (prevId == null) null else ({
+                                        onSwap(prevId, line.id)
+                                        listState.keepQueuePosition(index - 1)
+                                    })
+                                }
+                                val onRowMoveDown = remember(nextId, line.id, index, onSwap, listState) {
+                                    if (nextId == null) null else ({
+                                        onSwap(line.id, nextId)
+                                        listState.keepQueuePosition(index + 1)
+                                    })
+                                }
                                 SteerQueueRow(
                                     line, undelivered, nextTurn,
-                                    onPromote = { onPromote(line.id) },
-                                    onEdit = { onEdit(line) },
-                                    onDelete = { onDelete(line.id) },
+                                    previewScope = queueScope,
+                                    onPromote = onRowPromote,
+                                    onEdit = onRowEdit,
+                                    onDelete = onRowDelete,
                                     modifier = Modifier.animateItem(),
                                     position = index + 1,
-                                    onMoveUp = if (index == 0) null else ({
-                                        onSwap(lines[index - 1].id, line.id)
-                                        listState.keepQueuePosition(index - 1)
-                                    }),
-                                    onMoveDown = if (index == lines.lastIndex) null else ({
-                                        onSwap(line.id, lines[index + 1].id)
-                                        listState.keepQueuePosition(index + 1)
-                                    }),
+                                    onMoveUp = onRowMoveUp,
+                                    onMoveDown = onRowMoveDown,
                                 )
                             }
                         }
@@ -569,6 +586,7 @@ private fun SteerQueueRow(
     steer: PendingSteer,
     undelivered: Boolean,
     nextTurn: Boolean,
+    previewScope: kotlinx.coroutines.CoroutineScope,
     onPromote: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -604,7 +622,6 @@ private fun SteerQueueRow(
             // not in the row: the 24dp copy above is downsampled to [THUMB_PX] and blowing it up
             // would show exactly the blur the user is trying to avoid, so the base64 is decoded
             // again — on IO — at a size worth looking at.
-            val rowScope = rememberCoroutineScope()
             val rowContext = LocalContext.current
             var fullPicture by remember(firstImage) { mutableStateOf<ImageBitmap?>(null) }
             thumb?.let { picture ->
@@ -613,12 +630,12 @@ private fun SteerQueueRow(
                 } else {
                     remember { ripple() }
                 }
-                val thumbModifier = remember(thumbIndication, firstImage, rowScope, rowContext) {
+                val thumbModifier = remember(thumbIndication, firstImage, previewScope, rowContext) {
                     QueueThumbModifier.clickable(
                         interactionSource = null,
                         indication = thumbIndication,
                     ) {
-                        rowScope.launch {
+                        previewScope.launch {
                             val decoded = decodeAttachment(firstImage, target = FULL_PREVIEW_PX)
                             if (decoded == null) {
                                 Toast.makeText(rowContext, "这张图片打不开", Toast.LENGTH_SHORT).show()

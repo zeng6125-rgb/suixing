@@ -35,8 +35,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import com.suixing.agent.ui.components.CompactOutlinedTextField as OutlinedTextField
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
+import com.suixing.agent.ui.components.SuixingIconButton
 import com.suixing.agent.ui.components.ActionMenu
 import com.suixing.agent.ui.components.ActionMenuItem
 import androidx.compose.material3.Icon
@@ -55,10 +58,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -239,6 +244,7 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
     }
     var fileListing by remember { mutableStateOf<FileListing?>(null) }
     val entries = fileListing?.entries.orEmpty()
+    var query by remember { mutableStateOf("") }
     var listError by remember { mutableStateOf<String?>(null) }
     var listing by remember { mutableStateOf(true) }
     var reload by remember { mutableIntStateOf(0) }
@@ -253,11 +259,16 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
 
     // The toolbar exits the page. System/edge back walks the selected root's hierarchy first.
     val parentDirectory = remember(root, current) { parentFileDirectory(root, current) }
+    val filteredEntries = remember(entries, query) {
+        val q = query.trim()
+        if (q.isEmpty()) entries else entries.filter { it.name.contains(q, ignoreCase = true) }
+    }
 
     // Directory listing and per-entry sizes are disk IO, so they run off the main
     // thread and land in state; doing it inside composition stutters the list.
     LaunchedEffect(current, reload) {
         // Includes breadcrumbs/root tabs/back navigation, not just directory rows.
+        query = ""
         previewRequest++
         previewJob?.cancel()
         previewJob = null
@@ -394,13 +405,35 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
             val cardMarginModifier = if (useMiuix) MiuixFilesCardMarginModifier else FilesCardMarginModifier
             LazyColumn(
                 state = listState,
-                modifier = contentModifier,
+                modifier = contentModifier.then(FilesListFrameRateModifier),
                 contentPadding = listPadding,
                 verticalArrangement = FilesListArrangement,
                 cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
             ) {
                 item(key = "breadcrumbs", contentType = "files-breadcrumbs") {
                     Breadcrumbs(root = root, current = current, rootLabel = rootLabel, onJump = onBreadcrumbJump)
+                }
+                if (entries.size >= 8 || query.isNotBlank()) {
+                    item(key = "files-search", contentType = "files-search") {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = cardMarginModifier.fillMaxWidth(),
+                            singleLine = true,
+                            placeholder = { Text("过滤当前目录（${entries.size} 项）") },
+                            trailingIcon = if (query.isNotEmpty()) {
+                                {
+                                    SuixingIconButton(onClick = { query = "" }) {
+                                        Icon(
+                                            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
+                                            contentDescription = "清除搜索",
+                                            modifier = FilesClearIconModifier,
+                                        )
+                                    }
+                                }
+                            } else null,
+                        )
+                    }
                 }
                 if (current == root) {
                     item(key = "root-hint", contentType = "files-hint") {
@@ -424,7 +457,7 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                                     // 只读的说明写在这里：这个根是给"看"用的，插件由插件页管理，免得两条写入路径。
                                     else ->
                                         "这是已安装插件所在的目录（应用私有）。每个插件一个子目录，里面的 manifest.json " +
-                                            "就是它的说明书；这里只能查看，装卸与开关都在「工具 → 插件」页。"
+                                            "就是它的说明书；这里只能查看，装卸与开关都在「设置 → 插件与技能」页。"
                                 },
                                 style = SettingsStyle.description,
                                 color = scheme.onSurfaceVariant,
@@ -491,8 +524,28 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                     }
                 }
 
+                if (!listing && entries.isNotEmpty() && filteredEntries.isEmpty() && listError == null) {
+                    item(key = "files-no-match", contentType = "files-empty") {
+                        SuixingCard(
+                            modifier = cardMarginModifier,
+                            containerColor = infoCardColor,
+                        ) {
+                            Text(
+                                text = "没有匹配的文件",
+                                style = SettingsStyle.sectionTitle,
+                            )
+                            Spacer(FilesEmptyGapModifier)
+                            Text(
+                                text = "当前目录下没有包含「${query.trim()}」的文件或文件夹。",
+                                style = SettingsStyle.description,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
                 if (visibleListing != null) items(
-                    visibleListing.entries,
+                    filteredEntries,
                     key = { it.path },
                     contentType = { if (it.isDirectory) "file-dir" else "file-row" },
                 ) { entry ->
@@ -527,7 +580,7 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                             }
                         }
                     }
-                    EntryRow(entry, onEntryClick)
+                    EntryRow(entry, onEntryClick, modifier = Modifier.animateItem())
                 }
                 item(key = "files-tail", contentType = "files-spacer") { Spacer(FilesTailSpacerModifier) }
             }
@@ -596,6 +649,8 @@ private fun FilesPageLayout(
 private val BreadcrumbChipShape = RoundedCornerShape(10.dp)
 private val EntryRowContentPadding = PaddingValues(horizontal = SettingsStyle.CardPadding)
 private val EntryChevronSlot: @Composable () -> Unit = { RowChevron() }
+private val FilesListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
+private val FilesClearIconModifier = Modifier.size(16.dp)
 private val FilesListArrangement = Arrangement.spacedBy(10.dp)
 private val FilesCardMarginModifier = Modifier.padding(horizontal = SettingsStyle.PageMargin)
 private val MiuixFilesCardMarginModifier = Modifier.padding(horizontal = SettingsStyle.MiuixPageMargin)
@@ -605,7 +660,7 @@ private val FilesTailSpacerModifier = Modifier.height(2.dp)
 private val BreadcrumbsRowBaseModifier = Modifier.fillMaxWidth()
 private val BreadcrumbChipPaddingModifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
 private val BreadcrumbChevronModifier = Modifier.size(16.dp)
-private val PreviewTextModifier = Modifier.heightIn(max = 320.dp)
+private val PreviewTextModifier = Modifier.heightIn(max = 320.dp).preferredFrameRate(FrameRateCategory.High)
 private val PreviewTextPaddingModifier = Modifier.padding(12.dp)
 private val PreviewCopyIconModifier = Modifier.size(16.dp)
 private val PreviewCopyGapModifier = Modifier.width(6.dp)
@@ -634,6 +689,11 @@ private fun Breadcrumbs(root: File, current: File, rootLabel: String, onJump: (F
         BreadcrumbChipShape
     }
     val scrollState = rememberScrollState()
+    LaunchedEffect(segments.size, current) {
+        if (scrollState.maxValue > 0) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
     val pageMargin = SettingsStyle.pageMargin
     val rowModifier = remember(scrollState, pageMargin) {
         BreadcrumbsRowBaseModifier
@@ -676,7 +736,7 @@ private fun Breadcrumbs(root: File, current: File, rootLabel: String, onJump: (F
 }
 
 @Composable
-private fun EntryRow(entry: FileListingEntry, onClick: () -> Unit) {
+private fun EntryRow(entry: FileListingEntry, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val (iconRes, tint) = remember(entry) { iconFor(entry.isDirectory, entry.file.extension) }
     val subtitle = remember(entry) {
         "${entry.sizeLabel()} · ${entry.modifiedLabel()}"
@@ -694,6 +754,7 @@ private fun EntryRow(entry: FileListingEntry, onClick: () -> Unit) {
         leading = leadingIcon,
         control = if (entry.isDirectory) EntryChevronSlot else null,
         onClick = onClick,
+        modifier = modifier,
         contentPadding = EntryRowContentPadding,
         titleMaxLines = 1,
     )
@@ -731,11 +792,13 @@ private fun PreviewDialog(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainer,
             ) {
-                Text(
-                    text = content,
-                    modifier = textModifier,
-                    style = MonoStyle,
-                )
+                SelectionContainer {
+                    Text(
+                        text = content,
+                        modifier = textModifier,
+                        style = MonoStyle,
+                    )
+                }
             }
         },
         confirmButton = { scope -> SuixingTextButton(onClick = { scope.closeThen(onDismiss) }) { Text("关闭") } },

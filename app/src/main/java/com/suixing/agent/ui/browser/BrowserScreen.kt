@@ -2,6 +2,7 @@ package com.suixing.agent.ui.browser
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.http.SslError
@@ -18,6 +19,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -38,12 +40,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.suixing.agent.ui.components.ActionMenu
+import com.suixing.agent.ui.components.ActionMenuItem
+import com.suixing.agent.ui.components.SuixingIconButton
 import com.suixing.agent.ui.components.SuixingTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,6 +76,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -408,6 +417,7 @@ internal fun BrowserScreen(
         BrowserSession().apply { address = target.inputAddress }
     }
     val context = LocalContext.current
+    val clipboard = LocalClipboard.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val uriHandler = LocalUriHandler.current
@@ -470,6 +480,26 @@ internal fun BrowserScreen(
         }
     }
     val onNavigate: (BrowserTarget) -> Unit = remember(session) { { next -> navigate(next) } }
+    val onCopyUrl = remember(session, scope, clipboard, context) {
+        {
+            val urlText = session.address.trim()
+            if (urlText.isNotEmpty()) {
+                scope.launch {
+                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("url", urlText)))
+                }
+                Toast.makeText(context.applicationContext, "已复制链接", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val onOpenExternal = remember(session, uriHandler, onNavigate) {
+        {
+            val liveUrl = session.view?.url?.takeIf(::isWebUrl)
+                ?: session.address.trim().takeIf(::isWebUrl)
+            if (liveUrl != null) {
+                openExternalBrowserUri(uriHandler, liveUrl, onNavigate) { msg -> session.error = msg }
+            }
+        }
+    }
     val rootModifier = remember(modifier, pageColor, heldImePx) {
         modifier
             .fillMaxSize()
@@ -478,7 +508,14 @@ internal fun BrowserScreen(
             .imePaddingBottom(heldImePx)
     }
     Column(rootModifier.navBarPaddingExcludingIme(heldImePx)) {
-        BrowserToolbar(session, onBack, onReload = onReload, onNavigate = onNavigate)
+        BrowserToolbar(
+            session = session,
+            onBack = onBack,
+            onReload = onReload,
+            onCopyUrl = onCopyUrl,
+            onOpenExternal = onOpenExternal,
+            onNavigate = onNavigate,
+        )
         // Never wrap hardware WebView in Modifier.layerBackdrop: BrowserToolbar is an opaque
         // sibling above this Box (no blur overlap), and offscreen GraphicsLayer recording of
         // Chromium WebView during IME/search resizes risks HWUI/RenderThread crashes.
@@ -518,6 +555,8 @@ private fun BrowserToolbar(
     session: BrowserSession,
     onBack: () -> Unit,
     onReload: () -> Unit,
+    onCopyUrl: () -> Unit,
+    onOpenExternal: () -> Unit,
     onNavigate: (BrowserTarget) -> Unit,
 ) {
     val pageBg = MaterialTheme.colorScheme.background
@@ -530,7 +569,7 @@ private fun BrowserToolbar(
             }
     }
     Column(modifier = toolbarModifier) {
-        BrowserTopBar(session, onBack, onReload)
+        BrowserTopBar(session, onBack, onReload, onCopyUrl, onOpenExternal)
         BrowserAddressBar(session, onNavigate)
     }
 }
@@ -540,6 +579,8 @@ private fun BrowserTopBar(
     session: BrowserSession,
     onBack: () -> Unit,
     onReload: () -> Unit,
+    onCopyUrl: () -> Unit,
+    onOpenExternal: () -> Unit,
 ) {
     val onGoBack = remember(session) {
         {
@@ -561,9 +602,14 @@ private fun BrowserTopBar(
             onGoBack = onGoBack,
             onGoForward = onGoForward,
             onReload = onReload,
+            onCopyUrl = onCopyUrl,
+            onOpenExternal = onOpenExternal,
         )
     }
 }
+
+private val BrowserMenuIconModifier = Modifier.size(18.dp)
+private val BrowserClearIconModifier = Modifier.size(16.dp)
 
 @Composable
 private fun BrowserTopBarActions(
@@ -571,7 +617,11 @@ private fun BrowserTopBarActions(
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
     onReload: () -> Unit,
+    onCopyUrl: () -> Unit,
+    onOpenExternal: () -> Unit,
 ) {
+    var moreOpen by remember { mutableStateOf(false) }
+    val hasWebUrl = isWebUrl(session.address.trim()) || session.view?.url?.let(::isWebUrl) == true
     PageTopBarAction(
         com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_chevron_left),
         "后退",
@@ -586,7 +636,55 @@ private fun BrowserTopBarActions(
         enabled = session.canForward,
         glyphSize = 22.dp,
     )
-    PageTopBarTextAction(label = "刷新", onClick = onReload)
+    PageTopBarAction(
+        com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_rotate_cw),
+        "刷新",
+        onReload,
+    )
+    Box {
+        PageTopBarAction(
+            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_more_vertical),
+            "更多操作",
+            onClick = { moreOpen = true },
+        )
+        ActionMenu(
+            expanded = moreOpen,
+            onDismissRequest = { moreOpen = false },
+            overlayPaneTitle = "网页操作",
+        ) {
+            ActionMenuItem(
+                text = { Text("复制链接") },
+                leadingIcon = {
+                    Icon(
+                        com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_copy),
+                        contentDescription = null,
+                        modifier = BrowserMenuIconModifier,
+                    )
+                },
+                enabled = session.address.isNotBlank(),
+                onClick = {
+                    moreOpen = false
+                    onCopyUrl()
+                },
+            )
+            if (hasWebUrl) {
+                ActionMenuItem(
+                    text = { Text("在外部浏览器打开") },
+                    leadingIcon = {
+                        Icon(
+                            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_globe),
+                            contentDescription = null,
+                            modifier = BrowserMenuIconModifier,
+                        )
+                    },
+                    onClick = {
+                        moreOpen = false
+                        onOpenExternal()
+                    },
+                )
+            }
+        }
+    }
 }
 
 private val BrowserUrlKeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go)
@@ -639,6 +737,17 @@ private fun BrowserAddressBar(
             onValueChange = onAddressChange,
             modifier = fieldModifier,
             placeholder = { Text("输入网址或 HTML 文件路径") },
+            trailingIcon = if (session.editing && session.address.isNotEmpty()) {
+                {
+                    SuixingIconButton(onClick = { session.address = "" }) {
+                        Icon(
+                            com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_x),
+                            contentDescription = "清空地址栏",
+                            modifier = BrowserClearIconModifier,
+                        )
+                    }
+                }
+            } else null,
             singleLine = true,
             keyboardOptions = BrowserUrlKeyboardOptions,
             keyboardActions = keyboardActions,

@@ -51,6 +51,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -60,6 +61,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -242,6 +244,7 @@ internal fun KeyStrip(
 @Composable
 private fun KeyPill(label: String?, spoken: String, enabled: Boolean, active: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
     val shape = MaterialTheme.shapes.small
     val disabledInk = remember(scheme.onSurfaceVariant) { scheme.onSurfaceVariant.copy(alpha = 0.4f) }
     val ink = if (enabled) scheme.onSurface else disabledInk
@@ -261,11 +264,17 @@ private fun KeyPill(label: String?, spoken: String, enabled: Boolean, active: Bo
     val trailingModifier = remember(spoken) {
         KeyPillPaddingModifier.semantics { contentDescription = spoken }
     }
+    val onTap = remember(haptic, onClick) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        }
+    }
     // Key feedback stays neutral; the sticky modifier still uses its original selected background.
     CompositionLocalProvider(LocalContentColor provides neutralRippleColor()) {
         Row(
             modifier = surfaceModifier
-                .suixingClickable(shape, enabled = enabled, role = Role.Button, onClick = onClick)
+                .suixingClickable(shape, enabled = enabled, role = Role.Button, onClick = onTap)
                 .then(trailingModifier),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,

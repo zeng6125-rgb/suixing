@@ -74,8 +74,16 @@ import kotlinx.coroutines.launch
 private enum class FileCardAction { PREVIEW, OPEN, SHARE }
 private data class FileCardTotals(val title: String, val lineSummary: String?)
 private val FileHeaderGapModifier = Modifier.width(8.dp)
+private val FileHeaderPaddingModifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+private val FileHeaderIconModifier = Modifier.size(18.dp)
 private val FileActivityListModifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
+private val FileActivityListSpacing = Arrangement.spacedBy(2.dp)
 private val FileCountNoteModifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+private val FileEntryPaddingModifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+private val FileEntryDescTopModifier = Modifier.padding(top = 4.dp)
+private val FileEntryActionsGap = Arrangement.spacedBy(0.dp)
+private val FilePreviewImageModifier = Modifier.fillMaxWidth().height(300.dp)
+private val FilePreviewTextModifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
 
 /** Only tool-reported metadata is rendered here. Every file read starts with an explicit click. */
 @Composable
@@ -136,10 +144,10 @@ internal fun ChatFileActivity(activities: List<FileActivity>, modifier: Modifier
     val outline = MaterialTheme.colorScheme.outlineVariant
     Column(modifier.fillMaxWidth()) {
         val header: @Composable () -> Unit = {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(FileHeaderPaddingModifier, verticalAlignment = Alignment.CenterVertically) {
                 Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file), contentDescription = null,
-                    modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(8.dp))
+                    modifier = FileHeaderIconModifier, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(FileHeaderGapModifier)
                 Column(Modifier.weight(1f)) {
                     Text(totals.title, style = MaterialTheme.typography.labelLarge)
                     totals.lineSummary?.let {
@@ -196,7 +204,7 @@ internal fun ChatFileActivity(activities: List<FileActivity>, modifier: Modifier
                 userScrollEnabled = canScroll,
                 overscrollEffect = null,
                 modifier = FileActivityListModifier,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = FileActivityListSpacing,
                 cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
             ) {
                 items(activities, key = { it.path }, contentType = { "file-activity" }) { file ->
@@ -228,10 +236,15 @@ internal fun ChatFileActivity(activities: List<FileActivity>, modifier: Modifier
             color = MaterialTheme.colorScheme.error)
     }
     preview?.let { value ->
-        ChatFilePreviewDialog(value,
+        ChatFilePreviewDialog(
+            preview = value,
             onDismiss = { preview = null },
-            onCopy = { copyPath(value.path) },
-            onOpen = { preview = null; act(value.path, FileCardAction.OPEN) })
+            onCopyPath = { copyPath(value.path) },
+            onCopyContent = if (value.imagePath == null && value.content.isNotBlank()) {
+                { copyPath(value.content) }
+            } else null,
+            onOpen = { preview = null; act(value.path, FileCardAction.OPEN) },
+        )
     }
 }
 
@@ -248,7 +261,7 @@ private fun ChatFileActivityEntry(
 ) {
     val name = remember(file.path) { file.path.substringAfterLast('/').substringAfterLast('\\').ifBlank { file.path } }
     val type = remember(name) { name.substringAfterLast('.', "").uppercase(Locale.ROOT).ifBlank { "文件" } }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+    Column(FileEntryPaddingModifier) {
         Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
         val metadata = remember(file) { buildList {
             add(type)
@@ -271,9 +284,9 @@ private fun ChatFileActivityEntry(
         file.previousPath?.let { Text("原路径：$it", style = MaterialTheme.typography.labelSmall, maxLines = 1,
             overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (file.description.isNotBlank()) Text(file.description, style = SettingsStyle.description,
-            modifier = Modifier.padding(top = 4.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+            modifier = FileEntryDescTopModifier, maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (busy) Text("正在准备文件…", style = SettingsStyle.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+        FlowRow(horizontalArrangement = FileEntryActionsGap) {
             if (file.kind != FileActivityKind.DELETED) {
                 MenuRippleTextButton(onClick = onPreview, enabled = enabled) { Text("预览", style = MaterialTheme.typography.labelMedium) }
                 MenuRippleTextButton(onClick = onOpen, enabled = enabled) { Text("打开", style = MaterialTheme.typography.labelMedium) }
@@ -286,7 +299,13 @@ private fun ChatFileActivityEntry(
 }
 
 @Composable
-private fun ChatFilePreviewDialog(preview: LocalFilePreview, onDismiss: () -> Unit, onCopy: () -> Unit, onOpen: () -> Unit) {
+private fun ChatFilePreviewDialog(
+    preview: LocalFilePreview,
+    onDismiss: () -> Unit,
+    onCopyPath: () -> Unit,
+    onCopyContent: (() -> Unit)?,
+    onOpen: () -> Unit,
+) {
     val context = LocalContext.current
     SuixingDialog(
         onDismissRequest = onDismiss,
@@ -302,16 +321,20 @@ private fun ChatFilePreviewDialog(preview: LocalFilePreview, onDismiss: () -> Un
                     ImageRequest.Builder(context).data(File(preview.imagePath)).memoryCacheKey(preview.imageKey).build()
                 }
                 AsyncImage(request, contentDescription = preview.name, contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().height(300.dp))
+                    modifier = FilePreviewImageModifier)
             } else SelectionContainer {
-                Text(preview.content, modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                Text(preview.content, modifier = FilePreviewTextModifier
                     .verticalScroll(rememberScrollState()), style = MonoStyle)
             }
         },
         confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen(onDismiss) }) { Text("关闭") } },
         dismissButton = { dialog ->
             Row {
-                SuixingTextButton(onClick = onCopy) { Text("复制路径") }
+                if (onCopyContent != null) {
+                    SuixingTextButton(onClick = onCopyContent) { Text("复制内容") }
+                } else {
+                    SuixingTextButton(onClick = onCopyPath) { Text("复制路径") }
+                }
                 SuixingTextButton(onClick = { dialog.closeThen(onOpen) }) { Text("打开") }
             }
         },

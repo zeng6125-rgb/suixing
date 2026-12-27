@@ -1,7 +1,9 @@
 package com.suixing.agent.ui.settings
 
+import android.content.ClipData
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -20,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -36,11 +39,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,6 +69,7 @@ import com.suixing.agent.ui.components.StatusPill
 import com.suixing.agent.ui.components.SuixingCard
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import com.suixing.agent.ui.components.SuixingIconButton
 import com.suixing.agent.ui.components.SuixingOutlinedButton
 import com.suixing.agent.ui.components.SuixingTextButton
 import com.suixing.agent.ui.components.navBarPaddingExcludingIme
@@ -83,6 +90,8 @@ private val SshBadgeGap = Arrangement.spacedBy(6.dp)
 private val SshActionButtonModifier = Modifier.height(34.dp)
 private val SshActionButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
 private val SshActionIconModifier = Modifier.size(15.dp)
+private val SshActionSpinnerModifier = Modifier.size(14.dp)
+private val SshEyeIconModifier = Modifier.size(18.dp)
 private val SshAuthOptions = listOf("密码", "私钥")
 private val SshDialogScrollModifier = Modifier
     .fillMaxWidth()
@@ -96,6 +105,7 @@ internal fun SshSettingsScreen(
     onOpen: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
     val snackbar = remember { SnackbarHostState() }
     val config by Core.ssh.state.collectAsStateWithLifecycle()
 
@@ -107,11 +117,26 @@ internal fun SshSettingsScreen(
     var testResults by remember { mutableStateOf<Map<String, SshTestResult>>(emptyMap()) }
 
     LaunchedEffect(Unit) {
-        runCatching { Core.ssh.load() }
+        try {
+            Core.ssh.load()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+        }
     }
 
-    fun notify(message: String) {
-        scope.launch { snackbar.showSnackbar(message) }
+    val notify: (String) -> Unit = remember(scope, snackbar) {
+        { message: String ->
+            scope.launch { snackbar.showSnackbar(message) }
+        }
+    }
+    val copyText: (String, String, String) -> Unit = remember(scope, clipboard, notify) {
+        { label: String, value: String, toastText: String ->
+            scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, value)))
+                notify(toastText)
+            }
+        }
     }
 
     SettingsListScaffold(
@@ -228,51 +253,57 @@ internal fun SshSettingsScreen(
                     val testing = testingId == host.id
                     val connecting = connectingId == host.id
                     val testOutcome = testResults[host.id]
-                    SshHostCard(
-                        host = host,
-                        testing = testing,
-                        connecting = connecting,
-                        testResult = testOutcome,
-                        onConnect = {
-                            if (connectingId != null) return@SshHostCard
-                            connectingId = host.id
-                            scope.launch {
-                                try {
-                                    if (!Core.ssh.load().enabled) {
-                                        Core.ssh.setEnabled(true)
+                    val onConnectHost = remember(host.id, scope, onOpen, notify) {
+                        {
+                            if (connectingId == null) {
+                                connectingId = host.id
+                                scope.launch {
+                                    try {
+                                        if (!Core.ssh.load().enabled) {
+                                            Core.ssh.setEnabled(true)
+                                        }
+                                        Core.terminals.openSsh(host.id)
+                                        onOpen("terminal")
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (err: Throwable) {
+                                        notify("连接失败：${err.message ?: err.javaClass.simpleName}")
+                                    } finally {
+                                        connectingId = null
                                     }
-                                    Core.terminals.openSsh(host.id)
-                                    onOpen("terminal")
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (err: Throwable) {
-                                    notify("连接失败：${err.message ?: err.javaClass.simpleName}")
-                                } finally {
-                                    connectingId = null
                                 }
                             }
-                        },
-                        onTest = {
-                            if (testingId != null) return@SshHostCard
-                            testingId = host.id
-                            scope.launch {
-                                try {
-                                    val outcome = SshClient.testConnection(
-                                        host = host,
-                                        onTrustFingerprint = { fp -> Core.ssh.recordFingerprint(host.id, fp) },
-                                    )
-                                    testResults = testResults + (host.id to outcome)
-                                    if (!outcome.ok) notify(outcome.message)
-                                } finally {
-                                    testingId = null
+                            Unit
+                        }
+                    }
+                    val onTestHost = remember(host, scope, notify) {
+                        {
+                            if (testingId == null) {
+                                testingId = host.id
+                                scope.launch {
+                                    try {
+                                        val outcome = SshClient.testConnection(
+                                            host = host,
+                                            onTrustFingerprint = { fp -> Core.ssh.recordFingerprint(host.id, fp) },
+                                        )
+                                        testResults = testResults + (host.id to outcome)
+                                        if (!outcome.ok) notify(outcome.message)
+                                    } finally {
+                                        testingId = null
+                                    }
                                 }
                             }
-                        },
-                        onEdit = {
+                            Unit
+                        }
+                    }
+                    val onEditHost = remember(host) {
+                        {
                             editingHost = host
                             editorOpen = true
-                        },
-                        onResetFingerprint = {
+                        }
+                    }
+                    val onResetHostFingerprint = remember(host.id, host.displayName, scope, notify) {
+                        {
                             scope.launch {
                                 runCatching { Core.ssh.clearFingerprint(host.id) }
                                     .onSuccess { notify("已重置 ${host.displayName} 的主机指纹") }
@@ -281,8 +312,33 @@ internal fun SshSettingsScreen(
                                         notify("重置失败：${err.message ?: err.javaClass.simpleName}")
                                     }
                             }
-                        },
-                        onDelete = { deletingHost = host },
+                            Unit
+                        }
+                    }
+                    val onDeleteHost = remember(host) { { deletingHost = host } }
+                    val onCopyEndpoint = remember(host.endpointLabel, copyText) {
+                        { copyText("ssh_endpoint", host.endpointLabel, "已复制主机地址") }
+                    }
+                    val onCopyFingerprint = remember(host.knownHostFingerprint, copyText) {
+                        {
+                            if (host.knownHostFingerprint.isNotBlank()) {
+                                copyText("ssh_fingerprint", host.knownHostFingerprint, "已复制主机 SHA-256 指纹")
+                            }
+                        }
+                    }
+                    SshHostCard(
+                        host = host,
+                        testing = testing,
+                        connecting = connecting,
+                        testResult = testOutcome,
+                        onConnect = onConnectHost,
+                        onTest = onTestHost,
+                        onEdit = onEditHost,
+                        onResetFingerprint = onResetHostFingerprint,
+                        onDelete = onDeleteHost,
+                        onCopyEndpoint = onCopyEndpoint,
+                        onCopyFingerprint = onCopyFingerprint,
+                        modifier = Modifier.animateItem(),
                     )
                 }
             }
@@ -382,8 +438,17 @@ private fun SshHostCard(
     onEdit: () -> Unit,
     onResetFingerprint: () -> Unit,
     onDelete: () -> Unit,
+    onCopyEndpoint: () -> Unit,
+    onCopyFingerprint: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    SuixingCard {
+    val baseBadgeStyle = SettingsStyle.badge
+    val monoBadgeStyle = remember(baseBadgeStyle) { baseBadgeStyle.copy(fontFamily = FontFamily.Monospace) }
+    val fingerprintPreview = remember(host.knownHostFingerprint) {
+        val fp = host.knownHostFingerprint
+        if (fp.length <= 28) fp else "${fp.take(18)}…${fp.takeLast(8)}"
+    }
+    SuixingCard(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -395,10 +460,11 @@ private fun SshHostCard(
                 Spacer(SettingsStyle.SubtitleSpacerModifier)
                 Text(
                     text = host.endpointLabel,
-                    style = SettingsStyle.badge.copy(fontFamily = FontFamily.Monospace),
+                    style = monoBadgeStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(onClickLabel = "复制主机地址", onClick = onCopyEndpoint),
                 )
             }
             StatusPill(
@@ -417,11 +483,22 @@ private fun SshHostCard(
                 tone = if (host.allowAgentTools) Tone.WARN else Tone.OFF,
             )
         }
+        if (fingerprintPreview.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "指纹：$fingerprintPreview（点击复制）",
+                style = monoBadgeStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clickable(onClickLabel = "复制主机指纹", onClick = onCopyFingerprint),
+            )
+        }
         if (host.note.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(
                 text = host.note,
-                style = SettingsStyle.badge,
+                style = baseBadgeStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -431,7 +508,7 @@ private fun SshHostCard(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = outcome.message,
-                style = SettingsStyle.badge,
+                style = baseBadgeStyle,
                 color = if (outcome.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
             )
         }
@@ -449,7 +526,11 @@ private fun SshHostCard(
                 modifier = SshActionButtonModifier,
                 contentPadding = SshActionButtonPadding,
             ) {
-                Icon(suixingIcon(R.drawable.ic_terminal), null, modifier = SshActionIconModifier)
+                if (connecting) {
+                    CircularProgressIndicator(modifier = SshActionSpinnerModifier, strokeWidth = 1.8.dp)
+                } else {
+                    Icon(suixingIcon(R.drawable.ic_terminal), null, modifier = SshActionIconModifier)
+                }
                 Spacer(Modifier.width(5.dp))
                 Text(if (connecting) "连接中…" else "连接终端", style = SettingsStyle.metadata)
             }
@@ -459,6 +540,10 @@ private fun SshHostCard(
                 modifier = SshActionButtonModifier,
                 contentPadding = SshActionButtonPadding,
             ) {
+                if (testing) {
+                    CircularProgressIndicator(modifier = SshActionSpinnerModifier, strokeWidth = 1.8.dp)
+                    Spacer(Modifier.width(5.dp))
+                }
                 Text(if (testing) "测试中…" else "测试连接", style = SettingsStyle.metadata)
             }
             SuixingOutlinedButton(
@@ -496,11 +581,14 @@ private fun SshHostEditorDialog(
         mutableIntStateOf(if (initial?.authType == SshAuthType.PRIVATE_KEY) 1 else 0)
     }
     var password by remember(initial?.id) { mutableStateOf("") }
+    var showPassword by remember(initial?.id) { mutableStateOf(false) }
     var privateKey by remember(initial?.id) { mutableStateOf("") }
     var passphrase by remember(initial?.id) { mutableStateOf("") }
+    var showPassphrase by remember(initial?.id) { mutableStateOf(false) }
     var allowAgent by remember(initial?.id) { mutableStateOf(initial?.allowAgentTools ?: true) }
     var note by remember(initial?.id) { mutableStateOf(initial?.note.orEmpty()) }
     var keyImportMsg by remember(initial?.id) { mutableStateOf<String?>(null) }
+    var validationError by remember(initial?.id) { mutableStateOf<String?>(null) }
 
     val keyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -590,12 +678,23 @@ private fun SshHostEditorDialog(
                 if (authType == SshAuthType.PASSWORD) {
                     OutlinedTextField(
                         value = password,
-                        onValueChange = { password = it },
+                        onValueChange = { password = it; validationError = null },
                         label = { Text("密码") },
                         placeholder = {
                             Text(if (hasExistingPassword) "已保存密码，留空保持不变" else "输入 SSH 登录密码")
                         },
-                        visualTransformation = PasswordVisualTransformation(),
+                        trailingIcon = if (password.isNotEmpty()) {
+                            {
+                                SuixingIconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        suixingIcon(if (showPassword) R.drawable.ic_eye_off else R.drawable.ic_eye),
+                                        contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                                        modifier = SshEyeIconModifier,
+                                    )
+                                }
+                            }
+                        } else null,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = SshFillWidth,
                     )
@@ -616,7 +715,7 @@ private fun SshHostEditorDialog(
                     }
                     OutlinedTextField(
                         value = privateKey,
-                        onValueChange = { privateKey = it },
+                        onValueChange = { privateKey = it; validationError = null },
                         label = { Text("私钥（PEM / OpenSSH）") },
                         placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") },
                         minLines = 3,
@@ -628,12 +727,23 @@ private fun SshHostEditorDialog(
                     }
                     OutlinedTextField(
                         value = passphrase,
-                        onValueChange = { passphrase = it },
+                        onValueChange = { passphrase = it; validationError = null },
                         label = { Text("私钥口令（如未加密可留空）") },
                         placeholder = {
                             Text(if (!initial?.passphrase.isNullOrEmpty()) "已保存口令，留空保持不变" else "可选")
                         },
-                        visualTransformation = PasswordVisualTransformation(),
+                        trailingIcon = if (passphrase.isNotEmpty()) {
+                            {
+                                SuixingIconButton(onClick = { showPassphrase = !showPassphrase }) {
+                                    Icon(
+                                        suixingIcon(if (showPassphrase) R.drawable.ic_eye_off else R.drawable.ic_eye),
+                                        contentDescription = if (showPassphrase) "隐藏口令" else "显示口令",
+                                        modifier = SshEyeIconModifier,
+                                    )
+                                }
+                            }
+                        } else null,
+                        visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = SshFillWidth,
                     )
@@ -651,11 +761,18 @@ private fun SshHostEditorDialog(
                 }
                 OutlinedTextField(
                     value = note,
-                    onValueChange = { note = it },
+                    onValueChange = { note = it; validationError = null },
                     label = { Text("备注（可选，会提供给 AI 识别用途）") },
                     singleLine = true,
                     modifier = SshFillWidth,
                 )
+                validationError?.let { errText ->
+                    Text(
+                        text = errText,
+                        style = SettingsStyle.badge,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         },
         confirmButton = { dialog ->
@@ -679,7 +796,11 @@ private fun SshHostEditorDialog(
                         knownHostFingerprint = initial?.knownHostFingerprint.orEmpty(),
                         note = note,
                     )
-                    val checked = runCatching { SshStore.validateHost(draft) }.getOrNull() ?: return@SuixingTextButton
+                    val checked = runCatching { SshStore.validateHost(draft) }.getOrElse { err ->
+                        validationError = err.message ?: "配置格式有误，请检查主机地址与用户名"
+                        return@SuixingTextButton
+                    }
+                    validationError = null
                     dialog.closeThen { onSave(checked) }
                 },
             ) { Text("保存") }

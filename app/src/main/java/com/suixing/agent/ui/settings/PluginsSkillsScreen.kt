@@ -68,8 +68,21 @@ fun PluginsSkillsScreen(
     var skillUrlImport by remember { mutableStateOf(false) }
     var skillRefresh by remember { mutableIntStateOf(0) }
 
-    fun notify(text: String) {
-        scope.launch { snackbar.showSnackbar(text) }
+    val notify: (String) -> Unit = remember(scope, snackbar) {
+        { text: String ->
+            scope.launch { snackbar.showSnackbar(text) }
+        }
+    }
+    val onViewSkill: (Skill) -> Unit = remember { { skillViewing = it } }
+    val onDeleteSkill: (Skill) -> Unit = remember { { skillDeleting = it } }
+    val onToggleSkill: (Skill, Boolean) -> Unit = remember(scope, notify) {
+        { skill: Skill, enabled: Boolean ->
+            scope.launch {
+                Core.skills.setEnabled(skill.id, enabled)
+                skillRefresh++
+                notify(if (enabled) "已启用 ${skill.name}" else "已停用 ${skill.name}")
+            }
+        }
     }
 
     val folderImporter = rememberLauncherForActivityResult(
@@ -257,7 +270,7 @@ fun PluginsSkillsScreen(
         val activeState = tabStates[tab]
         if (tab == 0) {
             PluginsSection(
-                onNotify = ::notify,
+                onNotify = notify,
                 controller = pluginController,
                 listModifier = contentModifier,
                 contentPadding = listPadding,
@@ -267,15 +280,9 @@ fun PluginsSkillsScreen(
         } else {
             SkillsSection(
                 refresh = skillRefresh,
-                onView = { skillViewing = it },
-                onDelete = { skillDeleting = it },
-                onToggle = { skill, enabled ->
-                    scope.launch {
-                        Core.skills.setEnabled(skill.id, enabled)
-                        skillRefresh++
-                        notify(if (enabled) "已启用 ${skill.name}" else "已停用 ${skill.name}")
-                    }
-                },
+                onView = onViewSkill,
+                onDelete = onDeleteSkill,
+                onToggle = onToggleSkill,
                 listModifier = contentModifier,
                 contentPadding = listPadding,
                 listState = activeState,

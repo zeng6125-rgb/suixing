@@ -247,12 +247,18 @@ fun TerminalScreen(
                 }
             }
             connectingSsh?.let { target ->
-                Text(
-                    text = "正在通过 SSH 连接 $target…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+                Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp)
+                    Text(
+                        text = "正在通过 SSH 连接 $target…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             warning?.let {
                 Text(
@@ -273,16 +279,45 @@ fun TerminalScreen(
                     }
                 }
                 current.session != null -> key(current.info.id) {
-                    TerminalContent(current, "会话 ${entries.indexOf(current) + 1} · ${current.info.name}", chatId,
-                        onStop = { closing = current },
-                        onRemove = { remove(current) }, onError = { error = it }, modifier = Modifier.weight(1f))
+                    val sshHostId = remember(current.info.kind) {
+                        current.info.kind.takeIf { it.startsWith("ssh:") }?.removePrefix("ssh:")
+                    }
+                    val onStopCurrent = remember(current) { { closing = current } }
+                    val onRemoveCurrent = remember(current) { { remove(current) } }
+                    val onErrorCurrent = remember { { msg: String -> error = msg } }
+                    val onReconnectCurrent = remember(sshHostId, current.info.name, connectingSsh) {
+                        if (sshHostId != null && connectingSsh == null) {
+                            { openSshHost(sshHostId, current.info.name.removePrefix("SSH · ")) }
+                        } else {
+                            null
+                        }
+                    }
+                    TerminalContent(
+                        entry = current,
+                        title = "会话 ${entries.indexOf(current) + 1} · ${current.info.name}",
+                        chatId = chatId,
+                        onStop = onStopCurrent,
+                        onRemove = onRemoveCurrent,
+                        onReconnect = onReconnectCurrent,
+                        onError = onErrorCurrent,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 else -> Column(
                     modifier = Modifier.weight(1f).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(current.info.note ?: "会话已结束，请新建会话。")
-                    SuixingTextButton(onClick = { remove(current) }) { Text("移除记录") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (current.info.kind.startsWith("ssh:")) {
+                            val hostId = current.info.kind.removePrefix("ssh:")
+                            SuixingTextButton(
+                                enabled = connectingSsh == null,
+                                onClick = { openSshHost(hostId, current.info.name.removePrefix("SSH · ")) },
+                            ) { Text("重新连接") }
+                        }
+                        SuixingTextButton(onClick = { remove(current) }) { Text("移除记录") }
+                    }
                 }
             }
         }
@@ -401,8 +436,14 @@ private fun TerminalSessionsDialog(
 
 @Composable
 private fun TerminalContent(
-    entry: TerminalEntry, title: String, chatId: String, onStop: () -> Unit, onRemove: () -> Unit,
-    onError: (String) -> Unit, modifier: Modifier,
+    entry: TerminalEntry,
+    title: String,
+    chatId: String,
+    onStop: () -> Unit,
+    onRemove: () -> Unit,
+    onReconnect: (() -> Unit)?,
+    onError: (String) -> Unit,
+    modifier: Modifier,
 ) {
     val session = entry.session!!
     val status by session.status.collectAsStateWithLifecycle()
@@ -490,10 +531,21 @@ private fun TerminalContent(
     }
     if (details) SuixingDialog(onDismissRequest = { details = false }, title = { Text("会话信息") },
         text = { SelectionContainer {
+            val isSsh = entry.info.kind.startsWith("ssh:")
+            val isAndroid = entry.info.kind == "android"
             Text(listOfNotNull(
-                if (entry.info.kind == "android") "Android · 应用身份" else "Linux · 模拟 root",
-                "Shell：${session.shell}", "PID：${session.pid}",
-                if (entry.info.kind == "android") session.cwd else "/workspace → ${session.cwd}",
+                when {
+                    isSsh -> "SSH · 远程终端（实验性）"
+                    isAndroid -> "Android · 应用身份"
+                    else -> "Linux · 模拟 root"
+                },
+                "Shell：${session.shell}",
+                if (session.pid > 0) "PID：${session.pid}" else null,
+                when {
+                    isSsh -> "远端：${session.cwd}"
+                    isAndroid -> session.cwd
+                    else -> "/workspace → ${session.cwd}"
+                },
                 entry.info.note?.let { "启动说明：$it" },
             ).joinToString("\n"), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         } }, confirmButton = { dialog -> SuixingTextButton(onClick = { dialog.closeThen { details = false } }) { Text("完成") } })
@@ -575,8 +627,22 @@ private fun TerminalContent(
             onStop = onStop,
             onRemove = onRemove,
         )
-        if (!running || ended != null) Text(ended ?: sessionStatusLabel(status), style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = TerminalNoticePaddingModifier)
+        if (!running || ended != null) {
+            Row(
+                modifier = TerminalContentHeaderPaddingModifier,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = ended ?: sessionStatusLabel(status),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!running && onReconnect != null) {
+                    SuixingTextButton(onClick = onReconnect) { Text("重连") }
+                }
+            }
+        }
         if (historyLimited) Text("历史已达到保留上限，较早输出会被替换；开启日志可保存后续输出。",
             style = MaterialTheme.typography.labelSmall, modifier = TerminalNoticePaddingModifier)
         TerminalViewport(
