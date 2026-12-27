@@ -252,7 +252,11 @@ internal fun Modifier.popupMotion(state: PopupMotionState, origin: () -> Transfo
         // layer: the shadow is drawn by the node's own shadow modifier, inside this buffer.
         // ModulateAlpha is not an option either — it would show the shadow through the card.
         clip = false
-        alpha = state.opacity.value
+        val rawAlpha = state.opacity.value
+        // Above HWUI's NON_ZERO_ALPHA cull threshold (0.001f) yet < 1 LSB (0.002 * 255 = 0.51) so
+        // RenderThread pre-rasterizes glyphs, spot shadow, and the group-opacity layer on Frame 2
+        // instead of stalling the first visible frame of the 90–100ms enter curve.
+        alpha = if (rawAlpha == 0f && state.prewarming) 0.002f else rawAlpha
         scaleX = 0.96f + 0.04f * p
         scaleY = scaleX
         transformOrigin = origin()

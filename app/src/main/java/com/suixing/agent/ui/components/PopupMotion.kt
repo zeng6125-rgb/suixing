@@ -4,6 +4,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.IntOffset
@@ -18,6 +21,11 @@ import kotlinx.coroutines.launch
 internal class PopupMotionState(private val compact: Boolean = false) {
     val progress = Animatable(0f)
     val opacity = Animatable(0f)
+    /**
+     * Raised for one vsync after a cold Popup/Dialog window attaches so HWUI rasterizes & uploads
+     * the shadow, clip, glyphs, and group-opacity layer at sub-LSB alpha before [show] starts.
+     */
+    var prewarming by mutableStateOf(false)
     private val defaultExitDurationMs = if (compact) 90 else POPUP_ANIM_MS
     private val maxExitOpacityMs = if (compact) 90 else 100
     private val enterOpacity = tween<Float>(if (compact) 90 else 100)

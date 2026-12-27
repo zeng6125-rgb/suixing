@@ -282,3 +282,48 @@ internal fun miuixVectorFor(@DrawableRes resId: Int): ImageVector? = when (resId
     R.drawable.ic_x -> MiuixSymbolVectors.Close
     else -> null
 }
+
+/**
+ * Pre-builds lazily constructed MIUIX overlay/menu vectors off the main thread during post-startup
+ * maintenance so opening the first action menu, model sheet, or dialog never parses paths on Frame 1.
+ */
+internal fun warmOverlayIcons() {
+    MiuixSymbolVectors.Add
+    MiuixSymbolVectors.Back
+    MiuixSymbolVectors.Backup
+    MiuixSymbolVectors.ChevronBackward
+    MiuixSymbolVectors.ChevronForward
+    MiuixSymbolVectors.Close
+    MiuixSymbolVectors.Copy
+    MiuixSymbolVectors.Delete
+    MiuixSymbolVectors.Download
+    MiuixSymbolVectors.Edit
+    MiuixSymbolVectors.File
+    MiuixSymbolVectors.Folder
+    MiuixSymbolVectors.Help
+    MiuixSymbolVectors.Image
+    MiuixSymbolVectors.Info
+    MiuixSymbolVectors.More
+    MiuixSymbolVectors.Notes
+    MiuixSymbolVectors.Ok
+    MiuixSymbolVectors.Pin
+    MiuixSymbolVectors.Refresh
+    MiuixSymbolVectors.Report
+    MiuixSymbolVectors.SelectAll
+    MiuixSymbolVectors.Settings
+    MiuixSymbolVectors.Unpin
+    MiuixSymbolVectors.ZoomOut
+    miuixChevronDown
+    miuixChevronUp
+    MiuixHyperIcons.Bot
+    MiuixHyperIcons.Camera
+    MiuixHyperIcons.ChartColumn
+    MiuixHyperIcons.CircleCheck
+    MiuixHyperIcons.Clock
+    MiuixHyperIcons.Compass
+    MiuixHyperIcons.FolderOpen
+    MiuixHyperIcons.Globe
+    MiuixHyperIcons.ShieldUser
+    MiuixHyperIcons.Terminal
+    MiuixHyperIcons.Wrench
+}

@@ -4,11 +4,13 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationSource
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -35,11 +38,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -58,6 +65,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupPositionProvider
+import com.suixing.agent.core.Core
 import com.suixing.agent.ui.theme.LocalMiuixCornerScale
 import com.suixing.agent.ui.theme.miuixScaledCorner
 import kotlin.math.roundToInt
@@ -66,30 +74,49 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassBottomSheetDefaults
+import top.yukonga.miuix.kmp.glass.GlassDialogDefaults
 import top.yukonga.miuix.kmp.glass.GlassDropdownDefaults
 import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
 import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
 import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
 import top.yukonga.miuix.kmp.glass.GlassPopupSizing
+import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.glass.glassPopupAnchorValue
 import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.material.GlassShadows
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.PopupLayout
 
 private class GlassScene(val backdrop: LayerBackdrop) {
     var consumers by mutableIntStateOf(0)
+    var warmed: Boolean = false
 }
 
 private val LocalGlassScene = staticCompositionLocalOf<GlassScene?> { null }
 private val LocalPrewarmedGlassBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 
 private const val GLASS_POPUP_EXIT_MS = 360L
+private const val GLASS_PREWARM_IDLE_DELAY_MS = 350L
 private val GlassOverlayHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val GlassOverlayFillSizeModifier = Modifier.fillMaxSize()
 private val GlassOverlayFillSizeHighFpsModifier = Modifier
     .fillMaxSize()
     .preferredFrameRate(FrameRateCategory.High)
+// Above HWUI's NON_ZERO_ALPHA cull threshold (0.001f) yet < 1 LSB (0.002 * 255 = 0.51) so
+// RenderThread compiles & caches AGSL/Vulkan shaders invisibly during idle post-startup.
+private val GlassPrewarmHostModifier = Modifier.graphicsLayer { alpha = 0.002f }
+private val GlassPrewarmProbeModifier = Modifier.size(24.dp)
+private val GlassPrewarmBlurProbeModifier = Modifier
+    .size(16.dp)
+    .graphicsLayer {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            renderEffect = BlurEffect(4f, 4f, TileMode.Clamp)
+        }
+    }
+    .background(Color.White)
 private val ZeroWindowInsets = WindowInsets(0, 0, 0, 0)
 private val ZeroPaddingValues = PaddingValues(0.dp)
 private val GlassActionMenuContentPadding = PaddingValues(vertical = GlassPopupDefaults.ContentPaddingVertical)
@@ -128,7 +155,31 @@ internal fun MiuixOverlayHost(
 internal fun MiuixGlassHost(content: @Composable () -> Unit) {
     val backdrop = rememberLayerBackdrop(backgroundColor = MaterialTheme.colorScheme.background)
     val scene = remember(backdrop) { GlassScene(backdrop) }
+    var prewarmStep by remember(backdrop) { mutableIntStateOf(0) }
+    LaunchedEffect(backdrop, scene) {
+        if (!isRuntimeShaderSupported() || scene.warmed) return@LaunchedEffect
+        Core.startup.awaitMaintenance()
+        delay(GLASS_PREWARM_IDLE_DELAY_MS)
+        if (scene.consumers > 0 || scene.warmed) {
+            scene.warmed = true
+            return@LaunchedEffect
+        }
+        try {
+            // Frame 1: attach LayerBackdropNode and record one root backdrop frame.
+            prewarmStep = 1
+            withFrameNanos { }
+            // Frames 2-3: draw tiny sub-LSB probes so Skia/Vulkan compiles popup/dialog/sheet AGSL
+            // shaders and RenderEffect.BlurEffect into process caches before the user's first tap.
+            prewarmStep = 2
+            withFrameNanos { }
+            withFrameNanos { }
+            scene.warmed = true
+        } finally {
+            prewarmStep = 0
+        }
+    }
     val hasConsumers by remember(scene) { derivedStateOf { scene.consumers > 0 } }
+    val captureBackdrop = hasConsumers || prewarmStep > 0
     val backdropModifier = remember(backdrop) { GlassOverlayFillSizeModifier.layerBackdrop(backdrop) }
     CompositionLocalProvider(LocalGlassScene provides scene) {
         Scaffold(
@@ -136,10 +187,62 @@ internal fun MiuixGlassHost(content: @Composable () -> Unit) {
             contentWindowInsets = ZeroWindowInsets,
             containerColor = Color.Transparent,
         ) {
-            Box(if (hasConsumers) backdropModifier else GlassOverlayFillSizeModifier) {
-                content()
+            Box(GlassOverlayFillSizeModifier) {
+                Box(if (captureBackdrop) backdropModifier else GlassOverlayFillSizeModifier) {
+                    content()
+                }
+                if (prewarmStep == 2) {
+                    GlassOverlayShaderPrewarmProbes(backdrop = backdrop)
+                }
             }
         }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun GlassOverlayShaderPrewarmProbes(backdrop: LayerBackdrop) {
+    val popupVisuals = GlassPopupDefaults.visuals()
+    val dialogMaterial = GlassDialogDefaults.material()
+    val dialogStroke = GlassDialogDefaults.stroke()
+    val sheetMaterial = GlassBottomSheetDefaults.material()
+    val sheetStroke = GlassBottomSheetDefaults.stroke()
+    val probeShape = remember { GlassShape(8.dp) }
+    Row(modifier = GlassPrewarmHostModifier) {
+        Box(
+            modifier = GlassPrewarmProbeModifier.glassPanel(
+                backdrop = backdrop,
+                shape = probeShape,
+                style = popupVisuals.style,
+                material = popupVisuals.material,
+                stroke = popupVisuals.stroke,
+                shadow = popupVisuals.shadow,
+                shading = true,
+            ),
+        )
+        Box(
+            modifier = GlassPrewarmProbeModifier.glassPanel(
+                backdrop = backdrop,
+                shape = probeShape,
+                material = dialogMaterial,
+                stroke = dialogStroke,
+                shadow = GlassShadows.High,
+                shading = true,
+            ),
+        )
+        if (sheetMaterial != dialogMaterial || sheetStroke != dialogStroke) {
+            Box(
+                modifier = GlassPrewarmProbeModifier.glassPanel(
+                    backdrop = backdrop,
+                    shape = probeShape,
+                    material = sheetMaterial,
+                    stroke = sheetStroke,
+                    shadow = GlassShadows.High,
+                    shading = true,
+                ),
+            )
+        }
+        Box(modifier = GlassPrewarmBlurProbeModifier)
     }
 }
 
@@ -149,6 +252,7 @@ internal fun glassOverlayBackdrop(): LayerBackdrop? {
     val scene = LocalGlassScene.current ?: return null
     DisposableEffect(scene) {
         scene.consumers++
+        scene.warmed = true
         onDispose { scene.consumers-- }
     }
     return scene.backdrop
@@ -320,6 +424,16 @@ private fun MiuixGlassAnchoredPopupShell(
         val popupAnchor = rememberGlassPopupAnchor()
         val hostCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
         var anchorPositioned by remember { mutableStateOf(false) }
+        var enterReady by remember { mutableStateOf(false) }
+        LaunchedEffect(visible, anchorPositioned) {
+            if (visible && anchorPositioned && !enterReady) {
+                // Frame 1 mounted PopupLayout and incremented scene.consumers + positioned the anchor.
+                // Wait one vsync so Frame 2 finishes attaching LayerBackdropNode and recording the
+                // root scene before GlassDropdownPopup starts its spring enter curves on Frame 3.
+                withFrameNanos { }
+                enterReady = true
+            }
+        }
         val sizing = remember(minWidth, maxWidth, maxHeight) {
             GlassPopupSizing(
                 minWidth = minWidth,
@@ -335,22 +449,23 @@ private fun MiuixGlassAnchoredPopupShell(
                 }
             }
         }
+        val outsideTapModifier = remember {
+            GlassOverlayFillSizeModifier.pointerInput(Unit) {
+                detectTapGestures { latestOnDismiss() }
+            }
+        }
+        val hostContainerModifier = remember(bottomClearanceDp, hostCoords) {
+            GlassOverlayFillSizeModifier
+                .padding(bottom = bottomClearanceDp)
+                .onPlaced { hostCoords[0] = it }
+        }
         CompositionLocalProvider(LocalPrewarmedGlassBackdrop provides prewarmedBackdrop) {
             Box(GlassOverlayFillSizeHighFpsModifier) {
                 if (visible) {
                     // Catches outside taps inside any IME / upward-clearance area below the constrained surface.
-                    Box(
-                        GlassOverlayFillSizeModifier
-                            .pointerInput(Unit) {
-                                detectTapGestures { latestOnDismiss() }
-                            },
-                    )
+                    Box(outsideTapModifier)
                 }
-                Box(
-                    GlassOverlayFillSizeModifier
-                        .padding(bottom = bottomClearanceDp)
-                        .onPlaced { hostCoords[0] = it },
-                ) {
+                Box(hostContainerModifier) {
                     Spacer(
                         Modifier
                             .layout { measurable, _ ->
@@ -369,7 +484,7 @@ private fun MiuixGlassAnchoredPopupShell(
                             },
                     )
                     GlassDropdownPopup(
-                        show = visible && anchorPositioned,
+                        show = visible && enterReady,
                         onDismissRequest = onDismissCallback,
                         anchorBounds = spec.virtualAnchor,
                         backdrop = prewarmedBackdrop,

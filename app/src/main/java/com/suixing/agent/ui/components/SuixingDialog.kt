@@ -77,9 +77,15 @@ internal fun SuixingDialog(
     val dismissRequest = remember(scope) { { scope.closeThen { latestDismiss() } } }
 
     LaunchedEffect(Unit) {
-        // 等两帧：第 1 帧完成 Dialog 窗口创建，第 2 帧完成首帧子组合与渲染上传，不把冷启动算进动画。
-        withFrameNanos { }
-        withFrameNanos { }
+        // 等两帧：第 1 帧完成 Dialog 窗口创建，第 2 帧以不可见微透明度完成首帧子组合与 GPU 渲染上传，
+        // 避免冷启动卡顿挤占进场曲线。
+        try {
+            withFrameNanos { }
+            motion.prewarming = true
+            withFrameNanos { }
+        } finally {
+            motion.prewarming = false
+        }
         motion.show()
     }
 

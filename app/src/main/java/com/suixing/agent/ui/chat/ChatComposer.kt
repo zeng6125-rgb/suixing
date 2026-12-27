@@ -440,7 +440,9 @@ private fun ComposerOverlayScrimHost(
     val approvalOpen = overlayState.approvalOpen
     if (sheetOpen) {
         LaunchedEffect(onPrefetchWindows) {
-            withFrameNanos { }
+            // Wait past the enter animation (~180ms) before starting endpoint metadata prefetch
+            // so opening the generation picker never competes with network/state churn.
+            delay(220L)
             onPrefetchWindows()
         }
     }
@@ -1815,9 +1817,6 @@ private val AttachmentChipExit = fadeOut(tween(120, easing = FastOutLinearInEasi
     shrinkHorizontally(tween(165, easing = FastOutSlowInEasing))
 private val AttachmentEdgeFadeLeftColors = listOf(Color.Transparent, Color.Black)
 private val AttachmentEdgeFadeRightColors = listOf(Color.Black, Color.Transparent)
-private val AttachmentOffscreenLayerModifier = Modifier.graphicsLayer {
-    compositingStrategy = CompositingStrategy.Offscreen
-}
 
 @Immutable
 internal data class MountedAttachment(
@@ -1915,7 +1914,15 @@ private fun Modifier.horizontalScrollEdgeFade(
     scrollState: ScrollState,
     fadeWidth: Dp = 20.dp,
 ): Modifier = this
-    .then(AttachmentOffscreenLayerModifier)
+    // Allocate the offscreen GPU layer only when the strip actually overflows horizontally.
+    // Reading scrollState.maxValue inside graphicsLayer runs in the layer phase with zero recomposition.
+    .graphicsLayer {
+        compositingStrategy = if (scrollState.maxValue > 0) {
+            CompositingStrategy.Offscreen
+        } else {
+            CompositingStrategy.Auto
+        }
+    }
     .drawWithCache {
         val fadePx = minOf(fadeWidth.toPx(), size.width / 2f)
         val leftBrush = if (fadePx > 0f) {
@@ -1935,12 +1942,14 @@ private fun Modifier.horizontalScrollEdgeFade(
         onDrawWithContent {
             drawContent()
             if (fadePx <= 0f || leftBrush == null || rightBrush == null) return@onDrawWithContent
-            val (leftStrength, rightStrength) = horizontalEdgeFadeStrengths(
-                scrollValue = scrollState.value,
-                maxValue = scrollState.maxValue,
-                fadePx = fadePx,
-                isRtl = layoutDirection == LayoutDirection.Rtl,
-            )
+            val maxValue = scrollState.maxValue
+            if (maxValue <= 0) return@onDrawWithContent
+            val clamped = scrollState.value.coerceIn(0, maxValue)
+            val startStrength = (clamped / fadePx).coerceIn(0f, 1f)
+            val endStrength = ((maxValue - clamped) / fadePx).coerceIn(0f, 1f)
+            val isRtl = layoutDirection == LayoutDirection.Rtl
+            val leftStrength = if (isRtl) endStrength else startStrength
+            val rightStrength = if (isRtl) startStrength else endStrength
             if (leftStrength > 0f) {
                 val leftWidth = leftStrength * fadePx
                 val offset = fadePx - leftWidth

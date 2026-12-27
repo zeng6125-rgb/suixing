@@ -270,14 +270,20 @@ internal fun rememberMountedPopupMotion(visible: Boolean, compactMotion: Boolean
         if (visible) {
             keepMounted = true
             // A cold popup needs Frame 1 for WindowManager.addView and Frame 2 for its first
-            // ViewRootImpl subcomposition/measure/upload. Waiting two vsyncs keeps those cold
-            // spikes out of the 90-100ms enter curve; reversing an active exit skips the wait.
+            // ViewRootImpl subcomposition/measure + sub-LSB GPU upload. Waiting two vsyncs keeps
+            // those cold spikes out of the 90-100ms enter curve; reversing an active exit skips it.
             if (motion.opacity.value == 0f) {
-                androidx.compose.runtime.withFrameNanos { }
-                androidx.compose.runtime.withFrameNanos { }
+                try {
+                    androidx.compose.runtime.withFrameNanos { }
+                    motion.prewarming = true
+                    androidx.compose.runtime.withFrameNanos { }
+                } finally {
+                    motion.prewarming = false
+                }
             }
             motion.show()
         } else if (keepMounted) {
+            motion.prewarming = false
             motion.hide()
             keepMounted = false
         }

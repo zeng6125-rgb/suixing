@@ -17,6 +17,15 @@ class SuixingApplication : Application() {
             Core.startup.awaitMaintenance()
             Core.mcp.load()
         }
+        // Pre-build lazily parsed MIUIX menu/overlay ImageVectors off the main thread once
+        // startup finishes so the first popup/menu open does zero vector path parsing.
+        Core.appScope.launch {
+            Core.startup.awaitMaintenance()
+            try {
+                com.suixing.agent.ui.components.warmOverlayIcons()
+            } catch (_: Throwable) {
+            }
+        }
         // 老文件里的 API Key 是**明文**躺在 settings_json 里的：启动维护期一次性换成 Keystore
         // 密文（顺带把明文从文件里抹掉）。之后每次落盘都自动加密（见 SettingsRepository）。
         Core.appScope.launch {

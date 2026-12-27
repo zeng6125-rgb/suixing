@@ -1116,9 +1116,20 @@ internal fun MiuixActionMenu(
             }
         }
     }
+    var deferredShow by remember { mutableStateOf(false) }
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            // Defer cold open by one vsync so trigger-button ripple/rotation and any closing
+            // overlay settle before OverlayListPopup/WindowListPopup mounts and starts its spring.
+            if (!deferredShow) withFrameNanos { }
+            deferredShow = true
+        } else {
+            deferredShow = false
+        }
+    }
     if (overlayPaneTitle != null) {
         OverlayListPopup(
-            show = expanded,
+            show = deferredShow,
             popupModifier = MiuixOverlayHighFrameRateModifier,
             onDismissRequest = onDismissRequest,
             popupPositionProvider = MiuixOverlayMenuPositionProvider,
@@ -1132,7 +1143,7 @@ internal fun MiuixActionMenu(
         return
     }
     WindowListPopup(
-        show = expanded,
+        show = deferredShow,
         popupModifier = modifier.then(MiuixOverlayHighFrameRateModifier),
         onDismissRequest = onDismissRequest,
         maxHeight = maxHeight,

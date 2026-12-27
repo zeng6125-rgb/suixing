@@ -79,11 +79,19 @@ class PopupCompositionLifecycleTest {
     @Test fun `cold open defers motion past window setup frames while exit reversal does not`() = withHarness {
         start()
         visible = true
-        frames(3)
+        frames(1)
         val cold = requireNotNull(motion)
+        assertEquals("frame 1 keeps opacity 0 while attaching window", 0f, cold.opacity.value, 1e-6f)
+        assertFalse("frame 1 must not prewarm before window attach", cold.prewarming)
+        frames(1)
+        assertEquals("frame 2 keeps opacity 0 during GPU upload prewarm", 0f, cold.opacity.value, 1e-6f)
+        assertTrue("frame 2 must raise prewarming so HWUI prepares shadow and glyphs", cold.prewarming)
+        frames(1)
         assertEquals("cold open must stay at opacity 0 across window attach and first measure", 0f, cold.opacity.value, 1e-6f)
+        assertFalse("prewarming must clear once enter animation begins", cold.prewarming)
         settleOpen()
         assertEquals(1f, cold.opacity.value, 1e-6f)
+        assertFalse(cold.prewarming)
 
         visible = false
         frames(3)
@@ -91,6 +99,7 @@ class PopupCompositionLifecycleTest {
         visible = true
         frames(1)
         val reversalStart = cold.opacity.value
+        assertFalse("exit reversal must not enter cold prewarm", cold.prewarming)
         frames(2)
         assertTrue(
             "reversal must advance without waiting for cold-open setup frames ($reversalStart -> ${cold.opacity.value})",
