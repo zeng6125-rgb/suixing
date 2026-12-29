@@ -2,6 +2,9 @@ package com.suixing.agent.tools
 
 import com.suixing.agent.service.shellToolDrivesUi
 import com.suixing.agent.service.shellToolDrivesUiKotlin
+import io.mockk.every
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -10,6 +13,105 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class ShellInspectTest {
+    @Test fun nativeCandidatesStillRequireLocalActions() {
+        val remote = "adb shell input tap 1 2"
+        val mixed = "$remote; input tap 30 40"
+        val flags = NativeShellInspect.PRE_DRIVES_UI or NativeShellInspect.FX_TAP or NativeShellInspect.PRE_NEEDS_BASH
+        mockkObject(NativeShellInspect)
+        try {
+            every { NativeShellInspect.preInspect(any()) } returns
+                intArrayOf(flags, 1f.toBits(), 2f.toBits(), 0, 0, 0, 0, 0, 0)
+            val ignored = preInspectShellCommand(remote)
+            assertFalse(ignored.drivesUi)
+            assertFalse(ignored.fx.hasAny)
+            assertTrue(ignored.needsBash)
+            val local = preInspectShellCommand(mixed)
+            assertTrue(local.drivesUi)
+            assertTrue(local.fx.hasTap)
+            assertEquals(30f, local.fx.tapX)
+            assertEquals(40f, local.fx.tapY)
+        } finally {
+            unmockkObject(NativeShellInspect)
+        }
+    }
+
+    @Test fun typedTextAndLaunchExtrasAreNotAdditionalGestures() {
+        val typed = preInspectShellCommand("input text 'input tap 1 2; am start -n example/.Main'")
+        assertTrue(typed.drivesUi)
+        assertTrue(typed.fx.hasTextOrKey)
+        assertFalse(typed.fx.hasTap)
+        assertFalse(typed.fx.hasHandoff)
+
+        val launch = preInspectShellCommand("am start -n example/.Main --es query 'input tap 1 2'; input tap 30 40")
+        assertTrue(launch.fx.hasHandoff)
+        assertEquals(30f, launch.fx.tapX)
+        assertEquals(40f, launch.fx.tapY)
+    }
+
+    @Test fun remoteAdbAndPrintedExamplesDoNotDriveThePhone() {
+        val adb = "\"\$ADB\" -s \$T shell"
+        for (cmd in listOf(
+            "echo \"用 am start 启动桌面\"\n$adb \"am start -n example/.Main\" 2>&1",
+            "$adb \"input keyevent 3\"; sleep 2",
+            "adb -s tv shell input tap 12 34",
+            "adb shell 'sleep 1; input swipe 1 2 3 4'",
+            "echo 'input tap 10 20'",
+            "grep 'monkey -p demo 1' log",
+            "# input tap 10 20\nid",
+            "sh -c 'echo \"input tap 10 20\"'",
+            "cat <<'EOF' > /tmp/demo.sh\ninput tap 10 20\nam start -n example/.Main\nEOF",
+            "cat <<-EOF\n\tinput tap 10 20\n\tEOF",
+            "adb -s tv shell <<'EOF'\ninput keyevent 3\nEOF",
+            "cat <<< 'input tap 10 20'",
+        )) {
+            assertFalse(cmd, shellToolDrivesUiKotlin(cmd))
+            assertFalse(cmd, shellToolDrivesUi("bash", cmd))
+            val pre = preInspectShellCommand(cmd)
+            assertFalse(cmd, pre.drivesUi)
+            assertFalse(cmd, pre.fx.hasAny)
+        }
+    }
+
+    @Test fun mixedRemoteAndLocalCommandsOnlyDrawLocalGestures() {
+        val cmd = "adb shell 'input tap 1 2'; /system/bin/input tap 30 40"
+        val pre = preInspectShellCommand(cmd)
+        assertTrue(pre.drivesUi)
+        assertTrue(pre.fx.hasTap)
+        assertEquals(30f, pre.fx.tapX)
+        assertEquals(40f, pre.fx.tapY)
+        assertTrue(shellToolDrivesUiKotlin("su -c 'input keyevent 3'"))
+
+        val wrappedCompound = preInspectShellCommand("su -c 'sleep 1; /system/bin/input tap 50 60' 2>&1")
+        assertTrue(wrappedCompound.drivesUi)
+        assertTrue(wrappedCompound.fx.hasTap)
+        assertEquals(50f, wrappedCompound.fx.tapX)
+        assertEquals(60f, wrappedCompound.fx.tapY)
+
+        val wrappedMixed = preInspectShellCommand("su 0 -c \"input keyevent 4; adb shell 'input tap 99 99'\"")
+        assertTrue(wrappedMixed.drivesUi)
+        assertTrue(wrappedMixed.fx.hasTextOrKey)
+        assertFalse(wrappedMixed.fx.hasTap)
+
+        val trailingComment = preInspectShellCommand("input tap 10 20 # input swipe 1 2 3 4\nid")
+        assertTrue(trailingComment.drivesUi)
+        assertTrue(trailingComment.fx.hasTap)
+        assertEquals(10f, trailingComment.fx.tapX)
+        assertEquals(20f, trailingComment.fx.tapY)
+        assertFalse(trailingComment.fx.hasSwipe)
+
+        val virtualThenLocal = preInspectShellCommand("input -d 4 tap 1 2; input tap 70 80")
+        assertTrue(virtualThenLocal.drivesUi)
+        assertTrue(virtualThenLocal.fx.hasTap)
+        assertEquals(70f, virtualThenLocal.fx.tapX)
+        assertEquals(80f, virtualThenLocal.fx.tapY)
+
+        assertTrue(shellToolDrivesUiKotlin("am start-activity -n example/.Main"))
+        assertFalse(shellToolDrivesUiKotlin("am start-activity --display 4 -n example/.Main"))
+        assertTrue(shellToolDrivesUiKotlin("sh <<'EOF'\ninput tap 10 20\nEOF"))
+        assertTrue(shellToolDrivesUiKotlin("cat <<'EOF' | su\ninput tap 10 20\nEOF"))
+        assertTrue(shellToolDrivesUiKotlin("cat <<< 'ok'\ninput tap 10 20"))
+    }
+
     private val driveUiSamples = listOf(
         "input tap 10 20",
         "input -d 0 tap 10 20",

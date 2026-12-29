@@ -33,7 +33,8 @@ internal class UiOperationStatus {
     fun begin(label: String, owner: UiOperationOwner? = null, cancelRun: (() -> Boolean)? = null): Long {
         completed = null
         val operation = UiOperationSnapshot(label, owner, cancelRun = cancelRun)
-        if (owner != null) {
+        // 单次读屏仍显示实时状态和结果，只有本机控制动作能够开启跨工具的“正在思考”提示。
+        if (owner != null && (owner in sessions || uiOperationInjectsInput(label) || label == "正在打开应用")) {
             sessions.remove(owner)
             sessions[owner] = operation.copy(label = "正在思考")
             owners.value = sessions.keys.toSet()

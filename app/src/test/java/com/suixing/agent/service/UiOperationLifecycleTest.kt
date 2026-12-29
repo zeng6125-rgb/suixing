@@ -114,10 +114,27 @@ class UiOperationLifecycleTest {
         verify(exactly = 1) { TouchFx.endUiOperation(21L, true, cancelled = false) }
     }
 
+    @Test fun standaloneWaitDoesNotStartScreenFeedback() = runBlocking {
+        val result = ToolResult.success("已等待")
+        withContext(TerminalCaller("wait-chat", "wait-run")) {
+            assertSame(result, TouchFx.withUiOperation(context, "正在等待") { result })
+        }
+        verify(exactly = 0) { TouchFx.beginUiOperation(any(), any(), any(), any()) }
+    }
+
     @Test fun readingAndWaitingKeepControlsAvailable() = runBlocking {
         val result = ToolResult.success("已读取")
         assertSame(result, TouchFx.withUiOperation(context, "正在读取屏幕") { result })
-        assertSame(result, TouchFx.withUiOperation(context, "正在等待") { result })
+        val owner = UiOperationOwner("active-chat", "active-run")
+        val status = UiOperationStatus.shared
+        status.end(status.begin("正在点击", owner), completed = true, now = 0)
+        try {
+            withContext(TerminalCaller(owner.chatId, owner.runId)) {
+                assertSame(result, TouchFx.withUiOperation(context, "正在等待") { result })
+            }
+        } finally {
+            status.finish(owner)
+        }
 
         coVerify(exactly = 0) { TouchFx.withoutInputControls<ToolResult>(any()) }
         verify(exactly = 2) { TouchFx.endUiOperation(21L, true, cancelled = false) }

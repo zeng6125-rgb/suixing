@@ -338,8 +338,6 @@ class UiTools(
                     "再用 ui_tap / ui_swipe 按坐标操作。",
             )
         }
-        // 读屏也是一次 UI 操作（spec v2 §2）：回合照常开启/续期，边缘光因此亮 ~3s 后淡出。
-        if (displayId < 0) TouchFx.noteToolActivity(context, "ui_dump")
         val maxNodes = args.int("max_nodes", 140).coerceIn(10, 500)
         if (service != null) {
             val content = withContext(Dispatchers.Default) {

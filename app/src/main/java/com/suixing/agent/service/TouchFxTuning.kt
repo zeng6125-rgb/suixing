@@ -171,43 +171,251 @@ internal const val FX_BREATH_DEPTH = 0.06f
  */
 internal const val EPISODE_QUIET_MS = 20000L
 
-/** 开启/续期回合的工具（读屏也是 UI 操作）。 */
+/** 开启/续期回合的工具（仅包含真实驱动屏幕的控制工具，读屏不计入自动返回）。 */
 internal val FX_UI_EPISODE_TOOLS = setOf(
-    "ui_dump", "ui_screenshot",
     "ui_tap", "ui_long_press", "ui_swipe", "ui_click_text",
     "ui_type", "ui_type_into", "ui_key",
     "open_app", "app_action",
 )
 
-/** Shell commands only drive the UI when they actually contain a screen operation (lazy fallback when native is unavailable). */
-internal val FX_SHELL_UI_RE by lazy {
+private val FX_SHELL_UI_RE by lazy {
     Regex(
-        """\binput(?:\s+-d\s+(-?\d+))?\s+(?:tap|swipe|text|keyevent|longpress|draganddrop|drag|roll)\b|\bam\s+start\b([^;&|\n]*)|\bmonkey\b([^;&|\n]*)""",
+        """(?:input(?:\s+-d\s+(-?\d+))?\s+(?:tap|swipe|text|keyevent|longpress|draganddrop|drag|roll)(?=\s|$)|am\s+start(?:-activity)?(?=\s|$)(.*)|monkey(?=\s|$)(.*))""",
     )
 }
+private val FX_LOCAL_PREFIX by lazy {
+    Regex("""(?:(?:[A-Za-z_]\w*=(?:'[^']*'|"[^"]*"|\S+)|then|do|else|elif|exec|command|env|nohup|if|while|until|!)\s+)*+(?:/\S*/)?""")
+}
+private val FX_SHELL_WRAPPER by lazy { Regex("""(?:su(?:\s+(?:\d+|root))?|sh|bash)\s+-[a-z]*c\s+""") }
+private val FX_LOCAL_SHELL_HEAD by lazy { Regex("""(?:su|sh|bash)(?=\s|$)""") }
 private val FX_AM_DISPLAY_RE by lazy { Regex("""(?:^|\s)--display\s+(-?\d+)\b""") }
 private val FX_MONKEY_DISPLAY_RE by lazy { Regex("""(?:^|\s)--display-id\s+(-?\d+)\b""") }
 private val FX_MONKEY_PACKAGE_RE by lazy { Regex("""(?:^|\s)-p\s+\S+""") }
 
 internal fun shellToolDrivesUi(tool: String, detail: String?): Boolean {
     if ((tool != "run_shell" && tool != "bash") || detail == null) return false
-    NativeShellInspect.drivesUi(detail)?.let { return it }
+    if (NativeShellInspect.drivesUi(detail) == false) return false
     return shellToolDrivesUiKotlin(detail)
 }
 
-internal fun shellToolDrivesUiKotlin(detail: String): Boolean {
-    return FX_SHELL_UI_RE.findAll(detail).any { command ->
-        val appArgs = command.groups[2]?.value
-        val monkeyArgs = command.groups[3]?.value
-        val display = when {
-            appArgs != null -> FX_AM_DISPLAY_RE.find(appArgs)?.groupValues?.get(1)
-            monkeyArgs != null -> {
-                if (!FX_MONKEY_PACKAGE_RE.containsMatchIn(monkeyArgs)) return@any false
-                FX_MONKEY_DISPLAY_RE.find(monkeyArgs)?.groupValues?.get(1)
+internal fun shellToolDrivesUiKotlin(detail: String): Boolean = localScreenCommands(detail) != null
+
+// 原生扫描先筛关键词。只把本机执行的命令交给浮层和触点绘制，排除 adb shell 参数、heredoc 与注释文本。
+internal fun localScreenCommands(detail: String, depth: Int = 0): String? {
+    var first: String? = null
+    var combined: StringBuilder? = null
+    var start = 0
+    var quote: Char? = null
+    var i = 0
+    var lineHasLocalShell = false
+    var pendingHeredocs: ArrayDeque<Pair<String, Boolean>>? = null
+
+    fun appendMatch(cmd: String) {
+        if (first == null) first = cmd
+        else combined = (combined ?: StringBuilder(first)).append(';').append(cmd)
+    }
+
+    fun inspectSegment(raw: String) {
+        val segment = raw.trim()
+        if (segment.isEmpty()) return
+        val head = FX_LOCAL_PREFIX.matchAt(segment, 0)?.value?.length ?: 0
+        val wrapper = FX_SHELL_WRAPPER.matchAt(segment, head)
+        if (wrapper != null) {
+            if (depth < 3) {
+                val inner = unwrapShellArg(segment.substring(wrapper.range.last + 1))
+                localScreenCommands(inner, depth + 1)?.let(::appendMatch)
             }
-            else -> command.groups[1]?.value
+            return
         }
-        display == null || display == "0"
+        val cmd = segment.substring(head)
+        if (FX_LOCAL_SHELL_HEAD.matchAt(cmd, 0) != null) lineHasLocalShell = true
+        mainScreenAction(cmd)?.let(::appendMatch)
+    }
+
+    fun skipPendingHeredocs(afterNewline: Int): Int {
+        val queue = pendingHeredocs
+        if (queue == null || queue.isEmpty()) return afterNewline
+        val shouldSkip = !lineHasLocalShell
+        if (!shouldSkip) {
+            queue.clear()
+            return afterNewline
+        }
+        var cursor = afterNewline
+        while (queue.isNotEmpty() && cursor < detail.length) {
+            val (delim, stripTabs) = queue.removeFirst()
+            while (cursor < detail.length) {
+                val nl = detail.indexOf('\n', cursor)
+                val lineEnd = if (nl < 0) detail.length else nl
+                var contentEnd = lineEnd
+                if (contentEnd > cursor && detail[contentEnd - 1] == '\r') contentEnd--
+                var contentStart = cursor
+                if (stripTabs) {
+                    while (contentStart < contentEnd && detail[contentStart] == '\t') contentStart++
+                }
+                val matched = (contentEnd - contentStart == delim.length) &&
+                    detail.regionMatches(contentStart, delim, 0, delim.length)
+                cursor = if (nl < 0) detail.length else nl + 1
+                if (matched) break
+            }
+        }
+        queue.clear()
+        return cursor
+    }
+
+    while (i <= detail.length) {
+        val c = detail.getOrNull(i)
+        when {
+            c == '\\' && quote != '\'' -> i++
+            quote != null && c != null -> if (quote == c) quote = null
+            c == '\'' || c == '"' -> quote = c
+            c == '<' && detail.getOrNull(i - 1) != '<' &&
+                detail.getOrNull(i + 1) == '<' && detail.getOrNull(i + 2) != '<' -> {
+                val parsed = parseHeredocDelimiter(detail, i + 2)
+                if (parsed != null) {
+                    (pendingHeredocs ?: ArrayDeque<Pair<String, Boolean>>().also { pendingHeredocs = it })
+                        .addLast(parsed.first to parsed.second)
+                    i = parsed.third - 1
+                } else {
+                    i++
+                }
+            }
+            c == '#' && (i == start || detail[i - 1].isWhitespace()) -> {
+                inspectSegment(detail.substring(start, i))
+                val nl = detail.indexOf('\n', i)
+                if (nl < 0) {
+                    start = detail.length
+                    break
+                }
+                val next = skipPendingHeredocs(nl + 1)
+                lineHasLocalShell = false
+                start = next
+                i = next
+                continue
+            }
+            c == null || c == ';' || c == '&' || c == '|' || c == '\n' || c == '(' || c == ')' -> {
+                inspectSegment(detail.substring(start, i))
+                if (c == '\n') {
+                    val next = skipPendingHeredocs(i + 1)
+                    lineHasLocalShell = false
+                    start = next
+                    i = next
+                    continue
+                }
+                start = i + 1
+            }
+        }
+        i++
+    }
+    return combined?.toString() ?: first
+}
+
+private fun parseHeredocDelimiter(detail: String, from: Int): Triple<String, Boolean, Int>? {
+    var p = from
+    val stripTabs = detail.getOrNull(p) == '-'
+    if (stripTabs) p++
+    while (p < detail.length && (detail[p] == ' ' || detail[p] == '\t')) p++
+    if (p >= detail.length) return null
+    val out = StringBuilder()
+    var q: Char? = null
+    while (p < detail.length) {
+        val ch = detail[p]
+        if (q != null) {
+            if (ch == q) q = null else out.append(ch)
+            p++
+            continue
+        }
+        if (ch == '\'' || ch == '"') {
+            q = ch
+            p++
+            continue
+        }
+        if (ch == '\\' && p + 1 < detail.length) {
+            out.append(detail[p + 1])
+            p += 2
+            continue
+        }
+        if (ch.isWhitespace() || ch == ';' || ch == '&' || ch == '|' || ch == '<' || ch == '>' ||
+            ch == '(' || ch == ')' || ch == '#'
+        ) break
+        out.append(ch)
+        p++
+    }
+    if (out.isEmpty()) return null
+    return Triple(out.toString(), stripTabs, p)
+}
+
+private fun unwrapShellArg(raw: String): String {
+    val trimmed = raw.trimStart()
+    val first = trimmed.firstOrNull() ?: return ""
+    if (first != '\'' && first != '"') return trimmed
+    val out = StringBuilder(trimmed.length)
+    var i = 0
+    while (i < trimmed.length) {
+        val ch = trimmed[i]
+        when {
+            ch == '\'' -> {
+                i++
+                val close = trimmed.indexOf('\'', i)
+                if (close < 0) {
+                    out.append(trimmed, i, trimmed.length)
+                    return out.toString()
+                }
+                out.append(trimmed, i, close)
+                i = close + 1
+            }
+            ch == '"' -> {
+                i++
+                while (i < trimmed.length) {
+                    val cur = trimmed[i]
+                    if (cur == '\\' && i + 1 < trimmed.length) {
+                        val next = trimmed[i + 1]
+                        if (next == '"' || next == '\\' || next == '$' || next == '`') {
+                            out.append(next)
+                            i += 2
+                            continue
+                        }
+                    }
+                    if (cur == '"') {
+                        i++
+                        break
+                    }
+                    out.append(cur)
+                    i++
+                }
+            }
+            ch == '\\' && i + 1 < trimmed.length -> {
+                out.append(trimmed[i + 1])
+                i += 2
+            }
+            ch.isWhitespace() || ch == '<' || ch == '>' -> break
+            else -> {
+                out.append(ch)
+                i++
+            }
+        }
+    }
+    return out.toString()
+}
+
+private fun mainScreenAction(cmd: String): String? {
+    val command = FX_SHELL_UI_RE.matchAt(cmd, 0) ?: return null
+    val appArgs = command.groups[2]?.value
+    val monkeyArgs = command.groups[3]?.value
+    val display = when {
+        appArgs != null -> FX_AM_DISPLAY_RE.find(appArgs)?.groupValues?.get(1)
+        monkeyArgs != null -> {
+            if (!FX_MONKEY_PACKAGE_RE.containsMatchIn(monkeyArgs)) return null
+            FX_MONKEY_DISPLAY_RE.find(monkeyArgs)?.groupValues?.get(1)
+        }
+        else -> command.groups[1]?.value
+    }
+    if (display != null && display != "0") return null
+    // 触点扫描只需要动作类型，启动参数和输入正文中也可能含有其他命令。
+    return when {
+        appArgs != null -> if ("input" in appArgs) "am start" else cmd
+        monkeyArgs != null -> if ("input" in monkeyArgs) "monkey" else cmd
+        command.value.endsWith("text") && command.range.last < cmd.lastIndex -> "input text _"
+        else -> cmd
     }
 }
 

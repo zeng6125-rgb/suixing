@@ -478,7 +478,9 @@ object TouchFx {
     internal suspend inline fun withUiOperation(context: Context, label: String?, crossinline block: suspend () -> ToolResult): ToolResult {
         if (label == null) return block()
         val caller = currentCoroutineContext()[TerminalCaller]
-        val token = beginUiOperation(context, label, caller?.let { UiOperationOwner(it.chatId, it.runId) }, caller?.cancelRun)
+        val owner = caller?.let { UiOperationOwner(it.chatId, it.runId) }
+        if (label == "正在等待" && (owner == null || owner !in operations.ownersFlow.value)) return block()
+        val token = beginUiOperation(context, label, owner, caller?.cancelRun)
         var completed = false
         var cancelled = false
         return try {

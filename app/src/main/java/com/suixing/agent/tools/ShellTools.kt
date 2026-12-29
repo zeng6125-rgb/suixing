@@ -6,7 +6,7 @@ import com.suixing.agent.capability.Shell
 import com.suixing.agent.capability.ShellResult
 import com.suixing.agent.capability.ShellTier
 import com.suixing.agent.service.TouchFx
-import com.suixing.agent.service.shellToolDrivesUi
+import com.suixing.agent.service.localScreenCommands
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -332,7 +332,7 @@ class ShellTools(
         // After the privilege check, so nothing flashes for a command that never runs.
         val root = channel == ShellTier.ROOT
         return@withContext TouchFx.withUiOperation(context, if (action == "start") "正在打开应用" else null) {
-            drawInputFx(command, tool = "app_action")
+            drawInputFx(command, tool = "app_action", precomputed = if (action == "start") null else EMPTY_INPUT_FX)
             val result = if (root) Shell.root(command) else Shell.shizuku(command)
             val label = if (root) "root" else "shizuku(shell)"
             val prefix = "[$label] exit=${result.exitCode}\n"
@@ -524,7 +524,12 @@ internal fun preInspectShellCommand(command: String): ShellPreInspection {
     if (words != null && words.isNotEmpty()) {
         val flags = words[0]
         val fxFlags = flags and 0x3F
-        val fx = if (fxFlags == 0 || words.size < 9) {
+        val local = if (flags and NativeShellInspect.PRE_DRIVES_UI != 0) localScreenCommands(command) else null
+        val fx = if (local == null) {
+            EMPTY_INPUT_FX
+        } else if (local != command) {
+            inspectInputFx(local)
+        } else if (fxFlags == 0 || words.size < 9) {
             EMPTY_INPUT_FX
         } else {
             InputFxInspection(
@@ -548,15 +553,16 @@ internal fun preInspectShellCommand(command: String): ShellPreInspection {
         }
         return ShellPreInspection(
             fx = fx,
-            drivesUi = (flags and NativeShellInspect.PRE_DRIVES_UI) != 0,
+            drivesUi = local != null,
             readOnly = (flags and NativeShellInspect.PRE_READ_ONLY) != 0,
             needsBash = (flags and NativeShellInspect.PRE_NEEDS_BASH) != 0,
             isSettingPut = (flags and NativeShellInspect.PRE_SETTING_PUT) != 0,
         )
     }
+    val local = localScreenCommands(command)
     return ShellPreInspection(
-        fx = inspectInputFxKotlin(command),
-        drivesUi = shellToolDrivesUi("run_shell", command),
+        fx = if (local == null) EMPTY_INPUT_FX else inspectInputFxKotlin(local),
+        drivesUi = local != null,
         readOnly = isLikelyReadOnlyShellCommand(command),
         needsBash = shellNeedsBashKotlin(command),
         isSettingPut = command.contains("settings") && parseSettingWriteKotlin(command) != null,

@@ -185,7 +185,7 @@ class UiOperationStatusTest {
         val secondOwner = UiOperationOwner("second-chat", "second-run")
         val first = status.begin("正在点击", firstOwner)
         status.end(first, completed = true, now = 100)
-        val second = status.begin("正在读取屏幕", secondOwner)
+        val second = status.begin("正在打开应用", secondOwner)
         status.end(second, completed = true, now = 200)
         assertEquals(UiOperationSnapshot("正在思考", secondOwner), status.snapshot(1_000))
 
@@ -195,9 +195,22 @@ class UiOperationStatusTest {
         assertEquals(UiOperationSnapshot("正在思考", firstOwner), status.snapshot(1_900))
     }
 
+    @Test fun standaloneScreenReadsDoNotLeaveAThinkingSession() {
+        val status = UiOperationStatus()
+        val owner = UiOperationOwner("screen-chat", "screen-run")
+        for (label in listOf("正在截图", "正在读取屏幕", "正在识别应用")) {
+            val token = status.begin(label, owner)
+            assertEquals(label, status.current(0))
+            assertTrue(status.end(token, completed = true, now = 100))
+            assertFalse(status.hasSession)
+            assertNull(status.snapshot(900))
+        }
+    }
+
     @Test fun screenshotRestoresThinkingAfterTheCompletionHoldExpires() {
         val status = UiOperationStatus()
         val owner = UiOperationOwner("screen-chat", "screen-run")
+        status.end(status.begin("正在点击", owner), completed = true, now = 0)
         val token = status.begin("正在截图", owner)
         status.hideForCapture()
 
@@ -304,6 +317,7 @@ class UiOperationStatusTest {
     @Test fun captureVisibilityDoesNotEndTheLogicalSession() {
         val status = UiOperationStatus()
         val owner = UiOperationOwner("screen-chat", "screen-run")
+        status.end(status.begin("正在点击", owner), completed = true, now = 0)
         val token = status.begin("正在截图", owner)
         status.hideForCapture()
         status.hideForCapture()
