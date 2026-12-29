@@ -214,7 +214,7 @@ class SubagentContinuationHardeningTest {
         val client = mockk<LlmClient> {
             coEvery { complete(any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
                 val messages = secondArg<List<ChatMessage>>()
-                seenMessages.complete(messages)
+                seenMessages.complete(messages.toList())
                 AssistantTurn("final answer", emptyList(), "stop")
             }
         }

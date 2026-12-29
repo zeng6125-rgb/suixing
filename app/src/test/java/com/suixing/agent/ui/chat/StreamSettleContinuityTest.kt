@@ -43,6 +43,7 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +52,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -76,18 +78,20 @@ class StreamSettleContinuityTest {
                 LivePart.Thinking("reasoning"),
                 LivePart.Text("already generated answer"),
             )
-            val source = flowOf(
-                LiveContent("chat-1", "run-1", liveParts),
+            val firstRender = CompletableDeferred<Unit>()
+            val source = flow {
+                emit(LiveContent("chat-1", "run-1", liveParts))
+                firstRender.await()
                 // Mirrors endSession clearing liveRunId/liveParts before screenState unmounts LiveTranscriptRow.
-                LiveContent("chat-1", "", emptyList()),
-            )
+                emit(LiveContent("chat-1", "", emptyList()))
+            }
             val emissions = projectLiveContent(
                 source = source,
                 projection = LivePartProjection("run-1"),
                 chatId = "chat-1",
                 runId = "run-1",
                 showReasoning = true,
-            ).toList()
+            ).onEach { firstRender.complete(Unit) }.toList()
 
             assertEquals("mismatched post-endSession empty snapshot must not wipe live parts", 1, emissions.size)
             assertEquals("run-1", emissions.single().first.runId)
