@@ -3,6 +3,8 @@ package com.suixing.agent.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -227,20 +229,23 @@ internal const val MENU_EXIT_MS = 140L
 internal const val POPUP_ANIM_MS = 110
 
 internal val PopupShadowMargin = PopupShadowMarginDp.dp
+internal val PopupContentInset = 16.dp
+internal val PopupIconModifier = Modifier.size(18.dp)
+internal val PopupIconGap = Modifier.width(10.dp)
 
 /** Default content padding for detail and slider popup cards. */
 internal val PopupCardPadding = androidx.compose.foundation.layout.PaddingValues(
-    horizontal = 18.dp,
+    horizontal = PopupContentInset,
     vertical = 14.dp,
 )
 
 /** Tighter vertical content padding for small floating list-item popups. */
 internal val PopupListPadding = androidx.compose.foundation.layout.PaddingValues(
-    horizontal = 18.dp,
+    horizontal = PopupContentInset,
     vertical = 6.dp,
 )
 
-internal val PopupListIconOffset = Modifier.offset(x = (-6).dp)
+internal val PopupListIconOffset = Modifier.offset(x = (-4).dp)
 
 /** Read animation frames in the layer, keeping content measurement and popup anchors stable. */
 internal fun Modifier.popupMotion(state: PopupMotionState, origin: () -> TransformOrigin = { TransformOrigin.Center }): Modifier =

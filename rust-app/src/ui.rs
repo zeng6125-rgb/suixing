@@ -1526,7 +1526,7 @@ impl RustApplication {
             style.visuals.extreme_bg_color = gray(if dark { 18 } else { 248 });
             style.visuals.faint_bg_color = gray(if dark { 32 } else { 246 });
             style.visuals.hyperlink_color = foreground;
-            style.visuals.code_bg_color = gray(if dark { 34 } else { 243 });
+            style.visuals.code.bg_color = gray(if dark { 34 } else { 243 });
             if palette == 2 {
                 style.visuals.panel_fill = if dark {
                     Color32::from_rgb(38, 38, 36)
@@ -1588,7 +1588,7 @@ impl RustApplication {
                 style.visuals.extreme_bg_color = extreme;
                 style.visuals.faint_bg_color = faint;
                 style.visuals.hyperlink_color = primary;
-                style.visuals.code_bg_color = code;
+                style.visuals.code.bg_color = code;
                 style.visuals.window_stroke = Stroke::new(1.0, border);
                 style.visuals.selection.bg_fill = selection;
                 style.visuals.selection.stroke = Stroke::new(1.0, selection_text);
@@ -3939,7 +3939,7 @@ mod startup_tests {
             RustApplication::new(&creation, root).with_runtime(Err("后台启动失败".into()));
         let mut frame = eframe::Frame::_new_kittest();
         let render = |app: &mut RustApplication, frame: &mut eframe::Frame| {
-            context.run_ui(
+            let mut output = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -3948,7 +3948,9 @@ mod startup_tests {
                     ..Default::default()
                 },
                 |ui| eframe::App::ui(app, ui, frame),
-            )
+            );
+            output.textures_delta.clear();
+            output
         };
         assert!(!render(&mut app, &mut frame).shapes.is_empty());
         assert_eq!(app.state.notice.as_ref().unwrap().text, "后台启动失败");
@@ -4004,7 +4006,7 @@ mod startup_tests {
             first_run_legacy_data: Ok(false),
         });
         let mut frame = eframe::Frame::_new_kittest();
-        let output = context.run_ui(
+        let mut output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -4014,6 +4016,7 @@ mod startup_tests {
             },
             |ui| eframe::App::ui(&mut app, ui, &mut frame),
         );
+        output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
         assert_eq!(
             app.composer_placeholder

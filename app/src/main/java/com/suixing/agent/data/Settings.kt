@@ -539,6 +539,8 @@ data class AppSettings(
      * 回车变成换行。false 时回车只换行，提交交给发送键。
      */
     val enterKeySends: Boolean = true,
+    /** 工作步骤展示，0 详细，1 标准，2 简洁。 */
+    val workStepDetail: Int = 1,
 ) {
     val configured: Boolean get() = apiKey.isNotBlank() && model.isNotBlank() && baseUrl.isNotBlank()
 

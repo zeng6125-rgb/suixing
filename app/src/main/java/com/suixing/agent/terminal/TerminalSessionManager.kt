@@ -42,6 +42,7 @@ internal class TerminalSessionManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob(appScope.coroutineContext[Job]) + runtime.main)
     private val mutex = Mutex()
+    private var pendingSsh = 0
     private val _entries = MutableStateFlow<List<TerminalEntry>>(emptyList())
     val entries = _entries.asStateFlow()
     val openRequested = MutableStateFlow(false)
@@ -75,11 +76,21 @@ internal class TerminalSessionManager(
         loaded = true
     }
 
+    private fun checkCapacityLocked() {
+        check(pendingSsh + _entries.value.count { it.info.phase == "running" } < 4) {
+            "最多同时运行 4 个终端会话，请先停止一个"
+        }
+    }
+
     suspend fun open(kind: String = "android", caller: TerminalCaller? = null): TerminalEntry = mutex.withLock {
       withContext(NonCancellable) {
         loadLocked()
-        check(_entries.value.count { it.info.phase == "running" } < 4) { "最多同时运行 4 个终端会话，请先停止一个" }
-        val plan = if (kind == "android") runtime.androidPlan(context) else {
+        checkCapacityLocked()
+        val plan = if (kind == "android") {
+            val base = runtime.androidPlan(context)
+            val cwd = kotlin.coroutines.coroutineContext[com.suixing.agent.tools.ToolWorkspace]?.directory?.absolutePath
+            if (cwd == null || cwd == base.cwd) base else base.copy(cwd = cwd, environment = base.environment + ("HOME" to cwd))
+        } else {
             linux.load()
             linux.launch(kind)
         }
@@ -140,26 +151,30 @@ internal class TerminalSessionManager(
     }
 
     /** Opens an experimental interactive SSH PTY session reusing the shared 4-session terminal shell. */
-    suspend fun openSsh(hostId: String, caller: TerminalCaller? = null): TerminalEntry = mutex.withLock {
-        withContext(NonCancellable) {
+    suspend fun openSsh(hostId: String, caller: TerminalCaller? = null): TerminalEntry {
+        val store = ssh ?: error("SSH 模块未初始化")
+        val config = store.load()
+        check(config.enabled) { "请先在「设置 → SSH 远程连接」开启实验性 SSH 功能" }
+        val host = config.hosts.firstOrNull { it.id == hostId } ?: error("找不到指定的 SSH 主机")
+        // Reserve capacity without holding the session list lock across network I/O.
+        mutex.withLock {
             loadLocked()
-            check(_entries.value.count { it.info.phase == "running" } < 4) { "最多同时运行 4 个终端会话，请先停止一个" }
-            val store = ssh ?: error("SSH 模块未初始化")
-            val config = store.load()
-            check(config.enabled) { "请先在「设置 → SSH 远程连接」开启实验性 SSH 功能" }
-            val host = config.hosts.firstOrNull { it.id == hostId } ?: error("找不到指定的 SSH 主机")
-            val connection = SshClient.openShell(
-                host = host,
-                columns = 80,
-                rows = 24,
-                onTrustFingerprint = { fp -> store.recordFingerprint(host.id, fp) },
-            )
-            val transport = SshShellTransport(connection)
+            checkCapacityLocked()
+            pendingSsh += 1
+        }
+        val request = currentCoroutineContext()
+        val connection = runCatching {
+            SshClient.openShell(host) { fp -> store.recordFingerprint(host.id, fp) }
+        }
+        return withContext(NonCancellable) { mutex.withLock {
+            pendingSsh--
+            val transport = SshShellTransport(connection.getOrThrow())
             val retained = _entries.value
             val previousSelectedId = selectedId
             var ownedSession: TerminalSession? = null
             var publishedId: String? = null
             try {
+                request.ensureActive()
                 val id = UUID.randomUUID().toString()
                 val label = "SSH · ${host.displayName}"
                 val plan = TerminalLaunch(
@@ -241,7 +256,7 @@ internal class TerminalSessionManager(
                 }
                 throw failure
             }
-        }
+        } }
     }
 
     fun session(id: String): TerminalSession =

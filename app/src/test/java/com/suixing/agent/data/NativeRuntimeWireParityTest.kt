@@ -223,6 +223,7 @@ class NativeRuntimeWireParityTest {
         if (draft.reasoning != null) flags = flags or NativeRuntimeWire.LD_BIT_REASONING
         if (draft.messages.isNotEmpty()) flags = flags or NativeRuntimeWire.LD_BIT_MESSAGES
         if (draft.messageSnapshot != null) flags = flags or NativeRuntimeWire.LD_BIT_MESSAGE_SNAPSHOT
+        if (draft.pendingPrompt != null) flags = flags or NativeRuntimeWire.LD_BIT_PENDING_PROMPT
         scratch.putInt(flags)
         writeUtf16(scratch, draft.chatId)
         writeUtf16(scratch, draft.runId)
@@ -230,6 +231,7 @@ class NativeRuntimeWireParityTest {
         writeUtf16(scratch, draft.text)
         draft.reasoning?.let { writeUtf16(scratch, it) }
         draft.messageSnapshot?.let { writeUtf16(scratch, it) }
+        draft.pendingPrompt?.let { writeUtf16(scratch, it) }
         if (draft.messages.isNotEmpty()) {
             scratch.putInt(draft.messages.size)
             for (m in draft.messages) writeStoredMessage(scratch, m)
@@ -383,6 +385,7 @@ class NativeRuntimeWireParityTest {
             reasoning = "思考中",
             messages = emptyList(),
             messageSnapshot = "c1.live-uuid.messages",
+            pendingPrompt = "@prompt:目录",
         )
         val draftInline = LiveDraft(
             chatId = "c2",
@@ -490,13 +493,14 @@ class NativeRuntimeWireParityTest {
         assertEquals(rec.finishedAt, packedRec.longs[2])
         assertTrue((packedRec.ints[0] and NativeRuntimeWire.ENC_CR_FINISHED_AT_PRESENT) != 0)
 
-        val draft = LiveDraft("c1", "r1", 42L, "hello", "think", sampleMessages(), "snap")
+        val draft = LiveDraft("c1", "r1", 42L, "hello", "think", sampleMessages(), "snap", "@prompt:目录")
         val packedDraft = checkNotNull(NativeRuntimeWire.packLiveDraftEncode(draft))
         assertEquals("c1", packedDraft.strings[0])
         assertEquals("r1", packedDraft.strings[1])
         assertEquals("hello", packedDraft.strings[2])
         assertEquals("think", packedDraft.strings[3])
         assertEquals("snap", packedDraft.strings[4])
+        assertEquals("@prompt:目录", packedDraft.strings[5])
         assertEquals(42L, packedDraft.longs[0])
         assertEquals(3, packedDraft.ints[0])
 

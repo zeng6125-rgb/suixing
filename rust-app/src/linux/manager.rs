@@ -82,7 +82,7 @@ fn token(key: &OperationKey) -> String {
     if let Some(chat) = &key.conversation_id {
         hash.update(chat.as_bytes());
     }
-    format!("o{:x}", hash.finalize())
+    format!("o{}", hex::encode(hash.finalize()))
 }
 impl Manager {
     pub fn open(config: Config) -> Result<Arc<Self>, String> {
@@ -851,7 +851,7 @@ impl Manager {
                     if count-progress>=1024*1024{self.update(id,Phase::Downloading,Some(count))?;progress=count;}
                 }
                 file.sync_all().map_err(|_|"Linux归档同步失败")?;self.update(id,Phase::Verifying,Some(count))?;
-                if count!=distro.spec().download_bytes||format!("{:x}",hash.finalize())!=distro.spec().sha256{return Err("Linux归档SHA256或长度不匹配，未解压执行".into());}Ok(())
+                if count!=distro.spec().download_bytes||hex::encode(hash.finalize())!=distro.spec().sha256{return Err("Linux归档SHA256或长度不匹配，未解压执行".into());}Ok(())
             };
             tokio::pin!(download);
             loop{tokio::select!{result=&mut download=>return result,_=tokio::time::sleep(Duration::from_millis(50))=>control.check()?}}

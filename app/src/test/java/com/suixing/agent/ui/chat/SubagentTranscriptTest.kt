@@ -21,6 +21,20 @@ class SubagentTranscriptTest {
     private fun rows(value: ChildRunRecord) = subagentTranscript(value, subagentHistory(value.messages))
     private fun toolParts(rows: List<ChatRow>) = rows.flatMap { it.parts }.filterIsInstance<Part.Tools>().flatMap { it.calls }
 
+    @Test fun skillHeaderKeepsItsPositionWhenAnotherCallStartsAndHistoryCatchesUp() {
+        val skill = StoredMessage("skill", Roles.TOOL, toolName = "skill_read", toolArgs = """{"name":"report"}""")
+        val list = StoredMessage("list", Roles.TOOL, toolName = "list_dir", toolArgs = "{}")
+        val read = StoredMessage("read", Roles.TOOL, toolName = "read_file", toolArgs = "{}")
+        val pending = record(listOf(input, skill, list)).copy(currentTool = "read_file", currentToolArgs = "{}")
+        val settled = pending.copy(messages = pending.messages + read)
+        for (entry in listOf(pending, settled)) {
+            val visible = rows(entry).last().parts.visibleProcessParts(true)
+            assertEquals(listOf(listOf("skill_read"), listOf("list_dir", "read_file")),
+                visible.map { (it as Part.Tools).calls.map(ToolLine::name) })
+            assertEquals(listOf("child:tools:0", "child:tools:1"), processFoldSlots(visible, "child"))
+        }
+    }
+
     @Test fun liveRoundExtendsCommittedReplyAndSettlesWithoutDuplicatingText() {
         val first = StoredMessage("round1", Roles.ASSISTANT, "I will inspect it.", runId = "child-run")
         val tool = StoredMessage("result", Roles.TOOL, toolName = "read_file", toolArgs = "{}", runId = "child-run")

@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.chat
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,8 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +31,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,6 +42,9 @@ import com.suixing.agent.data.TODO_IN_PROGRESS
 import com.suixing.agent.data.TodoItem
 import com.suixing.agent.data.label
 import com.suixing.agent.ui.components.MenuItemRow
+import com.suixing.agent.ui.components.PopupContentInset
+import com.suixing.agent.ui.components.PopupIconGap
+import com.suixing.agent.ui.components.PopupIconModifier
 import com.suixing.agent.ui.components.SuixingDialog
 import kotlin.math.max
 import com.suixing.agent.R
@@ -50,9 +53,8 @@ import androidx.compose.runtime.setValue
 private val SheetHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val SheetColumnModifier = Modifier
     .fillMaxWidth()
-    .padding(horizontal = 20.dp)
-    .padding(bottom = 28.dp)
-private val SheetTitleGapModifier = Modifier.height(2.dp)
+    .padding(horizontal = PopupContentInset)
+    .padding(bottom = 16.dp)
 private val SheetListTopGapModifier = Modifier.height(10.dp)
 private val TodoSheetListModifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
 private val TodoSheetListArrangement = Arrangement.spacedBy(2.dp)
@@ -76,13 +78,14 @@ internal fun TodoSheet(todos: List<TodoItem>, onDismiss: () -> Unit) {
     }
     val sheetContent: @Composable () -> Unit = {
         Column(modifier = SheetColumnModifier) {
-            Text("任务清单", style = MaterialTheme.typography.titleMedium)
-            Spacer(SheetTitleGapModifier)
-            Text(
-                text = "已完成 $done/${todos.size}",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("任务清单", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "已完成 $done/${todos.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
             Spacer(SheetListTopGapModifier)
             LazyColumn(
                 modifier = TodoSheetListModifier,
@@ -122,6 +125,8 @@ internal fun TodoSheet(todos: List<TodoItem>, onDismiss: () -> Unit) {
 internal fun PathActionSheet(
     path: String,
     onDismiss: () -> Unit,
+    onPreview: () -> Unit,
+    onOpen: () -> Unit,
     onCopy: () -> Unit,
     onAskModel: () -> Unit,
 ) {
@@ -139,6 +144,16 @@ internal fun PathActionSheet(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(PathSheetGapModifier)
+            MenuItemRow(
+                icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file_text),
+                label = "预览文件",
+                onClick = onPreview,
+            )
+            MenuItemRow(
+                icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file),
+                label = "用其他应用打开",
+                onClick = onOpen,
+            )
             MenuItemRow(
                 icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_copy),
                 label = "复制路径",
@@ -167,8 +182,6 @@ internal fun PathActionSheet(
 }
 
 private val TodoSheetRowModifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
-private val TodoSheetRowIconModifier = Modifier.size(16.dp).padding(top = 2.dp)
-private val TodoSheetRowGapModifier = Modifier.width(10.dp)
 
 /** 清单里的一行：状态标记 + 事项；完成的划掉一点、进行中的用品牌色。 */
 @Composable
@@ -186,24 +199,22 @@ internal fun TodoSheetRow(item: TodoItem) {
         modifier = TodoSheetRowModifier,
         verticalAlignment = Alignment.Top,
     ) {
-        Icon(
-            imageVector = com.suixing.agent.ui.components.suixingIcon(
-                when {
-                    done -> R.drawable.ic_circle_check
-                    // 没有专门的「进行中」图标：箭头朝右＝正在往前走，比再画一个圆点更不含糊。
-                    active -> R.drawable.ic_chevron_right
-                    else -> R.drawable.ic_list_checks
-                },
-            ),
-            contentDescription = null,
-            tint = when {
-                active -> scheme.primary
-                done -> doneColor
-                else -> scheme.onSurfaceVariant
-            },
-            modifier = TodoSheetRowIconModifier,
-        )
-        Spacer(TodoSheetRowGapModifier)
+        val firstLine = with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() }
+        Box(Modifier.height(firstLine), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = com.suixing.agent.ui.components.suixingIcon(
+                    when {
+                        done -> R.drawable.ic_circle_check
+                        active -> R.drawable.ic_chevron_right
+                        else -> R.drawable.ic_list_checks
+                    },
+                ),
+                contentDescription = null,
+                tint = if (active || done) ink else scheme.onSurfaceVariant,
+                modifier = PopupIconModifier,
+            )
+        }
+        Spacer(PopupIconGap)
         Text(
             text = item.subject,
             style = MaterialTheme.typography.bodyMedium,

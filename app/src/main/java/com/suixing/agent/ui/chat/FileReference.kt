@@ -123,6 +123,7 @@ internal suspend fun fileReferenceSuggestions(root: File, query: String): List<F
     val name = if (slash >= 0) query.substring(slash + 1) else query
     val directory = when {
         directoryPath.isEmpty() -> root
+        directoryPath.startsWith("~/") -> File(root, directoryPath.removePrefix("~/"))
         absoluteReferencePath(directoryPath) -> File(directoryPath)
         else -> File(root, directoryPath)
     }

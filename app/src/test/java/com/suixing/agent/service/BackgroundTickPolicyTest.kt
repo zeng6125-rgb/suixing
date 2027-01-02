@@ -7,13 +7,12 @@ import org.junit.Test
 
 class BackgroundTickPolicyTest {
     @Test
-    fun `touchFxTickMode runs active while lit or session or driving run exists`() {
+    fun `touchFxTickMode runs active while lit or a screen session exists`() {
         assertEquals(
             TouchFxTickMode.Active,
             touchFxTickMode(
                 lit = true,
                 hasSession = false,
-                hasActiveDrivingRun = false,
                 windowUp = true,
                 edgeAlpha = 0f,
                 hasTransientEffects = false,
@@ -25,20 +24,7 @@ class BackgroundTickPolicyTest {
             touchFxTickMode(
                 lit = false,
                 hasSession = true,
-                hasActiveDrivingRun = false,
                 windowUp = false,
-                edgeAlpha = 0f,
-                hasTransientEffects = false,
-                releaseFailed = false,
-            ),
-        )
-        assertEquals(
-            TouchFxTickMode.Active,
-            touchFxTickMode(
-                lit = false,
-                hasSession = false,
-                hasActiveDrivingRun = true,
-                windowUp = true,
                 edgeAlpha = 0f,
                 hasTransientEffects = false,
                 releaseFailed = false,
@@ -53,7 +39,6 @@ class BackgroundTickPolicyTest {
             touchFxTickMode(
                 lit = false,
                 hasSession = false,
-                hasActiveDrivingRun = false,
                 windowUp = true,
                 edgeAlpha = 0.25f,
                 hasTransientEffects = false,
@@ -65,7 +50,6 @@ class BackgroundTickPolicyTest {
             touchFxTickMode(
                 lit = false,
                 hasSession = false,
-                hasActiveDrivingRun = false,
                 windowUp = true,
                 edgeAlpha = 0f,
                 hasTransientEffects = true,
@@ -77,7 +61,6 @@ class BackgroundTickPolicyTest {
             touchFxTickMode(
                 lit = false,
                 hasSession = false,
-                hasActiveDrivingRun = false,
                 windowUp = true,
                 edgeAlpha = 0f,
                 hasTransientEffects = false,
@@ -93,7 +76,6 @@ class BackgroundTickPolicyTest {
             touchFxTickMode(
                 lit = false,
                 hasSession = false,
-                hasActiveDrivingRun = false,
                 windowUp = true,
                 edgeAlpha = 0f,
                 hasTransientEffects = false,
@@ -105,7 +87,6 @@ class BackgroundTickPolicyTest {
             touchFxTickMode(
                 lit = false,
                 hasSession = false,
-                hasActiveDrivingRun = false,
                 windowUp = false,
                 edgeAlpha = 0.5f,
                 hasTransientEffects = true,

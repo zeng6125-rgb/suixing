@@ -96,7 +96,7 @@ impl PrivilegedExecutor for RootSuExecutor {
         }
         let marker = format!(
             "__JAGENT_ROOT_{}__\n",
-            format!("{:x}", Sha256::digest(request.request_key.as_bytes()))
+            hex::encode(Sha256::digest(request.request_key.as_bytes()))
         );
         let mut inner = format!(
             "jagent_uid=$(/system/bin/id -u) || exit 125; [ \"$jagent_uid\" = 0 ] || exit 125; printf %s {}; cd {} || exit 125; exec {} env -i",

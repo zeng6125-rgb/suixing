@@ -69,7 +69,7 @@ pub(crate) fn tag(key: &TerminalKey) -> String {
     digest.update(key.process_token.as_bytes());
     digest.update([0]);
     digest.update(key.session_id.to_be_bytes());
-    format!("{:x}", digest.finalize())
+    hex::encode(digest.finalize())
 }
 pub(crate) fn stop_uri(key: &TerminalKey) -> String {
     format!("jagent-terminal://stop/{}", tag(key))

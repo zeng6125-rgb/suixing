@@ -172,11 +172,10 @@ class BrowserNavigationTest {
         every { web.postDelayed(any(), any()) } returns true
         every { web.removeCallbacks(any()) } returns true
         val session = BrowserSession().apply { view = web }
-        session.load(web, BrowserPage(pageUrl, null))
+        session.load(web, BrowserPage(pageUrl))
         currentUrl = pageUrl
         session.showPageWhenReady(web, pageUrl)
-        val request = BrowserOpenRequest(BrowserTarget.Web(nextUrl))
-        session.load(web, BrowserPage(nextUrl, request))
+        session.load(web, BrowserPage(nextUrl))
         callbacks[0].onComplete(0)
         session.showPageWhenReady(web, pageUrl)
         session.pageFinished(web, pageUrl)
@@ -272,6 +271,18 @@ class BrowserNavigationTest {
         assertEquals(emptyList<String>(), external)
     }
 
+    @Test fun `explicit external action bypasses the chat browser handler`() {
+        val opened = mutableListOf<BrowserTarget>()
+        val external = mutableListOf<String>()
+        val handler = BrowserUriHandler(opened::add, object : UriHandler {
+            override fun openUri(uri: String) { external += uri }
+        })
+        val url = "https://example.org/search?q=a+b#result"
+        openExternalBrowserUri(handler, url, opened::add) { error(it) }
+        assertEquals(listOf(url), external)
+        assertTrue(opened.isEmpty())
+    }
+
     @Test fun `workspace and local HTML links open as documents`() {
         val opened = mutableListOf<BrowserTarget>()
         val handler = BrowserUriHandler(opened::add, object : UriHandler {
@@ -322,10 +333,9 @@ class BrowserNavigationTest {
         assertEquals(mapOf("url" to web.url), arguments(browserRoute(web)))
     }
 
-    @Test fun `agent request id travels separately from display URL arguments`() {
+    @Test fun `visible browser routes never contain a background request id`() {
         val target = BrowserTarget.Web("https://example.com/?request=page&x=2")
-        assertEquals(mapOf("url" to target.url, "request" to "agent-request"),
-            arguments(browserRoute(target, "agent-request")))
+        assertEquals(mapOf("url" to target.url), arguments(browserRoute(target)))
     }
 
     @Test fun `hidden progress bar snaps instead of running an invisible animation`() {
@@ -370,10 +380,9 @@ class BrowserNavigationTest {
 
     @Test fun `renderProcessGone recovers session safely and increments generation without killing process`() {
         val web = mockk<WebView>(relaxed = true)
-        val request = BrowserOpenRequest(BrowserTarget.Web(pageUrl))
         val session = BrowserSession().apply {
             view = web
-            loadedPage = BrowserPage(pageUrl, request)
+            loadedPage = BrowserPage(pageUrl)
             canBack = true
             canForward = true
         }
@@ -386,7 +395,6 @@ class BrowserNavigationTest {
         assertFalse(session.canForward)
         assertTrue(session.error.orEmpty().contains("刷新重试"))
         assertFalse(session.reload())
-        assertTrue(request.result.isCompleted)
 
         session.prepareFreshNavigation()
         assertFalse(session.rendererGone)
@@ -438,10 +446,10 @@ class BrowserNavigationTest {
         // Stale navigation error from replacedUrl does not block the new page; SSL error on main host fails cleanly.
         val session4 = BrowserSession().apply {
             view = web
-            page = BrowserPage("https://secure.example.com/doc", null)
+            page = BrowserPage("https://secure.example.com/doc")
         }
         currentUrl = "https://old.example.com/"
-        session4.load(web, BrowserPage("https://secure.example.com/doc", null))
+        session4.load(web, BrowserPage("https://secure.example.com/doc"))
         currentUrl = "https://secure.example.com/doc"
         session4.pageFailed(web, "stale", failedUrl = "https://old.example.com/")
         assertNull(session4.error)

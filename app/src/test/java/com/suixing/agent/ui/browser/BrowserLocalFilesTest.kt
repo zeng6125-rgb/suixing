@@ -12,6 +12,18 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class BrowserLocalFilesTest {
+    @Test fun `sandbox navigation stays inside the document origin or ordinary web schemes`() {
+        val page = "https://local-test.jagent.invalid/site.html"
+        assertTrue(previewNavigationAllowed(page, "https://local-test.jagent.invalid/assets/style.css"))
+        assertFalse(previewNavigationAllowed(page, "https://site.example/a"))
+        assertFalse(previewNavigationAllowed(page, "https://local-test.jagent.invalid.example/a"))
+        assertTrue(previewNavigationAllowed(null, "https://site.example/a"))
+        for (url in listOf("intent://open", "file:///sdcard/secret", "content://provider/file", "mailto:abc")) {
+            assertFalse(previewNavigationAllowed(null, url))
+            assertFalse(previewNavigationAllowed(page, url))
+        }
+    }
+
     @get:Rule val temporary = TemporaryFolder()
 
     @Test fun `HTML files load from the clicked directory with query and anchor intact`() {
@@ -20,6 +32,8 @@ class BrowserLocalFilesTest {
         val files = BrowserLocalFiles()
         val url = files.open(BrowserTarget.Document(html.path, "value=a%2Bb", "section"), html)
         assertEquals(html.canonicalFile, files.fileForUrl(url))
+        assertEquals(BrowserTarget.Document(html.canonicalPath), files.externalTarget(url))
+        assertEquals(BrowserTarget.Web("https://example.org"), files.externalTarget("https://example.org"))
         assertEquals("value=a%2Bb", URI(url).rawQuery)
         assertEquals("section", URI(url).rawFragment)
         assertEquals("${html.canonicalPath}?value=a%2Bb#section", files.displayUrl(url))

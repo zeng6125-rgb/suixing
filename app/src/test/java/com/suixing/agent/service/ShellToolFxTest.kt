@@ -55,6 +55,7 @@ class ShellToolFxTest {
     @Test fun maskTouchFxDetailRedactsTypedTextAndPreservesNewlineReplacement() {
         assertEquals("tap 10 20⏎done", maskTouchFxDetail("tap 10 20\ndone"))
         assertEquals("x⏎input text ***⏎next", maskTouchFxDetail("x\ninput   text  secret words\nnext"))
+        assertEquals("input text ***⏎next", maskTouchFxDetail("input keyboard -d 0 text secret\nnext"))
         assertEquals("input only", maskTouchFxDetail("input only"))
     }
 }

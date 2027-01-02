@@ -110,14 +110,17 @@ internal object UiOperationOverlay {
         updateInteraction()
     }
 
-    fun beginInput() {
+    /** 输入期间新建的窗口也要透传触摸，只有已有的可触控窗口需要等布局生效。 */
+    fun beginInput(): Boolean {
         inputDepth++
+        if (params == null || captureHidden || inputDepth > 1) return false
         updateInteraction()
+        return true
     }
 
     fun endInput() {
         inputDepth--
-        updateInteraction()
+        if (inputDepth == 0 && !captureHidden) updateInteraction()
     }
 
     private fun updateInteraction() {

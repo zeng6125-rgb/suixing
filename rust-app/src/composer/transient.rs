@@ -101,10 +101,7 @@ impl Cache {
             }
             let reference = TransientRef {
                 version: 1,
-                sha256: format!(
-                    "{:x}",
-                    Sha256::digest(crate::controller::unique_id().as_bytes())
-                ),
+                sha256: hex::encode(Sha256::digest(crate::controller::unique_id().as_bytes())),
                 bytes: edited.text.len(),
             };
             let transcript = super::slash::transcript_text(&edited.text, &command.name);

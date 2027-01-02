@@ -471,7 +471,7 @@ pub(super) mod unix {
                     value.checked_add(1)
                 })
                 .map_err(|_| "下载暂存代次耗尽")?;
-            let id = format!("{:x}", Sha256::digest(operation_id.as_bytes()));
+            let id = hex::encode(Sha256::digest(operation_id.as_bytes()));
             let part = CString::new(format!(
                 ".jagent-download-{}-{}-{next}.part",
                 std::process::id(),
@@ -577,7 +577,7 @@ pub(super) mod unix {
                 )
             };
             Ok(
-                json!({"ok":verified&&durability_error.is_none(),"committed":true,"verified":verified,"path":self.path,"bytes":self.written,"text":text,"revision":format!("{:x}",self.hash.clone().finalize()),"durability_error":durability_error,"file_activities":[activity],"error":if verified{None::<String>}else{Some("下载已提交，但最终文件未核对一致；勿自动重试覆盖".to_owned())}}),
+                json!({"ok":verified&&durability_error.is_none(),"committed":true,"verified":verified,"path":self.path,"bytes":self.written,"text":text,"revision":hex::encode(self.hash.clone().finalize()),"durability_error":durability_error,"file_activities":[activity],"error":if verified{None::<String>}else{Some("下载已提交，但最终文件未核对一致；勿自动重试覆盖".to_owned())}}),
             )
         }
     }

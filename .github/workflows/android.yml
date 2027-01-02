@@ -68,7 +68,8 @@ jobs:
         run: cargo +1.100.0 test --release --locked --offline --manifest-path app/src/main/rust/suixing-search/Cargo.toml terminal::tests
 
       - name: Unit tests
-        run: ./gradlew :app:testReleaseUnitTest --no-daemon --stacktrace
+        # 增量编译的 Compose 报告只包含本次重编的文件，CI 单独重跑正式代码的 Kotlin 编译。
+        run: ./gradlew :app:compileReleaseKotlin --rerun :app:testReleaseUnitTest --no-daemon --stacktrace
 
       - name: Perf script parsing (fixtures, no device)
         run: |
@@ -109,7 +110,7 @@ jobs:
           import pathlib
           import sys
 
-          report = pathlib.Path("app/build/compose-reports/app-composables.csv")
+          report = pathlib.Path("app/build/compose-reports/compileReleaseKotlin/app-composables.csv")
           if not report.is_file() or report.stat().st_size == 0:
               print(f"Missing or empty Compose stability report: {report}", file=sys.stderr)
               sys.exit(1)
@@ -117,8 +118,8 @@ jobs:
           with report.open(newline="", encoding="utf-8") as f:
               rows = list(csv.DictReader(f))
 
-          if not rows:
-              print(f"Compose stability report has no rows: {report}", file=sys.stderr)
+          if not any(row.get("package") == "com.suixing.agent.ui.SuixingApp" for row in rows):
+              print(f"Release Compose report is missing SuixingApp: {report}", file=sys.stderr)
               sys.exit(1)
 
           offenders = [

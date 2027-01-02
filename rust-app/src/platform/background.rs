@@ -73,5 +73,5 @@ pub(crate) fn notification_tag(key: &RunKey) -> String {
     digest.update(key.conversation_id.as_bytes());
     digest.update([0]);
     digest.update(key.run_id.as_bytes());
-    format!("{:x}", digest.finalize())
+    hex::encode(digest.finalize())
 }

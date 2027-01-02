@@ -35,7 +35,7 @@ pub(crate) fn tag(key: &Key) -> String {
     hash.update(key.id.as_bytes());
     hash.update([0]);
     hash.update(key.generation.to_be_bytes());
-    format!("{:x}", hash.finalize())
+    hex::encode(hash.finalize())
 }
 pub(crate) fn stop_uri(key: &Key) -> String {
     format!("jagent-linux://stop/{}", tag(key))

@@ -113,19 +113,45 @@ internal fun ChatDialogs(
     var editorAssistantId by dialogs.editorAssistantIdState
     var pathMenuPath by dialogs.pathMenuPathState
     var editing by dialogs.editingState
-    // 文件路径菜单（LINK-CLICK-SPEC §3.2 一期）：复制路径、让JAgent读取。一期不碰 FileProvider
-    // （那是二期「文件管理器打开 / 分享」）。「让JAgent读取」＝往会话发一条带该路径的用户消息，
-    // agent 有 read_file/run_shell，能自己读；文件已在上一轮作为附件落进 inbox 的也照此办理。
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var preview by remember(state.conversationId) { mutableStateOf<com.suixing.agent.ui.files.LocalFilePreview?>(null) }
+    fun openFile(path: String, inApp: Boolean) {
+        pathMenuPath = null
+        preview = null
+        scope.launch {
+            try {
+                if (inApp) preview = com.suixing.agent.ui.files.loadFilePreview(context, path)
+                else com.suixing.agent.ui.files.launchDeliveryFile(context,
+                    com.suixing.agent.ui.files.prepareDeliveryFile(context, path), share = false)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: android.content.ActivityNotFoundException) { snackbarHostState.showSnackbar("没有可打开此文件的应用") }
+            catch (failure: Exception) { snackbarHostState.showSnackbar(failure.message ?: "无法打开文件") }
+        }
+    }
+    fun copy(value: String, message: String) {
+        scope.launch {
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Suixing", value)))
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+    preview?.let { file ->
+        ChatFilePreviewDialog(
+            preview = file,
+            onDismiss = { preview = null },
+            onCopyPath = { copy(file.path, "已复制路径") },
+            onCopyContent = if (file.imagePath == null) { { copy(file.content, "已复制内容") } } else null,
+            onOpen = { openFile(file.path, false) },
+        )
+    }
     pathMenuPath?.let { path ->
         PathActionSheet(
             path = path,
             onDismiss = { pathMenuPath = null },
+            onPreview = { openFile(path, true) },
+            onOpen = { openFile(path, false) },
             onCopy = {
                 pathMenuPath = null
-                scope.launch {
-                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Suixing", path)))
-                    snackbarHostState.showSnackbar("已复制路径")
-                }
+                copy(path, "已复制路径")
             },
             onAskModel = {
                 pathMenuPath = null

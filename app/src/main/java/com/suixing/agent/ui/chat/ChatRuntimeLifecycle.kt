@@ -182,7 +182,10 @@ internal fun ChatRuntime.dispose() {
     stateWatcher?.cancel()
     prewarmJob?.cancel()
     prewarmJob = null
-    jobs.values.forEach { it.cancel() }
+    jobs.forEach { (chatId, job) ->
+        if (chatId !in userStopped) cancelReasons[chatId] = "应用退出"
+        job.cancel()
+    }
     jobs.clear()
     attachmentCache.clear()
 }

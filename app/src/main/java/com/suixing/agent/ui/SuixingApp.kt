@@ -87,8 +87,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -107,13 +105,11 @@ import com.suixing.agent.ui.assistant.AssistantEditor
 import com.suixing.agent.ui.assistant.AssistantSheet
 import com.suixing.agent.ui.capability.CapabilityScreen
 import com.suixing.agent.ui.browser.BROWSER_ROUTE
-import com.suixing.agent.ui.browser.BrowserOpenRequest
 import com.suixing.agent.ui.browser.BrowserScreen
 import com.suixing.agent.ui.browser.BrowserTarget
 import com.suixing.agent.ui.browser.BrowserUriHandler
 import com.suixing.agent.ui.browser.LocalOpenBrowser
 import com.suixing.agent.ui.browser.browserRoute
-import com.suixing.agent.ui.browser.browserOpenRequests
 import com.suixing.agent.ui.automation.UI_AUTOMATION_ROUTE
 import com.suixing.agent.ui.automation.UiAutomationScreen
 import com.suixing.agent.ui.chat.ChatScreen
@@ -142,6 +138,8 @@ import com.suixing.agent.ui.drawer.drawHomeCardShadow
 import com.suixing.agent.ui.drawer.drawerHomeCornerStep
 import com.suixing.agent.ui.extension.ExtensionScreen
 import com.suixing.agent.ui.files.FilesScreen
+import com.suixing.agent.ui.files.LocalChatWorkspace
+import com.suixing.agent.ui.files.LocalOpenFolder
 import com.suixing.agent.ui.onboarding.OnboardingHost
 import com.suixing.agent.ui.schedules.SchedulesScreen
 import com.suixing.agent.ui.settings.AboutScreen
@@ -224,12 +222,8 @@ fun SuixingApp() {
     val navController = rememberNavController()
     val subagentReadingState = rememberSaveableStateHolder()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val visibleEntries by navController.visibleEntries.collectAsStateWithLifecycle()
     // "empty" sits at the bottom of the overlay NavHost when the persistent chat layer is uncovered.
     val route = backStackEntry?.destination?.route?.substringBefore('?') ?: "empty"
-    val overlaySettledOnChat = route == "empty" && visibleEntries.all { entry ->
-        (entry.destination.route?.substringBefore('?') ?: "empty") == "empty"
-    }
     // Keep as State and read inside graphicsLayer so 300ms route transitions never recompose the shell.
     val baseShiftState = animateFloatAsState(
         targetValue = if (route == "empty") 0f else 1f,
@@ -274,6 +268,10 @@ fun SuixingApp() {
     }.collectAsStateWithLifecycle(initialValue = false)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var chatWorkspace by remember(activeConversationId) { mutableStateOf<java.io.File?>(null) }
+    LaunchedEffect(activeConversationId) {
+        if (activeConversationId.isNotEmpty()) chatWorkspace = Core.chats.selectedWorkspace(activeConversationId)
+    }
     // Returning from the system's overlay page is the only moment the grant can have
     // changed, so the switch is decided here rather than on the way out.
     val overlayPermissionLauncher = rememberLauncherForActivityResult(
@@ -288,6 +286,14 @@ fun SuixingApp() {
     // Opening a destination preserves the drawer underneath. Only conversation switches close it.
     // Publish the busy holder without subscribing the shell to every animation frame.
     val switchIntents = remember { ConversationSwitchIntents() }
+    val openFolder: (java.io.File?, Boolean) -> Unit = remember(navController, activeConversationId, switchIntents) { { folder, select ->
+        switchIntents.invalidate()
+        val args = listOfNotNull(
+            folder?.let { "path=${Uri.encode(it.absolutePath)}" },
+            if (select) "chat=${Uri.encode(activeConversationId)}" else null,
+        )
+        navController.navigate("folder?${args.joinToString("&")}") { launchSingleTop = true }
+    } }
     val drawerBusyState = switchIntents.busy
     val conversationLayer = rememberGraphicsLayer()
     val conversationHandoff = remember { ConversationSwitchHandoff() }
@@ -348,20 +354,6 @@ fun SuixingApp() {
         switchIntents.invalidate()
         navController.navigate(browserRoute(target)) { launchSingleTop = true }
     } }
-    val browserLifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(browserLifecycle, navController, switchIntents) {
-        val navigate: (BrowserOpenRequest) -> Boolean = { request ->
-            if (browserLifecycle.currentState != Lifecycle.State.RESUMED) false else {
-                switchIntents.invalidate()
-                navController.navigate(browserRoute(request.target, request.id)) { launchSingleTop = true }
-                true
-            }
-        }
-        browserOpenRequests.navigate = navigate
-        onDispose {
-            if (browserOpenRequests.navigate === navigate) browserOpenRequests.navigate = null
-        }
-    }
     val externalUriHandler = LocalUriHandler.current
     val browserUriHandler = remember(openBrowserTarget, externalUriHandler) {
         BrowserUriHandler(openBrowserTarget, externalUriHandler)
@@ -761,6 +753,8 @@ fun SuixingApp() {
     CompositionLocalProvider(
         LocalDrawerBusy provides drawerBusyState,
         LocalOpenBrowser provides openBrowserTarget,
+        LocalChatWorkspace provides chatWorkspace,
+        LocalOpenFolder provides openFolder,
         LocalUriHandler provides browserUriHandler,
         LocalOpenSidebar provides openSidebar,
         LocalHeldImePx provides heldImeState,
@@ -1040,9 +1034,8 @@ fun SuixingApp() {
                         Box(chatLayerModifier) {
                             if (!(showOnboarding && onboardingIsFirstRun)) {
                                 val chatVisible = route == "empty" && !showOnboarding && editorAssistantId == null
-                                val chatResumed = overlaySettledOnChat && !showOnboarding && editorAssistantId == null
                                 val chatLifecycle = com.suixing.agent.ui.chat.rememberChatUiLifecycleOwner {
-                                    chatResumed && !chatFrozen.value
+                                    chatVisible && !chatFrozen.value
                                 }
                                 ObserveConversationRead(chat, visible = chatVisible)
                                 val openSettingsFromChat = remember(open) { { open("settings") } }
@@ -1109,7 +1102,7 @@ fun SuixingApp() {
                 composable("empty") { }
                 composable(
                     BROWSER_ROUTE,
-                    arguments = listOf("url", "path", "query", "fragment", "request").map { name ->
+                    arguments = listOf("url", "path", "query", "fragment").map { name ->
                         navArgument(name) { type = NavType.StringType; nullable = true; defaultValue = null }
                     },
                     enterTransition = { EnterTransition.None },
@@ -1124,10 +1117,8 @@ fun SuixingApp() {
                     } else {
                         BrowserTarget.Web(entry.arguments?.getString("url") ?: BROWSER_HOME_URL)
                     }
-                    val requestId = entry.arguments?.getString("request")
-                    val request = remember(requestId) { browserOpenRequests.find(requestId) }
-                    key(target, requestId) {
-                        BrowserScreen(target, onBack = goBack, toolRequest = request)
+                    key(target) {
+                        BrowserScreen(target, onBack = goBack)
                     }
                 }
                 composable("subagents/{chatId}") { entry ->
@@ -1149,6 +1140,24 @@ fun SuixingApp() {
                     FilesScreen(
                         onBack = goBack,
                         onReference = openFileFromFiles,
+                    )
+                }
+                composable(
+                    "folder?path={path}&chat={chat}",
+                    arguments = listOf("path", "chat").map { name ->
+                        navArgument(name) { type = NavType.StringType; nullable = true; defaultValue = null }
+                    },
+                ) { entry ->
+                    val id = entry.arguments?.getString("chat")
+                    FilesScreen(
+                        onBack = goBack,
+                        onReference = openFileFromFiles,
+                        initialDirectory = entry.arguments?.getString("path")?.let { java.io.File(it) },
+                        onSelectDirectory = if (id == null) null else { directory ->
+                            Core.chats.setWorkspace(id, directory)
+                            chatWorkspace = Core.chats.selectedWorkspace(id)
+                            goBack()
+                        },
                     )
                 }
                 composable("tasks") { TasksScreen(onBack = goBack) }

@@ -106,6 +106,8 @@ internal fun BoxScope.ChatComposerPanel(
                 }
             }
     }
+    val overlayState = remember(state.conversationId) { ComposerOverlayState() }
+    ComposerOverlayScrimHost(overlayState, rememberStableCallback0 { actions.prefetchWindows() })
     Box(
         modifier = Modifier
             .align(Alignment.BottomCenter)
@@ -130,11 +132,15 @@ internal fun BoxScope.ChatComposerPanel(
                 )
             }
         }
-        ComposerDraftText(actions, state.conversationId) { input ->
         val goal by actions.goal.collectAsStateWithLifecycle()
+        val canResume = !state.loading && !state.runningHere &&
+            remember(state.conversationId, state.messagesRevision, state.activeRuns) {
+                canResumeInterrupted(state.messages, state.activeRuns)
+            }
         Composer(
             subagentQueue = subagentQueue,
-            input = input,
+            fieldState = rememberComposerFieldState(actions, state.conversationId),
+            overlayState = overlayState,
             slashTools = slashTools,
             goal = goal?.takeIf { it.showInComposer(state.conversationId, latestUserAt) },
             onClearGoal = rememberStableCallback0 { actions.clearGoal() },
@@ -168,6 +174,7 @@ internal fun BoxScope.ChatComposerPanel(
                 }
             },
             running = state.runningHere,
+            canResume = canResume,
             settings = settings,
             assistantName = assistant?.label ?: "JAgent",
             contextWindow = contextWindow,
@@ -185,7 +192,6 @@ internal fun BoxScope.ChatComposerPanel(
             onPickModel = rememberStableCallback2 { provider, model ->
                 actions.chooseModel(provider.id, model)
             },
-            onPrefetchWindows = rememberStableCallback0 { actions.prefetchWindows() },
             queueChatId = state.conversationId,
             onSwapQueued = actions.swapQueued,
             pendingSteers = state.pendingSteers,
@@ -212,8 +218,10 @@ internal fun BoxScope.ChatComposerPanel(
             onSend = rememberStableCallback0 {
                 // The view model clears this conversation's draft on success;
                 // a refused send keeps the text where the user left it.
-                val (body, images) = withAttachment(attachments, input)
-                val accepted = actions.send(body, images)
+                val (body, images) = withAttachment(attachments, currentInput())
+                val accepted = if (canResume && body.isBlank() && attachments.isEmpty()) {
+                    actions.send("接续上次中断的任务，先核对已有结果，再从未完成的步骤继续。")
+                } else actions.send(body, images)
                 // 斜杠指令也创建消息与工具卡；只有发送被接受才回到最新。
                 if (shouldJumpToLatest(accepted)) {
                     // 发送 = 明确要回到最新：先放行追底再跳，并清掉阅读位置记忆。
@@ -253,7 +261,6 @@ internal fun BoxScope.ChatComposerPanel(
             onHeightChanged = rememberStableCallback1(onHeightChanged),
             // 底锚：键盘起落改的是列表底 padding，index0 就在底边上 ⇒ 一个滚动都不需要。
         )
-        }
     }
 }
 /**

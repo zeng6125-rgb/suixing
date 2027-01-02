@@ -684,7 +684,7 @@ mod tests {
         let viewport = Rect::from_min_max(Pos2::ZERO, point(385.0, 800.0));
         let position = point(40.0, 50.0);
         let mut drawn = None;
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(viewport),
                 ..Default::default()
@@ -708,6 +708,7 @@ mod tests {
                 drawn = Some((galley, transform, clip));
             },
         );
+        output.textures_delta.clear();
         let (galley, transform, clip) = drawn.unwrap();
         let text = output
             .shapes
@@ -737,7 +738,7 @@ mod tests {
         let mut snapshot = None;
         let mut layouts = 0;
         for progress in [0.75, 1.0, 0.1, 0.0] {
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(viewport),
                     ..Default::default()
@@ -767,6 +768,7 @@ mod tests {
                     finish_home_paint(ui.layer_id(), &home);
                 },
             );
+            output.textures_delta.clear();
             if progress > 0.0 {
                 let visible = output
                     .shapes

@@ -2,9 +2,13 @@ package com.suixing.agent.ssh
 
 import com.suixing.agent.data.SecretBox
 import com.suixing.agent.terminal.BoundedRemoteOutput
+import com.suixing.agent.terminal.SshShellTransport
 import com.suixing.agent.tools.SSH_EXEC_TOOL_NAME
 import com.suixing.agent.tools.SSH_LIST_HOSTS_TOOL_NAME
 import com.suixing.agent.tools.SshTools
+import io.mockk.mockk
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
@@ -45,7 +49,6 @@ class SshStoreAndToolsTest {
     fun `store encrypts secrets on disk and resets fingerprint on endpoint change`() = runBlocking {
         val file = File(tmp.root, "ssh-config.json")
         val store = SshStore(file)
-        store.setEnabled(true)
         val saved = store.upsertHost(
             SshHostConfig(
                 id = "",
@@ -57,7 +60,9 @@ class SshStoreAndToolsTest {
                 password = "super-secret-password",
                 note = "test server",
             ),
+            enableSsh = true,
         )
+        assertTrue(SshStore(file).load().enabled)
         store.recordFingerprint(saved.id, "SHA256:abc123")
 
         val diskText = file.readText()
@@ -150,6 +155,63 @@ class SshStoreAndToolsTest {
         val r3 = out.read(cursor = null, maxReadBytes = 100)
         assertEquals("", r3.output)
         assertFalse(r3.truncated)
+    }
+
+    @Test
+    fun `remote reads wait for complete UTF-8 across packets and byte budgets`() {
+        val out = BoundedRemoteOutput()
+        val bytes = "A中🙂Z".toByteArray()
+        out.append(bytes.copyOfRange(0, 3))
+        val first = out.read(0, 16)
+        assertEquals("A", first.output)
+        assertEquals(1L, first.cursor)
+        out.append(bytes.copyOfRange(3, bytes.size))
+        val second = out.read(first.cursor, 6)
+        assertEquals("中", second.output)
+        assertEquals(4L, second.cursor)
+        assertEquals("🙂Z", out.read(second.cursor, 5).output)
+        val tail = out.read(null, 4)
+        assertEquals("Z", tail.output)
+        assertTrue(tail.truncated)
+    }
+
+    @Test
+    fun `remote history evicts partial characters and keeps cursors across clear`() {
+        val out = BoundedRemoteOutput(maxBytes = 6)
+        out.append("中🙂x".toByteArray())
+        val tail = out.read(0, 20)
+        assertEquals("🙂x", tail.output)
+        assertEquals(8L, tail.cursor)
+        assertTrue(tail.truncated)
+        out.clear()
+        out.append("好".toByteArray())
+        assertEquals("好", out.read(tail.cursor, 3).output)
+        assertEquals(11L, out.read(null, 3).cursor)
+        assertFalse(out.truncated)
+    }
+
+    @Test
+    fun `an incomplete final character waits until the remote stream closes`() {
+        val out = BoundedRemoteOutput()
+        out.append("中".toByteArray().copyOf(2))
+        assertEquals(0L, out.read(0, 8).cursor)
+        out.finish()
+        val last = out.read(0, 8)
+        assertEquals("\uFFFD", last.output)
+        assertEquals(2L, last.cursor)
+        assertEquals("", out.read(last.cursor, 8).output)
+    }
+
+    @Test
+    fun `SSH reads leave queued chunks intact`() {
+        val data = ByteArray(515) { (it / 256).toByte() }
+        val shell = SshShellConnection(mockk(), mockk(), ByteArrayInputStream(data), ByteArrayOutputStream(), "")
+        val transport = SshShellTransport(shell)
+        val first = transport.read(256)!!
+        val second = transport.read(256)!!
+        val last = transport.read(256)!!
+        assertTrue(transport.read(256)!!.isEmpty())
+        assertTrue((first + second + last).contentEquals(data))
     }
 
     @Test

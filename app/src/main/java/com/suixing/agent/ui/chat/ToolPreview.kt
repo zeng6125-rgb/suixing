@@ -2,9 +2,29 @@ package com.suixing.agent.ui.chat
 
 import com.suixing.agent.data.TranscriptRedaction
 import com.suixing.agent.mcp.NativeMcpToolWire
+import com.suixing.agent.ui.browser.BrowserTarget
+import com.suixing.agent.ui.browser.browserTargetFromUri
 import kotlinx.serialization.json.*
 
 private val previewJson = Json { isLenient = true }
+internal const val SKILL_READ = "skill_read"
+internal const val SKILL_LIST = "skill_list"
+internal val ToolLine.isSkill get() = name == SKILL_READ || name == SKILL_LIST
+internal val ToolLine.standalone get() = isSkill || name == "browser_open"
+
+internal fun browserPreviewTarget(args: String, output: String?, workspace: java.io.File?): BrowserTarget? {
+    fun value(text: String, key: String) = runCatching {
+        (previewJson.parseToJsonElement(text).jsonObject[key] as? JsonPrimitive)?.contentOrNull
+    }.getOrNull()
+    val target = value(args, "target")?.let(::browserTargetFromUri) ?: return null
+    if (target !is BrowserTarget.Document) return target
+    val rendered = output?.let { value(it, "url") }?.let(::browserTargetFromUri) as? BrowserTarget.Document
+    if (rendered != null) return rendered
+    if (workspace == null) return target
+    return runCatching {
+        target.copy(path = com.suixing.agent.tools.resolveUserPath(workspace, target.path).absolutePath)
+    }.getOrNull()
+}
 private val secretKey = Regex("(?i)^(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|authorization|cookie|credential)$")
 private val bearer = Regex("""(?i)\b(Bearer|Basic)\s+[a-z0-9._~+/=-]+""")
 private val urlCredentials = Regex("""(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@""")
@@ -12,8 +32,20 @@ private val assignment = Regex("""(?i)([\w-]*(?:api[_-]?key|token|password|secre
 
 /** Header-only redaction. Execution arguments, approval text and the expanded call stay intact. */
 internal fun toolArgumentPreview(name: String, arguments: String): String? {
+    if (name == SKILL_LIST) return null
     val stored = TranscriptRedaction.argumentsForTranscript(name, arguments)
     if (stored.isBlank()) return null
+    if (name == "browser_open") {
+        return when (val target = browserPreviewTarget(stored, null, null)) {
+            is BrowserTarget.Web -> runCatching { java.net.URI(target.url).host }.getOrNull()
+            is BrowserTarget.Document -> redactPreviewLineKotlin(target.path.substringAfterLast('/'))
+            null -> null
+        }
+    }
+    if (name == SKILL_READ) {
+        val skill = runCatching { previewJson.parseToJsonElement(stored).jsonObject["name"] }.getOrNull()
+        return (skill as? JsonPrimitive)?.contentOrNull?.let(::redactPreviewLineKotlin)
+    }
     when (val outcome = NativeToolPreview.preview(stored)) {
         is NativePreviewOutcome.Ready -> return outcome.text
         NativePreviewOutcome.Empty -> return null

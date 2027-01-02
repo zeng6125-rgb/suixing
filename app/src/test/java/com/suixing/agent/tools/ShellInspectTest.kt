@@ -35,6 +35,15 @@ class ShellInspectTest {
         }
     }
 
+    @Test fun onlyLaunchesCanLeaveTheStopButtonTouchable() {
+        val launch = "am start -W -n example/.Main"
+        assertEquals("正在打开应用", preInspectShellCommand("$launch; sleep 2; am start-activity -W -n example/.Next").operationLabel)
+        for (action in listOf("input tap 10 20", "monkey -p example 1")) {
+            assertEquals("正在操作屏幕", preInspectShellCommand("$launch; $action").operationLabel)
+            assertEquals("正在操作屏幕", preInspectShellCommand("$action; $launch").operationLabel)
+        }
+    }
+
     @Test fun typedTextAndLaunchExtrasAreNotAdditionalGestures() {
         val typed = preInspectShellCommand("input text 'input tap 1 2; am start -n example/.Main'")
         assertTrue(typed.drivesUi)
@@ -70,6 +79,47 @@ class ShellInspectTest {
             assertFalse(cmd, pre.drivesUi)
             assertFalse(cmd, pre.fx.hasAny)
         }
+    }
+
+    @Test fun shellSyntaxChecksSkipTheScriptButKeepSubsequentLocalInput() {
+        for (cmd in listOf(
+            "bash -n <<'EOF'\ninput tap 1 2\nEOF",
+            "bash --noprofile --norc -n <<'EOF'\ninput tap 1 2\nEOF",
+            "cat <<'EOF' | sh -n\ninput tap 1 2\nEOF",
+            "bash -nc 'input tap 1 2'",
+            "sh -n -c 'input tap 1 2'",
+            "bash -o noexec <<'EOF'\ninput tap 1 2\nEOF",
+        )) {
+            assertFalse(cmd, shellToolDrivesUi("bash", cmd))
+            val pre = preInspectShellCommand(cmd)
+            assertFalse(cmd, pre.drivesUi)
+            assertFalse(cmd, pre.fx.hasAny)
+            val mixed = preInspectShellCommand("$cmd\ninput tap 30 40")
+            assertTrue(cmd, mixed.drivesUi)
+            assertEquals(30f, mixed.fx.tapX)
+            assertEquals(40f, mixed.fx.tapY)
+        }
+        assertTrue(shellToolDrivesUiKotlin("bash -e <<'EOF'\ninput tap 1 2\nEOF"))
+        assertTrue(shellToolDrivesUiKotlin("bash --noprofile --norc -c 'input tap 1 2'"))
+    }
+
+    @Test fun inputSourcesPreserveMainDisplayGesturesAndExcludeRemoteInput() {
+        val tap = preInspectShellCommand("input touchscreen tap 10 20")
+        assertTrue(tap.drivesUi)
+        assertTrue(tap.fx.hasTap)
+        assertEquals(10f, tap.fx.tapX)
+        assertEquals(20f, tap.fx.tapY)
+        val mixed = preInspectShellCommand(
+            "adb shell input touchscreen tap 1 2; input stylus -d 4 tap 3 4; input mouse -d 0 swipe 5 6 7 8"
+        )
+        assertTrue(mixed.drivesUi)
+        assertFalse(mixed.fx.hasTap)
+        assertTrue(mixed.fx.hasSwipe)
+        assertEquals(5f, mixed.fx.swipeX1)
+        assertEquals(8f, mixed.fx.swipeY2)
+        assertTrue(preInspectShellCommand("input keyboard keyevent 3").fx.hasHandoff)
+        assertFalse(preInspectShellCommand("input unknown tap 1 2").drivesUi)
+        assertFalse(preInspectShellCommand("input touchscreen -d 4 tap 1 2").drivesUi)
     }
 
     @Test fun mixedRemoteAndLocalCommandsOnlyDrawLocalGestures() {
@@ -113,6 +163,8 @@ class ShellInspectTest {
     }
 
     private val driveUiSamples = listOf(
+        "input touchscreen tap 10 20",
+        "input stylus -d 4 tap 10 20",
         "input tap 10 20",
         "input -d 0 tap 10 20",
         "input -d 4 tap 10 20",
@@ -140,6 +192,8 @@ class ShellInspectTest {
     )
 
     private val inputFxSamples = listOf(
+        "input mouse -d 0 swipe 1 2 3 4",
+        "input keyboard keyevent 3",
         "",
         "ls -la",
         "input tap 10 20",

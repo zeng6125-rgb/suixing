@@ -28,9 +28,12 @@ class JobFileActivityTest {
             every { outputStream } returns ByteArrayOutputStream()
         }
         val store = JobStore(folder.newFolder("logs"), this,
-            startProcess = { _, _ -> target.writeText("written before a later failure\n"); process },
-            observationRoots = { listOf(workspace) })
-        val job = store.start("arbitrary script", "test", ownerChatId = "child-session")
+            startProcess = { _, _, cwd ->
+                assertEquals(workspace, cwd)
+                target.writeText("written before a later failure\n")
+                process
+            })
+        val job = store.start("arbitrary script", "test", ownerChatId = "child-session", cwd = workspace)
         try {
             assertEquals(setOf(job.logPath), store.runningLogPaths())
         } finally {

@@ -153,7 +153,7 @@ fn source_fingerprint(settings: &Settings) -> Result<String, String> {
         route.reasoning_effort,
     ))
     .map_err(|_| "引导连接身份无法编码".to_owned())?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(hex::encode(Sha256::digest(bytes)))
 }
 impl View {
     fn seed(&mut self, settings: &Settings) {
@@ -255,7 +255,7 @@ impl View {
             &resolved.request_headers,
         ))
         .map_err(|_| "引导请求身份无法编码".to_owned())?;
-        let fingerprint = format!("{:x}", Sha256::digest(&encoded));
+        let fingerprint = hex::encode(Sha256::digest(&encoded));
         Ok((resolved, fingerprint))
     }
     fn request(&mut self, settings: &Settings, kind: Kind) {

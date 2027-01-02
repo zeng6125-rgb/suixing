@@ -66,6 +66,12 @@ internal suspend fun AgentRun.runLoop(
     publish(RunState.Running(stats()))
 
     val produced = mutableListOf<StoredMessage>()
+    var pendingPrompt: PromptTrace? = null
+    fun takeTrace(note: String? = null): String? {
+        val prompt = pendingPrompt ?: return note
+        pendingPrompt = null
+        return prompt.encode(note)
+    }
     var terminalMessageEmitted = false
     val exitPolicy = createExitPolicy { event ->
         when (event) {
@@ -75,7 +81,9 @@ internal suspend fun AgentRun.runLoop(
             }
             else -> Unit
         }
-        onEvent(event)
+        if (event is AgentEvent.AssistantMessage && pendingPrompt != null) {
+            onEvent(event.copy(message = event.message.copy(traceNote = takeTrace(event.message.traceNote))))
+        } else onEvent(event)
     }
     fun finish(exit: LoopExit): List<StoredMessage> {
         exitPolicy.finish(exit)
@@ -98,7 +106,7 @@ internal suspend fun AgentRun.runLoop(
     //
     // Asked through all() rather than find(): "skill_read is not in the visible set" is the
     // question, and it is the same list the prompt is about to summarise.
-    val readable = registry.all().any { it.spec.name == "skill_read" }
+    val readable = settings.approvalMode != ApprovalMode.DENY && registry.all().any { it.spec.name == "skill_read" }
     val goalStore = goals
     val (initialGoalText, skillHeaders) = if (goalStore != null || readable) {
         withContext(Dispatchers.IO) {
@@ -110,7 +118,7 @@ internal suspend fun AgentRun.runLoop(
         "" to emptyList()
     }
     var goalText = initialGoalText
-    var goalMode = false
+    var goalMode = !goalRun?.id.isNullOrEmpty()
     var goalClosing = false
     var subagentSummaryOnly = false
     fun beginGoalSummary(goal: Goal?): Boolean {
@@ -130,20 +138,22 @@ internal suspend fun AgentRun.runLoop(
     }
     // Fuse pure startup prompt/history preparation into one Default hop instead of 5 separate Main↔Default round-trips.
     val window = settings.contextWindowFor(settings.model)
-    val skillCatalog = withContext(Dispatchers.Default) {
+    val workspace = currentCoroutineContext()[com.suixing.agent.tools.ToolWorkspace]?.directory?.absolutePath
+    var currentMemory = memory.entries.value
+    var currentProfile = profile.text.value
+    val (skillCatalog, initialTrace) = withContext(Dispatchers.Default) {
         val context = currentCoroutineContext()
         val catalog = if (readable) skills.catalog(skillHeaders) else ""
-        val systemText = buildSystemPrompt(settings, registry, catalog, memory.entries.value, profile.text.value, goalText)
+        val systemText = buildSystemPrompt(settings, registry, catalog, currentMemory, currentProfile, goalText, goalMode, workspace)
+        val previous = history.asReversed().firstNotNullOfOrNull { PromptTrace.decode(it.traceNote) }
+        val trace = PromptTrace.prepare(systemText, previous, skillHeaders.takeIf { readable }, workspace)
         breakSystem = systemText.length / 4
         wire += ChatMessage.system(systemText)
         val checkpoint = resumeCheckpoint ?: reusableCheckpoint(history, checkpoints)
         val resumeAt = checkpoint?.let { saved -> history.indexOfFirst { it.id == saved.toMessageId } }
         val hasCheckpoint = checkpoint != null && resumeAt != null && resumeAt >= 0
-        val replayed = if (hasCheckpoint) {
-            sanitize(ensureQuestionKept(trim(history.drop(resumeAt + 1), window), history))
-        } else {
-            sanitize(ensureQuestionKept(trim(history, window), history))
-        }
+        val source = (if (hasCheckpoint) history.drop(resumeAt + 1) else history).forSkillReplay()
+        val replayed = sanitize(ensureQuestionKept(trim(source, window), history))
         if (hasCheckpoint) wire += ChatMessage.system("[上下文摘要] ${checkpoint.summary}")
         var from = wire.size
         val counts = appendToWireBatch(wire, replayed, settings) { context.ensureActive() }
@@ -152,8 +162,15 @@ internal suspend fun AgentRun.runLoop(
             spans += WireSpan(replayed[index].id, from, end)
             from = end
         }
-        catalog
+        catalog to trace
     }
+    var currentTrace = initialTrace
+    fun recordPrompt(trace: PromptTrace) {
+        currentTrace = trace
+        pendingPrompt = trace
+        if (trace.visible) onEvent(AgentEvent.PromptPrepared(trace.encode()))
+    }
+    recordPrompt(initialTrace)
 
     // A ceiling of 0 (or less) means the user set none: the loop then ends only when
     // the model stops asking for tools, which is the only limit a long task should
@@ -261,6 +278,7 @@ internal suspend fun AgentRun.runLoop(
         // provider replay valid and gives the parent the evidence before its next request.
         val assistant = StoredMessage(
             id = UUID.randomUUID().toString(), role = Roles.ASSISTANT,
+            traceNote = takeTrace(),
             toolCalls = listOf(StoredToolCall(call.id, call.name, arguments)),
         )
         produced += assistant
@@ -325,6 +343,7 @@ internal suspend fun AgentRun.runLoop(
                 val assistant = StoredMessage(
                     id = UUID.randomUUID().toString(),
                     role = Roles.ASSISTANT,
+                    traceNote = takeTrace(),
                     toolCalls = listOf(StoredToolCall(call.id, call.name,
                         TranscriptRedaction.argumentsForTranscript(call.name, call.arguments))),
                 )
@@ -388,14 +407,28 @@ internal suspend fun AgentRun.runLoop(
                 return finishGoal()
             }
             val updatedGoal = objective?.objectiveFor(chatId).orEmpty()
-            if (updatedGoal != goalText || updatedGoalMode != goalMode) {
+            val goalChanged = updatedGoal != goalText || updatedGoalMode != goalMode
+            val memoryChanged = settings.injectMemory && currentMemory != memory.entries.value
+            val profileChanged = settings.injectProfile && currentProfile != profile.text.value
+            if (goalChanged || memoryChanged || profileChanged) {
                 goalText = updatedGoal
                 goalMode = updatedGoalMode
-                val updatedSystem = withContext(Dispatchers.Default) {
-                    buildSystemPrompt(settings, registry, skillCatalog, memory.entries.value, profile.text.value, goalText, goalMode)
+                currentMemory = memory.entries.value
+                currentProfile = profile.text.value
+                val (updatedSystem, trace) = withContext(Dispatchers.Default) {
+                    val text = buildSystemPrompt(settings, registry, skillCatalog, currentMemory, currentProfile, goalText, goalMode, workspace)
+                    val reason = buildList {
+                        if (goalChanged) add("任务目标")
+                        if (memoryChanged) add("记忆")
+                        if (profileChanged) add("用户画像")
+                    }.joinToString("、") + "变更"
+                    text to PromptTrace.prepare(text, currentTrace, null, workspace, reason)
                 }
-                wire[0] = ChatMessage.system(updatedSystem)
-                breakSystem = updatedSystem.length / 4
+                if (updatedSystem != wire[0].text) {
+                    wire[0] = ChatMessage.system(updatedSystem)
+                    breakSystem = updatedSystem.length / 4
+                    recordPrompt(trace)
+                }
             }
             // A manual 「压缩」 is spent here, on the boundary: the user asked for the oldest
             // context to be folded away, not for the answer in flight to be cut short.
@@ -403,9 +436,6 @@ internal suspend fun AgentRun.runLoop(
             compressNow = false
             compressContext(
                 wire, spans, settings, onCheckpoint, asked,
-                // **端点实际上报的 prompt token**（issue #44 第七项规则 1）：自动压缩只信这个数，
-                // 首次请求返回之前它是 0 ⇒ 不触发（"缺少实际 usage 时不猜容量"）。
-                realPromptTokens = lastPromptTokens,
                 // 摘要要再发一次模型请求，这几秒里状态行必须说"在压缩"，否则看起来像卡死
                 // （用户：「run 的时候状态行也跟上」）。false 时清掉，下一句会覆盖它。
                 onBusy = { onEvent(AgentEvent.Compressing(it)) },
@@ -621,7 +651,7 @@ internal suspend fun AgentRun.runLoop(
                     role = Roles.ASSISTANT,
                     text = turn.text,
                     reasoning = thinking,
-                    traceNote = traceNoteOf(retriesThisRound, lastRetryReason, cutNote),
+                    traceNote = takeTrace(traceNoteOf(retriesThisRound, lastRetryReason, cutNote)),
                 ).withUsage(usage, elapsed, settings.model, firstTokenMs)
                 produced += assistant
                 onEvent(AgentEvent.AssistantMessage(assistant))
@@ -680,7 +710,7 @@ internal suspend fun AgentRun.runLoop(
                         TranscriptRedaction.argumentsForTranscript(it.name, it.arguments),
                     )
                 },
-                traceNote = traceNoteOf(retriesThisRound, lastRetryReason, cutNote),
+                traceNote = takeTrace(traceNoteOf(retriesThisRound, lastRetryReason, cutNote)),
             ).withUsage(usage, elapsed, settings.model, firstTokenMs)
             produced += assistant
             onEvent(AgentEvent.AssistantMessage(assistant, turn.toolCalls.map { it.streamIndex }))

@@ -18,6 +18,31 @@ import java.io.File
  * never be mistaken for a conversation.
  */
 class ChatRepositoryLiveTest {
+    @Test fun `a workspace survives reopen and can be reset or deleted without touching the project`() = runBlocking {
+        val project = folder.newFolder("项目 一")
+        val default = folder.newFolder("default")
+        val context = mockk<Context>()
+        every { context.filesDir } returns folder.root
+        every { context.getExternalFilesDir(null) } returns default
+        val first = ChatRepository(context)
+        assertEquals(default, first.workspace("a"))
+        first.setWorkspace("a", project)
+        assertEquals(mapOf("a" to project.absolutePath), first.workspaces.value)
+        val reopened = ChatRepository(context)
+        reopened.load()
+        assertEquals(first.workspaces.value, reopened.workspaces.value)
+        assertEquals(project, reopened.workspace("a"))
+        assertEquals(default, reopened.workspace("b"))
+        reopened.setWorkspace("a", null)
+        assertEquals(emptyMap<String, String>(), reopened.workspaces.value)
+        assertEquals(default, reopened.workspace("a"))
+        reopened.setWorkspace("a", project)
+        reopened.delete("a")
+        assertEquals(emptyMap<String, String>(), reopened.workspaces.value)
+        assertEquals(default, reopened.workspace("a"))
+        assertEquals(true, project.isDirectory)
+    }
+
 
     @get:Rule
     val folder = TemporaryFolder()

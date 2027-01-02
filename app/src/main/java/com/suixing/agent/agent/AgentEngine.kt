@@ -57,6 +57,7 @@ class AgentEngine(
     /** Durable objective shared with the chat UI. */
     private val goals: GoalStore? = null,
     private val childConfig: ChildRunConfig? = null,
+    private val workspaceForChat: (suspend (String) -> java.io.File)? = null,
 ) {
 
     private val runs = MutableStateFlow<Map<String, RunHandle>>(emptyMap())
@@ -601,21 +602,24 @@ class AgentEngine(
         // 这一轮产出的消息：收尾的画像整理要连着它一起看这一轮说了什么，所以在这里接一下。
         var produced: List<StoredMessage> = emptyList()
         try {
-            produced = handle.execute(
-                history = history,
-                checkpoints = checkpoints,
-                settings = settings,
-                registry = registry,
-                capabilities = capabilities,
-                skills = skills,
-                memory = memory,
-                profile = profile,
-                gate = gate,
-                onEvent = onEvent,
-                onCheckpoint = onCheckpoint,
-                initialTool = initialTool,
-                resumeCheckpoint = resumeCheckpoint,
-            )
+            val workspace = workspaceForChat?.invoke(chatId)?.let { com.suixing.agent.tools.ToolWorkspace(it) }
+            produced = withContext(workspace ?: kotlin.coroutines.EmptyCoroutineContext) {
+                handle.execute(
+                    history = history,
+                    checkpoints = checkpoints,
+                    settings = settings,
+                    registry = registry,
+                    capabilities = capabilities,
+                    skills = skills,
+                    memory = memory,
+                    profile = profile,
+                    gate = gate,
+                    onEvent = onEvent,
+                    onCheckpoint = onCheckpoint,
+                    initialTool = initialTool,
+                    resumeCheckpoint = resumeCheckpoint,
+                )
+            }
             return produced
         } finally {
             // Gone from [runs] before the state settles: a finished run is not a run, and the

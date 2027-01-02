@@ -233,6 +233,7 @@ private fun LiveTranscriptRow(
                         liveStats = null,
                         contextWindow = contextWindow,
                         expandTools = settings.expandTools,
+                        workStepDetail = settings.workStepDetail,
                         expandReasoning = settings.expandReasoning,
                         reasoningMaxHeight = settings.reasoningHeight.dp,
                         followReasoning = settings.followReasoning,

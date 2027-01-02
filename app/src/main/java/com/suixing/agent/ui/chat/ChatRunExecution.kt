@@ -135,6 +135,7 @@ internal fun ChatRuntime.start(
     // 当成用户中断而不再报出来）。只在它仍是屏幕上的会话时动 UI：后台会话的 run 不能
     // 把当前会话的红条/待办清掉（issue #76 F-03）。
     userStopped -= chatId
+    cancelReasons.remove(chatId)
     _state.update {
         if (it.conversationId == chatId) it.copy(todos = emptyList(), error = null) else it
     }
@@ -332,6 +333,16 @@ internal fun ChatRuntime.start(
                 // Whatever the endpoint sent since the last publish belongs to the answer
                 // too: without this flush a stopped run would save all but its tail.
                 flushDeltas(chatId)
+                if (status == "已停止" && chatId !in userStopped && cancelReasons[chatId] == "应用退出") {
+                    sessions[chatId]?.let { live ->
+                        val marker = StoredMessage(
+                            id = "interrupted-${live.runId}", role = Roles.ASSISTANT, runId = live.runId,
+                            text = "（由「应用退出」原因，对话中断）",
+                            traceNote = live.pendingPrompt,
+                        )
+                        putSession(live.copy(messages = live.messages + marker))
+                    }
+                }
                 // **写成功才清草稿**（评审 M-1，不可逆）：`saveSession` 现在返回结果；
                 // 保存被拒/抛异常时草稿是磁盘上唯一的副本，绝不能删。
                 // **会话已不在时按"没写成"处理**（评审 8 第 1 条）：用户按停止走的是

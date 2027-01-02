@@ -5,6 +5,7 @@ import com.suixing.agent.capability.CapabilityHub
 import com.suixing.agent.capability.Shell
 import com.suixing.agent.capability.ShellResult
 import com.suixing.agent.capability.ShellTier
+import com.suixing.agent.service.FX_INPUT_COMMAND
 import com.suixing.agent.service.TouchFx
 import com.suixing.agent.service.localScreenCommands
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +22,7 @@ import java.io.File
  * File-scope and built once: these run on every shell command, and a fresh Regex per
  * call is what took the app down once before.
  */
-private const val FX_INPUT = """\binput(?:\s+-\S+\s+\S+)*\s+"""
+private const val FX_INPUT = """\b$FX_INPUT_COMMAND(?:\s+-\S+\s+\S+)*\s+"""
 
 private val FX_TAP = Regex(FX_INPUT + """tap\s+(\d+)\s+(\d+)""")
 private val FX_LONG_PRESS = Regex(FX_INPUT + """(?:longpress|draganddrop)\s+(\d+)\s+(\d+)""")
@@ -196,14 +197,21 @@ class ShellTools(
         }.orEmpty()
         val pre = preInspectShellCommand(command)
         val strictBash = toolName == "bash"
-        suspend fun executeOnChannel(line: String, needsBash: Boolean? = null): ShellResult = when (chosen) {
-            "root" -> if (strictBash) Shell.root(line, "bash") else Shell.root(line, autoNeedsBash = needsBash)
-            "shizuku" -> Shell.shizuku(line, if (strictBash) "bash" else "sh")
-            else -> Shell.local(line, shell = shell, autoNeedsBash = if (shell == "auto") needsBash else null)
+        val cwd = kotlinx.coroutines.currentCoroutineContext()[ToolWorkspace]?.directory
+        if (cwd != null && !cwd.isDirectory) return@withContext ToolResult.failure("工作目录不可用：$cwd")
+        suspend fun executeOnChannel(line: String, needsBash: Boolean? = null): ShellResult {
+            val remoteLine = if (cwd != null && chosen != "local") {
+                "cd ${com.suixing.agent.capability.quotePosix(cwd.absolutePath)} || exit 1\n$line"
+            } else line
+            return when (chosen) {
+                "root" -> if (strictBash) Shell.root(remoteLine, "bash") else Shell.root(remoteLine, autoNeedsBash = needsBash)
+                "shizuku" -> Shell.shizuku(remoteLine, if (strictBash) "bash" else "sh")
+                else -> Shell.local(line, shell = shell, cwd = cwd, autoNeedsBash = if (shell == "auto") needsBash else null)
+            }
         }
-        return@withContext TouchFx.withUiOperation(context, if (pre.drivesUi) "正在操作屏幕" else null) {
-            drawInputFx(command, tool = toolName, precomputed = pre.fx)
-            val executeBlock: suspend () -> ToolResult = {
+        val executeBlock: suspend () -> ToolResult = {
+            TouchFx.withUiOperation(context, pre.operationLabel) {
+                if (pre.drivesUi) drawInputFx(command, tool = toolName, precomputed = pre.fx)
                 val result = executeOnChannel(command, pre.needsBash)
                 val bundled = Shell.bundledBash() != null
                 val label = when (chosen) {
@@ -218,14 +226,14 @@ class ShellTools(
                 } else null
                 ToolResult(result.ok, result.render(prefix = prefix, suffix = verify.orEmpty()))
             }
-            if (explicit.isEmpty() && pre.readOnly) {
-                executeBlock()
-            } else {
-                observeFileChanges(
-                    fileObservationRoots(runCatching { workspaceDir(context) }.getOrNull(), command, explicit),
-                    executeBlock,
-                )
-            }
+        }
+        if (explicit.isEmpty() && pre.readOnly) {
+            executeBlock()
+        } else {
+            observeFileChanges(
+                fileObservationRoots(if (cwd == null) runCatching { workspaceDir(context) }.getOrNull() else null, command, explicit, cwd),
+                executeBlock,
+            )
         }
     }
 
@@ -261,8 +269,7 @@ class ShellTools(
      * tap, and the command itself blocks until the gesture is over. A key event has no
      * coordinates and draws nothing.
      *
-     * Every command is traced with what it matched, so a user report of "nothing appeared" can be
-     * answered from the file: no match at all, or a match that drew nothing.
+     * Keep a trace for screen actions even when their coordinates could not be parsed.
      */
     private fun drawInputFx(command: String, tool: String, precomputed: InputFxInspection? = null) {
         val fx = precomputed ?: inspectInputFx(command)
@@ -511,11 +518,20 @@ internal data class InputFxInspection(
 
 internal data class ShellPreInspection(
     val fx: InputFxInspection,
-    val drivesUi: Boolean,
+    val operationLabel: String?,
     val readOnly: Boolean,
     val needsBash: Boolean,
     val isSettingPut: Boolean = false,
-)
+) {
+    val drivesUi: Boolean get() = operationLabel != null
+}
+
+// localScreenCommands 用分号连接本机的 am、input 和 monkey。只有纯启动序列不需要触摸穿透。
+private fun shellOperationLabel(local: String?): String? = when {
+    local == null -> null
+    local.startsWith("am") && ";input" !in local && ";monkey" !in local -> "正在打开应用"
+    else -> "正在操作屏幕"
+}
 
 private val EMPTY_INPUT_FX = InputFxInspection()
 
@@ -523,37 +539,15 @@ internal fun preInspectShellCommand(command: String): ShellPreInspection {
     val words = NativeShellInspect.preInspect(command)
     if (words != null && words.isNotEmpty()) {
         val flags = words[0]
-        val fxFlags = flags and 0x3F
         val local = if (flags and NativeShellInspect.PRE_DRIVES_UI != 0) localScreenCommands(command) else null
-        val fx = if (local == null) {
-            EMPTY_INPUT_FX
-        } else if (local != command) {
-            inspectInputFx(local)
-        } else if (fxFlags == 0 || words.size < 9) {
-            EMPTY_INPUT_FX
-        } else {
-            InputFxInspection(
-                tapX = java.lang.Float.intBitsToFloat(words[1]),
-                tapY = java.lang.Float.intBitsToFloat(words[2]),
-                hasTap = (fxFlags and NativeShellInspect.FX_TAP) != 0,
-                longPressX = java.lang.Float.intBitsToFloat(words[3]),
-                longPressY = java.lang.Float.intBitsToFloat(words[4]),
-                hasLongPress = (fxFlags and NativeShellInspect.FX_LONG_PRESS) != 0,
-                swipeHoldX = java.lang.Float.intBitsToFloat(words[5]),
-                swipeHoldY = java.lang.Float.intBitsToFloat(words[6]),
-                hasSwipeHold = (fxFlags and NativeShellInspect.FX_SWIPE_HOLD) != 0,
-                swipeX1 = java.lang.Float.intBitsToFloat(words[5]),
-                swipeY1 = java.lang.Float.intBitsToFloat(words[6]),
-                swipeX2 = java.lang.Float.intBitsToFloat(words[7]),
-                swipeY2 = java.lang.Float.intBitsToFloat(words[8]),
-                hasSwipe = (fxFlags and NativeShellInspect.FX_SWIPE) != 0,
-                hasHandoff = (fxFlags and NativeShellInspect.FX_HANDOFF) != 0,
-                hasTextOrKey = (fxFlags and NativeShellInspect.FX_TEXT_OR_KEY) != 0,
-            )
+        val fx = when (local) {
+            null -> EMPTY_INPUT_FX
+            command -> decodeInputFx(words)
+            else -> inspectInputFx(local)
         }
         return ShellPreInspection(
             fx = fx,
-            drivesUi = local != null,
+            operationLabel = shellOperationLabel(local),
             readOnly = (flags and NativeShellInspect.PRE_READ_ONLY) != 0,
             needsBash = (flags and NativeShellInspect.PRE_NEEDS_BASH) != 0,
             isSettingPut = (flags and NativeShellInspect.PRE_SETTING_PUT) != 0,
@@ -562,7 +556,7 @@ internal fun preInspectShellCommand(command: String): ShellPreInspection {
     val local = localScreenCommands(command)
     return ShellPreInspection(
         fx = if (local == null) EMPTY_INPUT_FX else inspectInputFxKotlin(local),
-        drivesUi = local != null,
+        operationLabel = shellOperationLabel(local),
         readOnly = isLikelyReadOnlyShellCommand(command),
         needsBash = shellNeedsBashKotlin(command),
         isSettingPut = command.contains("settings") && parseSettingWriteKotlin(command) != null,
@@ -617,31 +611,33 @@ private val BASH_ONLY_KEYWORDS = arrayOf(
 private fun isAsciiWordChar(c: Char): Boolean =
     c in '0'..'9' || c in 'A'..'Z' || c in 'a'..'z' || c == '_'
 
-internal fun inspectInputFx(command: String): InputFxInspection {
-    val words = NativeShellInspect.inspectInputFx(command)
-    if (words != null) {
-        val flags = words[0]
-        if (flags == 0) return InputFxInspection()
-        return InputFxInspection(
-            tapX = java.lang.Float.intBitsToFloat(words[1]),
-            tapY = java.lang.Float.intBitsToFloat(words[2]),
-            hasTap = (flags and NativeShellInspect.FX_TAP) != 0,
-            longPressX = java.lang.Float.intBitsToFloat(words[3]),
-            longPressY = java.lang.Float.intBitsToFloat(words[4]),
-            hasLongPress = (flags and NativeShellInspect.FX_LONG_PRESS) != 0,
-            swipeHoldX = java.lang.Float.intBitsToFloat(words[5]),
-            swipeHoldY = java.lang.Float.intBitsToFloat(words[6]),
-            hasSwipeHold = (flags and NativeShellInspect.FX_SWIPE_HOLD) != 0,
-            swipeX1 = java.lang.Float.intBitsToFloat(words[5]),
-            swipeY1 = java.lang.Float.intBitsToFloat(words[6]),
-            swipeX2 = java.lang.Float.intBitsToFloat(words[7]),
-            swipeY2 = java.lang.Float.intBitsToFloat(words[8]),
-            hasSwipe = (flags and NativeShellInspect.FX_SWIPE) != 0,
-            hasHandoff = (flags and NativeShellInspect.FX_HANDOFF) != 0,
-            hasTextOrKey = (flags and NativeShellInspect.FX_TEXT_OR_KEY) != 0,
-        )
-    }
-    return inspectInputFxKotlin(command)
+internal fun inspectInputFx(command: String): InputFxInspection =
+    NativeShellInspect.inspectInputFx(command)?.let(::decodeInputFx) ?: inspectInputFxKotlin(command)
+
+private fun decodeInputFx(words: IntArray): InputFxInspection {
+    val flags = words[0]
+    if (flags and 0x3F == 0 || words.size < 9) return EMPTY_INPUT_FX
+    // 长按和滑动共用起点槽，只有命中的动作拥有这对坐标。
+    val hold = flags and NativeShellInspect.FX_SWIPE_HOLD != 0
+    val swipe = flags and NativeShellInspect.FX_SWIPE != 0
+    return InputFxInspection(
+        tapX = Float.fromBits(words[1]),
+        tapY = Float.fromBits(words[2]),
+        hasTap = flags and NativeShellInspect.FX_TAP != 0,
+        longPressX = Float.fromBits(words[3]),
+        longPressY = Float.fromBits(words[4]),
+        hasLongPress = flags and NativeShellInspect.FX_LONG_PRESS != 0,
+        swipeHoldX = if (hold) Float.fromBits(words[5]) else 0f,
+        swipeHoldY = if (hold) Float.fromBits(words[6]) else 0f,
+        hasSwipeHold = hold,
+        swipeX1 = if (swipe) Float.fromBits(words[5]) else 0f,
+        swipeY1 = if (swipe) Float.fromBits(words[6]) else 0f,
+        swipeX2 = Float.fromBits(words[7]),
+        swipeY2 = Float.fromBits(words[8]),
+        hasSwipe = swipe,
+        hasHandoff = flags and NativeShellInspect.FX_HANDOFF != 0,
+        hasTextOrKey = flags and NativeShellInspect.FX_TEXT_OR_KEY != 0,
+    )
 }
 
 internal fun inspectInputFxKotlin(command: String): InputFxInspection {

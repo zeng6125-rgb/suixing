@@ -12,7 +12,9 @@ internal data class UiOperationSnapshot(
     val owner: UiOperationOwner? = null,
     val result: UiOperationResult? = null,
     val cancelRun: (() -> Boolean)? = null,
-)
+) {
+    val controlsScreen: Boolean get() = uiOperationInjectsInput(label) || label == "正在打开应用"
+}
 
 internal class UiOperationStatus {
     companion object {
@@ -20,7 +22,9 @@ internal class UiOperationStatus {
     }
 
     private val active = linkedMapOf<Long, UiOperationSnapshot>()
-    private val sessions = linkedMapOf<UiOperationOwner, UiOperationSnapshot>()
+    // 首次控制进行中先占位，成功后才保留跨工具的“正在思考”提示。
+    private val sessions = linkedMapOf<UiOperationOwner, UiOperationSnapshot?>()
+    private var finishedDriver: UiOperationOwner? = null
     private val owners = MutableStateFlow<Set<UiOperationOwner>>(emptySet())
     val ownersFlow = owners.asStateFlow()
     val hasSession: Boolean get() = owners.value.isNotEmpty()
@@ -33,11 +37,10 @@ internal class UiOperationStatus {
     fun begin(label: String, owner: UiOperationOwner? = null, cancelRun: (() -> Boolean)? = null): Long {
         completed = null
         val operation = UiOperationSnapshot(label, owner, cancelRun = cancelRun)
-        // 单次读屏仍显示实时状态和结果，只有本机控制动作能够开启跨工具的“正在思考”提示。
-        if (owner != null && (owner in sessions || uiOperationInjectsInput(label) || label == "正在打开应用")) {
-            sessions.remove(owner)
-            sessions[owner] = operation.copy(label = "正在思考")
-            owners.value = sessions.keys.toSet()
+        if (owner != null && (owner in sessions || operation.controlsScreen)) {
+            val previous = sessions.remove(owner)
+            sessions[owner] = previous
+            if (owner !in owners.value) owners.value = sessions.keys.toSet()
         }
         return (++nextToken).also { active[it] = operation }
     }
@@ -45,7 +48,17 @@ internal class UiOperationStatus {
     @Synchronized
     fun end(token: Long, completed: Boolean, now: Long, cancelled: Boolean = false): Boolean {
         val operation = active.remove(token) ?: return false
-        if (cancelled) operation.owner?.let(::finish)
+        val owner = operation.owner
+        if (cancelled) {
+            owner?.let(::finish)
+        } else if (owner != null && operation.controlsScreen && sessions[owner] == null) {
+            if (completed) {
+                sessions[owner] = operation.copy(label = "正在思考")
+            } else if (active.values.none { it.owner == owner && it.controlsScreen }) {
+                sessions.remove(owner)
+                owners.value = sessions.keys.toSet()
+            }
+        }
         if (token != nextToken) return false
         val result = when {
             cancelled -> UiOperationResult.Cancelled
@@ -64,10 +77,16 @@ internal class UiOperationStatus {
 
     @Synchronized
     fun finish(owner: UiOperationOwner) {
-        sessions.remove(owner)
+        if (sessions.remove(owner) != null) finishedDriver = owner
         active.entries.removeAll { it.value.owner == owner }
         if (completed?.owner == owner) completed = null
         owners.value = sessions.keys.toSet()
+    }
+
+    @Synchronized
+    fun takeReturnOwner(): UiOperationOwner? {
+        if (sessions.isNotEmpty()) return null
+        return finishedDriver.also { finishedDriver = null }
     }
 
     @Synchronized

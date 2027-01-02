@@ -201,8 +201,24 @@ private val FileListingOrder = Comparator<FileListingEntry> { first, second ->
     if (directoryOrder == 0) first.sortName.compareTo(second.sortName) else directoryOrder
 }
 
+internal val LocalChatWorkspace = androidx.compose.runtime.compositionLocalOf<File?> { null }
+internal val LocalOpenFolder = androidx.compose.runtime.compositionLocalOf<((File?, Boolean) -> Unit)?> { null }
+
+internal fun directoryRoot(directory: File, app: File, external: File, plugins: File): File =
+    when {
+        directory.startsWith(app) -> app
+        directory.startsWith(external) -> external
+        directory.startsWith(plugins) -> plugins
+        else -> directory
+    }
+
 @Composable
-fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
+fun FilesScreen(
+    onBack: () -> Unit,
+    onReference: (File) -> Unit,
+    initialDirectory: File? = null,
+    onSelectDirectory: (suspend (File?) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val openBrowser = LocalOpenBrowser.current
     // Two roots, and the app's own working directory stays the default: it is where the model
@@ -220,8 +236,9 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
             allFilesGranted = withContext(Dispatchers.IO) { Environment.isExternalStorageManager() }
         }
     }
-    var root by remember { mutableStateOf(appRoot) }
-    var current by remember { mutableStateOf(root) }
+    val start = initialDirectory ?: appRoot
+    var root by remember(start) { mutableStateOf(directoryRoot(start, appRoot, externalRoot, pluginRoot)) }
+    var current by remember(start) { mutableStateOf(start) }
     var notice by remember { mutableStateOf<String?>(null) }
     val rootMenuState = remember { mutableStateOf(false) }
     var rootMenu by rootMenuState
@@ -240,7 +257,8 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
     val rootLabel = when (root) {
         appRoot -> "工作目录"
         externalRoot -> "/sdcard"
-        else -> "插件目录"
+        pluginRoot -> "插件目录"
+        else -> root.name
     }
     var fileListing by remember { mutableStateOf<FileListing?>(null) }
     val entries = fileListing?.entries.orEmpty()
@@ -256,6 +274,18 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
     // **唯一预览 Job**（issue #68 P1-A）：新的预览先取消前一次，页面离开时一并取消。
     var previewJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    fun select(directory: File?) {
+        if (onSelectDirectory == null || saving) return
+        saving = true
+        scope.launch {
+            try {
+                onSelectDirectory(directory)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { notice = failure.message ?: "无法设置工作目录" }
+            finally { saving = false }
+        }
+    }
 
     // The toolbar exits the page. System/edge back walks the selected root's hierarchy first.
     val parentDirectory = remember(root, current) { parentFileDirectory(root, current) }
@@ -342,7 +372,7 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
         onDismissRootMenu = closeRootMenu,
     ) { pageModifier ->
         PageBackdropScaffold(
-            title = "文件",
+            title = if (onSelectDirectory == null) "文件" else "选择工作目录",
             // 副标题（当前路径）去掉：顶栏不带副标题，而**面包屑就在下面**（同一屏可见），
             // 路径信息一点没丢。
             onBack = onBack,
@@ -375,10 +405,12 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
                             onClick = selectExternalRoot,
                         )
                         // 插件目录没有闸门：filesDir 是应用自己的目录，文件页本来就能读。
-                        ActionMenuItem(
-                            text = { Text("插件目录") },
-                            onClick = selectPluginRoot,
-                        )
+                        if (onSelectDirectory == null) {
+                            ActionMenuItem(
+                                text = { Text("插件目录") },
+                                onClick = selectPluginRoot,
+                            )
+                        }
                     }
                 }
                 PageTopBarAction(
@@ -412,6 +444,19 @@ fun FilesScreen(onBack: () -> Unit, onReference: (File) -> Unit) {
             ) {
                 item(key = "breadcrumbs", contentType = "files-breadcrumbs") {
                     Breadcrumbs(root = root, current = current, rootLabel = rootLabel, onJump = onBreadcrumbJump)
+                }
+                if (onSelectDirectory != null) item(key = "choose-workspace", contentType = "files-workspace") {
+                    Column(cardMarginModifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Text(current.absolutePath, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        Text("仅对本会话生效，正在运行的任务保留原目录", style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            SuixingTextButton(onClick = { select(null) }, enabled = !saving) { Text("恢复默认") }
+                            SuixingTextButton(onClick = { select(current) }, enabled = !saving && !listing && listError == null) {
+                                Text("使用此目录")
+                            }
+                        }
+                    }
                 }
                 if (entries.size >= 8 || query.isNotBlank()) {
                     item(key = "files-search", contentType = "files-search") {

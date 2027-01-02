@@ -167,6 +167,7 @@ private fun HostMessageRow(
         assistantAvatarPath = assistant?.avatarPath ?: "",
         showReasoning = settings.showReasoning,
         expandTools = settings.expandTools,
+        workStepDetail = settings.workStepDetail,
         expandReasoning = settings.expandReasoning,
         reasoningMaxHeight = settings.reasoningHeight.dp,
         followReasoning = settings.followReasoning,

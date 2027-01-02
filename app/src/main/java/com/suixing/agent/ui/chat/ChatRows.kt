@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -206,6 +205,8 @@ internal sealed interface Part {
      */
     data class Trace(val note: String) : Part
 
+    data class Prompt(val trace: com.suixing.agent.agent.PromptTrace) : Part
+
     /**
      * 一次上下文压缩，画在它发生的位置（思考 → 工具 → 压缩 → 继续）。
      *
@@ -323,7 +324,7 @@ internal fun EmptyHero(
     onOpenSettings: (() -> Unit)? = null,
 ) {
     Column(
-        modifier = EmptyHeroColumnModifier,
+        modifier = EmptyHeroColumnModifier.verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // The app's own mark on its gradient disc: the launcher asset is pure white for
@@ -344,37 +345,25 @@ internal fun EmptyHero(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(EmptyHeroGap24Modifier)
-        // A short screen with the keyboard up must not let the suggestions push the
-        // hero off: the chip column scrolls inside 40% of the display height.
-        val chipMax = with(LocalConfiguration.current) { screenHeightDp.dp } * 0.4f
-        val scrollState = rememberScrollState()
-        val chipColumnModifier = remember(chipMax, scrollState) {
-            FullWidthModifier.heightIn(max = chipMax).verticalScroll(scrollState)
-        }
-        Column(
-            modifier = chipColumnModifier,
-            horizontalAlignment = Alignment.CenterHorizontally,
+        val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
+        val outlineColor = MaterialTheme.colorScheme.outlineVariant
+        val chipBorder = if (useMiuix) null else remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+        val chipTextStyle = MaterialTheme.typography.labelLarge
+        val chipTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+        FlowRow(
+            modifier = FullWidthModifier,
+            horizontalArrangement = EmptyHeroFlowHorizontal,
+            verticalArrangement = EmptyHeroFlowVertical,
         ) {
-            val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
-            val outlineColor = MaterialTheme.colorScheme.outlineVariant
-            val chipBorder = if (useMiuix) null else remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
-            val chipTextStyle = MaterialTheme.typography.labelLarge
-            val chipTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-            FlowRow(
-                modifier = FullWidthModifier,
-                horizontalArrangement = EmptyHeroFlowHorizontal,
-                verticalArrangement = EmptyHeroFlowVertical,
-            ) {
-                for (i in SUGGESTIONS.indices) {
-                    EmptySuggestionChip(
-                        suggestion = SUGGESTIONS[i],
-                        onPick = onPick,
-                        useMiuix = useMiuix,
-                        chipBorder = chipBorder,
-                        chipTextStyle = chipTextStyle,
-                        chipTextColor = chipTextColor,
-                    )
-                }
+            for (i in SUGGESTIONS.indices) {
+                EmptySuggestionChip(
+                    suggestion = SUGGESTIONS[i],
+                    onPick = onPick,
+                    useMiuix = useMiuix,
+                    chipBorder = chipBorder,
+                    chipTextStyle = chipTextStyle,
+                    chipTextColor = chipTextColor,
+                )
             }
         }
         Spacer(EmptyHeroGap16Modifier)
@@ -432,6 +421,10 @@ private fun EmptySuggestionChip(
 private val SuggestionChipPaddingModifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
 
 @Composable
+internal fun ChatRow.rememberVisibleParts(showReasoning: Boolean): List<Part> =
+    remember(IdentityKey(parts), showReasoning) { parts.visibleProcessParts(showReasoning) }
+
+@Composable
 internal fun MessageRow(
     row: ChatRow,
     assistantName: String,
@@ -440,6 +433,7 @@ internal fun MessageRow(
     assistantAvatarPath: String = "",
     showReasoning: Boolean,
     expandTools: Boolean,
+    workStepDetail: Int = 1,
     /** 外观 → 历史思考块默认展开; see [ReasoningBlock.expandReasoning]. */
     expandReasoning: Boolean = true,
     reasoningMaxHeight: Dp,
@@ -476,7 +470,7 @@ internal fun MessageRow(
         // 按需挂载（#27/#42③）：平时不包（重卡组合减负），长按武装后才可选中。
         Roles.ASSISTANT -> {
             val rowRunId = row.message.runId.orEmpty()
-            val rowDeferredCompletion = if (reasoningExpansion.isProtectedRun(rowRunId)) {
+            val rowDeferredCompletion = if (workStepDetail == 1 && reasoningExpansion.isProtectedRun(rowRunId)) {
                 remember(reasoningExpansion, rowRunId) {
                     derivedStateOf { reasoningExpansion.completionDeferred(rowRunId) }
                 }.value
@@ -487,15 +481,7 @@ internal fun MessageRow(
                 enabled = !rowDeferredCompletion,
             ) {
                 AssistantRow(
-                    // The setting hides thinking entirely; everything else keeps its place in
-                    // the sequence either way.
-                    //
-                    // **记住过滤结果**：`List<Part>` 是 unstable 参数，每次重组都 `filterNot` 出新 list
-                    // ⇒ 下游（每个 Markdown 块、思考列表、工具卡）永远跳不过。`row.parts` 本身跨重组
-                    // 是稳定的（`groupRows` 按 revision 记忆），所以这个 remember 会命中。
-                    parts = remember(IdentityKey(row.parts), showReasoning) {
-                        if (showReasoning) row.parts else row.parts.filterNot { it is Part.Thinking }
-                    },
+                    parts = row.rememberVisibleParts(showReasoning),
                     streaming = false,
                     card = assistantCard,
                     flatPad = flatPad,
@@ -509,6 +495,7 @@ internal fun MessageRow(
                     engineLabel = engineLabel,
                     message = row.message,
                     expandTools = expandTools,
+                    workStepDetail = workStepDetail,
                     expandReasoning = expandReasoning,
                     reasoningMaxHeight = reasoningMaxHeight,
                     followReasoning = followReasoning,
@@ -532,9 +519,11 @@ internal fun MessageRow(
         // parts, and rebuilding from the message alone would draw only the first of them.
         else -> SelectableWhenArmed {
             AssistantRow(
-                parts = row.parts,
+                parts = row.rememberVisibleParts(showReasoning),
                 streaming = false,
                 message = row.message,
+                expandTools = expandTools,
+                workStepDetail = workStepDetail,
                 card = assistantCard,
                 flatPad = flatPad,
                 name = assistantName,
@@ -811,6 +800,7 @@ internal fun AssistantRow(
     message: StoredMessage? = null,
     runId: String = message?.runId.orEmpty(),
     expandTools: Boolean = false,
+    workStepDetail: Int = 1,
     /** 外观 → 历史思考块默认展开; see [ReasoningBlock.expandReasoning]. */
     expandReasoning: Boolean = true,
     reasoningMaxHeight: Dp = 180.dp,
@@ -844,15 +834,16 @@ internal fun AssistantRow(
     }
     val processRun = runId.ifBlank { message?.id ?: "unkeyed" }
     if (streaming) reasoningExpansion.protectRun(processRun)
-    val deferredCompletion = if (reasoningExpansion.isProtectedRun(processRun)) {
+    val deferredCompletion = if (workStepDetail == 1 && reasoningExpansion.isProtectedRun(processRun)) {
         remember(reasoningExpansion, processRun) {
             derivedStateOf { reasoningExpansion.completionDeferred(processRun) }
         }.value
     } else {
         false
     }
-    val foldSlots = remember(IdentityKey(parts), processRun) { processFoldSlots(parts, processRun) }
-    val textSlots = remember(IdentityKey(parts), processRun) { processTextSlots(parts, processRun) }
+    val layout = remember(processRun) { ProcessLayoutCache(processRun) }.layout(parts)
+    val foldSlots = layout.foldSlots
+    val textSlots = layout.textSlots
     // 内容先单独成块：卡片模式把它包进 Surface，扁平模式直接放下。
     //
     // **左右内边距两种模式不同**（用户：「扁平化的时候，左右间距可以小点」）：
@@ -869,6 +860,16 @@ internal fun AssistantRow(
         if (flatPad == 0.dp) Modifier else Modifier.padding(horizontal = flatPad)
     }
     val bodyPaddingModifier = if (card) AssistantCardBodyPaddingModifier else flatPaddingModifier
+    val pathClick = LocalPathClick.current
+    val originalRoot = (parts.firstOrNull() as? Part.Prompt)?.trace?.workspace
+    val openPath = remember(pathClick, originalRoot) {
+        if (pathClick == null || originalRoot == null) pathClick else { path: String ->
+            val resolved = try {
+                com.suixing.agent.tools.resolveUserPath(java.io.File(originalRoot), path).absolutePath
+            } catch (_: IllegalArgumentException) { path }
+            pathClick(resolved)
+        }
+    }
     val cardBody: @Composable () -> Unit = {
         Column(bodyPaddingModifier) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -889,7 +890,8 @@ internal fun AssistantRow(
             }
             Spacer(PartGapSpacerModifier)
             val settled = usage?.takeIf { it.known }
-            if (streaming || settled != null || parts.isNotEmpty()) {
+            val standard = workStepDetail == 1
+            if (standard && (streaming || settled != null || parts.isNotEmpty())) {
                 TurnSummary(
                     parts = parts,
                     usage = usage,
@@ -899,8 +901,7 @@ internal fun AssistantRow(
                     runElapsedMs = runElapsedMs,
                     runningTool = runningTool,
                     runId = processRun,
-                    foldSlots = foldSlots,
-                    textSlots = textSlots,
+                    layout = layout,
                     contextWindow = contextWindow,
                     note = liveStats?.note.orEmpty(),
                     reasoningMaxHeight = reasoningMaxHeight,
@@ -914,8 +915,9 @@ internal fun AssistantRow(
                 )
                 Spacer(PartGapSpacerModifier)
             }
-            val tailStart = remember(IdentityKey(parts)) { processTailStart(parts) }
-            for (index in tailStart until parts.size) {
+            ProcessSteps(parts, if (standard) layout.tailStart else 0, parts.size, foldSlots, reasoningExpansion,
+                showAll = workStepDetail == 0 || expandTools || (!streaming && expandReasoning),
+                concise = workStepDetail == 2, streaming = streaming) { index ->
                 val part = parts[index]
                 key(index) {
                     val last = index == parts.lastIndex
@@ -942,8 +944,9 @@ internal fun AssistantRow(
                                 tools = part.calls,
                                 expansion = reasoningExpansion,
                                 blockId = foldSlots[index]!!,
-                                runningTool = runningTool.takeIf { streaming && last },
-                                startExpanded = expandTools,
+                                streaming = streaming,
+                                runningTool = runningTool,
+                                startExpanded = expandTools || (workStepDetail == 0 && part.calls.size > 1),
                             )
                         }
 
@@ -973,6 +976,7 @@ internal fun AssistantRow(
                             if (!last) Spacer(PartGapSpacerModifier)
                         }
 
+                        is Part.Prompt -> PromptCards(part.trace, reasoningExpansion, foldSlots[index]!!)
                         is Part.Trace -> {
                             TraceBlock(part.note)
                             if (!last) Spacer(PartGapSpacerModifier)
@@ -1070,9 +1074,9 @@ internal fun AssistantRow(
                 val outline = MaterialTheme.colorScheme.outlineVariant
                 remember(outline) { BorderStroke(1.dp, outline) }
             },
-        ) { cardBody() }
+        ) { CompositionLocalProvider(LocalPathClick provides openPath, content = cardBody) }
     } else {
-        Box(outerCardModifier) { cardBody() }
+        Box(outerCardModifier) { CompositionLocalProvider(LocalPathClick provides openPath, content = cardBody) }
     }
 }
 
@@ -1099,7 +1103,7 @@ internal fun AssistantProse(
     val shown = rememberTypedText(
         text = part.text,
         enabled = typewriter && (streaming || liveText),
-        startAtZero = typewriter && liveText,
+        bornAtMs = part.bornAtMs,
         retained = viewport?.prose,
         finishing = !streaming,
     )

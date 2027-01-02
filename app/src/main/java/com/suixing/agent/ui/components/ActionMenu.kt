@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.BorderStroke
@@ -40,7 +39,7 @@ internal object ActionMenuStyle {
     val MaxWidth = 360.dp
     val MaxHeight = 360.dp
     val RowHeight = 48.dp
-    val HorizontalPadding = 16.dp
+    val HorizontalPadding = PopupContentInset
     val VerticalPadding = 4.dp
 }
 
@@ -52,11 +51,10 @@ private val MiuixActionMenuItemPadding = PaddingValues(
     horizontal = ActionMenuStyle.HorizontalPadding,
     vertical = 8.dp,
 )
-private val ActionMenuCheckModifier = Modifier.size(16.dp)
 private val ActionMenuHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val ActionMenuColumnModifier = Modifier.fillMaxWidth()
 private val SelectedActionMenuCheck: @Composable () -> Unit = {
-    Icon(suixingIcon(R.drawable.ic_check), "已选中", ActionMenuCheckModifier)
+    Icon(suixingIcon(R.drawable.ic_check), "已选中", PopupIconModifier)
 }
 
 /** The platform still owns positioning, dismissal, scrolling and keyboard focus. */
@@ -158,7 +156,7 @@ internal fun ActionMenuItem(
     )
     CompositionLocalProvider(LocalRippleConfiguration provides configuration) {
         DropdownMenuItem(
-            text = { ProvideTextStyle(SettingsStyle.body, content = text) },
+            text = { ProvideTextStyle(MaterialTheme.typography.bodyMedium, content = text) },
             onClick = onClick,
             modifier = selectionModifier.menuRipplePosition(feedback),
             leadingIcon = leadingIcon,

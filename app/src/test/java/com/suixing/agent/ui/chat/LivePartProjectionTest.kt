@@ -6,6 +6,61 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class LivePartProjectionTest {
+    @Test fun `adding a new round preserves skill headers and their neighbouring tool bundles`() {
+        val projection = LivePartProjection("run")
+        val first = LivePart.Tools(listOf("skill_list", "skill_read", "list_dir")
+            .map { LiveTool(it, "{}", 0L, done = it != "list_dir") })
+        val before = projection.project(listOf(first), true)
+        val completed = listOf<LivePart>(first).finishTool("list_dir", true)
+        val after = projection.project(completed, true)
+        assertEquals(3, before.size)
+        assertSame(before[0], after[0])
+        assertSame(before[1], after[1])
+        assertNotSame(before[2], after[2])
+        val next = projection.project(completed + LivePart.Thinking("next"), true)
+        for (index in after.indices) assertSame(after[index], next[index])
+    }
+
+    @Test fun `stored calls separated only by an empty assistant round keep one visible bundle`() {
+        val first = Part.Tools(listOf(ToolLine("list_dir", "{}", true, true, 1)))
+        val second = Part.Tools(listOf(ToolLine("read_file", "{}", true, true, 2)))
+        val parts = listOf(first, second)
+        for (visible in listOf(true, false)) {
+            assertEquals(listOf(Part.Tools(first.calls + second.calls)), parts.visibleProcessParts(visible))
+        }
+    }
+
+    @Test fun `skill loads remain separate across hidden thoughts and retain their original ordinals`() {
+        val calls = listOf("skill_list", "skill_read", "skill_read", "list_dir", "read_file")
+            .map { LiveTool(it, "{}", 0L, done = true) }
+        val source = listOf(
+            LivePart.Tools(calls.take(2)), LivePart.Thinking("continue"),
+            LivePart.Tools(calls.drop(2)),
+        )
+        val visible = LivePartProjection("run").project(source, false)
+        val stored = listOf(Part.Tools(calls.take(2).map(ToolLine::of)), Part.Thinking("continue", 0, 0),
+            Part.Tools(calls.drop(2).map(ToolLine::of)))
+        assertEquals(listOf(listOf("skill_list"), listOf("skill_read"), listOf("skill_read"),
+            listOf("list_dir", "read_file")), visible.map { (it as Part.Tools).calls.map(ToolLine::name) })
+        assertEquals(visible, stored.visibleProcessParts(false))
+        assertEquals(5, stored.visibleProcessParts(true).size)
+        assertEquals(List(4) { "run:tools:$it" }, processFoldSlots(visible, "run"))
+    }
+
+    @Test fun `hidden thinking cannot split consecutive visible tool calls`() {
+        val projection = LivePartProjection("run")
+        val source = listOf(
+            LivePart.Thinking("先看目录"),
+            LivePart.Tools(listOf(LiveTool("list_dir", "{}", 0L, done = true))),
+            LivePart.Thinking("再读文件"),
+            LivePart.Tools(listOf(LiveTool("read_file", "{}", 1L))),
+        )
+        val hidden = projection.project(source, false)
+        assertEquals(1, hidden.size)
+        assertEquals(listOf("list_dir", "read_file"), (hidden.single() as Part.Tools).calls.map { it.name })
+        assertEquals(4, projection.project(source, true).size)
+    }
+
     @Test fun `image syntax can start across two streaming updates`() {
         val projection = LivePartProjection("run")
         val source = listOf<LivePart>(LivePart.Text("prefix!"))

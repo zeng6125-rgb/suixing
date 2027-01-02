@@ -598,21 +598,30 @@ private const val URL_STOP = "<>\"`"
 private const val URL_TRAILING = ".,;:!?*_~'\""
 private const val ESCAPABLE = "*_`~[]()\\"
 
-// 文件路径识别（LINK-CLICK-SPEC §1.3）：只认这几类**绝对路径根**，不认相对路径（歧义太大）。
-// 允许中文文件名（pathEnd 在空白/引号/CJK 标点处停，与 URL 同构）。走 InlineScanner 而非独立
-// 正则 detect()：复用已有的 [label](url)/裸 URL 识别，天然避开 spec §1.4 警告的重叠 span。
+// Bare paths require a recognizable root. Markdown targets may also be project-relative.
 private val PATH_ROOTS = arrayOf(
+    "~/", "./", "file://",
     "/sdcard/", "/storage/emulated/", "/storage/self/primary/",
     "/data/data/", "/data/local/tmp/", "/data/user/",
 )
 
-/** 一个 link 字符串是不是绝对文件路径（而非 URL）。addRun 用它决定挂 Url 还是 Clickable。 */
-private fun isFilePath(s: String): Boolean {
-    if (s.length < 8 || s[0] != '/' || (s[1] != 's' && s[1] != 'd')) return false
-    for (root in PATH_ROOTS) {
-        if (s.startsWith(root)) return true
+private fun pathTag(path: String) = if (path.startsWith("file:")) path else "file:$path"
+
+private fun isFilePath(s: String): Boolean =
+    PATH_ROOTS.any { s.startsWith(it) } ||
+        (!s.startsWith('/') && !s.startsWith('#') && ':' !in s.substringBefore('/') &&
+            ('/' in s || s.lastIndexOf('.') in 1 until s.lastIndex))
+
+private fun localPath(tag: String): String? {
+    val path = tag.removePrefix("file:")
+    if (!path.startsWith("//") && '%' !in path) return path
+    val uri = runCatching { java.net.URI(path) }.getOrNull() ?: return path.takeUnless { it.startsWith("//") }
+    if (uri.rawAuthority != null && uri.rawAuthority != "localhost") return null
+    return buildString {
+        append(uri.path)
+        uri.rawQuery?.let { append('?').append(it) }
+        uri.rawFragment?.let { append('#').append(it) }
     }
-    return false
 }
 
 fun inlineMarkdown(
@@ -792,7 +801,7 @@ private class InlineScanner(
     private val pathListener: LinkInteractionListener?
         get() = onPathClick?.let { cb ->
             _pathListener ?: LinkInteractionListener { annotation ->
-                (annotation as? LinkAnnotation.Clickable)?.let { cb(it.tag.removePrefix("file:")) }
+                (annotation as? LinkAnnotation.Clickable)?.let { localPath(it.tag)?.let(cb) }
             }.also { _pathListener = it }
         }
 
@@ -814,7 +823,12 @@ private class InlineScanner(
             for (index in 0 until prepared.size) {
                 val run = prepared[index]
                 val style = styleForNativeRun(base, baseWeight == null, run.style)
-                addRun(run.text, style, run.link)
+                val tag = when {
+                    run.link != null -> run.link
+                    run.style and 8 != 0 -> codePath(run.text, 1, run.text.lastIndex)
+                    else -> null
+                }
+                addRun(run.text, if (tag != null && run.link == null) mergeSpan(style, pathStyle) else style, tag)
             }
         }
         if (appendCaret) out.append(CARET_PLACEHOLDER)
@@ -933,7 +947,7 @@ private class InlineScanner(
                         val isPath = isFilePath(target.url)
                         val resolvedLink = when {
                             !isPath -> target.url
-                            onPathClick != null -> "file:${target.url}"
+                            onPathClick != null -> pathTag(target.url)
                             else -> null
                         }
                         emit(
@@ -955,10 +969,7 @@ private class InlineScanner(
                     i = end
                     literalStart = i
                 }
-                // 裸文件路径（spec §1.3）：绝对路径根开头才认，走到路径末尾、剥掉句末标点与尾斜杠。
-                // 只在回调存在时才真正可点（addRun 里把关），没回调时它就是一段普通主色文本 —— 但
-                // pathStyle 无下划线，不至于伪装成能点的链接。
-                link == null && c == '/' && startsPath(i, to) -> {
+                link == null && (c == '/' || c == '~' || c == '.' || c == 'f') && startsPath(i, to) -> {
                     val end = pathEnd(i, to)
                     if (end <= i) {
                         i++
@@ -983,12 +994,29 @@ private class InlineScanner(
         flushSegment(escapedBuffer, literalStart, to, style, link)
     }
 
+    private fun codePath(source: String, start: Int, end: Int): String? {
+        if (onPathClick == null || end <= start) return null
+        if (PATH_ROOTS.any { start + it.length <= end && source.startsWith(it, start) }) {
+            return pathTag(source.substring(start, end))
+        }
+        var slash = -1
+        var dot = -1
+        for (i in start until end) when (val c = source[i]) {
+            '/' -> slash = i
+            '.' -> dot = i
+            else -> if (c.isWhitespace() || c in ":()=|") return null
+        }
+        if (slash <= start || (slash != end - 1 && dot <= slash)) return null
+        return pathTag(source.substring(start, end))
+    }
+
     private fun addCodeRun(runStart: Int, runEnd: Int, style: SpanStyle, link: String?) {
         val outputStart = out.length
         out.append(THIN)
         out.append(text, runStart, runEnd)
         out.append(THIN)
-        applyRunAnnotations(outputStart, out.length, style, link)
+        val path = if (link == null) codePath(text, runStart, runEnd) else null
+        applyRunAnnotations(outputStart, out.length, if (path == null) style else mergeSpan(style, pathStyle), link ?: path)
     }
 
     private fun addRun(run: String, style: SpanStyle, link: String?) {
@@ -1010,7 +1038,7 @@ private class InlineScanner(
         if (style !== EMPTY_SPAN && style != EMPTY_SPAN) out.addStyle(style, outputStart, outputEnd)
         out.addLink(
             LinkAnnotation.Clickable(
-                tag = "file:$path",
+                tag = pathTag(path),
                 linkInteractionListener = listener,
             ),
             outputStart,
@@ -1065,12 +1093,10 @@ private class InlineScanner(
     // CJK prose can touch an absolute path. ASCII word/path continuations cannot:
     // this also avoids picking an embedded /sdcard out of a larger path or URL.
     private fun startsPath(index: Int, to: Int): Boolean {
-        if (index + 8 > to) return false
-        val next = text[index + 1]
-        if (next != 's' && next != 'd') return false
+        if (index + 2 > to) return false
         if (index > 0) {
             val before = text[index - 1]
-            if (before in 'a'..'z' || before in 'A'..'Z' || before in '0'..'9' || before == '_' || before == '/') return false
+            if (before in 'a'..'z' || before in 'A'..'Z' || before in '0'..'9' || before == '_' || before == '/' || before == '.') return false
         }
         for (root in PATH_ROOTS) {
             if (index + root.length <= to && text.regionMatches(index, root, 0, root.length)) return true
@@ -1094,7 +1120,8 @@ private class InlineScanner(
             if (c == ')') closes++
             end++
         }
-        while (end > from) {
+        val minimum = if (text[from] == '~' || text[from] == '.') from + 2 else from
+        while (end > minimum) {
             val c = text[end - 1]
             if (c in URL_TRAILING || c == '/') { end--; continue }
             if (c == ')' && closes > opens) { closes--; end--; continue }

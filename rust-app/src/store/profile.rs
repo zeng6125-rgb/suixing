@@ -14,7 +14,7 @@ impl Store {
     pub(crate) fn open_profile_repository(&self) -> Result<Repository, String> {
         let namespace = self.namespace_root.clone();
         let root = self.root.clone();
-        let generation = format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()));
+        let generation = hex::encode(Sha256::digest(root.to_string_lossy().as_bytes()));
         let root_metadata = fs::symlink_metadata(&root)
             .map_err(|error| fs_error("检查画像命名空间", &root, error))?;
         if let Some(files) = &self.shared_files_root {
@@ -38,7 +38,7 @@ impl Store {
                     optional_json::<Document>(&root, &target, 256 * 1024)?.unwrap_or_default();
                 crate::profile::encode(&previous)?;
                 if previous.revision != expected.revision
-                    || format!("{:x}", Sha256::digest(previous.text.as_bytes()))
+                    || hex::encode(Sha256::digest(previous.text.as_bytes()))
                         != expected.text_sha256
                 {
                     return Err("画像磁盘版本已变化，请重新读取；未覆盖原文".into());

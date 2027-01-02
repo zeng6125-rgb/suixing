@@ -141,7 +141,7 @@ fn read_verified(
             return Err("附件身份在读取期间已变化".into());
         }
     }
-    if format!("{:x}", hash.finalize()) != reference.sha256.to_ascii_lowercase() {
+    if hex::encode(hash.finalize()) != reference.sha256.to_ascii_lowercase() {
         return Err("附件哈希已变化，原草稿保留".into());
     }
     match image {

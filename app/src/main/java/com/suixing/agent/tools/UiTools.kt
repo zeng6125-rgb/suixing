@@ -435,7 +435,7 @@ class UiTools(
         // 用 path 重新加载一张旧截图：出站时更早的截图会被省略（省带宽），占位里给出路径，
         // 模型需要再看一眼时用它把原图重新挂回 wire —— 不必重新截图、也不必让用户重做界面。
         args.str("path")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            val file = resolveUserPath(context, raw)
+            val file = resolveToolPath(context, raw)
             if (!file.exists()) return ToolResult.failure("截图文件不存在：${file.absolutePath}")
             val bytes = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() }
                 ?: return ToolResult.failure("读不了这个文件：${file.absolutePath}")

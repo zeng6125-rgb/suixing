@@ -6,6 +6,7 @@ import com.suixing.agent.capability.Shell
 import com.suixing.agent.capability.ShellResult
 import com.suixing.agent.capability.ShellTier
 import com.suixing.agent.service.TouchFx
+import com.suixing.agent.service.UiOperationStatus
 import com.suixing.agent.ui.settings.toolCopyZh
 import io.mockk.Runs
 import io.mockk.coEvery
@@ -82,7 +83,32 @@ class BashToolsTest {
         coVerify(exactly = 0) { Shell.root(any(), any(), any()) }
         coVerify(exactly = 0) { Shell.shizuku(any(), any()) }
         coVerify(exactly = 0) { capabilities.ensureRootProbed() }
-        verify(exactly = 1) { TouchFx.traceCall(any(), tool = "bash", detail = "printf native", matched = any()) }
+        verify(exactly = 0) { TouchFx.traceCall(any(), any(), any(), any()) }
+    }
+
+    @Test fun localShellUsesTheProjectWithoutRewritingTheApprovedCommand() = runBlocking {
+        val cwd = java.io.File(System.getProperty("java.io.tmpdir"))
+        kotlinx.coroutines.withContext(ToolWorkspace(cwd)) {
+            assertTrue(run("""{"command":"pwd"}""").ok)
+        }
+        coVerify(exactly = 1) { Shell.local("pwd", "bash", cwd) }
+    }
+
+    @Test fun privilegedChannelsEnterTheQuotedWorkspaceBeforeTheOriginalScript() = runBlocking {
+        val cwd = kotlin.io.path.createTempDirectory("项目 'test' ").toFile()
+        try {
+            val line = "cd ${com.suixing.agent.capability.quotePosix(cwd.absolutePath)} || exit 1\npwd"
+            coEvery { Shell.root(line, "bash") } returns ShellResult(true, "ok", "", 0)
+            coEvery { Shell.shizuku(line, "bash") } returns ShellResult(true, "ok", "", 0)
+            kotlinx.coroutines.withContext(ToolWorkspace(cwd)) {
+                for (tier in listOf(ShellTier.ROOT, ShellTier.SHIZUKU)) {
+                    every { capabilities.shellTier() } returns tier
+                    assertTrue(run("""{"command":"pwd"}""").ok)
+                }
+            }
+            coVerify(exactly = 1) { Shell.root(line, "bash") }
+            coVerify(exactly = 1) { Shell.shizuku(line, "bash") }
+        } finally { cwd.delete() }
     }
 
     @Test fun legacyRunShellStillUsesItsExistingAutoPrivilegeRoute() = runBlocking {
@@ -93,6 +119,50 @@ class BashToolsTest {
         assertTrue(result.output.startsWith("[root+bash] exit=0\n"))
         coVerify(exactly = 1) { Shell.root("printf legacy", autoNeedsBash = false) }
         coVerify(exactly = 0) { Shell.local(any(), any(), any(), any()) }
+        verify(exactly = 0) { TouchFx.traceCall(any(), any(), any(), any()) }
+    }
+
+    @Test fun waitingForAppLaunchKeepsStopAvailable() = runBlocking {
+        val command = "am start -W -n example/.Main"
+        every { TouchFx.handoff(any()) } just Runs
+        coEvery { TouchFx.withoutInputControls<ToolResult>(any()) } throws
+            AssertionError("启动应用期间不应禁用停止按钮")
+        coEvery { Shell.local(command, "bash", null) } coAnswers {
+            assertEquals("正在打开应用", UiOperationStatus.shared.current(0))
+            ShellResult(true, "", "", 0)
+        }
+        assertTrue(run("""{"command":"$command"}""").ok)
+        verify { TouchFx.traceCall(any(), "bash", command, listOf("handoff")) }
+    }
+
+    @Test fun variableTapProtectsInputButKeepsStopAvailableDuringFileScans() = runBlocking {
+        val command = "x=20; input tap \$x 40"
+        var controlsDisabled = false
+        coEvery { TouchFx.withoutInputControls<ToolResult>(any()) } coAnswers {
+            controlsDisabled = true
+            try { firstArg<suspend () -> ToolResult>().invoke() } finally { controlsDisabled = false }
+        }
+        coEvery { Shell.local(command, "bash", null) } coAnswers {
+            assertTrue(controlsDisabled)
+            ShellResult(true, "", "", 0)
+        }
+        mockkObject(NativeFileObservation)
+        try {
+            every { NativeFileObservation.begin(any(), any(), any()) } answers {
+                assertFalse("扫描初始文件时应允许停止", controlsDisabled)
+                1L
+            }
+            every { NativeFileObservation.finish(1L, any()) } answers {
+                assertFalse("收集文件变更时应允许停止", controlsDisabled)
+                ObservedFileChanges(emptyList(), "已扫描")
+            }
+            val result = run("""{"command":"$command"}""")
+            assertTrue(result.ok)
+            assertTrue(result.output.contains("已扫描"))
+            verify { TouchFx.traceCall(any(), "bash", command, emptyList()) }
+        } finally {
+            unmockkObject(NativeFileObservation)
+        }
     }
 
     @Test fun nativeBashUsesGrantedRootWithoutSwitchingToSh() = runBlocking {

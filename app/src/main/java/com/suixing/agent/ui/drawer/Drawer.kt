@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ColorScheme
@@ -50,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
@@ -69,6 +71,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -77,7 +80,11 @@ import com.suixing.agent.core.Core
 import com.suixing.agent.data.Conversation
 import com.suixing.agent.ui.assistant.AssistantAvatar
 import com.suixing.agent.ui.components.MIUIX_TOP_BAR_ACTION_GLYPH_DP
+import com.suixing.agent.ui.components.CompletionDot
+import com.suixing.agent.ui.components.suixingIconPainter
 import com.suixing.agent.ui.components.PopupListIconOffset
+import com.suixing.agent.ui.components.PopupIconModifier
+import com.suixing.agent.ui.components.PopupIconGap
 import com.suixing.agent.ui.components.SettingsSwitch
 import com.suixing.agent.ui.components.SuixingDialog
 import com.suixing.agent.ui.components.SuixingMark
@@ -162,6 +169,7 @@ internal fun Drawer(
     runningAnimationActive: () -> Boolean = { true },
 ) {
     val unreadCompleted by Core.conversationReads.unread.collectAsStateWithLifecycle(lifecycleOwner = dataLifecycle)
+    val workspaces by Core.chats.workspaces.collectAsStateWithLifecycle(lifecycleOwner = dataLifecycle)
     // Observe only the active assistant rather than the full settings stream to avoid full-drawer recompositions.
     val drawerAssistant by remember {
         Core.settings.flow.map { settings -> settings.activeAssistant() }.distinctUntilChanged()
@@ -211,8 +219,14 @@ internal fun Drawer(
         drawerSections(conversations, orderState.value)
     }
     val sections = dragPreview.value ?: baseSections
+    val tree = remember(sections, workspaces) { sections.projectTree(workspaces) }
+    val activePath = workspaces[activeId]
+    var expandedPaths by rememberSaveable { mutableStateOf(setOfNotNull(activePath)) }
+    LaunchedEffect(activePath, activeId) {
+        if (activePath != null) expandedPaths = expandedPaths + activePath
+    }
     val sectionsNow = rememberUpdatedState(sections)
-    LaunchedEffect(conversations, orderState.value) {
+    LaunchedEffect(conversations, orderState.value, workspaces) {
         // Real updates take precedence over a gesture's frozen preview: a deleted or
         // completed conversation must not stay drawable or overwrite its new baseline.
         dragPreview.value = null
@@ -466,6 +480,7 @@ internal fun Drawer(
                                                     sections = dragPreview.value ?: sectionsNow.value,
                                                     dragging = dragging,
                                                     target = hit,
+                                                    workspaces = workspaces,
                                                 )
                                                 if (reordered != null) dragPreview.value = reordered
                                             }
@@ -608,26 +623,29 @@ internal fun Drawer(
                 contentPadding = DrawerListPadding,
                 cacheWindow = com.suixing.agent.ui.components.DefaultListCacheWindow,
             ) {
-                if (sections.pinned.isNotEmpty()) {
-                    item(key = "drawer-pinned-label", contentType = "section-label") {
-                        Text(
-                            text = "置顶",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = scheme.onSurfaceVariant,
-                            modifier = DrawerPinnedLabelModifier,
-                        )
-                    }
-                    items(sections.pinned, key = { it.id }, contentType = { "conversation" }) {
-                        val rowAnimModifier = remember(this) {
-                            Modifier.animateItem(
-                                fadeInSpec = null,
-                                placementSpec = DrawerRowPlacementSpec,
-                                fadeOutSpec = null,
-                            )
+                if (tree.projects.isNotEmpty()) {
+                    sectionLabel("项目")
+                    for (project in tree.projects) {
+                        val expanded = project.path in expandedPaths
+                        item(key = "project:${project.path}", contentType = "project") {
+                            ProjectHeader(
+                                project = project,
+                                active = activePath == project.path,
+                                expanded = expanded,
+                                running = !expanded && project.chats.any { it.id in runningId },
+                                unread = !expanded && project.chats.any { it.id in unreadCompleted },
+                                animationActive = rowAnimationActive,
+                            ) {
+                                expandedPaths = if (expanded) expandedPaths - project.path else expandedPaths + project.path
+                            }
                         }
-                        drawerRow(it, rowAnimModifier)
+                        if (expanded) chatRows(project.chats, DrawerChildIndent, drawerRow)
                     }
-                    if (sections.normal.isNotEmpty()) {
+                }
+                if (tree.recent.pinned.isNotEmpty()) {
+                    sectionLabel("置顶")
+                    chatRows(tree.recent.pinned, Modifier, drawerRow)
+                    if (tree.recent.normal.isNotEmpty() && tree.projects.isEmpty()) {
                         item(key = "drawer-section-divider", contentType = "section-divider") {
                             SuixingHorizontalDivider(
                                 modifier = DrawerSectionDividerModifier,
@@ -636,16 +654,10 @@ internal fun Drawer(
                         }
                     }
                 }
-                items(sections.normal, key = { it.id }, contentType = { "conversation" }) {
-                    val rowAnimModifier = remember(this) {
-                        Modifier.animateItem(
-                            fadeInSpec = null,
-                            placementSpec = DrawerRowPlacementSpec,
-                            fadeOutSpec = null,
-                        )
-                    }
-                    drawerRow(it, rowAnimModifier)
+                if (tree.projects.isNotEmpty() && tree.recent.normal.isNotEmpty()) {
+                    sectionLabel("最近")
                 }
+                chatRows(tree.recent.normal, Modifier, drawerRow)
             }
             }
 
@@ -809,8 +821,7 @@ private fun exportName(title: String): String {
  */
 private val DrawerMenuRowBaseModifier = Modifier.fillMaxWidth()
 private val DrawerMenuRowTailModifier = Modifier.height(40.dp).padding(horizontal = 4.dp)
-private val DrawerMenuIconModifier = Modifier.size(18.dp).then(PopupListIconOffset)
-private val DrawerMenuGapModifier = Modifier.width(10.dp)
+private val DrawerMenuIconModifier = PopupIconModifier.then(PopupListIconOffset)
 
 @Composable
 internal fun DrawerMenuAction(
@@ -840,7 +851,7 @@ internal fun DrawerMenuAction(
                 modifier = DrawerMenuIconModifier,
                 tint = if (destructive) scheme.error else scheme.onSurfaceVariant,
             )
-            Spacer(DrawerMenuGapModifier)
+            Spacer(PopupIconGap)
         }
         Text(
             text = text,
@@ -957,7 +968,74 @@ private val DrawerHeaderButtonModifier = Modifier.size(38.dp)
 private val DrawerTopSpacerModifier = Modifier.height(14.dp)
 private val DrawerSmallSpacerModifier = Modifier.height(6.dp)
 private val DrawerDividerModifier = Modifier.padding(horizontal = 16.dp)
-private val DrawerPinnedLabelModifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp)
+private val DrawerChildIndent = Modifier.padding(start = 24.dp)
+
+private fun LazyListScope.sectionLabel(label: String) {
+    item(key = "section:$label", contentType = "section-label") {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 6.dp, bottom = 2.dp),
+        )
+    }
+}
+
+private fun LazyListScope.chatRows(
+    rows: List<Conversation>,
+    indent: Modifier,
+    row: @Composable (Conversation, Modifier) -> Unit,
+) {
+    items(rows, key = { it.id }, contentType = { "conversation" }) {
+        val modifier = remember(this, indent) {
+            Modifier.animateItem(fadeInSpec = null, placementSpec = DrawerRowPlacementSpec, fadeOutSpec = null)
+                .then(indent)
+        }
+        row(it, modifier)
+    }
+}
+
+@Composable
+private fun ProjectHeader(
+    project: DrawerProject,
+    active: Boolean,
+    expanded: Boolean,
+    running: Boolean,
+    unread: Boolean,
+    animationActive: () -> Boolean,
+    onToggle: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val tint = if (active) scheme.primary else scheme.onSurfaceVariant
+    Row(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+            .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
+            .menuRippleClickable(role = Role.Button, onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            suixingIconPainter(if (expanded) R.drawable.ic_folder_open else R.drawable.ic_folder),
+            contentDescription = null, tint = tint, modifier = Modifier.size(18.dp),
+        )
+        Text(
+            project.label, style = MaterialTheme.typography.bodyMedium,
+            color = if (active) scheme.primary else scheme.onSurface,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+        )
+        when {
+            running -> RunningSpinner(Modifier.size(14.dp), animated = animationActive())
+            unread -> CompletionDot()
+            else -> Text(project.chats.size.toString(), style = MaterialTheme.typography.labelMedium, color = tint)
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            suixingIconPainter(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right),
+            contentDescription = null, tint = tint, modifier = Modifier.size(14.dp),
+        )
+    }
+}
 private val DrawerSectionDividerModifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
 private val DrawerActionOuterModifier = Modifier
     .fillMaxWidth()

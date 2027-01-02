@@ -697,7 +697,7 @@ pub fn encode(document: &Document) -> Result<Vec<u8>, String> {
     serde_json::to_vec(document).map_err(|_| "画像文档序列化失败".into())
 }
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 fn hex(value: &str) -> bool {
     value.len() == 64

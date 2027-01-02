@@ -72,6 +72,7 @@ private val TOOL_COPY_ZH: Map<String, String> = mapOf(
     "skill_download" to "下载技能",
     // 网络
     "web_fetch" to "抓取网页正文",
+    "browser_open" to "后台沙盒预览网页或本地 HTML（Beta）",
     "web_download" to "下载文件到本地",
     "web_search" to "联网搜索",
     // 语音

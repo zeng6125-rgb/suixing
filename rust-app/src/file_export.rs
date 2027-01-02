@@ -389,12 +389,9 @@ mod unix {
                 .collect();
             (name, Some((source, before)))
         };
-        let token = format!(
-            "{:x}",
-            Sha256::digest(
-                format!("export:{}:{}", crate::controller::unique_id(), now()).as_bytes()
-            )
-        );
+        let token = hex::encode(Sha256::digest(
+            format!("export:{}:{}", crate::controller::unique_id(), now()).as_bytes(),
+        ));
         let dirname = CString::new(token.as_bytes()).map_err(|_| "分享token无效")?;
         if unsafe { libc::mkdirat(root.as_raw_fd(), dirname.as_ptr(), 0o700) } != 0 {
             return Err(error(std::io::Error::last_os_error()));
@@ -536,7 +533,7 @@ mod unix {
             name: name.clone(),
             mime: mime(&name),
             bytes: size,
-            sha256: format!("{:x}", digest.finalize()),
+            sha256: hex::encode(digest.finalize()),
             expires_at_ms: now().saturating_add(24 * 60 * 60 * 1000),
             identity: FileIdentity::from_metadata(&output.metadata().map_err(error)?),
         };

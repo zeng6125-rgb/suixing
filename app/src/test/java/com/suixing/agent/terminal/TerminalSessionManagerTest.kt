@@ -1,15 +1,28 @@
 package com.suixing.agent.terminal
 
 import android.content.Context
+import com.suixing.agent.ssh.SshClient
+import com.suixing.agent.ssh.SshConfig
+import com.suixing.agent.ssh.SshHostConfig
+import com.suixing.agent.ssh.SshStore
+import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -65,13 +78,13 @@ class TerminalSessionManagerTest {
         }
     }
 
-    private fun manager(runtime: Runtime): TerminalSessionManager {
+    private fun manager(runtime: Runtime, ssh: SshStore? = null): TerminalSessionManager {
         val files = temporary.newFolder()
         val context = mockk<Context>(relaxed = true) {
             every { filesDir } returns files
             every { noBackupFilesDir } returns files
         }
-        return TerminalSessionManager(context, appScope, LinuxInstaller(context, appScope), runtime)
+        return TerminalSessionManager(context, appScope, LinuxInstaller(context, appScope), runtime, ssh)
     }
 
     private suspend fun failureOf(block: suspend () -> Unit): Throwable {
@@ -123,6 +136,36 @@ class TerminalSessionManagerTest {
         assertEquals(0, runtime.released)
         verify(exactly = 1) { runtime.session.start() }
         coVerify(exactly = 0) { runtime.session.stop() }
+    }
+
+    @Test fun aPendingSshConnectionReservesOneSlotWithoutBlockingLocalTerminals() = runBlocking {
+        val host = SshHostConfig("test", "Test", "test.invalid", username = "test")
+        val store = mockk<SshStore>()
+        coEvery { store.load() } returns SshConfig(enabled = true, hosts = listOf(host))
+        val manager = manager(Runtime(temporary.root), store)
+        val connecting = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        mockkObject(SshClient)
+        try {
+            coEvery { SshClient.openShell(any(), any(), any(), any()) } coAnswers {
+                connecting.complete(Unit)
+                gate.await()
+                throw kotlinx.coroutines.CancellationException()
+            }
+            val pending = launch { manager.openSsh(host.id) }
+            withTimeout(5000) { connecting.await() }
+            val local = async(start = CoroutineStart.UNDISPATCHED) { manager.open() }
+            assertTrue("SSH 握手不应占用终端列表锁", local.isCompleted)
+            assertEquals("android", local.await().info.kind)
+            repeat(2) { manager.open() }
+            assertTrue(failureOf { manager.open() }.message.orEmpty().contains("4 个终端"))
+            withTimeout(5000) { pending.cancelAndJoin() }
+            manager.open()
+            assertEquals(4, manager.entries.value.size)
+        } finally {
+            gate.complete(Unit)
+            unmockkObject(SshClient)
+        }
     }
 
     @Test fun cleanupFailureCannotReplaceTheOriginalStartupFailure() = runBlocking {

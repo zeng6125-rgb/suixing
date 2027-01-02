@@ -15,11 +15,11 @@ internal sealed interface BrowserTarget {
 
 internal val LocalOpenBrowser = staticCompositionLocalOf<((BrowserTarget) -> Unit)?> { null }
 
-internal const val BROWSER_ROUTE = "browser?url={url}&path={path}&query={query}&fragment={fragment}&request={request}"
+internal const val BROWSER_ROUTE = "browser?url={url}&path={path}&query={query}&fragment={fragment}"
 
-internal fun browserRoute(target: BrowserTarget, requestId: String? = null): String {
-    fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
-    val route = when (target) {
+internal fun browserRoute(target: BrowserTarget): String {
+    fun encode(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    return when (target) {
         is BrowserTarget.Web -> "browser?url=${encode(target.url)}"
         is BrowserTarget.Document -> buildString {
             append("browser?path=${encode(target.path)}")
@@ -27,7 +27,6 @@ internal fun browserRoute(target: BrowserTarget, requestId: String? = null): Str
             target.fragment?.let { append("&fragment=${encode(it)}") }
         }
     }
-    return if (requestId == null) route else "$route&request=${encode(requestId)}"
 }
 
 internal fun isWebUrl(value: String): Boolean =
@@ -74,7 +73,7 @@ private val HTML_EXTENSIONS = setOf("html", "htm", "xhtml")
 
 internal class BrowserUriHandler(
     private val openBrowser: (BrowserTarget) -> Unit,
-    private val fallback: UriHandler,
+    val fallback: UriHandler,
 ) : UriHandler {
     override fun openUri(uri: String) {
         val target = browserTargetFromUri(uri)

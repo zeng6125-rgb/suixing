@@ -221,6 +221,7 @@ object Core {
             engine = AgentEngine(
                 llm = llm,
                 scope = appScope,
+                workspaceForChat = chats::workspace,
                 onCompleted = { id ->
                     conversationReads.completed(id)
                     usageRefreshPolicy.markDirty()

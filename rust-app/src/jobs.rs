@@ -327,7 +327,7 @@ pub fn prepare(call: &ToolCall) -> Result<Prepared, String> {
                 observe_paths,
                 deadline_ms,
                 backend,
-                prepared_id: format!("{:x}", digest.finalize()),
+                prepared_id: hex::encode(digest.finalize()),
             })
         }
     })

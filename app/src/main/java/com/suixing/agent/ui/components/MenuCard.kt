@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,9 +67,6 @@ private val MenuScrimPopupProperties = PopupProperties(focusable = false)
 private val MenuNoOpClick = {}
 private val MenuItemRowBaseModifier = Modifier.fillMaxWidth().heightIn(min = ActionMenuStyle.RowHeight)
 private val MenuItemRowEndPadding = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
-private val MenuItemIconBaseModifier = Modifier.size(18.dp)
-private val MenuItemCheckIconModifier = Modifier.size(16.dp)
-private val MenuItemGapModifier = Modifier.width(10.dp)
 private val LevelSliderTrackModifier = Modifier
     .fillMaxWidth()
     .height(32.dp)
@@ -323,9 +318,9 @@ internal fun MenuItemRow(
             imageVector = icon,
             contentDescription = null,
             tint = scheme.onSurfaceVariant,
-            modifier = MenuItemIconBaseModifier.then(iconModifier),
+            modifier = PopupIconModifier.then(iconModifier),
         )
-        Spacer(MenuItemGapModifier)
+        Spacer(PopupIconGap)
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
@@ -335,12 +330,12 @@ internal fun MenuItemRow(
             overflow = TextOverflow.Ellipsis,
         )
         if (selected) {
-            Spacer(MenuItemGapModifier)
+            Spacer(PopupIconGap)
             Icon(
                 imageVector = suixingIcon(R.drawable.ic_check),
                 contentDescription = null,
                 tint = scheme.primary,
-                modifier = MenuItemCheckIconModifier,
+                modifier = PopupIconModifier,
             )
         }
     }

@@ -1,7 +1,9 @@
 package com.suixing.agent.terminal
 
 import com.suixing.agent.ssh.SshShellConnection
+import com.suixing.agent.ssh.completeUtf8End
 import java.io.IOException
+import okio.Buffer
 
 /** Pluggable byte-stream transport for remote interactive terminal sessions (e.g. experimental SSH). */
 internal interface RemoteTerminalTransport {
@@ -15,8 +17,12 @@ internal interface RemoteTerminalTransport {
 internal class SshShellTransport(
     private val connection: SshShellConnection,
 ) : RemoteTerminalTransport {
+    // One reader. A full buffer goes directly to the display queue and must not be reused.
+    private var scratch: ByteArray? = null
+
     override fun read(maxBytes: Int): ByteArray? {
-        val buf = ByteArray(maxBytes.coerceIn(256, 32 * 1024))
+        val size = maxBytes.coerceIn(256, 32 * 1024)
+        val buf = scratch?.takeIf { it.size == size } ?: ByteArray(size)
         val count = try {
             connection.input.read(buf)
         } catch (err: IOException) {
@@ -26,8 +32,8 @@ internal class SshShellTransport(
         return when {
             count < 0 -> ByteArray(0)
             count == 0 -> null
-            count == buf.size -> buf
-            else -> buf.copyOf(count)
+            count == buf.size -> buf.also { scratch = null }
+            else -> buf.copyOf(count).also { scratch = buf }
         }
     }
 
@@ -47,61 +53,45 @@ internal class SshShellTransport(
     override fun exitCode(): Int = connection.exitStatus
 }
 
-/** Bounded UTF-8 output ring for remote sessions, mirroring TerminalNative's cursor contract. */
+/** Segmented SSH history. Cursors count bytes even after eviction or clear. */
 internal class BoundedRemoteOutput(
     private val maxBytes: Int = 256 * 1024,
 ) {
-    private val lock = Any()
-    private var buffer = ByteArray(0)
+    private val buffer = Buffer()
     private var startOffset: Long = 0L
-    private var endOffset: Long = 0L
+    private var finished = false
     @Volatile
     var truncated: Boolean = false
         private set
 
-    fun append(bytes: ByteArray) {
-        if (bytes.isEmpty()) return
-        synchronized(lock) {
-            val combinedLen = buffer.size + bytes.size
-            if (combinedLen <= maxBytes) {
-                val next = ByteArray(combinedLen)
-                System.arraycopy(buffer, 0, next, 0, buffer.size)
-                System.arraycopy(bytes, 0, next, buffer.size, bytes.size)
-                buffer = next
-            } else {
-                truncated = true
-                val drop = combinedLen - maxBytes
-                startOffset += drop
-                val next = ByteArray(maxBytes)
-                if (bytes.size >= maxBytes) {
-                    System.arraycopy(bytes, bytes.size - maxBytes, next, 0, maxBytes)
-                } else {
-                    val keepOld = maxBytes - bytes.size
-                    System.arraycopy(buffer, buffer.size - keepOld, next, 0, keepOld)
-                    System.arraycopy(bytes, 0, next, keepOld, bytes.size)
-                }
-                buffer = next
-            }
-            endOffset += bytes.size
+    @Synchronized fun append(bytes: ByteArray) {
+        buffer.write(bytes)
+        val drop = buffer.size - maxBytes
+        if (drop > 0) {
+            buffer.skip(drop)
+            startOffset += drop
+            truncated = true
         }
     }
 
-    fun read(cursor: Long?, maxReadBytes: Int): TerminalRead = synchronized(lock) {
+    @Synchronized fun finish() { finished = true }
+
+    @Synchronized fun read(cursor: Long?, maxReadBytes: Int): TerminalRead {
         val cap = maxReadBytes.coerceAtLeast(1)
-        val requestedStart = cursor ?: (endOffset - cap).coerceAtLeast(startOffset)
-        val clampedStart = requestedStart.coerceIn(startOffset, endOffset)
-        val fromIdx = (clampedStart - startOffset).toInt()
-        val avail = (buffer.size - fromIdx).coerceAtLeast(0)
-        val take = minOf(avail, cap)
-        val text = if (take > 0) String(buffer, fromIdx, take, Charsets.UTF_8) else ""
-        val nextCursor = clampedStart + take
-        val missed = (cursor != null && cursor < startOffset) || (cursor == null && truncated)
-        TerminalRead(output = text, cursor = nextCursor, truncated = missed)
+        val available = if (finished) buffer.size else buffer.completeUtf8End()
+        var start = (cursor?.minus(startOffset) ?: (available - cap)).coerceIn(0L, available)
+        while (start < available && buffer[start].toInt() and 0xc0 == 0x80) start++
+        val end = if (start + cap < available) buffer.completeUtf8End(start + cap) else available
+        val missed = if (cursor == null) truncated || start > 0 else cursor < startOffset
+        if (end == start) return TerminalRead("", startOffset + end, missed)
+        val slice = Buffer()
+        buffer.copyTo(slice, start, end - start)
+        return TerminalRead(slice.readUtf8(), startOffset + end, missed)
     }
 
-    fun clear() = synchronized(lock) {
-        buffer = ByteArray(0)
-        startOffset = endOffset
+    @Synchronized fun clear() {
+        startOffset += buffer.size
+        buffer.clear()
         truncated = false
     }
 }

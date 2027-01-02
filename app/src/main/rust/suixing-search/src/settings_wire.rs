@@ -2,7 +2,7 @@
 //! 1. `sx_settings_has_plain_secret`: single-pass zero-DOM startup scanner detecting whether any
 //!    credential (`apiKey`, `searchApiKey`, `asrApiKey`, `providers[*].apiKey`, `requestHeaders.*`)
 //!    is non-blank and does not start with `enc1:`.
-//! 2. `sx_settings_decode`: single-pass zero-DOM `serde::Deserialize` visitor decoding all 81
+//! 2. `sx_settings_decode`: single-pass zero-DOM `serde::Deserialize` visitor decoding all 82
 //!    `AppSettings` fields + nested `ProviderConfig`, `Assistant`, `SubagentProfile`,
 //!    `SubagentModelSelection`, and `ApprovalMode` into a compact presence-bitmask binary wire
 //!    buffer (UTF-16LE strings + little-endian primitives).
@@ -106,7 +106,7 @@ const PROF_BIT_TIMEOUT_SECONDS: u16 = 1 << 7;
 const PROF_BIT_EXTRA_INSTRUCTIONS: u16 = 1 << 8;
 
 // Encode input flags
-const ENC_HEADER_INTS: usize = 31;
+const ENC_HEADER_INTS: usize = 32;
 const ENC_PROF_HAS_MODEL: i32 = 1 << 0;
 const ENC_PROF_HAS_APPROVAL: i32 = 1 << 1;
 const ENC_PROF_APPROVAL_SHIFT: u32 = 2;
@@ -1911,6 +1911,7 @@ struct AppSettingsWire<'de> {
     profile_every_turns: i32,
     follow_reasoning: bool,
     enter_key_sends: bool,
+    work_step_detail: i32,
 }
 
 impl Default for AppSettingsWire<'_> {
@@ -1997,6 +1998,7 @@ impl Default for AppSettingsWire<'_> {
             profile_every_turns: 8,
             follow_reasoning: true,
             enter_key_sends: true,
+            work_step_detail: 1,
         }
     }
 }
@@ -2360,6 +2362,10 @@ impl<'de> Visitor<'de> for AppSettingsSeed {
                 "enterKeySends" => {
                     mark!(80);
                     s.enter_key_sends = map.next_value_seed(StrictBoolSeed)?;
+                }
+                "workStepDetail" => {
+                    mark!(81);
+                    s.work_step_detail = map.next_value_seed(StrictI32Seed)?;
                 }
                 _ => {
                     map.next_value_seed(BoundedIgnoredSeed(128))?;
@@ -2861,6 +2867,9 @@ fn decode_settings_utf8(bytes: &[u8]) -> Result<Vec<u8>, i32> {
     if !s.enter_key_sends {
         hi |= 1 << 16;
     }
+    if s.work_step_detail != 1 {
+        hi |= 1 << 17;
+    }
 
     let mut out = Vec::with_capacity((bytes.len().min(65_536)).max(64));
     push_wire_u32(&mut out, MAGIC_SETTINGS)?;
@@ -3024,6 +3033,9 @@ fn decode_settings_utf8(bytes: &[u8]) -> Result<Vec<u8>, i32> {
     }
     if hi & (1 << 14) != 0 {
         push_wire_i32(&mut out, s.profile_every_turns)?;
+    }
+    if hi & (1 << 17) != 0 {
+        push_wire_i32(&mut out, s.work_step_detail)?;
     }
 
     Ok(out)
@@ -3778,7 +3790,7 @@ where
     }
     push_raw(&mut out, b"]")?;
 
-    // 50..81
+    // 50..82
     push_raw(&mut out, b",\"activeAssistantId\":")?;
     write_req_str(&mut out, 15, &mut visit)?;
     push_raw(&mut out, b",\"rootAvailable\":")?;
@@ -3855,6 +3867,8 @@ where
     push_bool(&mut out, (bools & (1 << 30)) != 0)?;
     push_raw(&mut out, b",\"enterKeySends\":")?;
     push_bool(&mut out, (bools & (1 << 31)) != 0)?;
+    push_raw(&mut out, b",\"workStepDetail\":")?;
+    push_i64(&mut out, i64::from(ints[31]))?;
     push_raw(&mut out, b"}")?;
 
     if int_cur != ints.len() || str_cur != string_count {
@@ -4316,6 +4330,7 @@ mod tests {
             80, // compressAtPercent
             8, // profileEveryTurns
             0, 0, 0, 0, 0, 0, 0, 0, // 8 empty counts
+            1, // workStepDetail
         ];
         let longs = vec![0i64];
         let strs: Vec<Vec<u16>> = vec![
@@ -4344,7 +4359,7 @@ mod tests {
         let json_str = std::str::from_utf8(&encoded).unwrap();
         assert!(json_str.starts_with("{\"baseUrl\":\"https://api.deepseek.com/v1\",\"apiKey\":\"\""));
         assert!(json_str.contains("\"subagentModel\":null"));
-        assert!(json_str.ends_with("\"followReasoning\":true,\"enterKeySends\":true}"));
+        assert!(json_str.ends_with("\"followReasoning\":true,\"enterKeySends\":true,\"workStepDetail\":1}"));
 
         // Decoding the encoded default JSON must collapse back to the 20-byte all-defaults wire!
         let wire = decode_settings_utf8(&encoded).unwrap();
@@ -4423,6 +4438,7 @@ mod tests {
             1,    // assistants.size
             2,    // alwaysAllowedTools.size
             1,    // alwaysDeniedTools.size
+            2,    // workStepDetail
         ];
         // modelContexts values
         ints.push(512_000);
@@ -4551,16 +4567,17 @@ mod tests {
         })
         .unwrap();
         let json_text = std::str::from_utf8(&encoded).unwrap();
-        // Verify valid JSON with all 81 root keys and nested structures
+        // Verify valid JSON with all 82 root keys and nested structures
         let parsed: serde_json::Value = serde_json::from_str(json_text).unwrap();
-        assert_eq!(parsed.as_object().unwrap().len(), 81);
+        assert_eq!(parsed.as_object().unwrap().len(), 82);
+        assert_eq!(parsed["workStepDetail"], 2);
         assert_eq!(parsed["subagentProfiles"][1]["allowedTools"], serde_json::json!([]));
         assert_eq!(parsed["subagentProfiles"][1]["approvalMode"], serde_json::Value::Null);
 
         // All secrets are enc1:-prefixed -> scanner must return SECRET_SCAN_NONE
         assert_eq!(scan_str(json_text), SECRET_SCAN_NONE);
 
-        // Decode via FFI sx_settings_decode and verify all 81 presence bits are set!
+        // Decode via FFI sx_settings_decode and verify all 82 presence bits are set!
         let utf16 = to_u16(json_text);
         let mut buf = SearchBuffer {
             data: ptr::null_mut(),
@@ -4577,7 +4594,7 @@ mod tests {
         assert_eq!(u64::from_le_bytes(wire[4..12].try_into().unwrap()), u64::MAX);
         assert_eq!(
             u64::from_le_bytes(wire[12..20].try_into().unwrap()),
-            (1u64 << 17) - 1
+            (1u64 << 18) - 1
         );
         unsafe { crate::sx_search_free(buf.data, buf.len) };
     }

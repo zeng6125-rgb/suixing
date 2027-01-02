@@ -145,6 +145,7 @@ const DEFAULT_ASSISTANT_NAME: &str = "跟随父助手";
 const LD_BIT_REASONING: u32 = 1 << 0;
 const LD_BIT_MESSAGES: u32 = 1 << 1;
 const LD_BIT_MESSAGE_SNAPSHOT: u32 = 1 << 2;
+const LD_BIT_PENDING_PROMPT: u32 = 1 << 3;
 
 // TerminalInfo decode wire flags
 const TI_BIT_PID: u8 = 1 << 0;
@@ -2400,6 +2401,7 @@ struct LiveDraftWire<'de> {
     reasoning: Option<Cow<'de, str>>,
     messages: Vec<StoredMessageWire<'de>>,
     message_snapshot: Option<Cow<'de, str>>,
+    pending_prompt: Option<Cow<'de, str>>,
 }
 
 struct LiveDraftSeed;
@@ -2428,6 +2430,7 @@ impl<'de> Visitor<'de> for LiveDraftSeed {
         let mut reasoning: Option<Cow<'de, str>> = None;
         let mut messages: Vec<StoredMessageWire<'de>> = Vec::new();
         let mut message_snapshot: Option<Cow<'de, str>> = None;
+        let mut pending_prompt: Option<Cow<'de, str>> = None;
 
         macro_rules! mark {
             ($bit:expr) => {{
@@ -2469,6 +2472,10 @@ impl<'de> Visitor<'de> for LiveDraftSeed {
                     mark!(6);
                     message_snapshot = map.next_value_seed(OptCowStrSeed)?;
                 }
+                "pendingPrompt" => {
+                    mark!(7);
+                    pending_prompt = map.next_value_seed(OptCowStrSeed)?;
+                }
                 _ => {
                     let _: IgnoredAny = map.next_value()?;
                 }
@@ -2483,6 +2490,7 @@ impl<'de> Visitor<'de> for LiveDraftSeed {
             reasoning,
             messages,
             message_snapshot,
+            pending_prompt,
         })
     }
 }
@@ -2513,6 +2521,9 @@ fn decode_live_draft_bytes(bytes: &[u8]) -> Result<Vec<u8>, i32> {
     if draft.message_snapshot.is_some() {
         flags |= LD_BIT_MESSAGE_SNAPSHOT;
     }
+    if draft.pending_prompt.is_some() {
+        flags |= LD_BIT_PENDING_PROMPT;
+    }
 
     let mut out = Vec::with_capacity(bytes.len().saturating_mul(2).clamp(128, 256 * 1024));
     push_wire_u32(&mut out, MAGIC_LIVE_DRAFT)?;
@@ -2525,6 +2536,9 @@ fn decode_live_draft_bytes(bytes: &[u8]) -> Result<Vec<u8>, i32> {
         push_str_u16_wire(&mut out, v)?;
     }
     if let Some(ref v) = draft.message_snapshot {
+        push_str_u16_wire(&mut out, v)?;
+    }
+    if let Some(ref v) = draft.pending_prompt {
         push_str_u16_wire(&mut out, v)?;
     }
     if !draft.messages.is_empty() {
@@ -2545,7 +2559,7 @@ fn encode_live_draft_json<F>(
 where
     F: FnMut(usize, &mut dyn FnMut(Option<&[u16]>) -> Result<(), i32>) -> Result<(), i32>,
 {
-    if string_count < 5 {
+    if string_count < 6 {
         return Err(STATUS_REQUEST_ERROR);
     }
     let mut c = EncodeCursor {
@@ -2553,7 +2567,7 @@ where
         longs,
         ipos: 0,
         lpos: 0,
-        spos: 5,
+        spos: 6,
         string_count,
         visit_str,
     };
@@ -2574,6 +2588,8 @@ where
     c.write_stored_message_array(&mut out)?;
     push_raw(&mut out, b",\"messageSnapshot\":")?;
     c.write_opt_str_at(&mut out, 4)?;
+    push_raw(&mut out, b",\"pendingPrompt\":")?;
+    c.write_opt_str_at(&mut out, 5)?;
     push_raw(&mut out, b"}")?;
 
     if c.ipos != ints.len() || c.lpos != longs.len() || c.spos != string_count {
@@ -4133,18 +4149,19 @@ mod tests {
 
     #[test]
     fn live_draft_and_message_list_roundtrip() {
-        let draft_json = r#"{"chatId":"c1","runId":"r1","at":1700000000000,"text":"第一行\n第二行","reasoning":"思考中","messages":[],"messageSnapshot":"c1.live-uuid.messages"}"#;
+        let draft_json = r#"{"chatId":"c1","runId":"r1","at":1700000000000,"text":"第一行\n第二行","reasoning":"思考中","messages":[],"messageSnapshot":"c1.live-uuid.messages","pendingPrompt":"@prompt:目录"}"#;
         let wire = decode_live_draft_bytes(draft_json.as_bytes()).expect("decode live draft");
         let mut r = Reader::new(&wire);
         assert_eq!(r.u32(), MAGIC_LIVE_DRAFT);
         let flags = r.u32();
-        assert_eq!(flags, LD_BIT_REASONING | LD_BIT_MESSAGE_SNAPSHOT);
+        assert_eq!(flags, LD_BIT_REASONING | LD_BIT_MESSAGE_SNAPSHOT | LD_BIT_PENDING_PROMPT);
         assert_eq!(r.str(), "c1");
         assert_eq!(r.str(), "r1");
         assert_eq!(r.i64(), 1_700_000_000_000);
         assert_eq!(r.str(), "第一行\n第二行");
         assert_eq!(r.str(), "思考中");
         assert_eq!(r.str(), "c1.live-uuid.messages");
+        assert_eq!(r.str(), "@prompt:目录");
         assert_eq!(r.pos, wire.len());
 
         let strings: Vec<Option<Vec<u16>>> = vec![
@@ -4153,6 +4170,7 @@ mod tests {
             Some(to_u16("第一行\n第二行")),
             Some(to_u16("思考中")),
             Some(to_u16("c1.live-uuid.messages")),
+            Some(to_u16("@prompt:目录")),
         ];
         let encoded = encode_live_draft_json(&[0], &[1_700_000_000_000], strings.len(), visit_vec(&strings))
             .expect("encode live draft");

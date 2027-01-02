@@ -219,6 +219,7 @@ class NativeSettingsWireParityTest {
             profileEveryTurns = 12,
             followReasoning = false,
             enterKeySends = false,
+            workStepDetail = 2,
         )
     }
 
@@ -245,7 +246,7 @@ class NativeSettingsWireParityTest {
             "uiAutomationPrompt", "uiAutomationPromptInForeground", "typewriter",
             "onboardingSeen", "expandTools", "expandReasoning", "reasoningHeight",
             "preferredCapability", "compressAtPercent", "autoProfile", "profileEveryTurns",
-            "followReasoning", "enterKeySends",
+            "followReasoning", "enterKeySends", "workStepDetail",
         )
         val appDesc = AppSettings.serializer().descriptor
         val actualAppFields = (0 until appDesc.elementsCount).map { appDesc.getElementName(it) }
@@ -418,6 +419,7 @@ class NativeSettingsWireParityTest {
         if (s.profileEveryTurns != DEFAULT_PROFILE_EVERY_TURNS) hi = hi or (1L shl 14)
         if (!s.followReasoning) hi = hi or (1L shl 15)
         if (!s.enterKeySends) hi = hi or (1L shl 16)
+        if (s.workStepDetail != 1) hi = hi or (1L shl 17)
 
         val scratch = ByteBuffer.allocate(65_536).order(ByteOrder.LITTLE_ENDIAN)
         scratch.putInt(NativeSettingsWire.MAGIC_SETTINGS)
@@ -566,6 +568,7 @@ class NativeSettingsWireParityTest {
         if ((hi and (1L shl 11)) != 0L) writeUtf16(scratch, s.preferredCapability)
         if ((hi and (1L shl 12)) != 0L) scratch.putInt(s.compressAtPercent)
         if ((hi and (1L shl 14)) != 0L) scratch.putInt(s.profileEveryTurns)
+        if ((hi and (1L shl 17)) != 0L) scratch.putInt(s.workStepDetail)
 
         scratch.flip()
         val len = scratch.remaining()
@@ -577,9 +580,10 @@ class NativeSettingsWireParityTest {
     }
 
     @Test
-    fun `DirectByteBuffer and heap wire decode preserve all 81 fields defaults and nested types`() {
+    fun `DirectByteBuffer and heap wire decode preserve all 82 fields defaults and nested types`() {
         val cases = listOf(
             AppSettings(),
+            AppSettings(workStepDetail = 0),
             buildFullNonDefaultSettings(),
             AppSettings(temperature = -0.0, topP = -0.0f, approvalMode = ApprovalMode.DENY),
         )
@@ -647,7 +651,8 @@ class NativeSettingsWireParityTest {
     @Test
     fun `flat encoder packer produces exact layouts and rejects non-finite floats`() {
         val defaultPacked = checkNotNull(NativeSettingsWire.packSettingsEncode(AppSettings()))
-        assertEquals(31, defaultPacked.ints.size)
+        assertEquals(32, defaultPacked.ints.size)
+        assertEquals(1, defaultPacked.ints[31])
         assertEquals(1, defaultPacked.longs.size)
         assertEquals(17, defaultPacked.strings.size)
         assertEquals("0.6", defaultPacked.strings[3])
@@ -655,6 +660,7 @@ class NativeSettingsWireParityTest {
 
         val full = buildFullNonDefaultSettings()
         val fullPacked = checkNotNull(NativeSettingsWire.packSettingsEncode(full))
+        assertEquals(2, fullPacked.ints[31])
         assertEquals(1 + full.assistants.size, fullPacked.longs.size)
         assertEquals(full.rootCheckedAt, fullPacked.longs[0])
         assertEquals(full.assistants[0].createdAt, fullPacked.longs[1])

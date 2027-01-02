@@ -60,6 +60,7 @@ internal fun buildSystemPrompt(
     profile: String,
     goal: String,
     goalMode: Boolean = false,
+    workspace: String? = null,
 ): String = buildString {
     // 顺序是固定的，**按当前次序编号**（旧文档里的「1 人设」是移动前的号，别再按旧号找）：
     //   0 底座（一句话 + 工作规则）→ 1 工具表 → 2 插件 → 3 禁工具 → 4 技能
@@ -67,6 +68,12 @@ internal fun buildSystemPrompt(
     // 0-4 是产品对模型的硬要求，排在**人设之前**：不该被换一个人设就丢掉，也不该随人设的
     // 语言变；5-7 是「用户自己的文字」，保持原语言。
     append(SYSTEM_PROMPT_BASE)
+    if (workspace != null) {
+        append("\n\n## Working directory\n")
+        append(kotlinx.serialization.json.JsonPrimitive(workspace))
+        append("\nFile tools resolve relative paths and ~/ here. Local shell commands and jobs start here. ")
+        append("Link local results using absolute paths or ./ relative paths. SSH keeps its remote directory.")
+    }
     append("\n\n## Available tools\n")
     append(registry.promptSummary())
     // The user's own objective, not a generated task. It rides just after the tool table

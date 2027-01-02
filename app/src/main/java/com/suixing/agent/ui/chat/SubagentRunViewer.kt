@@ -403,9 +403,7 @@ private fun SubagentTranscriptRow(
                 Spacer(SubagentTimeSpacerModifier)
             }
             if (reply) {
-                val parts = remember(IdentityKey(row.parts), viewerSettings.showReasoning) {
-                    if (viewerSettings.showReasoning) row.parts else row.parts.filterNot { it is Part.Thinking }
-                }
+                val parts = row.rememberVisibleParts(viewerSettings.showReasoning)
                 SelectableWhenArmed(enabled = !streaming && !expansion.completionDeferred(runId)) {
                     AssistantRow(
                         parts = parts,

@@ -181,7 +181,8 @@ internal object NativeRuntimeWire {
     internal const val LD_BIT_REASONING = 1 shl 0
     internal const val LD_BIT_MESSAGES = 1 shl 1
     internal const val LD_BIT_MESSAGE_SNAPSHOT = 1 shl 2
-    private const val LD_ALL_BITS = (1 shl 3) - 1
+    internal const val LD_BIT_PENDING_PROMPT = 1 shl 3
+    private const val LD_ALL_BITS = (1 shl 4) - 1
 
     // TerminalInfo decode wire flags
     internal const val TI_BIT_PID = 1 shl 0
@@ -659,6 +660,7 @@ internal object NativeRuntimeWire {
         val text = readString(input)
         val reasoning = if ((flags and LD_BIT_REASONING) != 0) readString(input) else null
         val messageSnapshot = if ((flags and LD_BIT_MESSAGE_SNAPSHOT) != 0) readString(input) else null
+        val pendingPrompt = if ((flags and LD_BIT_PENDING_PROMPT) != 0) readString(input) else null
         val messages = if ((flags and LD_BIT_MESSAGES) != 0) {
             val n = NativeJsonTree.integer(input)
             NativeJsonTree.valid(n in 0..MAX_COLLECTION_ITEMS)
@@ -675,6 +677,7 @@ internal object NativeRuntimeWire {
             reasoning = reasoning,
             messages = messages,
             messageSnapshot = messageSnapshot,
+            pendingPrompt = pendingPrompt,
         )
     }
 
@@ -931,7 +934,7 @@ internal object NativeRuntimeWire {
 
     internal fun packLiveDraftEncode(draft: LiveDraft): PackedIntLongStringEncode? {
         val msgCounts = countMessages(draft.messages) ?: return null
-        val strings = arrayOfNulls<String>(5 + msgCounts.strings)
+        val strings = arrayOfNulls<String>(6 + msgCounts.strings)
         val ints = IntArray(msgCounts.ints)
         val longs = LongArray(1 + msgCounts.longs)
 
@@ -940,9 +943,10 @@ internal object NativeRuntimeWire {
         strings[2] = draft.text
         strings[3] = draft.reasoning
         strings[4] = draft.messageSnapshot
+        strings[5] = draft.pendingPrompt
         longs[0] = draft.at
 
-        writeMessagesInto(draft.messages, strings, ints, longs, 5, 0, 1)
+        writeMessagesInto(draft.messages, strings, ints, longs, 6, 0, 1)
         return PackedIntLongStringEncode(strings, ints, longs)
     }
 

@@ -100,6 +100,7 @@ internal suspend fun ChatRuntime.writeLiveDraft(chatId: String) {
                 reasoning = content.second,
                 messages = live.messages,
                 preparedMessages = runMessages,
+                pendingPrompt = live.pendingPrompt,
             )?.let { Triple(live, pendingSize, it) }
         } ?: continue
         val (live, pendingSize, built) = snapshot

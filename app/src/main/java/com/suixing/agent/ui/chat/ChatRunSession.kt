@@ -38,4 +38,5 @@ internal data class RunSession(
     val error: String? = null,
     val retriesThisRun: Int = 0,
     val compressStartedAt: Long = 0L,
+    val pendingPrompt: String? = null,
 )

@@ -263,6 +263,7 @@ internal object SubagentRecords {
                     entry.messagesChanged = true
                     entry.transcriptVersion++
                 }
+                is AgentEvent.PromptPrepared -> Unit // Stored with the next assistant round.
                 is AgentEvent.Retrying -> entry.value = entry.value.copy(statusLine = "正在重试：${event.reason}")
                 AgentEvent.RoundRestarted -> {
                     entry.text.setLength(0)

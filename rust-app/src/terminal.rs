@@ -258,7 +258,7 @@ impl TerminalBridge {
         {
             return Err("终端名称或操作身份无效".into());
         }
-        let id = format!("t{:x}", Sha256::digest(spec.request_key.as_bytes()));
+        let id = format!("t{}", hex::encode(Sha256::digest(spec.request_key.as_bytes())));
         let shared = &self.shared;
         let _io = shared.io.lock().unwrap_or_else(|e| e.into_inner());
         {

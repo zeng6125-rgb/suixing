@@ -113,7 +113,7 @@ internal fun SuixingDialog(
                 }
                 title?.let {
                     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-                        ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
+                        ProvideTextStyle(MaterialTheme.typography.titleMedium) {
                             Box(if (icon == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
                         }
                     }
@@ -122,7 +122,9 @@ internal fun SuixingDialog(
                     val bodyInk = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f)
                     CompositionLocalProvider(LocalContentColor provides bodyInk) {
                         ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
-                            Box(if (title == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier) { it() }
+                            Box(Modifier.weight(1f, fill = false).then(
+                                if (title == null) DialogBlockTop24Modifier else DialogBlockTop16Modifier,
+                            )) { it() }
                         }
                     }
                 }
@@ -156,9 +158,9 @@ internal class DialogScope(
 
 private const val DIALOG_ANIM_MS = 140
 private val DialogHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
-private val DialogBlockTop24Modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp)
-private val DialogBlockTop16Modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp)
+private val DialogBlockTop24Modifier = Modifier.padding(start = PopupContentInset, end = PopupContentInset, top = 24.dp)
+private val DialogBlockTop16Modifier = Modifier.padding(start = PopupContentInset, end = PopupContentInset, top = 16.dp)
 private val DialogActionsRowModifier = Modifier
     .fillMaxWidth()
-    .padding(start = 24.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+    .padding(start = PopupContentInset, end = 8.dp, top = 8.dp, bottom = 8.dp)
 private val DialogActionsArrangement = Arrangement.spacedBy(8.dp, Alignment.End)

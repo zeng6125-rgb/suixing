@@ -157,6 +157,7 @@ class SteerRenderTest {
                     is Part.Text -> it.text
                     is Part.Thinking -> "思考"
                     is Part.Trace -> "留痕 " + it.note
+                    is Part.Prompt -> "提示"
                     is Part.Compress -> "压缩"
                 }
             },

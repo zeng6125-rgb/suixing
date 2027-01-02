@@ -169,7 +169,7 @@ private suspend fun fetch(args: JsonObject): ToolResult {
                     lastPartSweepMs = nowMs
                     sweepStaleParts(workspaceDir(context), now = nowMs)
                 }
-                val target = resolveUserPath(context, rawPath)
+                val target = resolveToolPath(context, rawPath)
                 requireWritableUserPath(context, target)
                 target.parentFile?.mkdirs()
                 client.newCall(request(url).build()).readCancellable { response ->

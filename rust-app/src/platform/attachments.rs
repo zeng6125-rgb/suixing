@@ -922,7 +922,7 @@ mod device {
         result?;
         check(control)?;
         publish(workspace, path, &temporary)?;
-        Ok((length, format!("{:x}", digest.finalize())))
+        Ok((length, hex::encode(digest.finalize())))
     }
     fn workspace_root(workspace: &Path) -> Result<PathBuf, String> {
         let metadata = fs::symlink_metadata(workspace).map_err(|_| "附件工作区不存在")?;
@@ -980,7 +980,7 @@ mod device {
     }
     fn hash(bytes: &[u8]) -> String {
         use sha2::Digest;
-        format!("{:x}", sha2::Sha256::digest(bytes))
+        hex::encode(sha2::Sha256::digest(bytes))
     }
     fn safe_name(name: &str) -> String {
         let name: String = name

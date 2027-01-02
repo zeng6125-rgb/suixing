@@ -389,6 +389,32 @@ class TranscriptImeContinuityTest {
     }
 
     @Test
+    fun `short empty screen stays between the toolbar and composer while IME settles`() {
+        val coordinator = ImeTransitionCoordinator()
+        val top = 158
+        val nav = 22
+        val natural = 612
+        val composer = 180
+        fun heroTop(raw: Int, source: Int, target: Int): Int {
+            val frame = coordinator.update(raw, source, target, frozen = false)
+            val live = imeFrameHeldPx(frame)
+            val space = 1280 - top - emptyHeroBottomPx(composer, nav, live)
+            val visible = natural.coerceAtMost(space)
+            val y = top + (space - visible) / 2
+            assertTrue("avatar behind toolbar at $raw: $y", y >= top)
+            assertTrue("suggestions covered by composer at $raw", y + visible <= 1280 - composer - maxOf(nav, live))
+            return y
+        }
+        val initial = heroTop(0, 0, 0)
+        val opening = listOf(100, 260, 380, 450, 506, 528, 536).map { heroTop(it, 0, 528) }
+        assertEquals(opening.sortedDescending(), opening)
+        assertEquals(top, opening.last())
+        assertEquals(opening.last(), heroTop(528, 528, 528))
+        assertEquals(top, heroTop(528, 528, 0))
+        assertEquals(initial, heroTop(0, 0, 0))
+    }
+
+    @Test
     fun `empty hero visual center stays continuous across open overshoot close and reversal`() {
         val coordinator = ImeTransitionCoordinator()
         val fullH = 2200f
@@ -399,13 +425,10 @@ class TranscriptImeContinuityTest {
         fun visualCenterY(raw: Int, src: Int, tgt: Int): Float {
             val packed = coordinator.update(raw, src, tgt, frozen = false)
             val live = imeFrameHeldPx(packed)
-            val layout = imeFrameLayoutPx(packed)
-            val layoutH = fullH - (layout - navBarPx).coerceAtLeast(0)
-            val baseCenter = (topPad + layoutH - bottomPad) / 2f
-            return baseCenter + emptyHeroImeTranslationPx(navBarPx, live, layout)
+            return (topPad + fullH - emptyHeroBottomPx(bottomPad.toInt(), navBarPx, live)) / 2f
         }
 
-        val expectedClosed = (topPad + fullH - bottomPad) / 2f
+        val expectedClosed = (topPad + fullH - bottomPad - navBarPx) / 2f
         assertEquals(expectedClosed, visualCenterY(0, 0, 0), 0.01f)
 
         // Open 0 -> 900 with overshoot -> settled.

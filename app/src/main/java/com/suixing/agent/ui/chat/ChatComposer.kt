@@ -32,11 +32,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import com.suixing.agent.ui.components.ActionMenu
 import com.suixing.agent.ui.components.ActionMenuItem
+import com.suixing.agent.ui.components.PopupIconModifier
 import com.suixing.agent.ui.components.PopupListIconOffset
 import com.suixing.agent.ui.components.PopupListPadding
 import androidx.compose.foundation.layout.Row
@@ -135,9 +137,8 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.zIndex
 import com.suixing.agent.R
 import com.suixing.agent.agent.StreamStats
 import com.suixing.agent.ui.chat.GenerationSheet
@@ -392,7 +393,7 @@ private val ComposerFieldLineHeightStyle = LineHeightStyle(
 private val FileReferenceLabelProvider: (String) -> String = ::fileReferenceLabel
 
 @Stable
-private class ComposerOverlayState {
+internal class ComposerOverlayState {
     var menuOpen by mutableStateOf(false)
     var sheetOpen by mutableStateOf(false)
     var approvalOpen by mutableStateOf(false)
@@ -422,17 +423,9 @@ private class ComposerOverlayState {
     }
 }
 
-@Stable
-private class ComposerFieldState(initial: TextFieldValue) {
-    var value by mutableStateOf(initial)
-    val lines = mutableIntStateOf(1)
-}
-
 @Composable
-private fun ComposerOverlayScrimHost(
+internal fun BoxScope.ComposerOverlayScrimHost(
     overlayState: ComposerOverlayState,
-    useMiuix: Boolean,
-    useGlass: Boolean,
     onPrefetchWindows: () -> Unit,
 ) {
     val menuOpen = overlayState.menuOpen
@@ -446,40 +439,34 @@ private fun ComposerOverlayScrimHost(
             onPrefetchWindows()
         }
     }
-    // Focus-less popups preserve IME height; outside taps and BACK are caught by this non-focusable scrim + BackHandler.
+    // A sibling above the composer catches outside taps without adding a second popup window.
     val anyCardOpen = menuOpen || sheetOpen || approvalOpen
     val menuCardScrimOpen = com.suixing.agent.ui.components.resolveGlassCardScrimOpen(
-        useMiuix = useMiuix,
-        useGlass = useGlass,
+        useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current,
+        useGlass = com.suixing.agent.ui.theme.LocalMiuixGlass.current,
         sheetOpen = sheetOpen,
         menuOpen = menuOpen,
         approvalOpen = approvalOpen,
     )
     var keepCardScrim by remember { mutableStateOf(false) }
-    LaunchedEffect(menuCardScrimOpen) {
-        if (menuCardScrimOpen) keepCardScrim = true else {
-            delay(MENU_EXIT_MS)
-            keepCardScrim = false
-        }
-    }
     if (menuCardScrimOpen || keepCardScrim) {
+        LaunchedEffect(menuCardScrimOpen) {
+            if (!menuCardScrimOpen) delay(MENU_EXIT_MS)
+            keepCardScrim = menuCardScrimOpen
+        }
         val scrimModifier = remember(overlayState) {
-            FullSizeModifier.clickable(
+            Modifier.matchParentSize().zIndex(2f).clickable(
                 interactionSource = null,
                 indication = null,
                 onClick = overlayState.closeAll,
             )
         }
-        Popup(properties = ComposerScrimPopupProperties) {
-            Box(scrimModifier)
-        }
+        Box(scrimModifier)
     }
     // Focus-less popups do not receive BACK either: without this the press falls through to
     // the activity and finishes it.
     BackHandler(enabled = anyCardOpen || keepCardScrim, onBack = overlayState.closeAll)
 }
-
-private val ComposerScrimPopupProperties = PopupProperties(focusable = false)
 
 @Composable
 private fun ComposerSuggestionPopups(
@@ -504,11 +491,12 @@ private fun ComposerSuggestionPopups(
         mutableStateOf<Pair<FileReferenceQuery, List<FileReferenceSuggestion>>?>(null)
     }
     val referenceSuggestions = referenceResults?.takeIf { it.first == referenceQuery }?.second.orEmpty()
-    LaunchedEffect(ctx, referenceQuery) {
+    val workspace = com.suixing.agent.ui.files.LocalChatWorkspace.current
+    LaunchedEffect(ctx, workspace, referenceQuery) {
         referenceResults = null
         val query = referenceQuery ?: return@LaunchedEffect
         val suggestionsList = withContext(Dispatchers.IO) {
-            fileReferenceSuggestions(com.suixing.agent.tools.workspaceDir(ctx), query.query)
+            fileReferenceSuggestions(workspace ?: com.suixing.agent.tools.workspaceDir(ctx), query.query)
         }
         referenceResults = query to suggestionsList
     }
@@ -549,8 +537,7 @@ private fun ComposerSuggestionPopups(
             }
             if (query != null && suggestion != null) {
                 val (text, cursor) = replaceFileReference(fieldState.value.text, query, suggestion)
-                fieldState.value = TextFieldValue(text, TextRange(cursor))
-                onInput(text)
+                fieldState.edit(TextFieldValue(text, TextRange(cursor)), onInput)
                 goalFocus.requestFocus()
             }
         }
@@ -568,7 +555,6 @@ private fun ComposerSuggestionPopups(
 @Composable
 private fun ComposerTextField(
     fieldState: ComposerFieldState,
-    latestInput: State<String>,
     onInput: (String) -> Unit,
     fieldTextStyle: TextStyle,
     goalFocus: FocusRequester,
@@ -623,11 +609,8 @@ private fun ComposerTextField(
                 if (focus.isFocused) onFocused()
             }
     }
-    val onFieldChange: (TextFieldValue) -> Unit = remember(fieldState, onInput, latestInput) {
-        { next ->
-            fieldState.value = next
-            if (next.text != latestInput.value) onInput(next.text)
-        }
+    val onFieldChange: (TextFieldValue) -> Unit = remember(fieldState, onInput) {
+        { next -> fieldState.edit(next, onInput) }
     }
     val onTextLayout: (androidx.compose.ui.text.TextLayoutResult) -> Unit = remember(fieldState) {
         { fieldState.lines.intValue = it.lineCount.coerceIn(1, 5) }
@@ -685,7 +668,8 @@ private fun ComposerFieldPlaceholder(
 
 @Composable
 internal fun Composer(
-    input: String,
+    fieldState: ComposerFieldState,
+    overlayState: ComposerOverlayState,
     /** Slash commands to suggest while the user is typing one: name to one-line description. */
     slashTools: List<Pair<String, String>> = emptyList(),
     /** The goal and execution state owned by this conversation. */
@@ -705,6 +689,7 @@ internal fun Composer(
      */
     onRestoreSteer: (PendingSteer, Boolean) -> Unit,
     running: Boolean,
+    canResume: Boolean = false,
     settings: AppSettings,
     /** The persona this conversation runs with, not the app-wide active one. */
     /** That persona's display name; the empty-field placeholder follows it. */
@@ -728,8 +713,6 @@ internal fun Composer(
     /** This conversation's own thinking level, or null while it follows the defaults. */
     conversationReasoningEffort: String?,
     onPickModel: (ProviderConfig, String) -> Unit,
-    /** Asks the endpoint once what context windows its models advertise; see prefetchWindows. */
-    onPrefetchWindows: () -> Unit,
     /** Writes a thinking level onto this conversation alone. */
     onChooseReasoning: (String) -> Unit,
     attachments: List<Attachment>,
@@ -797,7 +780,6 @@ internal fun Composer(
 ) {
     // 每 120ms 重组的只有这一个环（含时间读数），不拖别人。
     val scheme = MaterialTheme.colorScheme
-    val useMiuix = com.suixing.agent.ui.theme.LocalUseMiuix.current
     // 输入正文与占位字共用这一份：字体、行高、字重全部一致，只有颜色不同。
     val baseFieldTextStyle = MaterialTheme.typography.bodyLarge
     // 16/17 reduces the default 17sp body to 16sp and 28sp leading to about 26sp.
@@ -817,14 +799,8 @@ internal fun Composer(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val goalFocus = remember { FocusRequester() }
-    val latestInput = rememberUpdatedState(input)
+    val latestInput = fieldState.text
     val latestAttachments = rememberUpdatedState(attachments)
-    // The field keeps its own selection so an external write (the goal prefix, a restored
-    // queued line) can land the caret at the end instead of leaving it before the text.
-    val fieldState = remember { ComposerFieldState(TextFieldValue(input, TextRange(input.length))) }
-    LaunchedEffect(input) {
-        if (input != fieldState.value.text) fieldState.value = TextFieldValue(input, TextRange(input.length))
-    }
     val ctx = LocalContext.current
     // The goal command lives in the add menu, not as a permanent icon: it is occasional
     // configuration and the row's space belongs to typing and sending. Existing text becomes
@@ -861,14 +837,6 @@ internal fun Composer(
             ComposerMenuPositionProvider(edgePx = POPUP_EDGE_AIR.toPx(), offsetYPx = -44.dp.roundToPx())
         }
     }
-    val overlayState = remember { ComposerOverlayState() }
-    val useGlass = com.suixing.agent.ui.theme.LocalMiuixGlass.current
-    ComposerOverlayScrimHost(
-        overlayState = overlayState,
-        useMiuix = useMiuix,
-        useGlass = useGlass,
-        onPrefetchWindows = onPrefetchWindows,
-    )
     // Nothing here paints a background: the transcript scrolls right down to the gesture
     // bar behind the pill, so the composer reads as something floating over the
     // conversation rather than an opaque strip that cuts it off.
@@ -974,7 +942,7 @@ internal fun Composer(
                 shadowElevation = 0.dp,
             ) {
                 val compactControls = windowWidth < 360.dp || density.fontScale >= 1.3f || settings.fontScale >= 3
-                val hasText = input.isNotBlank()
+                val hasText = fieldState.hasText
                 val hasAttachments = attachments.isNotEmpty()
                 val keyboardActions = remember(
                     running,
@@ -1011,7 +979,6 @@ internal fun Composer(
                     // no container, just text with room to breathe above the controls.
                     ComposerTextField(
                         fieldState = fieldState,
-                        latestInput = latestInput,
                         onInput = onInput,
                         fieldTextStyle = fieldTextStyle,
                         goalFocus = goalFocus,
@@ -1029,6 +996,7 @@ internal fun Composer(
                     ComposerControlsArea(
                         ctx = ctx,
                         running = running,
+                        canResume = canResume,
                         hasText = hasText,
                         hasAttachments = hasAttachments,
                         latestInput = latestInput,
@@ -1254,6 +1222,7 @@ private fun ComposerPendingPanels(
 private fun ComposerControlsArea(
     ctx: android.content.Context,
     running: Boolean,
+    canResume: Boolean,
     hasText: Boolean,
     hasAttachments: Boolean,
     latestInput: State<String>,
@@ -1363,6 +1332,7 @@ private fun ComposerControlsArea(
         }
         ComposerPrimaryActionButton(
             running = running,
+            canResume = canResume,
             hasText = hasText,
             hasAttachments = hasAttachments,
             latestInput = latestInput,
@@ -1436,6 +1406,7 @@ private fun ComposerMicButton(
 @Composable
 private fun ComposerPrimaryActionButton(
     running: Boolean,
+    canResume: Boolean,
     hasText: Boolean,
     hasAttachments: Boolean,
     latestInput: State<String>,
@@ -1447,10 +1418,9 @@ private fun ComposerPrimaryActionButton(
     dismissKeyboard: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val primaryAction = primaryChatAction(running, hasText, hasAttachments)
-    val hasSomething = hasText || hasAttachments
+    val primaryAction = primaryChatAction(running, hasText, hasAttachments, canResume)
     val steers = primaryAction == PrimaryChatAction.STEER
-    val stopping = primaryAction == PrimaryChatAction.STOP
+    val resuming = primaryAction == PrimaryChatAction.RESUME
     val sendable = primaryAction != PrimaryChatAction.DISABLED
     val primaryClick = remember(
         primaryAction,
@@ -1470,7 +1440,7 @@ private fun ComposerPrimaryActionButton(
                 }
                 PrimaryChatAction.STOP -> onStop()
                 PrimaryChatAction.DISABLED -> Unit
-                PrimaryChatAction.SEND -> {
+                PrimaryChatAction.RESUME, PrimaryChatAction.SEND -> {
                     onSend()
                     dismissKeyboard()
                 }
@@ -1481,17 +1451,18 @@ private fun ComposerPrimaryActionButton(
         contentDescription = when {
             steers -> "插话发送"
             running -> "停止"
+            resuming -> "接续"
             else -> "发送"
         },
         onClick = primaryClick,
         enabled = sendable,
         size = 40.dp,
-        containerColor = if (running || hasSomething) {
+        containerColor = if (sendable) {
             scheme.primary
         } else {
             scheme.surfaceVariant
         },
-        contentColor = if (running || hasSomething) {
+        contentColor = if (sendable) {
             scheme.onPrimary
         } else {
             scheme.onSurfaceVariant
@@ -1499,23 +1470,23 @@ private fun ComposerPrimaryActionButton(
         shadowElevation = 0.dp,
     ) { resolvedContentColor ->
         AnimatedContent(
-            targetState = stopping,
+            targetState = if (resuming || primaryAction == PrimaryChatAction.STOP) primaryAction else PrimaryChatAction.SEND,
             transitionSpec = PrimaryActionIconSwapSpec,
             contentAlignment = Alignment.Center,
             label = "primaryChatActionIcon",
-        ) { isStopping ->
+        ) { action ->
             Icon(
-                imageVector = if (isStopping) {
-                    com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_stop_filled)
-                } else {
-                    com.suixing.agent.ui.components.suixingVector(
+                imageVector = when (action) {
+                    PrimaryChatAction.STOP -> com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_stop_filled)
+                    PrimaryChatAction.RESUME -> com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_play_filled)
+                    else -> com.suixing.agent.ui.components.suixingVector(
                         R.drawable.ic_arrow_up,
                         com.suixing.agent.ui.components.MiuixExtraIcons.Send,
                     )
                 },
                 contentDescription = null,
                 tint = resolvedContentColor,
-                modifier = if (isStopping) {
+                modifier = if (action == PrimaryChatAction.STOP) {
                     if (useMiuix) ActionStopMiuixIconModifier else ActionStopMaterialIconModifier
                 } else {
                     ActionSendIconModifier
@@ -1612,6 +1583,16 @@ private fun ComposerAddMenuButton(
         val pickFileAction = remember(onDismissMenu, onPickFile) {
             { onDismissMenu(); onPickFile() }
         }
+        val openFolder = com.suixing.agent.ui.files.LocalOpenFolder.current
+        val workspace = com.suixing.agent.ui.files.LocalChatWorkspace.current
+        val workspaceLabel = "工作目录 · ${workspace?.name ?: "默认"}"
+        val chooseWorkspace = remember(openFolder, workspace, onDismissMenu) {
+            {
+                onDismissMenu()
+                openFolder?.invoke(workspace, true)
+                Unit
+            }
+        }
         val startGoalAction = remember(onDismissMenu, startGoal) {
             { onDismissMenu(); startGoal() }
         }
@@ -1636,35 +1617,42 @@ private fun ComposerAddMenuButton(
             ) {
                 ActionMenuItem(
                     leadingIcon = {
-                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_image), null, LeadingMenuIconModifier)
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_image), null, PopupIconModifier)
                     },
                     text = { Text("图片") },
                     onClick = pickImageAction,
                 )
                 ActionMenuItem(
                     leadingIcon = {
-                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_camera), null, LeadingMenuIconModifier)
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_camera), null, PopupIconModifier)
                     },
                     text = { Text("拍照") },
                     onClick = takePhotoAction,
                 )
                 ActionMenuItem(
                     leadingIcon = {
-                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file), null, LeadingMenuIconModifier)
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file), null, PopupIconModifier)
                     },
                     text = { Text("文件") },
                     onClick = pickFileAction,
                 )
+                if (openFolder != null) ActionMenuItem(
+                    leadingIcon = {
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open), null, PopupIconModifier)
+                    },
+                    text = { Text(workspaceLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    onClick = chooseWorkspace,
+                )
                 ActionMenuItem(
                     leadingIcon = {
-                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_compass), null, LeadingMenuIconModifier)
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_compass), null, PopupIconModifier)
                     },
                     text = { Text("目标指令") },
                     onClick = startGoalAction,
                 )
                 ActionMenuItem(
                     leadingIcon = {
-                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_minimize_2), null, LeadingMenuIconModifier)
+                        Icon(com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_minimize_2), null, PopupIconModifier)
                     },
                     text = { Text("压缩上下文") },
                     onClick = compressAction,
@@ -1700,6 +1688,12 @@ private fun ComposerAddMenuButton(
                     label = "文件",
                     iconModifier = PopupListIconOffset,
                     onClick = pickFileAction,
+                )
+                if (openFolder != null) MenuItemRow(
+                    icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_folder_open),
+                    label = workspaceLabel,
+                    iconModifier = PopupListIconOffset,
+                    onClick = chooseWorkspace,
                 )
                 MenuItemRow(
                     icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_compass),
@@ -1750,7 +1744,7 @@ private fun ComposerApprovalButton(
                     }
                     ActionMenuItem(
                         leadingIcon = {
-                            Icon(com.suixing.agent.ui.components.suixingIcon(approvalIcon(mode)), null, LeadingMenuIconModifier)
+                            Icon(com.suixing.agent.ui.components.suixingIcon(approvalIcon(mode)), null, PopupIconModifier)
                         },
                         text = { Text(mode.label) },
                         selected = mode == approvalMode,
@@ -1801,7 +1795,6 @@ private fun ComposerApprovalButton(
 }
 
 private val FullWidthModifier = Modifier.fillMaxWidth()
-private val FullSizeModifier = Modifier.fillMaxSize()
 // Row spans full screen width via bleedHorizontal(16.dp); each chip carries 8.dp trailing padding
 // so 16.dp start + (8.dp + 8.dp) end keeps both resting ends aligned cleanly with the composer pill.
 private val AttachmentStripBleedModifier = FullWidthModifier.bleedHorizontal(16.dp)
@@ -1975,7 +1968,7 @@ private fun Modifier.horizontalScrollEdgeFade(
             }
         }
     }
-private val PrimaryActionIconSwapSpec: AnimatedContentTransitionScope<Boolean>.() -> ContentTransform = {
+private val PrimaryActionIconSwapSpec: AnimatedContentTransitionScope<PrimaryChatAction>.() -> ContentTransform = {
     SuixingMotion.IconSwapTransition
 }
 private val MicButtonBaseModifier = Modifier.size(30.dp)
@@ -1984,7 +1977,6 @@ private val CompactControlsRowModifier = Modifier.fillMaxWidth().padding(start =
 private val BottomControlsRowModifier = Modifier.padding(start = 10.dp, end = 12.dp, bottom = 8.dp).height(48.dp)
 private val MicGapModifier = Modifier.width(4.dp)
 private val LeadingActionButtonModifier = Modifier.size(36.dp)
-private val LeadingMenuIconModifier = Modifier.size(18.dp)
 private val ApprovalBadgeIconModifier = Modifier.size(20.dp)
 private val ApprovalMiuixFootnoteModifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 4.dp)
 private val ApprovalMaterialFootnoteModifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp)

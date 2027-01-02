@@ -41,7 +41,7 @@ impl std::fmt::Debug for Tree {
     }
 }
 pub(crate) fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 pub(crate) fn relative(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty()

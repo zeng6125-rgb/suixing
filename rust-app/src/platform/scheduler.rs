@@ -72,7 +72,7 @@ impl FireIdentity {
         digest.update(self.schedule_id.as_bytes());
         digest.update([0]);
         digest.update(self.scheduled_at.to_be_bytes());
-        format!("{:x}", digest.finalize())
+        hex::encode(digest.finalize())
     }
     pub fn validate(&self) -> Result<(), String> {
         token(&self.generation)?;

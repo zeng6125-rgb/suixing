@@ -423,7 +423,7 @@ pub(super) fn execute(
                 .ok_or("历史截图存储未接入")?
                 .read(reference, 12 * 1024 * 1024)?;
             use sha2::Digest;
-            if format!("{:x}", sha2::Sha256::digest(&bytes)) != reference.sha256 {
+            if hex::encode(sha2::Sha256::digest(&bytes)) != reference.sha256 {
                 return Err("历史截图修订已变更".into());
             }
             let shot = platform::attachments::normalize_capture(&bytes, None, *width, *quality)?;

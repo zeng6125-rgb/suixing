@@ -6,6 +6,7 @@ import io.mockk.every
 import io.mockk.mockk
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
@@ -16,6 +17,23 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class FileActivityTest {
+    @Test fun concurrentProjectsResolveRelativeAndHomePathsIndependently() = runBlocking {
+        val shared = tools()
+        val projects = listOf(temporary.newFolder("甲项目"), temporary.newFolder("乙 项目"))
+        kotlinx.coroutines.coroutineScope {
+            for (project in projects) launch(ToolWorkspace(project)) {
+                val write = shared.execute("write_file", args("path" to "out/test.txt", "content" to project.name))
+                assertTrue(write.output, write.ok)
+                val read = shared.execute("read_file", args("path" to "~/out/test.txt"))
+                assertTrue(read.output, project.name in read.output)
+                assertEquals(File(project, "out/test.txt").absolutePath, write.fileActivities.single().path)
+            }
+        }
+        assertTrue(shared.execute("write_file", args("path" to "out/test.txt", "content" to "default")).ok)
+        assertEquals("default", file("out/test.txt").readText())
+        projects.forEach { assertEquals(it.name, File(it, "out/test.txt").readText()) }
+    }
+
     @get:Rule val temporary = TemporaryFolder()
 
     private fun tools(): FileTools {

@@ -156,7 +156,7 @@ pub fn normalize_configs(mut configs: Vec<ServerConfig>) -> Result<Vec<ServerCon
 }
 
 pub(crate) fn legacy_server_id(name: &str) -> String {
-    format!("legacy-{:x}", Sha256::digest(name.as_bytes()))[..39].to_owned()
+    format!("legacy-{}", hex::encode(Sha256::digest(name.as_bytes())))[..39].to_owned()
 }
 
 pub fn validate_config(config: &ServerConfig) -> Result<(), String> {
@@ -540,7 +540,7 @@ pub(super) fn registered_name(server: &str, tool: &str) -> String {
     }
     let mut server = clean(server);
     if server.len() > 24 {
-        let hash = format!("{:x}", Sha256::digest(server.as_bytes()));
+        let hash = hex::encode(Sha256::digest(server.as_bytes()));
         server = format!("{}_{}", &server[..15], &hash[..8]);
     }
     let prefix = format!("mcp__{server}__");
@@ -549,7 +549,7 @@ pub(super) fn registered_name(server: &str, tool: &str) -> String {
     if cleaned.len() <= room {
         format!("{prefix}{cleaned}")
     } else {
-        let hash = format!("{:x}", Sha256::digest(tool.as_bytes()));
+        let hash = hex::encode(Sha256::digest(tool.as_bytes()));
         format!("{}{}_{}", prefix, &cleaned[..room - 9], &hash[..8])
     }
 }

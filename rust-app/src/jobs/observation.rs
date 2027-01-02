@@ -403,7 +403,7 @@ fn snapshot(roots: &[PathBuf]) -> Snapshot {
                             && end.modified().ok() == metadata.modified().ok()
                     })
                 {
-                    digest = Some(format!("{:x}", hash.finalize()));
+                    digest = Some(hex::encode(hash.finalize()));
                     if metadata.len() <= 128 * 1024 {
                         text_lines = std::str::from_utf8(&bytes)
                             .ok()

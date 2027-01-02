@@ -36,6 +36,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.suixing.agent.ui.components.PopupContentInset
+import com.suixing.agent.ui.components.PopupIconModifier
 import com.suixing.agent.R
 import com.suixing.agent.ui.components.MiuixSurfaceContainer
 import com.suixing.agent.ui.theme.LocalUseMiuix
@@ -47,7 +49,7 @@ import java.util.UUID
 
 private val AssistantSheetHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val AssistantSheetListModifier = Modifier
-    .padding(horizontal = 16.dp)
+    .padding(horizontal = PopupContentInset)
     .padding(bottom = 22.dp)
     // 表里没有可滚动的父容器，高度只能在这里封顶（表头 + 列表 ≈ 540dp），
     // 列表自己的 verticalScroll 才拿得到有界的高度。
@@ -55,9 +57,6 @@ private val AssistantSheetListModifier = Modifier
 private val AssistantCardContentModifier = Modifier.padding(start = 13.dp, end = 6.dp, top = 12.dp, bottom = 13.dp)
 private val AssistantStarModifier = Modifier.size(30.dp)
 private val AssistantEditModifier = Modifier.minimumInteractiveComponentSize().size(30.dp)
-private val AssistantActionIconModifier = Modifier.size(15.dp)
-private val AssistantActiveIconModifier = Modifier.size(14.dp)
-private val AssistantCreateIconModifier = Modifier.size(18.dp)
 private val AssistantGridSpacing = Arrangement.spacedBy(10.dp)
 private val AssistantHeaderGapModifier = Modifier.height(14.dp)
 private val AssistantHeaderScrollGapModifier = Modifier.height(4.dp)
@@ -223,7 +222,7 @@ private fun AssistantListHeader(
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             if (title != null) {
-                Text(title, style = MaterialTheme.typography.titleLarge)
+                Text(title, style = MaterialTheme.typography.titleMedium)
                 Spacer(com.suixing.agent.ui.components.SettingsStyle.SubtitleSpacerModifier)
             }
             Text(
@@ -236,7 +235,7 @@ private fun AssistantListHeader(
             Icon(
                 com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_plus),
                 contentDescription = null,
-                modifier = AssistantCreateIconModifier,
+                modifier = PopupIconModifier,
             )
             Spacer(AssistantCreateGapModifier)
             Text("新建")
@@ -362,7 +361,7 @@ private fun AssistantCard(
                         // Spelled out because an explicit tint outlives the disabled colour
                         // IconButton would otherwise apply on its own.
                         tint = if (isDefault) disabledStarTint else scheme.primary,
-                        modifier = AssistantActionIconModifier,
+                        modifier = PopupIconModifier,
                     )
                 }
                 Spacer(Modifier.weight(1f))
@@ -377,7 +376,7 @@ private fun AssistantCard(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_square_pen),
                         contentDescription = "编辑",
                         tint = scheme.onSurfaceVariant,
-                        modifier = AssistantActionIconModifier,
+                        modifier = PopupIconModifier,
                     )
                 }
             }
@@ -396,7 +395,7 @@ private fun AssistantCard(
                         imageVector = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_circle_check),
                         contentDescription = "当前",
                         tint = scheme.primary,
-                        modifier = AssistantActiveIconModifier,
+                        modifier = PopupIconModifier,
                     )
                 }
             }

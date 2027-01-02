@@ -177,7 +177,7 @@ class FileTools(private val context: Context) : ToolGroup() {
     /** 单测入口：直接跑一个工具名（`execute` 是 ToolGroup 的 override，测试里够用）。 */
     internal suspend fun runForTest(name: String, args: JsonObject): ToolResult = execute(name, args)
 
-    private fun resolve(raw: String?): File = resolveUserPath(context, raw)
+    private suspend fun resolve(raw: String?): File = resolveToolPath(context, raw)
 
     private fun describe(file: File): String = when {
         file.isDirectory -> "[目录]"
@@ -852,8 +852,17 @@ internal fun requireWritableUserPath(context: Context, file: File) {
 }
 
 /** Shared by the file tools and the download tool so `~` means the same thing in both. */
-internal fun resolveUserPath(context: Context, raw: String?): File {
-    val workspace = workspaceDir(context)
+/** Immutable for a run, including IO hops and parallel tool calls. */
+internal class ToolWorkspace(val directory: File) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<ToolWorkspace>
+}
+
+internal suspend fun resolveToolPath(context: Context, raw: String?): File =
+    resolveUserPath(currentCoroutineContext()[ToolWorkspace]?.directory ?: workspaceDir(context), raw)
+
+internal fun resolveUserPath(context: Context, raw: String?): File = resolveUserPath(workspaceDir(context), raw)
+
+internal fun resolveUserPath(workspace: File, raw: String?): File {
     val path = raw?.trim().orEmpty()
     return when {
         path.isEmpty() || path == "~" -> workspace

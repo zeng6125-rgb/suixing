@@ -94,7 +94,8 @@ class JobTools(private val jobs: JobStore) : ToolGroup() {
         val observePaths = (args["observe_paths"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull {
             (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { value -> java.io.File(value) }?.takeIf { file -> file.isAbsolute }
         }
-        val info = jobs.start(command, label, observePaths, currentCoroutineContext()[TerminalCaller]?.chatId)
+        val caller = currentCoroutineContext()
+        val info = jobs.start(command, label, observePaths, caller[TerminalCaller]?.chatId, caller[ToolWorkspace]?.directory)
         ToolResult.success(
             "Started background job ${info.id} (${info.label}).\n" +
                 "It keeps running after this turn ends: read output with job_output, stop it with " +

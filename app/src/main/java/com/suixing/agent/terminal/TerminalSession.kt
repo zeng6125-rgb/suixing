@@ -173,9 +173,8 @@ internal class TerminalSession(
             } catch (error: Exception) {
                 if (!closing.get()) failure = error.message ?: error.javaClass.simpleName
             } finally {
-                if (remoteTransport == null) {
-                    TerminalNative.nativeUpdateOutput(outputHistory, clear = false)
-                }
+                if (remoteOutput != null) remoteOutput.finish()
+                else TerminalNative.nativeUpdateOutput(outputHistory, clear = false)
                 if (!closing.get()) {
                     scope.launch { finish(force = failure != null, failure = failure) }
                 }

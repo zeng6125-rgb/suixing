@@ -1,8 +1,11 @@
 package com.suixing.agent.ui.chat
 
+import com.suixing.agent.data.ContextCheckpoint
+import com.suixing.agent.data.StoredMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -58,6 +61,58 @@ class FoldHandoverTest {
     private val think = Part.Thinking("already read", 10, 20, "run")
     private val call = ToolLine("run-shell", "{}", false, true, 0)
     private val parts = listOf(think, Part.Tools(listOf(call)), Part.Text("answer"))
+
+    @Test fun `history only groups consecutive successes from the same run`() {
+        val ok = call.copy(done = true)
+        val step = listOf(think, Part.Tools(listOf(ok, ok)))
+        val long = List(200) { step }.flatten() + think
+        assertEquals(400, earlierStepsEnd(long, 0, long.size))
+        assertEquals(398, earlierStepsEnd(long, 0, long.lastIndex))
+        for (boundary in listOf(
+            Part.Tools(listOf(call)), Part.Tools(listOf(call.copy(preparing = true))),
+            Part.Tools(listOf(ok, ok.copy(ok = false))), Part.Tools(listOf(ok.copy(name = "skill_read"))),
+            Part.Trace("retry"), Part.Text("progress"),
+            Part.Steer(StoredMessage("input", "user", "stop")),
+            Part.Compress(ContextCheckpoint("c", 0, "from", "to", "summary", 3, 30)),
+        )) {
+            val source = step + think + boundary + step + think
+            assertEquals(2, earlierStepsEnd(source, 0, source.size))
+            assertEquals(6, earlierStepsEnd(source, 4, source.size))
+        }
+        assertEquals(0, earlierStepsEnd(step + think.copy(runId = "another"), 0, 3))
+    }
+
+    @Test fun `only a streaming tail with unchanged ordinals can reuse the layout`() {
+        val cache = ProcessLayoutCache("run")
+        val tools = Part.Tools(listOf(call.copy(done = true)))
+        val prefix = listOf(think, tools)
+        val layout = cache.layout(prefix + think)
+        assertEquals(2, layout.thoughtCount)
+        assertEquals(1, layout.callCount)
+        assertSame(layout, cache.layout(prefix + think.copy(text = "more")))
+        assertNotSame(layout, cache.layout(prefix + think.copy(runId = "different")))
+        val blank = cache.layout(prefix + Part.Text(" "))
+        val answer = cache.layout(prefix + Part.Text("a"))
+        assertNotSame(blank, answer)
+        assertEquals(2, answer.tailStart)
+        assertEquals("run:text:0", answer.textSlots.last())
+        assertSame(answer, cache.layout(prefix + Part.Text("ab")))
+        val replaced = cache.layout(listOf(think, Part.Tools(listOf(call, call)), Part.Text("ab")))
+        assertNotSame(answer, replaced)
+        assertEquals(2, replaced.callCount)
+        assertNotSame(replaced, cache.layout(parts.dropLast(1)))
+    }
+
+    @Test fun `closing previous steps overrides an open detail at handover`() {
+        val state = ReasoningExpansion("chat", mutableMapOf())
+        val source = listOf(think, Part.Tools(listOf(call.copy(done = true))), think, Part.Text("answer"))
+        state.set("run:tools:0", true)
+        assertTrue(state.summaryExpanded(source, "run", streaming = false))
+        state.set("run:0:steps", false)
+        assertFalse(state.summaryExpanded(source, "run", streaming = false))
+        state.set("run:0:steps", true)
+        assertTrue(state.summaryExpanded(source, "run", streaming = false))
+    }
 
     @Test fun `untouched completed process can close while live process starts open`() {
         val state = ReasoningExpansion("chat", mutableMapOf())

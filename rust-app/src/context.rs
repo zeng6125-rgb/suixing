@@ -265,7 +265,7 @@ pub fn compaction_source_fingerprint(
         serde_json::to_writer(&mut hash, message).map_err(|_| "摘要原消息编码失败")?;
     }
     check(&cancelled)?;
-    Ok(format!("{:x}", hash.digest.finalize()))
+    Ok(hex::encode(hash.digest.finalize()))
 }
 
 pub fn plan_chunked_compaction<'a>(

@@ -188,7 +188,7 @@ private fun List<LivePart>.replaceLast(replacement: LivePart): List<LivePart> =
      * 重试留痕：连续重试只更新同一块（「自动重试 1 次」→「自动重试 2 次」），不叠成两行。
      */
 internal fun List<LivePart>.traceRetry(note: String): List<LivePart> =
-        if (lastOrNull() is LivePart.Trace) {
+        if ((lastOrNull() as? LivePart.Trace)?.note?.startsWith(com.suixing.agent.agent.PromptTrace.PREFIX) == false) {
             replaceLast(LivePart.Trace(note))
         } else {
             this + LivePart.Trace(note)

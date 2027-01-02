@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -79,6 +80,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
@@ -100,13 +102,15 @@ import androidx.webkit.WebViewStartUpResult
 import androidx.webkit.WebViewStartupException
 import com.suixing.agent.R
 import com.suixing.agent.tools.resolveUserPath
+import com.suixing.agent.ui.files.launchDeliveryFile
+import com.suixing.agent.ui.files.prepareDeliveryFile
 import com.suixing.agent.ui.components.CompactOutlinedTextField
+import com.suixing.agent.ui.components.ExcludeWebViewFromGlassCapture
 import com.suixing.agent.ui.components.LocalHeldImePx
 import com.suixing.agent.ui.components.PageTopBar
 import com.suixing.agent.ui.components.PageTopBarAction
 import com.suixing.agent.ui.components.PageTopBarTextAction
-import com.suixing.agent.ui.components.imePaddingBottom
-import com.suixing.agent.ui.components.navBarPaddingExcludingIme
+import com.suixing.agent.ui.components.bottomInsetPadding
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.net.URLDecoder
 import kotlinx.coroutines.CancellationException
@@ -119,7 +123,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class BrowserPage(val url: String, val toolRequest: BrowserOpenRequest?)
+internal class BrowserPage(val url: String)
 
 private const val BROWSER_TITLE = "浏览器"
 
@@ -234,13 +238,7 @@ internal class BrowserSession(private var saved: Bundle? = null) {
         }
         if (title == BROWSER_TITLE) titleChanged(view, view.title)
         showPageWhenReady(view, url)
-        val request = loadedPage?.toolRequest?.takeIf { !openingFailed && isWebUrl(url) }
-        val editingAddress = editing
-        if (!editingAddress || request != null) {
-            val displayed = files.displayUrl(url)
-            if (!editingAddress) address = displayed
-            request?.read(view, url, displayed)
-        }
+        if (!editing) address = files.displayUrl(url)
     }
 
     fun pageFailed(view: WebView, message: String, failedUrl: String? = null) {
@@ -251,7 +249,6 @@ internal class BrowserSession(private var saved: Bundle? = null) {
         pendingOpeningFrame = null
         openingFailed = true
         error = message
-        loadedPage?.toolRequest?.fail(message)
     }
 
     fun sslFailed(view: WebView, failedUrl: String?) {
@@ -268,7 +265,6 @@ internal class BrowserSession(private var saved: Bundle? = null) {
         } else {
             "系统内存不足导致网页重置，请点击刷新重试"
         }
-        val activeRequest = loadedPage?.toolRequest
         cancelRevealFallback(view)
         pendingOpeningFrame = null
         replacedUrl = null
@@ -282,7 +278,6 @@ internal class BrowserSession(private var saved: Bundle? = null) {
         canForward = false
         progress = 100
         error = message
-        activeRequest?.fail(message)
         webViewGeneration++
         return true
     }
@@ -387,7 +382,7 @@ internal class BrowserEngineStartup {
 
 private val browserEngineStartup = BrowserEngineStartup()
 
-private suspend fun startBrowserEngine(context: Context) {
+internal suspend fun startBrowserEngine(context: Context) {
     browserEngineStartup.awaitReady { ready ->
         val config = WebViewStartUpConfig.Builder(Dispatchers.IO.asExecutor()).build()
         WebViewCompat.startUpWebView(
@@ -411,7 +406,6 @@ internal fun BrowserScreen(
     target: BrowserTarget,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    toolRequest: BrowserOpenRequest? = null,
 ) {
     val session = rememberSaveable(target, saver = BrowserSession.saver) {
         BrowserSession().apply { address = target.inputAddress }
@@ -424,10 +418,8 @@ internal fun BrowserScreen(
     val scope = rememberCoroutineScope()
     val navigation = remember { arrayOfNulls<Job>(1) }
     val latestTarget by rememberUpdatedState(target)
-    val latestToolRequest by rememberUpdatedState(toolRequest)
-    fun navigate(target: BrowserTarget, request: BrowserOpenRequest? = null) {
+    fun navigate(target: BrowserTarget) {
         navigation[0]?.cancel()
-        if (request == null) latestToolRequest?.fail("用户切换了网页")
         session.prepareFreshNavigation()
         session.address = target.inputAddress
         navigation[0] = scope.launch {
@@ -441,35 +433,30 @@ internal fun BrowserScreen(
                     }
                 }
                 if (session.view == null) session.awaitEngine { startBrowserEngine(context) }
-                val page = BrowserPage(url, request)
+                val page = BrowserPage(url)
                 session.address = session.files.displayUrl(page.url)
                 session.page = page
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 val message = failure.message ?: "无法打开这个网页"
                 session.error = message
-                request?.fail(message)
             }
         }
     }
-    LaunchedEffect(target, toolRequest) { navigate(target, toolRequest) }
-    DisposableEffect(toolRequest) {
-        onDispose { toolRequest?.fail("浏览器已关闭") }
-    }
+    LaunchedEffect(target) { navigate(target) }
     BackHandler {
         val web = session.view
         if (web?.canGoBack() == true) {
-            latestToolRequest?.fail("用户切换了网页")
             web.goBack()
         } else onBack()
     }
     BrowserLifecycleObserver(session)
+    if (com.suixing.agent.ui.theme.LocalMiuixGlass.current) ExcludeWebViewFromGlassCapture()
 
     val pageColor = MaterialTheme.colorScheme.background
     val heldImePx = LocalHeldImePx.current
     val onReload = remember(session) {
         {
-            latestToolRequest?.fail("用户重新加载了网页")
             session.error = null
             if (!session.reload()) {
                 val retryTarget = session.page?.url
@@ -491,23 +478,37 @@ internal fun BrowserScreen(
             }
         }
     }
-    val onOpenExternal = remember(session, uriHandler, onNavigate) {
+    val onOpenExternal: () -> Unit = remember(session, uriHandler, onNavigate, scope, context) {
         {
             val liveUrl = session.view?.url?.takeIf(::isWebUrl)
                 ?: session.address.trim().takeIf(::isWebUrl)
-            if (liveUrl != null) {
-                openExternalBrowserUri(uriHandler, liveUrl, onNavigate) { msg -> session.error = msg }
+            if (liveUrl != null) scope.launch {
+                try {
+                    when (val external = withContext(Dispatchers.IO) { session.files.externalTarget(liveUrl) }) {
+                        is BrowserTarget.Web -> openExternalBrowserUri(uriHandler, external.url, onNavigate) { session.error = it }
+                        is BrowserTarget.Document -> launchDeliveryFile(context, prepareDeliveryFile(context, external.path), share = false)
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: ActivityNotFoundException) {
+                    Toast.makeText(context, "没有可打开此文件的应用", Toast.LENGTH_SHORT).show()
+                } catch (failure: Exception) {
+                    Toast.makeText(context, failure.message ?: "无法打开此文件", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
-    val rootModifier = remember(modifier, pageColor, heldImePx) {
+    val tappable = WindowInsets.tappableElement
+    val density = LocalDensity.current
+    val rootModifier = remember(modifier, pageColor, heldImePx, tappable, density) {
         modifier
             .fillMaxSize()
             .background(pageColor)
             .preferredFrameRate(FrameRateCategory.High)
-            .imePaddingBottom(heldImePx)
+            // Draw behind a gesture handle, but keep buttons and the keyboard clear.
+            .windowInsetsPadding(tappable.only(WindowInsetsSides.Horizontal))
+            .bottomInsetPadding { maxOf(tappable.getBottom(density), heldImePx.value) }
     }
-    Column(rootModifier.navBarPaddingExcludingIme(heldImePx)) {
+    Column(rootModifier) {
         BrowserToolbar(
             session = session,
             onBack = onBack,
@@ -584,14 +585,12 @@ private fun BrowserTopBar(
 ) {
     val onGoBack = remember(session) {
         {
-            session.loadedPage?.toolRequest?.fail("用户切换了网页")
             session.view?.goBack()
             Unit
         }
     }
     val onGoForward = remember(session) {
         {
-            session.loadedPage?.toolRequest?.fail("用户切换了网页")
             session.view?.goForward()
             Unit
         }
@@ -847,9 +846,6 @@ private fun BrowserWebView(
                         session.files.response(request.url.toString())
 
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        if (request.isForMainFrame && request.hasGesture()) {
-                            session.loadedPage?.toolRequest?.fail("用户切换了网页")
-                        }
                         val url = request.url.toString()
                         val scheme = request.url.scheme
                         if (isWebUrl(url) || scheme == "about" || scheme == "data" || scheme == "blob") return false
@@ -897,19 +893,11 @@ private fun BrowserWebView(
                         session.sslFailed(view, error.url)
                     }
 
-                    override fun onReceivedHttpError(
-                        view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse,
-                    ) {
-                        if (request.isForMainFrame) {
-                            session.loadedPage?.toolRequest?.fail("网页请求失败（HTTP ${errorResponse.statusCode}）")
-                        }
-                    }
-
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean =
                         session.renderProcessGone(view, detail.didCrash())
                 }
                 session.view = this
-                if (page.toolRequest == null && session.restore(this)) session.loadedPage = page
+                if (session.restore(this)) session.loadedPage = page
             }
         },
         update = { web ->
@@ -964,7 +952,7 @@ internal fun openExternalBrowserUri(
     onError: (String) -> Unit,
 ) {
     try {
-        uriHandler.openUri(url)
+        ((uriHandler as? BrowserUriHandler)?.fallback ?: uriHandler).openUri(url)
     } catch (_: ActivityNotFoundException) {
         val fallback = browserIntentFallbackUrl(url)
         if (fallback != null) navigate(BrowserTarget.Web(fallback)) else onError("没有可打开此链接的应用")

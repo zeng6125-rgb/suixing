@@ -19,6 +19,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserToolsTest {
+    @Test fun `tool previews resolve the chosen project without a foreground browser`() = runBlocking {
+        val project = java.io.File(System.getProperty("java.io.tmpdir"), "项目 A")
+        val targets = mutableListOf<BrowserTarget>()
+        val tools = BrowserTools { target -> targets += target; ToolResult.success("ok") }
+        assertTrue(tools.specs.single().description.contains("background"))
+        kotlinx.coroutines.withContext(ToolWorkspace(project)) {
+            assertTrue(tools.execute("browser_open", buildJsonObject { put("target", "~/网页/one.html?q=1#box") }).ok)
+        }
+        assertEquals(BrowserTarget.Document(java.io.File(project, "网页/one.html").absolutePath, "q=1", "box"), targets.single())
+    }
+
     @Test fun `browser tool uses the app browser for a web page and an HTML document`() = runBlocking {
         val targets = mutableListOf<BrowserTarget>()
         val page = ToolResult.success("rendered page")
@@ -41,31 +52,36 @@ class BrowserToolsTest {
     }
 
     @Test fun `one active browser request waits for its own rendered result`() = runBlocking {
-        val requests = BrowserOpenRequests()
         val target = BrowserTarget.Web("https://example.com/")
-        assertFalse(requests.open(target).ok)
         lateinit var active: BrowserOpenRequest
-        requests.navigate = { active = it; true }
+        val requests = BrowserOpenRequests { active = it; it.result.await() }
         val first = async(start = CoroutineStart.UNDISPATCHED) { requests.open(target) }
         assertFalse(first.isCompleted)
-        assertEquals(active, requests.find(active.id))
+        assertEquals(target, active.target)
         assertFalse(requests.open(target).ok)
 
         active.result.complete(ToolResult.success("first page"))
         assertEquals("first page", first.await().output)
-        requests.navigate = { it.result.complete(ToolResult.success("second page")); true }
-        assertEquals("second page", requests.open(target).output)
+        val second = async(start = CoroutineStart.UNDISPATCHED) { requests.open(target) }
+        active.result.complete(ToolResult.success("second page"))
+        assertEquals("second page", second.await().output)
     }
 
     @Test fun `cancelling or declining a request releases the browser slot`() = runBlocking {
-        val requests = BrowserOpenRequests()
+        var attempt = 0
+        lateinit var cancelled: BrowserOpenRequest
+        val requests = BrowserOpenRequests {
+            when (++attempt) {
+                1 -> error("load failed")
+                2 -> { cancelled = it; it.result.await() }
+                else -> ToolResult.success("ready")
+            }
+        }
         val target = BrowserTarget.Web("https://example.com/")
-        requests.navigate = { false }
         assertFalse(requests.open(target).ok)
-        requests.navigate = { true }
         val first = async(start = CoroutineStart.UNDISPATCHED) { requests.open(target) }
         first.cancelAndJoin()
-        requests.navigate = { it.result.complete(ToolResult.success("ready")); true }
+        assertTrue(cancelled.result.isCancelled)
         assertTrue(requests.open(target).ok)
     }
 

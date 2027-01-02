@@ -66,10 +66,11 @@ internal class LivePartProjection(private val runId: String) {
                         val thinking = tailPart as LivePart.Thinking
                         Part.Thinking(thinking.text, thinking.tokens, thinking.elapsedMs, runId)
                     }
-                    val nextMapped = ArrayList<Part?>(mapped).apply { set(tailIndex, mappedTail) }
                     val nextRendered = ArrayList<Part>(rendered).apply { set(lastIndex, mappedTail) }
                     previous = parts
-                    mapped = nextMapped
+                    mapped = if (mapped === rendered) nextRendered else ArrayList<Part?>(mapped).apply {
+                        set(tailIndex, mappedTail)
+                    }
                     rendered = nextRendered
                     return nextRendered
                 }
@@ -83,7 +84,13 @@ internal class LivePartProjection(private val runId: String) {
                 is LivePart.Thinking -> if (showReasoning) {
                     Part.Thinking(part.text, part.tokens, part.elapsedMs, runId)
                 } else null
-                is LivePart.Tools -> Part.Tools(part.calls.map(ToolLine::of))
+                is LivePart.Tools -> {
+                    val prior = previous.getOrNull(index) as? LivePart.Tools
+                    Part.Tools(part.calls.mapIndexed { i, call ->
+                        if (prior?.calls?.getOrNull(i) === call) (mapped[index] as Part.Tools).calls[i]
+                        else ToolLine.of(call)
+                    })
+                }
                 is LivePart.Text -> {
                     val text = part.text
                     Part.Text(
@@ -95,7 +102,8 @@ internal class LivePartProjection(private val runId: String) {
                     )
                 }
                 is LivePart.Steer -> Part.Steer(part.message)
-                is LivePart.Trace -> Part.Trace(part.note)
+                is LivePart.Trace -> com.suixing.agent.agent.PromptTrace.decode(part.note)?.let(Part::Prompt)
+                    ?: Part.Trace(part.note)
                 is LivePart.Compress -> Part.Compress(part.checkpoint)
             }
         }
@@ -109,31 +117,59 @@ internal class LivePartProjection(private val runId: String) {
             }
         }
         previous = parts
-        mapped = next
         reasoningVisible = showReasoning
-        if (!unchanged) rendered = buildList {
-            var index = 0
-            while (index < next.size) {
-                val start = index
-                val part = next[index++]
-                if (part !is Part.Tools) {
-                    if (part != null) add(part)
-                    continue
-                }
-                var callCount = part.calls.size
-                while (next.getOrNull(index) is Part.Tools) {
-                    callCount += (next[index++] as Part.Tools).calls.size
-                }
-                val old = rendered.getOrNull(size) as? Part.Tools
-                var callIndex = 0
-                add(if (old != null && old.calls.size == callCount &&
-                    (start until index).all { (next[it] as Part.Tools).calls.all { call -> old.calls[callIndex++] === call } }
-                ) old else if (index == start + 1) part else Part.Tools(buildList {
-                    for (position in start until index) addAll((next[position] as Part.Tools).calls)
-                }))
-            }
+        if (!unchanged) {
+            rendered = mergeVisibleTools(next, rendered)
+            mapped = if (next.size == rendered.size && next.indices.all { next[it] === rendered[it] }) rendered else next
         }
         return rendered
+    }
+}
+
+internal fun List<Part>.visibleProcessParts(showReasoning: Boolean): List<Part> {
+    if (!showReasoning && any { it is Part.Thinking }) return mergeVisibleTools(filterNot { it is Part.Thinking })
+    for (index in indices) {
+        val tools = this[index] as? Part.Tools ?: continue
+        if (getOrNull(index - 1) is Part.Tools ||
+            tools.calls.size > 1 && tools.calls.any { it.standalone }) return mergeVisibleTools(this)
+    }
+    return this
+}
+
+// Hidden live thoughts are null. Like hidden stored thoughts, they cannot divide two visible calls.
+private fun mergeVisibleTools(parts: List<Part?>, previous: List<Part> = emptyList()): List<Part> = buildList {
+    var index = 0
+    while (index < parts.size) {
+        val start = index
+        val first = parts[index++] ?: continue
+        if (first !is Part.Tools) {
+            add(first)
+            continue
+        }
+        var count = first.calls.size
+        while (index < parts.size) {
+            val next = parts[index]
+            if (next != null && next !is Part.Tools) break
+            if (next is Part.Tools) count += next.calls.size
+            index++
+        }
+        val calls = if (count == first.calls.size) first.calls else buildList(count) {
+            for (i in start until index) (parts[i] as? Part.Tools)?.let { addAll(it.calls) }
+        }
+        // A skill has its own expandable header even when the model batches several calls.
+        var from = 0
+        for (end in 1..count) {
+            if (end < count && !calls[end - 1].standalone && !calls[end].standalone) continue
+            val old = previous.getOrNull(size) as? Part.Tools
+            add(when {
+                from == 0 && end == first.calls.size -> first
+                old != null && old.calls.size == end - from &&
+                    old.calls.indices.all { old.calls[it] === calls[from + it] } -> old
+                from == 0 && end == count -> Part.Tools(calls)
+                else -> Part.Tools(calls.subList(from, end))
+            })
+            from = end
+        }
     }
 }
 
@@ -187,8 +223,7 @@ internal fun LiveMessageParts(
         val prepared by flow.collectAsStateWithLifecycle<Pair<LiveContent, List<Part>>?>(initialValue = null)
         val parts = prepared?.takeIf { it.first.chatId == chatId && it.first.runId == runId }?.second.orEmpty()
         val visible = remember(IdentityKey(parts), showReasoning) {
-            if (showReasoning || parts.none { it is Part.Thinking }) parts
-            else parts.filterNot { it is Part.Thinking }
+            if (showReasoning || parts.none { it is Part.Thinking }) parts else parts.visibleProcessParts(false)
         }
         content(visible)
         InitialViewportContentReady(prepared != null)

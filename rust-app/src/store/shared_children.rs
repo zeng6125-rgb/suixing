@@ -8,7 +8,7 @@ pub(super) fn directory(files: &Path, parent: &str) -> PathBuf {
 }
 
 fn parent_key(parent: &str) -> String {
-    format!("{:x}", Sha256::digest(parent.as_bytes()))
+    hex::encode(Sha256::digest(parent.as_bytes()))
 }
 
 pub(super) fn delete(files: &Path, parent: &str) -> Result<(), String> {

@@ -79,7 +79,7 @@ internal object NativeTranscript {
                     1 -> {
                         finishTools()
                         val previousThinking = parts.lastOrNull() as? Part.Thinking
-                        message.traceNote?.takeIf { it.isNotBlank() }?.let { parts += Part.Trace(it) }
+                        parts.addTrace(message.traceNote)
                         message.reasoning?.takeIf { it.isNotBlank() && (source == first || previousThinking?.text != it) }?.let {
                             parts += Part.Thinking(it, message.reasoningTokens, message.elapsedMs, message.runId.orEmpty())
                         }

@@ -114,38 +114,22 @@ internal fun ChatTranscriptViewport(
             // whatever space the keyboard leaves, instead of the list's top
             // padding shoving the hero off the top of the screen.
             //
-            // **新会话页有它自己的底部让位**（用户：「新会话页为什么要和聊天页重复」）：
-            // 聊天页的 `stackFootprint` 里带着 12/16dp 的"转录与输入框之间的空气"，
-            // 那是转录需要的，空状态不需要 —— 照搬它就会在输入框上方多出一段空白。
-            // 这里只保留输入框的**真实占位**：内容高度 + 它自己的下内边距（手势条那一截
-            // 由下面的修饰符在布局期让出来，见 [keyboardAwareImePad]）。
-            val heroBottom = composerH + COMPOSER_BOTTOM_PAD
+            val composerPx = with(LocalDensity.current) { (6.dp + composerH + COMPOSER_BOTTOM_PAD).roundToPx() }
             val emptyTopPad = with(LocalDensity.current) {
                 WindowInsets.statusBars.getTop(this).toDp()
             } + 60.dp
-            val emptyHeroModifier = remember(navBarPx, imeLayoutPxState, imePxState, switchEntrance, emptyTopPad, heroBottom) {
+            val emptyHeroModifier = remember(navBarPx, imePxState, switchEntrance, emptyTopPad, composerPx) {
                 Modifier
                     .preferredFrameRate(FrameRateCategory.High)
-                    // 键盘抬起/收回时，仅在稳定终态改变高度约束；动画帧全程在绘制阶段位移，不逐帧重测。
-                    .keyboardAwareImePad(navBarPx, imeLayoutPxState)
                     .fillMaxSize()
-                    .drawWithContent {
-                        val clipBottom = transcriptImeClipBottomPx(size.height, navBarPx, imePxState.value, imeLayoutPxState.value)
-                        if (clipBottom == null) {
-                            drawContent()
-                        } else {
-                            clipRect(bottom = clipBottom) {
-                                this@drawWithContent.drawContent()
-                            }
-                        }
-                    }
+                    .padding(top = emptyTopPad)
+                    // Keep the scroll viewport in sync with the composer throughout the IME animation.
+                    .bottomInsetPadding { emptyHeroBottomPx(composerPx, navBarPx, imePxState.value) }
                     .graphicsLayer {
                         val progress = switchEntrance.value
                         alpha = ConversationEntrance.alpha(progress)
-                        translationY = ConversationEntrance.offsetYDp(progress).dp.toPx() +
-                            emptyHeroImeTranslationPx(navBarPx, imePxState.value, imeLayoutPxState.value)
+                        translationY = ConversationEntrance.offsetYDp(progress).dp.toPx()
                     }
-                    .padding(top = emptyTopPad, bottom = heroBottom)
             }
             Box(
                 modifier = emptyHeroModifier,
@@ -163,10 +147,15 @@ internal fun ChatTranscriptViewport(
             }
             val sharedCopyToClipboard = rememberCopyToClipboard()
             val sharedCopyAction = rememberCopyAction()
+            val decorationMotion = com.suixing.agent.ui.components.LocalDecorationMotion.current
+            val transcriptMotion = remember(scroll, decorationMotion) {
+                { scroll.stickToBottom && decorationMotion() }
+            }
             CompositionLocalProvider(
+                com.suixing.agent.ui.components.LocalDecorationMotion provides transcriptMotion,
                 LocalTypewriter provides settings.typewriter,
                 // 不在底部时展开要"向下展开"（块顶边钉住），需要摸到主列表状态。
-                LocalChatListState provides listState,
+                LocalChatScroll provides scroll,
                 LocalTranscriptPosition provides transcriptPosition,
                 // 按下期间拦住「把选中内容滚进视口」的请求（issue #14 的修法，见上面的说明）。
                 LocalBringIntoViewSpec provides revealGuardSpec,
@@ -319,28 +308,9 @@ internal fun ChatTranscriptViewport(
     }
 
 }
-/**
- * 聊天页整棵不再按 IME 缩高之后，列表要自己把键盘占的那一截让出来。
- *
- * **只让键盘超出导航条的那一截**，导航条本身已挪进 `stackFootprint`（contentPadding）：
- * 视口在键盘收起时铺到屏幕底（内容从手势条下穿过），键盘弹起时只再缩 `max(IME − N, 0)`。
- * 底部净空 = contentPadding 的 N + 这里的 max(IME − N, 0) = **max(IME, N)** ——
- * 与改前的 `max(N − IME, 0) + IME` 完全相等，不会重复让位，也不会多空一截。
- * 仍走 `bottomInsetPadding`（布局期），键盘动画只让这两个节点重测，不重组整页。
- */
-internal fun Modifier.keyboardAwareImePad(
-    navBarPx: Int,
-    ime: androidx.compose.runtime.State<Int>,
-): Modifier = bottomInsetPadding { (ime.value - navBarPx).coerceAtLeast(0) }
 
-internal fun emptyHeroImeTranslationPx(
-    navBarPx: Int,
-    liveImePx: Int,
-    layoutImePx: Int,
-): Float {
-    val maxShift = transcriptImeExtraPadPx(navBarPx, liveImePx, layoutImePx)
-    return if (maxShift <= 0) 0f else -(maxShift / 2f)
-}
+internal fun emptyHeroBottomPx(composerPx: Int, navBarPx: Int, liveImePx: Int): Int =
+    composerPx + maxOf(navBarPx, liveImePx)
 
 internal fun transcriptImeExtraPadPx(
     navBarPx: Int,

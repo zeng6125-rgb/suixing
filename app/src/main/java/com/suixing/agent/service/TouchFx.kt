@@ -33,6 +33,7 @@ import com.suixing.agent.ui.theme.resolvedScheme
 import com.suixing.agent.tools.ToolResult
 import com.suixing.agent.terminal.TerminalCaller
 import com.suixing.agent.virtualscreen.VirtualScreenManager
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,7 +41,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -79,50 +79,11 @@ private const val FX_TRACE_KEEP_BYTES = 128 * 1024
  * 状态变化或心跳超时且仍处于活动期时写 `fx-trace.log`；空闲期不继续写盘。
  */
 
-private fun isTouchFxSpace(c: Char): Boolean =
-    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
-
-private fun isLineTerminator(c: Char): Boolean =
-    c == '\n' || c == '\r' || c == '\u0085' || c == '\u2028' || c == '\u2029'
+private val typedInput by lazy { Regex("""$FX_INPUT_COMMAND(?:\s+-d\s+\S+)?\s+text\s+.*""") }
 
 internal fun maskTouchFxDetail(detail: String): String {
-    if (!detail.contains("input")) {
-        return if ('\n' in detail) detail.replace('\n', '⏎') else detail
-    }
-    val n = detail.length
-    var sb: StringBuilder? = null
-    var copyFrom = 0
-    var i = 0
-    while (i < n) {
-        if (detail.startsWith("input", i)) {
-            var p = i + 5
-            val ws1Start = p
-            while (p < n && isTouchFxSpace(detail[p])) p++
-            if (p > ws1Start && detail.startsWith("text", p)) {
-                var q = p + 4
-                val ws2Start = q
-                while (q < n && isTouchFxSpace(detail[q])) q++
-                if (q > ws2Start) {
-                    var end = q
-                    while (end < n && !isLineTerminator(detail[end])) end++
-                    val out = sb ?: StringBuilder(n).also { sb = it }
-                    out.append(detail, copyFrom, i).append("input text ***")
-                    copyFrom = end
-                    i = end
-                    continue
-                }
-            }
-        }
-        if (detail[i] == '\n') {
-            val out = sb ?: StringBuilder(n).also { sb = it }
-            out.append(detail, copyFrom, i).append('⏎')
-            copyFrom = i + 1
-        }
-        i++
-    }
-    val built = sb ?: return detail
-    built.append(detail, copyFrom, n)
-    return built.toString()
+    val masked = if ("input" in detail && "text" in detail) typedInput.replace(detail, "input text ***") else detail
+    return if ('\n' in masked) masked.replace('\n', '⏎') else masked
 }
 
 /**
@@ -201,13 +162,6 @@ object TouchFx {
      */
     @Volatile
     private var serviceContext: Context? = null
-
-    /** Main-engine run departures retained for the existing automatic return behavior. */
-    @Volatile
-    private var drivingIds: Set<String> = emptySet()
-
-    /** Guards the read-modify-write of [drivingIds] against its two writers. See there. */
-    private val drivingLock = Any()
 
     /**
      * 最近一次 UI 操作（含读屏）的时刻，回合的续期基准：距它超过 [EPISODE_QUIET_MS] ⇒ 回合结束。
@@ -385,9 +339,6 @@ object TouchFx {
     /** The process-lifecycle observer is added once, from the main thread — see [watchForeground]. */
     private var watchingForeground = false
 
-    /** The run set as the previous tick saw it, so a tick can tell which run just ended. */
-    private var previousIds: Set<String> = emptySet()
-
     /**
      * One thread for the trace file, so the lines stay in the order the effects happened and no
      * caller — including the accessibility service, on the main thread — ever waits on the disk.
@@ -519,9 +470,9 @@ object TouchFx {
         var entered = false
         try {
             withContext(Dispatchers.Main.immediate) {
-                UiOperationOverlay.beginInput()
+                val needsFrame = UiOperationOverlay.beginInput()
                 entered = true
-                awaitOverlayFrame()
+                if (needsFrame) awaitOverlayFrame() else pendingOverlayFrame?.await()
             }
             return block()
         } finally {
@@ -552,14 +503,19 @@ object TouchFx {
         }
     }
 
+    // 截图和输入可以并发。隐藏请求已发出但尚未生效时，后来的输入共用这一帧。
+    private var pendingOverlayFrame: CompletableDeferred<Unit>? = null
+
     private suspend fun awaitOverlayFrame() {
-        suspendCancellableCoroutine<Unit> { continuation ->
-            Choreographer.getInstance().postFrameCallback {
-                main.post {
-                    if (continuation.isActive) continuation.resumeWith(Result.success(Unit))
-                }
+        val frame = CompletableDeferred<Unit>()
+        pendingOverlayFrame = frame
+        Choreographer.getInstance().postFrameCallback {
+            main.post {
+                if (pendingOverlayFrame === frame) pendingOverlayFrame = null
+                frame.complete(Unit)
             }
         }
+        frame.await()
     }
 
     fun tap(context: Context, x: Float, y: Float) {
@@ -606,12 +562,10 @@ object TouchFx {
         }
     }
 
-    /** Record a screen action for episode traces and automatic return bookkeeping. */
+    /** 这里只记录动作特效，自动返回由工具执行结果和实际调用者决定。 */
     fun noteDriving(context: Context) {
         appContext = context.applicationContext
-        val running = Core.engine.runsFlow.value.keys
-        trace(context, "entry=noteDriving runs=${running.size} ids=${running.joinToString(",")}")
-        synchronized(drivingLock) { drivingIds = drivingIds + running }
+        trace(context, "entry=noteDriving")
         // 一次驱动动作就是一次 UI 操作：开启/续期回合。
         armEpisode(context, "driving")
         // Also (re)starts the ticker: the first tick is immediate, so the light comes on with the
@@ -620,7 +574,7 @@ object TouchFx {
         main.post(ticker)
     }
 
-    /** Record tool activity for traces and automatic return; dispatch opens owned UI sessions. */
+    /** 只记录工具活动，自动化会话由实际执行工具的调用者开启。 */
     fun noteToolActivity(context: Context, tool: String, detail: String? = null) {
         // These tools follow the active virtual display. Their main-screen feedback
         // must be decided at the actual dispatch site, where the target is known.
@@ -632,8 +586,6 @@ object TouchFx {
         val triggers = tool in FX_UI_EPISODE_TOOLS ||
             shellToolDrivesUi(tool, detail)
         if (triggers) {
-            val running = Core.engine.runsFlow.value.keys
-            synchronized(drivingLock) { drivingIds = drivingIds + running }
             armEpisode(context, "tool=$tool")
             return
         }
@@ -738,29 +690,17 @@ object TouchFx {
         trace(app, "episode=$kind reason=$reason", episode = kind)
     }
 
-    /**
-     * How long the way home is held back after the last driving run ends.
-     *
-     * Three seconds: longer than the gap between one turn of a conversation and its next, short
-     * enough that a user who is waiting for the trip does not think nothing happened. See
-     * [returnCheck] for what it is protecting against.
-     */
+    // 同一对话的排队消息或新的屏幕控制仍在执行时，不在两次操作之间抢回前台。
     private const val FX_RETURN_QUIET_MS = 3000L
+    private var returnCheck: Runnable? = null
 
-    /**
-     * The trip home, answered only after the engine has gone quiet.
-     *
-     * Armed by a driving run's departure and asked [FX_RETURN_QUIET_MS] later: if anything is
-     * still running — the next turn of this conversation, another conversation's task, a queued
-     * message — the user is still being operated for and nothing happens. Only a whole engine at
-     * rest gets the phone handed back. [returnToApp] itself still decides whether the app is
-     * already in front and whether the system lets the start through.
-     */
-    private val returnCheck = object : Runnable {
-        override fun run() {
-            if (Core.engine.runsFlow.value.isNotEmpty()) return
-            returnToApp()
+    private fun scheduleReturn(owner: UiOperationOwner) {
+        returnCheck?.let { main.removeCallbacks(it) }
+        val check = Runnable {
+            if (!operations.hasSession && !Core.engine.isRunning(owner.chatId)) returnToApp()
         }
+        returnCheck = check
+        main.postDelayed(check, FX_RETURN_QUIET_MS)
     }
 
     /** Apply the shared session and display preferences to both feedback windows. Main thread. */
@@ -833,7 +773,6 @@ object TouchFx {
      * `session` 是**真正决定灯亮不亮的那个判据**（实际调用者的会话还活着），不是 20 秒静默窗 ——
      * 两者从 issue #2 起就不是同一件事，日志里写错一个就会把下一次排查引到错的分支上。`sinceUi` 是
      * 距上次 UI 操作的毫秒数、`quiet=20000ms` 是同一行的对照值（它现在只划日志边界，见 [episodeEnd]）。
-     * `drivingAlive` 保留自动返回的旧 run 判据；`session` 来自实际调用者的共享会话。
      *
      * 变化时必写，另外每 [FX_LIGHT_TRACE_MS] 写一次心跳 —— 一次复现就能看出「谁把灯点亮的」和
      * 「谁没把它熄掉」。Main thread only, like [apply].
@@ -857,8 +796,7 @@ object TouchFx {
             "target=$target alpha=${view?.edgeAlpha ?: 0f} session=$session reason=$reason " +
                 "foreground=$foreground sinceUi=${if (lastUiAt == 0L) "-" else "${now - lastUiAt}ms"} " +
                 "quiet=${EPISODE_QUIET_MS}ms " +
-                "drivingAlive=${drivingIds.any { it in running }} running=${running.size} " +
-                "drivingIds=${drivingIds.size} owners=${operations.ownersFlow.value.size}",
+                "running=${running.size} owners=${operations.ownersFlow.value.size}",
         )
     }
 
@@ -894,42 +832,14 @@ object TouchFx {
     private val ticker = object : Runnable {
         override fun run() {
             val running = Core.engine.runsFlow.value.keys
-            val departed = previousIds - running
-            previousIds = running.toSet()
-            // A run that was operating the phone has just ended, and no other driving run is left:
-            // that is the moment the user asked to be handed their phone back, so it happens on
-            // this tick rather than after a wait. A run that merely shared the screen with the one
-            // that drove does not earn the trip on its own.
-            val drivingLeft = departed.any { it in drivingIds }
-            if (drivingLeft && running.none { it in drivingIds }) {
-                // Armed, not taken. A conversation can run its next turn the moment this one ends
-                // — a steered message waiting its turn, a task list moving to its next item — and
-                // handing the phone back between two of those would take it away again a second
-                // later. The user's worry was exactly that: 「万一是连续动作呢，那岂不是一直跳」.
-                // [returnCheck] answers after FX_RETURN_QUIET_MS, and anything still in flight
-                // then means this was not the end of the task.
-                main.removeCallbacks(returnCheck)
-                main.postDelayed(returnCheck, FX_RETURN_QUIET_MS)
-            }
-            // An id that ended stops counting as driving, and an id from a run nobody is watching
-            // any more cannot light anything either: what stays is exactly 「still alive and drove」.
-            // The trim happens here rather than in [apply] on purpose — the departure above needs
-            // the id to still be in the set on the tick that sees it.
-            synchronized(drivingLock) { drivingIds = drivingIds.intersect(running) }
-            // 共享会话结束后记录日志收尾；主引擎离场仍负责自动返回。
+            operations.takeReturnOwner()?.let(::scheduleReturn)
             if (running.isEmpty() && !operations.hasSession) endEpisode("run-idle")
             val lit = apply("tick")
-            // 亮着就还要人熄灯（静默 3 秒），前台里虽然不亮、但活着的驱动 run 还等着离场（自动返回
-            // 就靠这一 tick 发现），所以两种都要继续；只有「灭 + 没有活着的驱动 run」才停表。
-            // **停表条件不能看 `view.edgeAlpha`**（issue #8）：屏幕上可能挂着一块孤儿窗口，而 `view`
-            // 指向的是另一个实例 —— 读到 0 就停表，`apply()` 的停摆兜底从此成了死代码。
-            // 现在只要**相信窗口还在**（[windowUp]）就继续跳；1 秒一跳的代价可以忽略。
             val fx = view
             when (
                 touchFxTickMode(
                     lit = lit,
                     hasSession = operations.hasSession,
-                    hasActiveDrivingRun = drivingIds.any { it in running },
                     windowUp = windowUp,
                     edgeAlpha = fx?.edgeAlpha ?: 0f,
                     hasTransientEffects = fx?.hasTransientEffects == true,
@@ -990,7 +900,7 @@ object TouchFx {
      * lit the screen a millisecond later still read `overlay=none`, and why the file could not
      * answer the one question it exists for. `none` now means what it says: no window at the
      * moment of the effect. ([noteDriving]'s own line still runs first and still reports the
-     * state before this post; it is about which runs are driving, not about the window.)
+     * state before this post.)
      */
     private fun post(context: Context, entry: String, block: (FxView) -> Unit) {
         val app = context.applicationContext

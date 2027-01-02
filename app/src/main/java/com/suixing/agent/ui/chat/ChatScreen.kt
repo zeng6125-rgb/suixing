@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -38,7 +39,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.suixing.agent.core.Core
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
+import com.suixing.agent.ui.browser.BrowserPreviewWindow
+import com.suixing.agent.ui.browser.BrowserTarget
 import com.suixing.agent.ui.browser.LocalOpenBrowser
+import com.suixing.agent.ui.browser.LocalPreviewBrowser
 import com.suixing.agent.ui.browser.browserDocument
 import com.suixing.agent.ui.chat.markdown.LocalPathClick
 import com.suixing.agent.ui.components.LocalHeldImePx
@@ -331,15 +335,33 @@ fun ChatScreen(
     }
 
     // 顶部提示条已移除，这里不再需要倒计时收起它的定时器（失败原因画在转录里的红色回执卡上）。
-    // HTML 路径进入内置浏览器，其余路径保留文件菜单。回调稳定，流式文本不因路由重排。
+    val previewTarget = remember(state.conversationId) { mutableStateOf<BrowserTarget?>(null) }
+    val preview: (BrowserTarget) -> Unit = remember(previewTarget) { { previewTarget.value = it } }
     val openBrowser = LocalOpenBrowser.current
-    val onPathMenu = remember(openBrowser, dialogs) { { path: String ->
-        val document = browserDocument(path)
-        if (document != null && openBrowser != null) openBrowser(document) else dialogs.pathMenuPath = path
+    val openFolder = com.suixing.agent.ui.files.LocalOpenFolder.current
+    val workspace = com.suixing.agent.ui.files.LocalChatWorkspace.current
+    val onPathMenu: (String) -> Unit = remember(preview, openFolder, workspace, dialogs, scope) { { path ->
+        scope.launch {
+            try {
+                val document = browserDocument(path)
+                val (file, directory) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val root = workspace ?: com.suixing.agent.tools.workspaceDir(Core.appContext)
+                    val file = com.suixing.agent.tools.resolveUserPath(root, document?.path ?: path).canonicalFile
+                    file to file.isDirectory
+                }
+                when {
+                    directory && openFolder != null -> openFolder(file, false)
+                    document != null -> preview(document.copy(path = file.absolutePath))
+                    else -> dialogs.pathMenuPath = file.absolutePath
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { snackbarHostState.showSnackbar(failure.message ?: "无法打开此路径") }
+        }
     } }
     val onOpenSubagent = remember(subagentUi) { { id: String -> subagentUi.show(id) } }
     CompositionLocalProvider(
         LocalPathClick provides onPathMenu,
+        LocalPreviewBrowser provides preview,
         LocalAccessibleChatActions provides accessibleActions,
         LocalOpenSubagent provides onOpenSubagent,
     ) {
@@ -422,6 +444,21 @@ fun ChatScreen(
             } else {
                 renderBackground()
                 renderOverlays()
+            }
+            previewTarget.value?.let { target ->
+                key(target) {
+                    BrowserPreviewWindow(
+                        target = target,
+                        modifier = Modifier.fillMaxSize().statusBarsPadding()
+                            .padding(start = 12.dp, end = 12.dp, top = 60.dp, bottom = stackFootprint),
+                        keyboardInset = { (imePxState.value - navBarPx).coerceAtLeast(0) },
+                        onDismiss = { previewTarget.value = null },
+                        onExpand = {
+                            previewTarget.value = null
+                            openBrowser?.invoke(target)
+                        },
+                    )
+                }
             }
         }
         ChatInlineOverlays(state.todos, settings, dialogs, inputBindings, composerH, onOpenSettings)

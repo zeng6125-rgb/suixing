@@ -524,7 +524,7 @@ pub fn prepare(call: &ToolCall) -> Result<Operation, String> {
             digest.update(call.id.as_bytes());
             digest.update([0]);
             digest.update(call.arguments.as_bytes());
-            let id = format!("r{:x}", digest.finalize());
+            let id = format!("r{}", hex::encode(digest.finalize()));
             Ok(Operation::Create {
                 id,
                 title: required_text(args, "title", 4096)?,

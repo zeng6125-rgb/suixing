@@ -1529,7 +1529,10 @@ struct InlineParser<'a> {
     failed: [Option<(usize, usize)>; 6],
     cancelled: &'a AtomicBool,
 }
-const ROOTS: [&str; 6] = [
+const ROOTS: [&str; 9] = [
+    "~/",
+    "./",
+    "file://",
     "/sdcard/",
     "/storage/emulated/",
     "/storage/self/primary/",
@@ -1547,7 +1550,8 @@ fn unit_space(unit: u16) -> bool {
 
 #[inline]
 fn is_inline_trigger(unit: u16, check_autolink: bool) -> bool {
-    matches!(unit, 92 | 96 | 42 | 95 | 126 | 91) || (check_autolink && (unit == 104 || unit == 47))
+    matches!(unit, 92 | 96 | 42 | 95 | 126 | 91)
+        || (check_autolink && matches!(unit, 104 | 47 | 46 | 102))
 }
 
 #[inline]
@@ -1728,7 +1732,7 @@ impl<'a> InlineParser<'a> {
             && (self.starts(at, to, "https://") || self.starts(at, to, "http://"))
     }
     fn starts_path(&self, at: usize, to: usize) -> bool {
-        (at == 0 || (!unit_ascii_word(self.text[at - 1]) && self.text[at - 1] != 47))
+        (at == 0 || (!unit_ascii_word(self.text[at - 1]) && !matches!(self.text[at - 1], 47 | 46)))
             && ROOTS.iter().any(|root| self.starts(at, to, root))
     }
     fn target_end(&self, from: usize, to: usize, path: bool) -> Result<usize, i32> {
@@ -1765,7 +1769,8 @@ impl<'a> InlineParser<'a> {
             }
             end += 1;
         }
-        while end > from {
+        let minimum = if path && matches!(self.text[from], 126 | 46) { from + 2 } else { from };
+        while end > minimum {
             if end % POLL == 0 {
                 check_cancelled(self.cancelled)?;
             }
@@ -1957,13 +1962,18 @@ impl<'a> InlineParser<'a> {
                         plain_start,
                         at,
                     )?;
-                    let path = ROOTS.iter().any(|root| target.starts_with(root));
+                    let path = ROOTS.iter().any(|root| target.starts_with(root))
+                        || (!target.starts_with(['/', '#'])
+                            && !target.split('/').next().unwrap_or_default().contains(':')
+                            && (target.contains('/') || target.rsplit_once('.').is_some_and(|(name, ext)| {
+                                !name.is_empty() && !ext.is_empty()
+                            })));
                     let styled = if path {
                         style | 32
                     } else {
                         (style | 16 | 32) & !4
                     };
-                    let target = if path {
+                    let target = if path && !target.starts_with("file:") {
                         let mut full = String::with_capacity(5 + target.len());
                         full.push_str("file:");
                         full.push_str(&target);
@@ -1978,9 +1988,10 @@ impl<'a> InlineParser<'a> {
                 }
             }
             if link.is_none()
-                && ((c == 104 && self.starts_url(at, to)) || (c == 47 && self.starts_path(at, to)))
+                && ((c == 104 && self.starts_url(at, to))
+                    || (matches!(c, 47 | 46 | 126 | 102) && self.starts_path(at, to)))
             {
-                let path = c == 47;
+                let path = c != 104;
                 let end = self.target_end(at, to, path)?;
                 if end > at {
                     flush(
@@ -1994,7 +2005,7 @@ impl<'a> InlineParser<'a> {
                     let units = &self.text[at..end];
                     let mut target =
                         String::with_capacity(if path { 5 + units.len() } else { units.len() });
-                    if path {
+                    if path && c != 102 {
                         target.push_str("file:");
                     }
                     if units.iter().all(|&u| u < 0x80) {
@@ -2153,6 +2164,14 @@ mod tests {
         assert_eq!(runs[3].style, 1);
         assert_eq!(runs[5].link.as_deref(), Some("https://example.com"));
         assert_eq!(runs[7].link.as_deref(), Some("file:/sdcard/a.txt"));
+
+        let paths = InlineParser::new("~/项目。./doc/ file:///sdcard/a+b [目录](./out) ../skip", &never)
+            .parse()
+            .unwrap();
+        assert_eq!(
+            paths.iter().filter_map(|run| run.link.as_deref()).collect::<Vec<_>>(),
+            ["file:~/项目", "file:./doc", "file:///sdcard/a+b", "file:./out"]
+        );
 
         let unclosed = InlineParser::new(r"a \* b **unclosed", &never)
             .parse()

@@ -10,8 +10,10 @@ import com.suixing.agent.data.MemoryStore
 import com.suixing.agent.data.StoredMessage
 import com.suixing.agent.data.UserProfileStore
 import com.suixing.agent.llm.AssistantTurn
+import com.suixing.agent.llm.ChatMessage
 import com.suixing.agent.llm.LlmClient
 import com.suixing.agent.llm.ToolCallRequest
+import com.suixing.agent.llm.Usage
 import com.suixing.agent.skills.Skill
 import com.suixing.agent.skills.SkillStore
 import com.suixing.agent.tools.TIER_NONE
@@ -149,6 +151,112 @@ class ParallelRunTest {
 
     private fun autoSettings(model: String = "deepseek-chat") =
         AppSettings().copy(approvalMode = ApprovalMode.AUTO, model = model)
+
+    @Test fun `no skill catalog is scanned when skill reading cannot be used`() = runBlocking {
+        val deps = quietDeps()
+        val client = mockk<LlmClient> {
+            coEvery { complete(any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
+                AssistantTurn("完成", emptyList(), "stop")
+        }
+        val read = object : Tool {
+            override val spec = ToolSpec("skill_read", "read", JsonObject(emptyMap()))
+            override val tier = TIER_NONE
+            override suspend fun run(args: JsonObject) = error("must not read")
+        }
+        for ((mode, tool) in listOf(ApprovalMode.DENY to read, ApprovalMode.AUTO to echoTool())) {
+            val result = AgentEngine(llm = client).startRun("disabled", "", listOf(StoredMessage("q", "user", "hello")),
+                autoSettings().copy(approvalMode = mode, subagentsEnabled = false, autoProfile = false), registryWith(tool),
+                deps.capabilities, deps.skills, deps.memory, deps.profile, ApprovalGate(), {})
+            assertEquals("完成", result.last().text)
+        }
+        io.mockk.coVerify(exactly = 0) { deps.skills.listHeaders() }
+    }
+
+    @Test fun `skill instructions reach only the requesting run and leave a paired history receipt`() = runBlocking {
+        val deps = quietDeps()
+        val skill = Skill("build", "Build", "package a project", "", "/skills/build/SKILL.md")
+        coEvery { deps.skills.listHeaders() } returns listOf(skill, skill.copy(name = "Hidden", enabled = false))
+        every { deps.skills.catalog(any()) } answers { com.suixing.agent.skills.catalogOf(firstArg<List<Skill>>().filter { it.enabled }) }
+        var reads = 0
+        val tool = object : Tool {
+            override val spec = ToolSpec("skill_read", "read", JsonObject(emptyMap()))
+            override val tier = TIER_NONE
+            override suspend fun run(args: JsonObject): ToolResult {
+                reads++
+                return ToolResult.success("INSTRUCTIONS_ONLY_FOR_THIS_TASK")
+            }
+        }
+        val requests = mutableListOf<List<ChatMessage>>()
+        val client = mockk<LlmClient> {
+            coEvery { complete(any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+                requests += secondArg<List<ChatMessage>>().toList()
+                if (requests.size == 1) AssistantTurn("", listOf(ToolCallRequest("load", "skill_read",
+                    """{"name":"build"}""")), "tool_calls") else AssistantTurn("完成", emptyList(), "stop")
+            }
+        }
+        val engine = AgentEngine(llm = client)
+        val settings = autoSettings().copy(subagentsEnabled = false, autoProfile = false)
+        val history = mutableListOf(StoredMessage("q", "user", "build"))
+        suspend fun send(prompt: String) = engine.startRun("skill", "skill", history, settings.copy(systemPrompt = prompt),
+            registryWith(tool), deps.capabilities, deps.skills, deps.memory, deps.profile, ApprovalGate(), {})
+        val first = send("private original")
+        history += first
+        history += StoredMessage("q2", "user", "another task")
+        val second = send("private original")
+        history += second
+        history += StoredMessage("q3", "user", "third task")
+        val third = send("private modified")
+        assertTrue("package a project" in requests.first().first().text)
+        assertFalse("Hidden" in requests.first().first().text)
+        assertEquals(1, reads)
+        assertEquals("INSTRUCTIONS_ONLY_FOR_THIS_TASK", requests[1].last().text)
+        assertEquals("load", requests[2].single { it.role == "tool" }.toolCallId)
+        assertTrue(requests.drop(2).flatten().none { "INSTRUCTIONS_ONLY_FOR_THIS_TASK" in it.text })
+        assertTrue(first.first().traceNote.orEmpty().contains("Build"))
+        assertFalse(second.first().traceNote.orEmpty().contains("变更"))
+        assertTrue(third.first().traceNote.orEmpty().contains("变更"))
+        assertFalse(third.first().traceNote.orEmpty().contains("private"))
+    }
+
+    @Test fun `tool output crossing the window threshold is compacted before the next request`() = runBlocking {
+        val deps = quietDeps()
+        val payload = "result ".repeat(900)
+        val tool = object : Tool {
+            override val spec = ToolSpec("echo", "echo", JsonObject(emptyMap()))
+            override val tier = TIER_NONE
+            override suspend fun run(args: JsonObject) = ToolResult.success(payload)
+        }
+        val history = (1..6).flatMap { i ->
+            listOf(StoredMessage(id = "u$i", role = "user", text = "任务 $i"),
+                StoredMessage(id = "a$i", role = "assistant", text = "已完成 $i"))
+        } + StoredMessage(id = "next", role = "user", text = "继续核对剩余文件")
+        val requests = mutableListOf<List<ChatMessage>>()
+        val client = mockk<LlmClient> {
+            coEvery { complete(any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+                val request = secondArg<List<ChatMessage>>().toList()
+                requests += request
+                when {
+                    request.first().text == COMPRESS_PROMPT -> AssistantTurn("已核对早期文件", emptyList(), "stop")
+                    requests.size == 1 -> AssistantTurn("", listOf(ToolCallRequest("inspect", "echo", "{}")),
+                        "tool_calls", usage = Usage(promptTokens = 25_000))
+                    else -> AssistantTurn("完成", emptyList(), "stop")
+                }
+            }
+        }
+        val settings = autoSettings("model").copy(modelContexts = mapOf("model" to 32_000),
+            compressAtPercent = 80, autoCompress = true, subagentsEnabled = false, autoProfile = false)
+        val result = AgentEngine(llm = client).startRun("long", "long", history, settings, registryWith(tool),
+            deps.capabilities, deps.skills, deps.memory, deps.profile, ApprovalGate(), {})
+        assertEquals("完成", result.last().text)
+        assertEquals("先处理新增工具结果带来的上下文增长", 3, requests.size)
+        assertEquals(COMPRESS_PROMPT, requests[1].first().text)
+        val resumed = requests.last()
+        assertTrue(resumed.any { it.text == "[上下文摘要] 已核对早期文件" })
+        assertTrue(resumed.any { it.role == "user" && it.text == "继续核对剩余文件" })
+        assertEquals("inspect", resumed[resumed.lastIndex - 1].toolCalls.single().id)
+        assertEquals("inspect", resumed.last().toolCallId)
+        assertEquals(payload, resumed.last().text)
+    }
 
     @Test
     fun `console answer snapshot keeps full paragraphs through tools and the next thinking round`() = runBlocking {

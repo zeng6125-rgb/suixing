@@ -37,8 +37,9 @@ internal fun previewDrawerReorder(
     sections: DrawerSections,
     dragging: String,
     target: String,
+    workspaces: Map<String, String> = emptyMap(),
 ): DrawerSections? {
-    if (dragging == target) return null
+    if (dragging == target || workspaces[dragging] != workspaces[target]) return null
     fun move(rows: List<Conversation>): List<Conversation>? {
         val from = rows.indexOfFirst { it.id == dragging }
         val to = rows.indexOfFirst { it.id == target }

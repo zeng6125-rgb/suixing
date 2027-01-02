@@ -203,7 +203,7 @@ fn write_deleted(
         })
         .collect();
     let dir = owned_directory(files, "deleted-usage")?;
-    let filename = format!("{:x}.json", Sha256::digest(summary.id.as_bytes()));
+    let filename = format!("{}.json", hex::encode(Sha256::digest(summary.id.as_bytes())));
     atomic_json(
         files,
         &dir.join(filename),
@@ -325,7 +325,7 @@ mod tests {
         assert!(!input.chats["live"].deleted);
         assert!(input.chats["deleted"].deleted);
         write_deleted(&files, &input.chats["live"], 300).unwrap();
-        let filename = format!("{:x}.json", Sha256::digest(b"live"));
+        let filename = format!("{}.json", hex::encode(Sha256::digest(b"live")));
         let written: Value = required_json(
             &files,
             &files.join("deleted-usage").join(filename),

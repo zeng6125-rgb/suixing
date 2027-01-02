@@ -1,5 +1,7 @@
 package com.suixing.agent.ui.chat
 
+import com.suixing.agent.agent.PromptTrace
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -88,9 +90,17 @@ import com.suixing.agent.ui.chat.markdown.markdownBody
 import com.suixing.agent.ui.theme.LocalUserBubbleColor
 import java.util.Locale
 
+internal fun MutableList<Part>.addTrace(note: String?) {
+    if (note.isNullOrBlank()) return
+    val prompt = PromptTrace.decode(note)
+    if (prompt?.visible == true) add(Part.Prompt(prompt))
+    val retry = if (prompt == null) note else note.substringAfter('\n', "")
+    if (retry.isNotBlank()) add(Part.Trace(retry))
+}
+
 internal fun StoredMessage.isVisible(): Boolean = when (role) {
     Roles.USER -> text.isNotBlank() || imageCount > 0
-    Roles.ASSISTANT -> text.isNotBlank() || !reasoning.isNullOrBlank()
+    Roles.ASSISTANT -> text.isNotBlank() || !reasoning.isNullOrBlank() || PromptTrace.decode(traceNote)?.visible == true
     Roles.TOOL -> true
     // 失败回执（VM 在 Failed 时写的一条 system 消息）：它存在的意义就是被看见，所以有字就画。
     // 磁盘上此前没有任何 system 消息（全仓 11 处 StoredMessage 构造点 + 真机两份 chat JSON 核实），
@@ -256,7 +266,7 @@ internal fun groupRowsJvm(
                         // 思维链再写一次，同一张卡里就出现两个一字不差的思考块。相邻且文本相同只留
                         // 第一个 —— 卡片表头的「思考 N 段」也跟着不再虚高。
                         val previousThinking = row.parts.lastOrNull() as? Part.Thinking
-                        message.traceNote?.takeIf { it.isNotBlank() }?.let { row.parts += Part.Trace(it) }
+                        row.parts.addTrace(message.traceNote)
                         message.reasoning?.takeIf { it.isNotBlank() && previousThinking?.text != it }?.let {
                             row.parts += Part.Thinking(it, message.reasoningTokens, message.elapsedMs, run)
                         }
@@ -275,7 +285,7 @@ internal fun groupRowsJvm(
                     )
                     if (!hiddenPending) {
                         // 重试留痕在最前：它发生在这一轮产出任何字之前，排在思考/正文前面才是它真正的位置。
-                        message.traceNote?.takeIf { it.isNotBlank() }?.let { opened.parts += Part.Trace(it) }
+                        opened.parts.addTrace(message.traceNote)
                         // Preserve the same lines as the live block at hand-over. Trimming
                         // here removed leading/trailing rows under an active reader.
                         message.reasoning?.takeIf { it.isNotBlank() }?.let {

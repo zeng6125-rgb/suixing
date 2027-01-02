@@ -51,7 +51,7 @@ internal object NativeSettingsWire {
     internal const val APPROVAL_ASK = 1
     internal const val APPROVAL_DENY = 2
 
-    private const val PRESENT_HI_VALID_MASK = (1L shl 17) - 1L
+    private const val PRESENT_HI_VALID_MASK = (1L shl 18) - 1L
 
     // ProviderConfig wire flags (u16)
     internal const val PROV_BIT_NAME = 1 shl 0
@@ -93,7 +93,7 @@ internal object NativeSettingsWire {
     private const val PROF_ALL_BITS = (1 shl 9) - 1
 
     // Encode input flags
-    private const val ENC_HEADER_INTS = 31
+    private const val ENC_HEADER_INTS = 32
     internal const val ENC_PROF_HAS_MODEL = 1 shl 0
     internal const val ENC_PROF_HAS_APPROVAL = 1 shl 1
     internal const val ENC_PROF_APPROVAL_SHIFT = 2
@@ -494,6 +494,7 @@ internal object NativeSettingsWire {
         val profileEveryTurns = if ((hi and (1L shl 14)) != 0L) NativeJsonTree.integer(input) else DEFAULT_PROFILE_EVERY_TURNS
         val followReasoning = (hi and (1L shl 15)) == 0L
         val enterKeySends = (hi and (1L shl 16)) == 0L
+        val workStepDetail = if ((hi and (1L shl 17)) != 0L) NativeJsonTree.integer(input) else 1
 
         NativeJsonTree.valid(!input.hasRemaining())
         return AppSettings(
@@ -578,6 +579,7 @@ internal object NativeSettingsWire {
             profileEveryTurns = profileEveryTurns,
             followReasoning = followReasoning,
             enterKeySends = enterKeySends,
+            workStepDetail = workStepDetail,
         )
     }
 
@@ -723,6 +725,7 @@ internal object NativeSettingsWire {
         ints[28] = settings.assistants.size
         ints[29] = settings.alwaysAllowedTools.size
         ints[30] = settings.alwaysDeniedTools.size
+        ints[31] = settings.workStepDetail
 
         longs[0] = settings.rootCheckedAt
         for (i in settings.assistants.indices) {

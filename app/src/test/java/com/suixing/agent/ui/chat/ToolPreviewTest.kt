@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ToolPreviewTest {
+    @Test fun browserHeadersShowAFileOrHostInsteadOfRequestJson() {
+        assertEquals("首页.html", toolArgumentPreview("browser_open", """{"target":"~/演示/首页.html?q=1"}"""))
+        assertEquals("docs.test", toolArgumentPreview("browser_open", """{"target":"https://docs.test/api?token=private"}"""))
+    }
+
+    @Test fun browserCardsUseTheOriginalRenderedFileAfterSwitchingProjects() {
+        val args = """{"target":"./site/index.html"}"""
+        val result = """{"url":"/sdcard/old/site/index.html#part","text":"ok"}"""
+        val expected = com.suixing.agent.ui.browser.BrowserTarget.Document("/sdcard/old/site/index.html", fragment = "part")
+        assertEquals(expected, browserPreviewTarget(args, result, java.io.File("/sdcard/new")))
+        assertNull(browserPreviewTarget("""{"target":"intent://launch"}""", null, null))
+    }
+
+    @Test fun skillPreviewShowsOnlyItsNameAndKeepsRedaction() {
+        assertEquals("数据整理", toolArgumentPreview("skill_read", """{"name":" 数据整理 ","extra":"other"}"""))
+        assertNull(toolArgumentPreview("skill_read", """{"content":"not a name"}"""))
+        assertFalse(toolArgumentPreview("skill_read", """{"name":"demo token=private-value"}""")!!.contains("private-value"))
+    }
+
     @Test fun nativeBashArgumentsUseTheSameCredentialSafePreview() {
         val raw = """{"command":"curl -H 'Authorization: Bearer private-token' https://example.test"}"""
         val preview = toolArgumentPreview("bash", raw)!!

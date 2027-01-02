@@ -180,7 +180,7 @@ pub struct WorkspaceDirectoryMapping {
 
 pub(crate) fn digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 pub(crate) fn source_blobs(snapshot: &LegacySnapshot) -> Vec<&crate::legacy_import::LegacyBlob> {

@@ -101,6 +101,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -201,11 +202,8 @@ private val MiuixSymbolCheck: ImageVector by lazy { MiuixIcons.Symbol.Ok.toImage
 private val MiuixOverlayHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val MiuixMenuContainerPaddingModifier = Modifier.padding(vertical = MIUIX_MENU_CONTAINER_VERTICAL_PADDING_DP.dp)
 private val MiuixMenuItemRowArrangement = Arrangement.spacedBy(12.dp)
-private val MiuixMenuItemCheckModifier = Modifier.size(18.dp)
 private val MiuixMenuItemRowBaseModifier = Modifier.fillMaxWidth().heightIn(min = ActionMenuStyle.RowHeight)
 private val MiuixMenuItemRowEndPadding = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
-private val MiuixMenuItemIconBaseModifier = Modifier.size(18.dp)
-private val MiuixMenuItemGapModifier = Modifier.width(10.dp)
 private val MiuixDialogFillWidthModifier = Modifier.fillMaxWidth()
 private val MiuixDialogIconBoxModifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
 private val MiuixDialogTitleBottom12Modifier = Modifier.padding(bottom = 12.dp)
@@ -352,7 +350,8 @@ internal fun MiuixGlassSceneHost(
     Box(if (backdrop != null) base.layerBackdrop(backdrop) else base) {
         backgroundContent()
     }
-    CompositionLocalProvider(LocalGlassTopBarBackdrop provides backdrop) {
+    // The chat already records the full viewport under its floating controls.
+    CompositionLocalProvider(LocalGlassTopBarBackdrop provides backdrop, LocalPrewarmedGlassBackdrop provides backdrop) {
         Box(Modifier.fillMaxSize(), content = overlayContent)
     }
 }
@@ -952,7 +951,6 @@ internal fun MiuixDialog(
 ) {
     val useGlassDialog = LocalMiuixGlass.current && properties.dismissOnBackPress == properties.dismissOnClickOutside
     val scheme = MiuixTheme.colorScheme
-    val styles = MiuixTheme.textStyles
     val latestDismiss by rememberUpdatedState(onDismissRequest)
     var visible by remember(useGlassDialog) { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
@@ -1001,8 +999,9 @@ internal fun MiuixDialog(
                     }
                 }
                 if (title != null) {
-                    val titleStyle = remember(styles.title4, scheme.onBackground) {
-                        styles.title4.copy(fontWeight = FontWeight.SemiBold, color = scheme.onBackground)
+                    val titleBase = MaterialTheme.typography.titleMedium
+                    val titleStyle = remember(titleBase, scheme.onBackground) {
+                        titleBase.copy(fontWeight = FontWeight.SemiBold, color = scheme.onBackground)
                     }
                     ProvideDualContentColor(scheme.onBackground) {
                         ProvideTextStyle(titleStyle) {
@@ -1014,8 +1013,9 @@ internal fun MiuixDialog(
                 }
                 if (text != null) {
                     val bodyInk = scheme.onBackground.copy(alpha = 0.84f)
-                    val bodyStyle = remember(styles.body1, bodyInk) {
-                        styles.body1.copy(color = bodyInk)
+                    val bodyBase = MaterialTheme.typography.bodyMedium
+                    val bodyStyle = remember(bodyBase, bodyInk) {
+                        bodyBase.copy(color = bodyInk)
                     }
                     ProvideDualContentColor(bodyInk) {
                         ProvideTextStyle(bodyStyle) {
@@ -1046,6 +1046,7 @@ internal fun MiuixDialog(
             show = visible,
             backdrop = glassOverlayBackdrop(),
             modifier = MiuixOverlayHighFrameRateModifier,
+            insideMargin = DpSize(PopupContentInset, 24.dp),
             cornerRadius = corner,
             onDismissRequest = glassDismissRequest,
             onDismissFinished = finish,
@@ -1058,6 +1059,7 @@ internal fun MiuixDialog(
         WindowDialog(
             show = visible,
             modifier = MiuixOverlayHighFrameRateModifier,
+            insideMargin = DpSize(PopupContentInset, 24.dp),
             onDismissRequest = dismiss.takeIf { properties.dismissOnClickOutside },
             onDismissFinished = finish,
             cornerRadius = corner,
@@ -1116,15 +1118,13 @@ internal fun MiuixActionMenu(
             }
         }
     }
-    var deferredShow by remember { mutableStateOf(false) }
-    LaunchedEffect(expanded) {
-        if (expanded) {
+    var deferredShow by remember(expanded) { mutableStateOf(false) }
+    if (expanded) {
+        LaunchedEffect(Unit) {
             // Defer cold open by one vsync so trigger-button ripple/rotation and any closing
             // overlay settle before OverlayListPopup/WindowListPopup mounts and starts its spring.
-            if (!deferredShow) withFrameNanos { }
+            withFrameNanos { }
             deferredShow = true
-        } else {
-            deferredShow = false
         }
     }
     if (overlayPaneTitle != null) {
@@ -1168,7 +1168,7 @@ internal fun MiuixActionMenuItem(
     contentPadding: PaddingValues,
 ) {
     val scheme = MiuixTheme.colorScheme
-    val styles = MiuixTheme.textStyles
+    val labelStyle = MaterialTheme.typography.bodyMedium
     val glass = LocalGlassMenu.current
     val contentColor = when {
         !enabled && glass -> scheme.onSurfaceContainer.copy(alpha = 0.4f)
@@ -1178,7 +1178,6 @@ internal fun MiuixActionMenuItem(
         selected -> scheme.onTertiaryContainer
         else -> scheme.onSurfaceContainer
     }
-    val interaction = remember { MutableInteractionSource() }
     val layoutDirection = LocalLayoutDirection.current
     val pressInset = if (glass) GlassPopupDefaults.ItemPressInset else 0.dp
     val itemMinHeight = if (glass) GlassPopupDefaults.ItemMinHeight else MIUIX_MENU_ROW_MIN_HEIGHT_DP.dp
@@ -1208,7 +1207,7 @@ internal fun MiuixActionMenuItem(
         .then(if (selected && !glass) Modifier.background(scheme.tertiaryContainer) else Modifier)
         .let { if (selected) it.semantics { this.selected = true } else it }
         .clickable(
-            interactionSource = interaction,
+            interactionSource = null,
             indication = rowIndication,
             enabled = enabled,
             role = Role.Button,
@@ -1230,8 +1229,8 @@ internal fun MiuixActionMenuItem(
                 leadingIcon()
             }
         }
-        val itemTextStyle = remember(styles.body1, contentColor, glass, selected) {
-            styles.body1.copy(
+        val itemTextStyle = remember(labelStyle, contentColor, glass, selected) {
+            labelStyle.copy(
                 color = contentColor,
                 fontWeight = when {
                     glass -> FontWeight.Medium
@@ -1251,7 +1250,7 @@ internal fun MiuixActionMenuItem(
                     imageVector = MiuixSymbolCheck,
                     contentDescription = null,
                     tint = contentColor,
-                    modifier = MiuixMenuItemCheckModifier,
+                    modifier = PopupIconModifier,
                 )
             }
         } else {
@@ -1310,7 +1309,7 @@ internal fun MiuixBottomSheetHost(
             backdrop = glassOverlayBackdrop(),
             modifier = MiuixOverlayHighFrameRateModifier,
             title = title,
-            insideMargin = BottomSheetDefaults.insideMargin,
+            insideMargin = DpSize.Zero,
             cornerRadius = corner,
             onDismissRequest = requestDismiss,
             onDismissFinished = finishDismiss,
@@ -1321,6 +1320,7 @@ internal fun MiuixBottomSheetHost(
         show = visible,
         modifier = MiuixOverlayHighFrameRateModifier,
         title = title,
+        insideMargin = DpSize.Zero,
         backgroundColor = scheme.background,
         cornerRadius = corner,
         onDismissRequest = requestDismiss,
@@ -2023,7 +2023,6 @@ internal fun MiuixMenuItemRow(
     iconModifier: Modifier = Modifier,
 ) {
     val scheme = MiuixTheme.colorScheme
-    val styles = MiuixTheme.textStyles
     Row(
         modifier = MiuixMenuItemRowBaseModifier
             .semantics { this.selected = selected }
@@ -2035,11 +2034,12 @@ internal fun MiuixMenuItemRow(
             imageVector = icon,
             contentDescription = null,
             tint = if (selected) scheme.primary else scheme.onSurfaceContainerVariant,
-            modifier = MiuixMenuItemIconBaseModifier.then(iconModifier),
+            modifier = PopupIconModifier.then(iconModifier),
         )
-        Spacer(MiuixMenuItemGapModifier)
-        val itemStyle = remember(styles.body1, selected) {
-            styles.body1.copy(
+        Spacer(PopupIconGap)
+        val itemBase = MaterialTheme.typography.bodyMedium
+        val itemStyle = remember(itemBase, selected) {
+            itemBase.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             )
         }
@@ -2052,12 +2052,12 @@ internal fun MiuixMenuItemRow(
             overflow = TextOverflow.Ellipsis,
         )
         if (selected) {
-            Spacer(MiuixMenuItemGapModifier)
+            Spacer(PopupIconGap)
             Icon(
                 imageVector = MiuixSymbolCheck,
                 contentDescription = "已选中",
                 tint = scheme.primary,
-                modifier = MiuixMenuItemCheckModifier,
+                modifier = PopupIconModifier,
             )
         }
     }

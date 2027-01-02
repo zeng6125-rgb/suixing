@@ -18,7 +18,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Background
 import top.yukonga.miuix.kmp.icon.symbol.Backup
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
-import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Close
 import top.yukonga.miuix.kmp.icon.symbol.Contacts
 import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Delete
@@ -33,7 +33,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Mic
 import top.yukonga.miuix.kmp.icon.symbol.More
 import top.yukonga.miuix.kmp.icon.symbol.MoveFile
-import top.yukonga.miuix.kmp.icon.symbol.Music1
+import top.yukonga.miuix.kmp.icon.symbol.Music
 import top.yukonga.miuix.kmp.icon.symbol.Notes
 import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.Pin
@@ -122,7 +122,7 @@ private object MiuixSymbolVectors {
     val Backup: ImageVector by lazy { MiuixIcons.Symbol.Backup.toImageVector() }
     val ChevronBackward: ImageVector by lazy { MiuixIcons.Symbol.ChevronBackward.toImageVector() }
     val ChevronForward: ImageVector by lazy { MiuixIcons.Symbol.ChevronForward.toImageVector() }
-    val Close: ImageVector by lazy { MiuixIcons.Symbol.Close1.toImageVector() }
+    val Close: ImageVector by lazy { MiuixIcons.Symbol.Close.toImageVector() }
     val Contacts: ImageVector by lazy { MiuixIcons.Symbol.Contacts.toImageVector() }
     val Copy: ImageVector by lazy { MiuixIcons.Symbol.Copy.toImageVector() }
     val Delete: ImageVector by lazy { MiuixIcons.Symbol.Delete.toImageVector() }
@@ -137,7 +137,7 @@ private object MiuixSymbolVectors {
     val Mic: ImageVector by lazy { MiuixIcons.Symbol.Mic.toImageVector() }
     val More: ImageVector by lazy { MiuixIcons.Symbol.More.toImageVector() }
     val MoveFile: ImageVector by lazy { MiuixIcons.Symbol.MoveFile.toImageVector() }
-    val Music: ImageVector by lazy { MiuixIcons.Symbol.Music1.toImageVector() }
+    val Music: ImageVector by lazy { MiuixIcons.Symbol.Music.toImageVector() }
     val Notes: ImageVector by lazy { MiuixIcons.Symbol.Notes.toImageVector() }
     val Ok: ImageVector by lazy { MiuixIcons.Symbol.Ok.toImageVector() }
     val Pin: ImageVector by lazy { MiuixIcons.Symbol.Pin.toImageVector() }

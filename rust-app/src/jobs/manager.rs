@@ -386,7 +386,7 @@ impl Manager {
             digest.update([0]);
             digest.update(path.as_os_str().to_string_lossy().as_bytes());
         }
-        let id = format!("j{:x}", digest.finalize());
+        let id = format!("j{}", hex::encode(digest.finalize()));
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
         {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());

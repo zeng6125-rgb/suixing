@@ -789,13 +789,14 @@ mod tests {
             reading: String::new(),
         });
         let context = egui::Context::default();
-        let _ = context.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
             assert!(
                 navigation
                     .show(ui, &views, &source, None, None, None)
                     .is_empty()
             );
         });
+        output.textures_delta.clear();
         assert_eq!(navigation.pending.as_ref().unwrap().id, "directory");
         assert!(navigation.apply(page, views.view(&source).unwrap().stamp.as_ref()));
     }
@@ -823,7 +824,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = context.run_ui(input, |ui| {
+            let mut output = context.run_ui(input, |ui| {
                 intents.extend(navigation.show(
                     ui,
                     &views,
@@ -833,6 +834,7 @@ mod tests {
                     None,
                 ));
             });
+            output.textures_delta.clear();
         }
         assert!(
             !intents

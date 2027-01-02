@@ -194,11 +194,8 @@ private val ToolTitleMaxModifier = Modifier.widthIn(max = PROCESS_TITLE_MAX)
 internal const val PROCESS_EXPAND_MS = 220
 
 
-/**
- * 主转录的滚动状态：折叠块展开/收起时，若**不在底部**，要按高度增量反向补偿，
- * 才能让块顶边钉住、内容向下展开（见 [RevealHeight]）。
- */
-internal val LocalChatListState = compositionLocalOf<androidx.compose.foundation.lazy.LazyListState?> { null }
+/** Read by the reveal coroutine, so dragging does not invalidate transcript rows. */
+internal val LocalChatScroll = compositionLocalOf<ChatScroll?> { null }
 
 
 /**
@@ -463,15 +460,29 @@ internal class ReasoningExpansion(
     }
 
     fun hasOpenFold(parts: List<Part>, runId: String,
-                    slots: List<String?> = processFoldSlots(parts, runId)): Boolean {
+                    slots: List<String?> = processFoldSlots(parts, runId),
+                    indices: IntRange = parts.indices): Boolean {
         runRevision(runId).intValue
         var lastScope = runId
-        for (index in parts.indices) {
+        var skipUntil = indices.first
+        for (index in indices) {
+            if (index < skipUntil) continue
             val slot = slots[index] ?: continue
             val scope = slot.substringBefore(':')
             if (scope != lastScope) {
                 runRevision(scope).intValue
                 lastScope = scope
+            }
+            if (parts[index] is Part.Thinking) {
+                val group = peek("$slot:steps")
+                if (group != null) {
+                    val end = earlierStepsEnd(parts, index, indices.last + 1)
+                    if (end > index) {
+                        if (group) return true
+                        skipUntil = end
+                        continue
+                    }
+                }
             }
             val slotState = peek(slot)
             if (slotState == true) return true
@@ -528,10 +539,108 @@ internal fun processTailStart(parts: List<Part>): Int =
 
 internal fun processSteerTopPadding(previous: Part?): Dp = if (previous is Part.Steer) 6.dp else 0.dp
 
+/** Keep only the index for this row. The renderer always reads text from the current parts. */
+internal class ProcessLayoutCache(private val runId: String) {
+    private var previous: ProcessLayout? = null
+
+    fun layout(parts: List<Part>): ProcessLayout =
+        previous?.takeIf { it.matches(parts) } ?: ProcessLayout(parts, runId).also { previous = it }
+}
+
+internal class ProcessLayout(private val source: List<Part>, runId: String) {
+    val foldSlots = processFoldSlots(source, runId)
+    val textSlots = processTextSlots(source, runId)
+    val tailStart = processTailStart(source)
+    val pinned = (0 until tailStart).filter { index ->
+        val part = source[index]
+        part is Part.Prompt || part is Part.Tools && part.calls.any { it.standalone || !it.done || !it.ok || it.preparing }
+    }
+    val thoughtCount = source.count { it is Part.Thinking }
+    val callCount = source.sumOf { (it as? Part.Tools)?.calls?.size ?: 0 }
+
+    fun matches(parts: List<Part>): Boolean {
+        if (parts === source) return true
+        if (parts.size != source.size || parts.isEmpty()) return false
+        val tail = parts.last()
+        val before = source.last()
+        when (tail) {
+            is Part.Thinking -> if (before !is Part.Thinking || before.runId != tail.runId) return false
+            is Part.Text -> if (before !is Part.Text || before.text.isBlank() != tail.text.isBlank()) return false
+            else -> return false
+        }
+        for (i in 0 until parts.lastIndex) if (parts[i] !== source[i]) return false
+        return true
+    }
+}
+
+/** Only archive a completed pair when the next thought has actually arrived. */
+internal fun earlierStepsEnd(parts: List<Part>, start: Int, until: Int): Int {
+    val first = parts[start] as? Part.Thinking ?: return start
+    var index = start
+    while (index + 2 < until) {
+        val tools = parts[index + 1] as? Part.Tools ?: break
+        val next = parts[index + 2] as? Part.Thinking ?: break
+        if (next.runId != first.runId ||
+            tools.calls.any { !it.done || !it.ok || it.preparing || it.standalone }) break
+        index += 2
+    }
+    return index
+}
+
+@Composable
+internal fun ProcessSteps(
+    parts: List<Part>,
+    from: Int,
+    until: Int,
+    slots: List<String?>,
+    expansion: ReasoningExpansion,
+    showAll: Boolean,
+    concise: Boolean = false,
+    streaming: Boolean = false,
+    item: @Composable (Int) -> Unit,
+) {
+    var index = from
+    while (index < until) {
+        val start = index
+        val summary = if (concise) remember(IdentityKey(slots), start, streaming) {
+            conciseStep(parts, start, streaming)
+        } else null
+        val end = summary?.end ?: if (showAll || concise || parts[start] !is Part.Thinking) start else {
+            remember(IdentityKey(slots), start, until) { earlierStepsEnd(parts, start, until) }
+        }
+        if (end == start) {
+            item(index++)
+            continue
+        }
+        val slot = remember(slots[start], concise) { if (concise) "${slots[start]}:concise" else "${slots[start]}:steps" }
+        key(slot) {
+            val expanded = expansion.stored(slot) ?: if (concise) false else remember(expansion, IdentityKey(slots), end) {
+                derivedStateOf { expansion.hasOpenFold(parts, slot.substringBefore(':'), slots, start until end) }
+            }.value
+            val preview = if (concise) null else remember(IdentityKey(slots), start, end) {
+                val calls = (start + 1 until end step 2).sumOf { (parts[it] as Part.Tools).calls.size }
+                "思考 ${(end - start) / 2} 段 · 工具 $calls 个"
+            }
+            ProcessCard(
+                icon = com.suixing.agent.ui.components.suixingIcon(summary?.icon ?: R.drawable.ic_chart_column),
+                title = summary?.title ?: "此前步骤",
+                preview = preview,
+                expanded = expanded,
+                onToggle = { expansion.set(slot, !expanded) },
+                contentBottomPadding = 0.dp,
+            ) {
+                for (i in start until end) item(i)
+            }
+        }
+        index = end
+    }
+}
+
 /** One pass preserves raw-run think ordinals and the preceding tool-call count. */
 internal fun processFoldSlots(parts: List<Part>, runId: String): List<String?> {
     val thinks = HashMap<String, Int>()
     var calls = 0
+    var prompts = 0
     return parts.map { part ->
         when (part) {
             is Part.Thinking -> {
@@ -540,6 +649,7 @@ internal fun processFoldSlots(parts: List<Part>, runId: String): List<String?> {
                 "${part.runId.ifEmpty { runId }}:$ordinal"
             }
             is Part.Tools -> "$runId:tools:$calls".also { calls += part.calls.size }
+            is Part.Prompt -> "$runId:prompt:${prompts++}"
             is Part.Compress -> "$runId:compression:${part.checkpoint.id}"
             else -> null
         }
@@ -566,6 +676,7 @@ internal fun processTextSlots(parts: List<Part>, runId: String): List<String?> {
 
 internal fun processFoldSlot(parts: List<Part>, index: Int, runId: String): String? = when (val part = parts[index]) {
     is Part.Thinking -> thinkSlot(parts, index, runId)
+    is Part.Prompt -> "$runId:prompt:${(0 until index).count { parts[it] is Part.Prompt }}"
     is Part.Tools -> {
         var before = 0
         for (i in 0 until index) before += (parts[i] as? Part.Tools)?.calls?.size ?: 0
@@ -853,7 +964,8 @@ internal fun ReasoningBlock(
                 Spacer(ProcessHeaderGapModifier)
                 Text(
                     text = "思考过程",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = processHeaderStyle(),
+                    modifier = Modifier.centerProcessLabel(processHeaderStyle()),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -870,7 +982,7 @@ internal fun ReasoningBlock(
                         overflow = TextOverflow.Ellipsis,
                         // The row's one flexible slot, exactly as in [ProcessCard]: the preview
                         // eats the leftover so the chevron sits on the right edge.
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).centerProcessLabel(metaStyle()),
                     )
                 }
                 ExpandChevron(expanded)
@@ -966,6 +1078,7 @@ internal fun ToolBundle(
     tools: List<ToolLine>,
     expansion: ReasoningExpansion,
     blockId: String,
+    streaming: Boolean,
     runningTool: String? = null,
     startExpanded: Boolean = false,
 ) {
@@ -982,6 +1095,13 @@ internal fun ToolBundle(
     // 与 `imagesBase64`（截图 base64），裸 List 当键会逐字符深比较这些内容。
     // 本仓库已有 6 处这么用，这里漏了。重算本体只是 count + 取首行，O(calls)。
     val toolsIdentity = IdentityKey(tools)
+    val skill = tools.singleOrNull()?.takeIf { it.isSkill }
+    val browser = tools.singleOrNull()?.takeIf { it.name == "browser_open" }
+    val openPreview = com.suixing.agent.ui.browser.LocalPreviewBrowser.current
+    val page = if (browser?.done == true && openPreview != null) {
+        val root = com.suixing.agent.ui.files.LocalChatWorkspace.current
+        remember(toolsIdentity, root) { browserPreviewTarget(browser.args, browser.message?.toolOutput, root) }
+    } else null
     val summary = remember(toolsIdentity) {
         var failCount = 0
         var anyPreparing = false
@@ -1000,10 +1120,23 @@ internal fun ToolBundle(
     }
     val failures = summary.failures
     val preparing = summary.preparing
-    val title = summary.title
+    val title = when (skill?.name) {
+        SKILL_LIST -> "加载技能目录"
+        SKILL_READ -> "加载技能"
+        else -> if (browser != null) "沙盒预览" else summary.title
+    }
     val preview = summary.preview
-    val isRunningTool = remember(toolsIdentity, runningTool) {
-        runningTool != null && tools.any { it.name == runningTool && !it.done && !it.preparing }
+    // Parallel calls can outlive the most recent ToolFinished event.
+    val active = remember(toolsIdentity, runningTool, streaming) {
+        if (!streaming) null else {
+            var current: String? = null
+            for (tool in tools) {
+                if (tool.done || tool.preparing) continue
+                current = tool.name
+                if (current == runningTool) break
+            }
+            current
+        }
     }
     val latestStartExpanded = rememberUpdatedState(startExpanded)
     val onToggle = remember(expansion, blockId) {
@@ -1013,25 +1146,37 @@ internal fun ToolBundle(
         }
     }
     ProcessCard(
-        icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_wrench),
+        icon = com.suixing.agent.ui.components.suixingIcon(when {
+            skill != null -> R.drawable.ic_book_open
+            browser != null -> R.drawable.ic_globe
+            else -> R.drawable.ic_wrench
+        }),
         title = title,
         expanded = expanded,
         onToggle = onToggle,
         preview = preview,
         trailing = {
+            if (page != null && openPreview != null) {
+                Text("小窗预览 · Beta", color = MaterialTheme.colorScheme.primary,
+                    style = processHeaderStyle(),
+                    modifier = Modifier.clickable { openPreview(page) }.padding(horizontal = 6.dp, vertical = 8.dp)
+                        .centerProcessLabel(processHeaderStyle()))
+            }
             when {
                 // The name of the tool being waited on is the only useful thing the header
                 // can say while it is waiting.
-                isRunningTool && runningTool != null -> {
-                    ProcessStatus(runningTool, MaterialTheme.colorScheme.primary)
+                active != null -> {
+                    ProcessStatus(if (skill != null) "加载中" else if (browser != null) "后台渲染中" else active, MaterialTheme.colorScheme.primary)
                     Spacer(ToolSpinnerGapModifier)
                     ProcessSpinner(MaterialTheme.colorScheme.primary)
                 }
 
-                preparing -> ProcessStatus("准备调用", MaterialTheme.colorScheme.primary)
+                preparing -> ProcessStatus(if (skill != null) "准备加载" else "准备调用", MaterialTheme.colorScheme.primary)
+
+                skill != null && !skill.done -> ProcessStatus("未完成", MaterialTheme.colorScheme.onSurfaceVariant)
 
                 failures > 0 -> ProcessStatus(
-                    text = "$failures 个失败",
+                    text = if (skill != null) "加载失败" else "$failures 个失败",
                     tone = MaterialTheme.colorScheme.error,
                 )
 
@@ -1039,7 +1184,7 @@ internal fun ToolBundle(
                 // 上一轮只改了单个工具（ToolDetail）的 tone，漏了「多个工具」这个折叠条的
                 // 状态字 —— 它还挂着 primary（深绿 #1F6B4C），与大总结条、思考过程、以及
                 // 展开后那些成功的工具行都不一致。仍在跑（runningTool）与失败（failures）保留颜色。
-                else -> ProcessStatus("完成", MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> ProcessStatus(if (skill != null) "已加载" else "完成", MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
     ) {
@@ -1082,7 +1227,7 @@ internal fun ToolBundle(
                             line = tool,
                             listStateProvider = listStateProvider,
                             // 只有这一轮还在跑才转圈；历史 done=false 是中断遗留。
-                            running = runningTool != null,
+                            running = streaming,
                             expanded = expansion.stored(key) ?: false,
                             onToggle = onRowToggle,
                         )
@@ -1352,7 +1497,7 @@ internal fun ToolRow(
             Spacer(ProcessHeaderGapModifier)
             Text(
                 text = line.name,
-                style = MaterialTheme.typography.labelMedium,
+                style = processHeaderStyle(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 // **标题也要上色**（用户：「调用xx个工具下的次折叠条的工具的标题还是黑色的」）：
@@ -1364,19 +1509,20 @@ internal fun ToolRow(
                 // the argument preview. Holding a half-row share cut it in the middle instead:
                 // `run_shell` came back as 「run_sh…」, which is the fragment the user read as
                 // 「sh」 sitting in the header.
-                modifier = ToolTitleMaxModifier,
+                modifier = ToolTitleMaxModifier.centerProcessLabel(processHeaderStyle()),
             )
             Spacer(ProcessHeaderGapModifier)
             Text(
                 text = when {
                     line.preparing -> "准备调用"
-                    !line.done -> "运行中…"
+                    !line.done -> if (running) "运行中…" else "未完成"
                     line.elapsedMs > 0 -> (if (line.ok) "✓ " else "✗ ") + formatDuration(line.elapsedMs)
                     line.ok -> "✓"
                     else -> "✗"
                 },
                 style = metaStyle(),
                 color = tone,
+                modifier = Modifier.centerProcessLabel(metaStyle()),
                 maxLines = 1,
                 softWrap = false,
             )
@@ -1396,7 +1542,7 @@ internal fun ToolRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).centerProcessLabel(metaStyle()),
                 )
             }
             ExpandChevron(expanded)
@@ -1444,8 +1590,7 @@ internal fun TurnSummary(
     messageId: String = "",
     reasoningExpansion: ReasoningExpansion,
     runId: String = messageId,
-    foldSlots: List<String?>? = null,
-    textSlots: List<String?>? = null,
+    layout: ProcessLayout,
     streaming: Boolean = false,
     runningTool: String? = null,
     // **删掉 `preserveExpanded`（本轮审计）**：它从这一层一路转传到折叠块，但全仓没有任何
@@ -1461,8 +1606,8 @@ internal fun TurnSummary(
     // Metadata only: establish protection before the child viewport lookups compose.
     // Keep it through completion; the next live run releases it into bounded history.
     if (streaming) reasoningExpansion.protectRun(runId)
-    val slots = foldSlots ?: remember(IdentityKey(parts), runId) { processFoldSlots(parts, runId) }
-    val resolvedTextSlots = textSlots ?: remember(IdentityKey(parts), runId) { processTextSlots(parts, runId) }
+    val slots = layout.foldSlots
+    val resolvedTextSlots = layout.textSlots
     val resolvedDeferredCompletion = deferredCompletion ?: if (reasoningExpansion.isProtectedRun(runId)) {
         remember(reasoningExpansion, runId) {
             derivedStateOf { reasoningExpansion.completionDeferred(runId) }
@@ -1479,29 +1624,10 @@ internal fun TurnSummary(
             reasoningExpansion.settleSummary(runId, expanded, resolvedDeferredCompletion)
         }
     }
-    // **只数数量，不建 List**（issue #56 R21）：下面只用到段数与调用数，
-    // 而 `filterIsInstance` + `flatMap` 每次各建一个集合；流式期 `parts` 每 16ms 换实例，
-    // 等于每秒 60 次纯分配。一次遍历数出两个数就够。
-    val partCounts = remember(IdentityKey(parts)) {
-        var thinking = 0
-        var toolCalls = 0
-        for (part in parts) {
-            when (part) {
-                is Part.Thinking -> thinking++
-                is Part.Tools -> toolCalls += part.calls.size
-                else -> Unit
-            }
-        }
-        thinking to toolCalls
-    }
-    val thoughtCount = partCounts.first
-    val callCount = partCounts.second
     val settled = usage?.takeIf { it.known }
     // A newly composed/recreated summary must not restart the run's clock.
     val settledElapsedMs = runElapsedMs.takeIf { it > 0L } ?: live?.elapsedMs ?: settled?.elapsedMs ?: 0L
-    // 尾段起点只取决于 parts —— 记住它，展开判定与下面的内容用**同一个**值
-    // （原来这里又算了一遍 `processTailStart(parts)`）。
-    val tailStart = remember(IdentityKey(parts)) { processTailStart(parts) }
+    val tailStart = layout.tailStart
     val latestSummaryExpanded = rememberUpdatedState(expanded)
     val onSummaryToggle = remember(reasoningExpansion, runId) {
         {
@@ -1510,13 +1636,13 @@ internal fun TurnSummary(
         }
     }
     TurnSummaryProcessCard(
-        thoughtCount = thoughtCount,
-        callCount = callCount,
+        thoughtCount = layout.thoughtCount,
+        callCount = layout.callCount,
         note = note,
         streaming = streaming,
         runningElapsed = runningElapsed,
         settledElapsedMs = settledElapsedMs,
-        expandable = parts.isNotEmpty() && tailStart > 0,
+        expandable = tailStart > layout.pinned.size,
         expanded = expanded,
         onToggle = onSummaryToggle,
         // The elapsed title is the run indicator; no summary spinner (user preference).
@@ -1540,7 +1666,8 @@ internal fun TurnSummary(
             // made one reply read as a stack of the same text; the mid-run transitions — the
             // model's "let me check" before a tool — stay, because the bubble does not show
             // those and the card is their only record.
-            for (index in 0 until tailStart) {
+            ProcessSteps(parts, 0, tailStart, slots, reasoningExpansion,
+                expandTools || (!streaming && expandReasoning)) { index ->
                 val part = parts[index]
                 key(index) {
                     when (part) {
@@ -1572,7 +1699,8 @@ internal fun TurnSummary(
                                 tools = part.calls,
                                 expansion = reasoningExpansion,
                                 blockId = slots[index]!!,
-                                runningTool = runningTool.takeIf { streaming && index == parts.lastIndex },
+                                streaming = streaming,
+                                runningTool = runningTool,
                                 startExpanded = expandTools,
                             )
                         }
@@ -1606,6 +1734,7 @@ internal fun TurnSummary(
                         }
 
                         // 重试留痕：与思考块/工具块同一套栅格（见 TraceBlock），留白不再自己加。
+                        is Part.Prompt -> PromptCards(part.trace, reasoningExpansion, slots[index]!!)
                         is Part.Trace -> TraceBlock(part.note)
 
                         // 压缩块：位置就是它发生的地方（思考 → 工具 → 压缩 → 继续）。
@@ -1616,8 +1745,46 @@ internal fun TurnSummary(
             }
         }
     }
+    if (!expanded) for (index in layout.pinned) key(slots[index]) {
+        when (val part = parts[index]) {
+            is Part.Tools -> ToolBundle(part.calls, reasoningExpansion, slots[index]!!, streaming, runningTool, expandTools)
+            is Part.Prompt -> PromptCards(part.trace, reasoningExpansion, slots[index]!!)
+            else -> Unit
+        }
+    }
 }
 
+@Composable
+internal fun PromptCards(trace: com.suixing.agent.agent.PromptTrace, expansion: ReasoningExpansion, slot: String) {
+    val count = trace.skillCount
+    if (count != null) {
+        val expanded = expansion.stored(slot) ?: false
+        ProcessCard(
+            icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_book_open),
+            title = "加载技能目录",
+            expanded = expanded,
+            onToggle = { expansion.set(slot, !expanded) },
+            trailing = { ProcessStatus("$count 个可用", MaterialTheme.colorScheme.onSurfaceVariant) },
+        ) {
+            Text(if (count == 0) "当前没有启用的技能" else "仅加载名称和用途，按需读取正文。\n${trace.names}",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (trace.change.isNotEmpty()) {
+        val id = "$slot:change"
+        val expanded = expansion.stored(id) ?: false
+        ProcessCard(
+            icon = com.suixing.agent.ui.components.suixingIcon(R.drawable.ic_file_text),
+            title = "系统提示词变更",
+            expanded = expanded,
+            onToggle = { expansion.set(id, !expanded) },
+            trailing = { ProcessStatus("已更新", MaterialTheme.colorScheme.onSurfaceVariant) },
+        ) {
+            Text("${trace.change}，本次请求已使用新的系统提示词。", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
 
 private val FailedToolBarShape = RoundedCornerShape(2.dp)
 

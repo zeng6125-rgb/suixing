@@ -79,7 +79,7 @@ pub fn from_archived(
         if !matches!(
             document.kind,
             LegacyDocumentKind::UsageCache | LegacyDocumentKind::DeletedUsage
-        ) || format!("{:x}", Sha256::digest(&document.source.original_bytes))
+        ) || hex::encode(Sha256::digest(&document.source.original_bytes))
             != document.source.sha256
         {
             return Err("旧用量归档种类或原字节证明无效".into());

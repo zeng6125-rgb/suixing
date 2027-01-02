@@ -163,14 +163,14 @@ fn identity(domain: &str, root: &Path, old_id: &str) -> String {
     hash.update(root.as_os_str().to_string_lossy().as_bytes());
     hash.update([0]);
     hash.update(old_id.as_bytes());
-    format!("l{:x}", hash.finalize())
+    format!("l{}", hex::encode(hash.finalize()))
 }
 fn proof(blob: &LegacyBlob, from: usize, to: usize) -> Result<SourceProof, String> {
     if !blob.owning_root.is_absolute() || from > to || to > blob.original_bytes.len() {
         return Err("旧进程来源或字节边界无效".into());
     }
     relative(Path::new(&blob.relative_path))?;
-    if format!("{:x}", Sha256::digest(&blob.original_bytes)) != blob.sha256 {
+    if hex::encode(Sha256::digest(&blob.original_bytes)) != blob.sha256 {
         return Err("旧进程源快照哈希不匹配".into());
     }
     Ok(SourceProof {
@@ -180,7 +180,7 @@ fn proof(blob: &LegacyBlob, from: usize, to: usize) -> Result<SourceProof, Strin
         observed_bytes: blob.original_bytes.len() as u64,
         copied_from: from as u64,
         copied_to: to as u64,
-        copied_sha256: format!("{:x}", Sha256::digest(&blob.original_bytes[from..to])),
+        copied_sha256: hex::encode(Sha256::digest(&blob.original_bytes[from..to])),
     })
 }
 #[derive(Clone, Debug, Serialize)]
@@ -243,7 +243,7 @@ pub fn read_window(
         }
         let source = files.get(&segment.path).ok_or("旧日志归档段缺失")?;
         if source.len() as u64 != segment.bytes
-            || format!("{:x}", Sha256::digest(source)) != segment.source.copied_sha256
+            || hex::encode(Sha256::digest(source)) != segment.source.copied_sha256
         {
             return Err("旧日志归档段长度或哈希不匹配".into());
         }

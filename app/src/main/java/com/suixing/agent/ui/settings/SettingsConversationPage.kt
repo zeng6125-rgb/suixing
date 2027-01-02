@@ -142,6 +142,7 @@ internal data class ConversationSettingsSlice(
     val autoFollow: Boolean,
     val showTimestamps: Boolean,
     val expandTools: Boolean,
+    val workStepDetail: Int,
 )
 
 internal fun AppSettings.toConversationSettingsSlice(): ConversationSettingsSlice =
@@ -165,6 +166,7 @@ internal fun AppSettings.toConversationSettingsSlice(): ConversationSettingsSlic
         autoFollow = autoFollow,
         showTimestamps = showTimestamps,
         expandTools = expandTools,
+        workStepDetail = workStepDetail,
     )
 
 @Composable
@@ -226,6 +228,7 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
     val onAutoFollowChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(autoFollow = on) } } }
     val onShowTimestampsChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(showTimestamps = on) } } }
     val onExpandToolsChange: (Boolean) -> Unit = remember(scope) { { on -> scope.persist { it.copy(expandTools = on) } } }
+    val onWorkStepDetailSelect: (Int) -> Unit = remember(scope) { { mode -> scope.persist { it.copy(workStepDetail = mode) } } }
     val onNotify = remember(scope, snackbar) { { msg: String -> scope.launch { snackbar.showSnackbar(msg) }; Unit } }
 
     SettingsListScaffold(
@@ -458,13 +461,29 @@ internal fun ConversationSettingsPage(onBack: () -> Unit) {
                     }
                 }
             }
-            item(key = "sec-reasoning", contentType = "section") { SectionHeader("思考过程") }
+            item(key = "sec-reasoning", contentType = "section") { SectionHeader("工作步骤") }
             item(key = "card-reasoning", contentType = "card") {
                 SuixingCard {
                     Column(
                         modifier = ConversationCardColumnModifier,
                         verticalArrangement = ConversationCardSpacing12,
                     ) {
+                        LabeledBlock(
+                            label = "工作步骤展示",
+                            hint = when (stored.workStepDetail) {
+                                0 -> "逐项展示思考和工具调用，可点开查看参数与结果。"
+                                2 -> "按操作汇总命令和文件，点开可查看每一步。"
+                                else -> "合并此前步骤，保留当前思考和工具调用。"
+                            },
+                            topPadding = 0.dp,
+                        ) {
+                            SegmentedPill(
+                                options = WorkStepOptions,
+                                selectedIndex = stored.workStepDetail,
+                                onSelect = onWorkStepDetailSelect,
+                            )
+                        }
+                        SuixingHorizontalDivider()
                         SettingRow(
                             title = "显示思考过程",
                             subtitle = "把模型的思考流式画在回复上方。关掉只是不显示，思考强度照旧生效。",
@@ -757,6 +776,7 @@ private fun ContextCompressionCard(
 }
 
 private val SteerModeOptions = listOf("排队", "立即")
+private val WorkStepOptions = listOf("详细", "标准", "简洁")
 private val ApprovalModeLabels = ApprovalMode.entries.map { it.label }
 private val ReasoningHeightOptions = listOf("180 矮", "240 中", "320 高")
 private val ConversationListFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)

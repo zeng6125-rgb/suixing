@@ -130,7 +130,7 @@ impl ScreenshotRepository {
         if actual != (width, height) {
             return Err("截图JPEG尺寸与实际捕获回执不一致".into());
         }
-        let hash = format!("{:x}", Sha256::digest(jpeg));
+        let hash = hex::encode(Sha256::digest(jpeg));
         let reference = format!("shots/{hash}.jpg");
         let final_name = format!("{hash}.jpg");
         let _commit = self
@@ -289,7 +289,7 @@ impl ScreenshotRepository {
         {
             return Err("截图内容或文件身份在读取期间变化".into());
         }
-        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let hash = hex::encode(Sha256::digest(&bytes));
         if hash != name[..64] {
             return Err("截图文件哈希与引用不一致".into());
         }

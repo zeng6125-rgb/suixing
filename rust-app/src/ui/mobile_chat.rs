@@ -288,7 +288,7 @@ impl Skin {
                     accent: visual.hyperlink_color,
                     divider: visual.window_stroke.color,
                     user_bubble: visual.faint_bg_color,
-                    code: visual.code_bg_color,
+                    code: visual.code.bg_color,
                     primary_container: rgb(if dark { 0x2d2d2d } else { 0xf4f4f4 }),
                     on_primary_container: rgb(if dark { 0xffffff } else { 0x1a1c1f }),
                     serif,
@@ -320,7 +320,7 @@ impl Skin {
             code: if serif {
                 rgb(if dark { 0x363531 } else { 0xe8e6dc })
             } else {
-                visual.code_bg_color
+                visual.code.bg_color
             },
             serif,
             scale,

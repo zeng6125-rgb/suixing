@@ -1353,7 +1353,7 @@ mod device {
                     }
                 }
             }
-            if total != snapshot.bytes || format!("{:x}", digest.finalize()) != snapshot.sha256 {
+            if total != snapshot.bytes || hex::encode(digest.finalize()) != snapshot.sha256 {
                 return Err("快照长度或哈希不匹配，目标可能已写入，不能自动重试".into());
             }
             control.check()?;

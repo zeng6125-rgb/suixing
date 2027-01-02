@@ -3,7 +3,6 @@ package com.suixing.agent.ui.browser
 import android.webkit.WebView
 import com.suixing.agent.agent.NativeToolsExtra
 import com.suixing.agent.tools.ToolResult
-import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -14,7 +13,6 @@ import kotlinx.serialization.json.put
 private const val PAGE_TEXT_LIMIT = 12_000
 
 internal class BrowserOpenRequest(val target: BrowserTarget) {
-    val id: String = UUID.randomUUID().toString()
     val result = CompletableDeferred<ToolResult>()
     private var reading = false
 
@@ -52,27 +50,23 @@ internal fun browserPageResult(address: String, title: String, response: String?
     }.toString())
 }
 
-/** Browser screen registration, navigation, and tool calls all run on the main thread. */
-internal class BrowserOpenRequests {
-    var navigate: ((BrowserOpenRequest) -> Boolean)? = null
-    private var active: BrowserOpenRequest? = null
-
-    fun find(id: String?): BrowserOpenRequest? = active?.takeIf { it.id == id }
+/** Keep at most one off-screen renderer alive. Accessed on Main. */
+internal class BrowserOpenRequests(private val render: suspend (BrowserOpenRequest) -> ToolResult) {
+    private var active = false
 
     suspend fun open(target: BrowserTarget): ToolResult {
-        val navigate = navigate ?: return ToolResult.failure("请先在前台打开 JAgent")
-        if (active != null) return ToolResult.failure("浏览器正在处理另一个请求")
+        if (active) return ToolResult.failure("正在预览另一个网页")
         val request = BrowserOpenRequest(target)
-        active = request
+        active = true
         return try {
-            if (!navigate(request)) ToolResult.failure("请先在前台打开 JAgent")
-            else withTimeoutOrNull(30_000) { request.result.await() }
-                ?: ToolResult.failure("网页加载超时")
+            withTimeoutOrNull(30_000) { render(request) } ?: ToolResult.failure("网页加载超时")
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            ToolResult.failure(failure.message ?: "网页预览失败")
         } finally {
             request.result.cancel()
-            active = null
+            active = false
         }
     }
 }
-
-internal val browserOpenRequests = BrowserOpenRequests()

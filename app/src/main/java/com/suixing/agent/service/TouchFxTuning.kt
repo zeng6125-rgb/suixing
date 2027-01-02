@@ -178,15 +178,22 @@ internal val FX_UI_EPISODE_TOOLS = setOf(
     "open_app", "app_action",
 )
 
+internal const val FX_INPUT_COMMAND =
+    """input(?:\s+(?:keyboard|dpad|gamepad|touchscreen|mouse|stylus|trackball|touchpad|touchnavigation|joystick|rotaryencoder))?"""
+
 private val FX_SHELL_UI_RE by lazy {
     Regex(
-        """(?:input(?:\s+-d\s+(-?\d+))?\s+(?:tap|swipe|text|keyevent|longpress|draganddrop|drag|roll)(?=\s|$)|am\s+start(?:-activity)?(?=\s|$)(.*)|monkey(?=\s|$)(.*))""",
+        """(?:$FX_INPUT_COMMAND(?:\s+-d\s+(-?\d+))?\s+(?:tap|swipe|text|keyevent|longpress|draganddrop|drag|roll)(?=\s|$)|am\s+start(?:-activity)?(?=\s|$)(.*)|monkey(?=\s|$)(.*))""",
     )
 }
 private val FX_LOCAL_PREFIX by lazy {
     Regex("""(?:(?:[A-Za-z_]\w*=(?:'[^']*'|"[^"]*"|\S+)|then|do|else|elif|exec|command|env|nohup|if|while|until|!)\s+)*+(?:/\S*/)?""")
 }
-private val FX_SHELL_WRAPPER by lazy { Regex("""(?:su(?:\s+(?:\d+|root))?|sh|bash)\s+-[a-z]*c\s+""") }
+private const val FX_LOCAL_SHELL = """(?:ba)?sh(?:\s+--(?:noprofile|norc))*"""
+private val FX_SHELL_WRAPPER by lazy { Regex("""(?:su(?:\s+(?:\d+|root))?|$FX_LOCAL_SHELL)\s+-[a-z]*c\s+""") }
+private val FX_SHELL_NOEXEC by lazy {
+    Regex("""$FX_LOCAL_SHELL(?:\s+-[a-zA-Z]+)*\s+-(?:[a-zA-Z]*n[a-zA-Z]*|o\s+noexec)(?=\s|<|$)""")
+}
 private val FX_LOCAL_SHELL_HEAD by lazy { Regex("""(?:su|sh|bash)(?=\s|$)""") }
 private val FX_AM_DISPLAY_RE by lazy { Regex("""(?:^|\s)--display\s+(-?\d+)\b""") }
 private val FX_MONKEY_DISPLAY_RE by lazy { Regex("""(?:^|\s)--display-id\s+(-?\d+)\b""") }
@@ -219,6 +226,7 @@ internal fun localScreenCommands(detail: String, depth: Int = 0): String? {
         val segment = raw.trim()
         if (segment.isEmpty()) return
         val head = FX_LOCAL_PREFIX.matchAt(segment, 0)?.value?.length ?: 0
+        if (FX_SHELL_NOEXEC.matchesAt(segment, head)) return
         val wrapper = FX_SHELL_WRAPPER.matchAt(segment, head)
         if (wrapper != null) {
             if (depth < 3) {
@@ -476,13 +484,12 @@ internal enum class TouchFxTickMode { Active, Settle, Stop }
 internal fun touchFxTickMode(
     lit: Boolean,
     hasSession: Boolean,
-    hasActiveDrivingRun: Boolean,
     windowUp: Boolean,
     edgeAlpha: Float,
     hasTransientEffects: Boolean,
     releaseFailed: Boolean,
 ): TouchFxTickMode = when {
-    lit || hasSession || hasActiveDrivingRun -> TouchFxTickMode.Active
+    lit || hasSession -> TouchFxTickMode.Active
     windowUp && (edgeAlpha > 0.01f || hasTransientEffects || releaseFailed) -> TouchFxTickMode.Settle
     else -> TouchFxTickMode.Stop
 }

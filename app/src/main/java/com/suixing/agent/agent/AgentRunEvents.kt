@@ -10,6 +10,8 @@ sealed interface AgentEvent {
     /** The model's thinking, when the endpoint streams it apart from the answer. */
     data class ReasoningDelta(val text: String) : AgentEvent
 
+    data class PromptPrepared(val trace: String) : AgentEvent
+
     data class AssistantMessage(val message: StoredMessage, val toolStreamIndices: List<Int?> = emptyList()) : AgentEvent
 
     data class ToolPrepared(val streamIndex: Int, val name: String) : AgentEvent

@@ -176,7 +176,7 @@ impl Settings {
         let route = self.provider_connection(provider_id)?;
         let encoded = serde_json::to_vec(&(route.endpoint, route.protocol, route.api_key))
             .map_err(|_| "连接标识编码失败")?;
-        Ok(format!("{:x}", Sha256::digest(encoded)))
+        Ok(hex::encode(Sha256::digest(encoded)))
     }
 
     pub fn provider_settings(&self, provider_id: Option<&str>) -> Result<Self, String> {

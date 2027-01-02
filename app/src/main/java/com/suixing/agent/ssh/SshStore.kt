@@ -53,7 +53,7 @@ class SshStore(private val file: File) {
     suspend fun setAlwaysAskApproval(alwaysAsk: Boolean): SshConfig =
         update { it.copy(alwaysAskApproval = alwaysAsk) }
 
-    suspend fun upsertHost(draft: SshHostConfig): SshHostConfig {
+    suspend fun upsertHost(draft: SshHostConfig, enableSsh: Boolean = false): SshHostConfig {
         val cleaned = validateHost(draft)
         var saved = cleaned
         update { current ->
@@ -70,7 +70,7 @@ class SshStore(private val file: File) {
             } else {
                 current.hosts.map { if (it.id == saved.id) saved else it }
             }
-            current.copy(hosts = nextHosts)
+            current.copy(enabled = current.enabled || enableSsh, hosts = nextHosts)
         }
         return saved
     }

@@ -30,6 +30,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -92,14 +93,14 @@ import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.PopupLayout
 
 private class GlassScene(val backdrop: LayerBackdrop) {
     var consumers by mutableIntStateOf(0)
-    var warmed: Boolean = false
+    var webViews by mutableIntStateOf(0)
+    var warmed by mutableStateOf(false)
 }
 
 private val LocalGlassScene = staticCompositionLocalOf<GlassScene?> { null }
-private val LocalPrewarmedGlassBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
+internal val LocalPrewarmedGlassBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 
 private const val GLASS_POPUP_EXIT_MS = 360L
-private const val GLASS_PREWARM_IDLE_DELAY_MS = 350L
 private val GlassOverlayHighFrameRateModifier = Modifier.preferredFrameRate(FrameRateCategory.High)
 private val GlassOverlayFillSizeModifier = Modifier.fillMaxSize()
 private val GlassOverlayFillSizeHighFpsModifier = Modifier
@@ -155,31 +156,9 @@ internal fun MiuixOverlayHost(
 internal fun MiuixGlassHost(content: @Composable () -> Unit) {
     val backdrop = rememberLayerBackdrop(backgroundColor = MaterialTheme.colorScheme.background)
     val scene = remember(backdrop) { GlassScene(backdrop) }
-    var prewarmStep by remember(backdrop) { mutableIntStateOf(0) }
-    LaunchedEffect(backdrop, scene) {
-        if (!isRuntimeShaderSupported() || scene.warmed) return@LaunchedEffect
-        Core.startup.awaitMaintenance()
-        delay(GLASS_PREWARM_IDLE_DELAY_MS)
-        if (scene.consumers > 0 || scene.warmed) {
-            scene.warmed = true
-            return@LaunchedEffect
-        }
-        try {
-            // Frame 1: attach LayerBackdropNode and record one root backdrop frame.
-            prewarmStep = 1
-            withFrameNanos { }
-            // Frames 2-3: draw tiny sub-LSB probes so Skia/Vulkan compiles popup/dialog/sheet AGSL
-            // shaders and RenderEffect.BlurEffect into process caches before the user's first tap.
-            prewarmStep = 2
-            withFrameNanos { }
-            withFrameNanos { }
-            scene.warmed = true
-        } finally {
-            prewarmStep = 0
-        }
+    val captureBackdrop by remember(scene) {
+        derivedStateOf { scene.webViews == 0 && scene.consumers > 0 }
     }
-    val hasConsumers by remember(scene) { derivedStateOf { scene.consumers > 0 } }
-    val captureBackdrop = hasConsumers || prewarmStep > 0
     val backdropModifier = remember(backdrop) { GlassOverlayFillSizeModifier.layerBackdrop(backdrop) }
     CompositionLocalProvider(LocalGlassScene provides scene) {
         Scaffold(
@@ -191,11 +170,45 @@ internal fun MiuixGlassHost(content: @Composable () -> Unit) {
                 Box(if (captureBackdrop) backdropModifier else GlassOverlayFillSizeModifier) {
                     content()
                 }
-                if (prewarmStep == 2) {
-                    GlassOverlayShaderPrewarmProbes(backdrop = backdrop)
-                }
+                GlassOverlayShaderPrewarm(scene)
             }
         }
+    }
+}
+
+// Chromium draws hardware layers directly. Recording the root again for an overlay can
+// leave animated WebView layers missing for a frame when the menu opens or closes.
+@Composable
+internal fun ExcludeWebViewFromGlassCapture() {
+    val scene = LocalGlassScene.current ?: return
+    DisposableEffect(scene) {
+        scene.webViews++
+        onDispose { scene.webViews-- }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun GlassOverlayShaderPrewarm(scene: GlassScene) {
+    if (scene.warmed) return
+    var step by remember(scene) { mutableIntStateOf(0) }
+    LaunchedEffect(scene) {
+        if (!isRuntimeShaderSupported()) return@LaunchedEffect
+        Core.startup.awaitMaintenance()
+        withFrameNanos { }
+        step = 1
+        withFrameNanos { }
+        step = 2
+        withFrameNanos { }
+        withFrameNanos { }
+        scene.warmed = true
+    }
+    if (step == 0) return
+    // Compile the same materials against a small local layer without recording the whole app.
+    val backdrop = rememberLayerBackdrop(backgroundColor = MaterialTheme.colorScheme.background)
+    Box(GlassPrewarmHostModifier) {
+        Box(Modifier.size(88.dp, 24.dp).layerBackdrop(backdrop).background(Color.White))
+        if (step == 2) GlassOverlayShaderPrewarmProbes(backdrop)
     }
 }
 
@@ -208,7 +221,7 @@ private fun GlassOverlayShaderPrewarmProbes(backdrop: LayerBackdrop) {
     val sheetMaterial = GlassBottomSheetDefaults.material()
     val sheetStroke = GlassBottomSheetDefaults.stroke()
     val probeShape = remember { GlassShape(8.dp) }
-    Row(modifier = GlassPrewarmHostModifier) {
+    Row {
         Box(
             modifier = GlassPrewarmProbeModifier.glassPanel(
                 backdrop = backdrop,
@@ -248,8 +261,14 @@ private fun GlassOverlayShaderPrewarmProbes(backdrop: LayerBackdrop) {
 
 @Composable
 internal fun glassOverlayBackdrop(): LayerBackdrop? {
-    LocalPrewarmedGlassBackdrop.current?.let { return it }
-    val scene = LocalGlassScene.current ?: return null
+    val shared = LocalPrewarmedGlassBackdrop.current
+    val scene = LocalGlassScene.current ?: return shared
+    if (scene.webViews > 0) return null
+    if (shared != null) {
+        // A real menu opened during startup supersedes the pending shader probes.
+        if (!scene.warmed) SideEffect { scene.warmed = true }
+        return shared
+    }
     DisposableEffect(scene) {
         scene.consumers++
         scene.warmed = true
@@ -280,11 +299,7 @@ private fun MiuixGlassAnchoredPopupShell(
     val anchorCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val lastTriggerRect = remember { arrayOf(Rect.Zero) }
     var keepMounted by remember { mutableStateOf(visible) }
-    val layoutVisible = remember { mutableStateOf(true) }
     var observedTriggerRect by remember { mutableStateOf(Rect.Zero) }
-    val latestVisible by rememberUpdatedState(visible)
-    val latestOnDismiss by rememberUpdatedState(onDismissRequest)
-    val onDismissCallback = remember { { latestOnDismiss() } }
     if (anchorProvider == null) {
         // Use onPlaced while closed so dozens of idle menu anchors do not register global window-position
         // observers that fire at 120Hz during list scrolls and IME animations; promote to
@@ -308,12 +323,14 @@ private fun MiuixGlassAnchoredPopupShell(
         }
         Spacer(anchorModifier)
     }
-    val isMounted = visible || keepMounted
-    if (!isMounted) return
+    if (!visible && !keepMounted) return
 
-    // Pre-acquire the root LayerBackdrop on Frame 1 (outside PopupLayout) so MiuixGlassHost attaches
-    // and records the scene on Frame 2, before GlassDropdownPopup opens on Frame 3 after anchorPositioned.
+    val layoutVisible = remember { mutableStateOf(true) }
+    val latestVisible by rememberUpdatedState(visible)
+    val latestOnDismiss by rememberUpdatedState(onDismissRequest)
+    val onDismissCallback = remember { { latestOnDismiss() } }
     val prewarmedBackdrop = glassOverlayBackdrop()
+    val needsRootFrame = prewarmedBackdrop != null && LocalPrewarmedGlassBackdrop.current == null
 
     val triggerRect = if (visible) {
         val live = (anchorProvider?.invoke() ?: anchorCoords[0])?.takeIf { it.isAttached }?.boundsInWindow()
@@ -329,7 +346,7 @@ private fun MiuixGlassAnchoredPopupShell(
         lastTriggerRect[0] = triggerRect
     }
 
-    LaunchedEffect(visible, keepMounted) {
+    LaunchedEffect(visible) {
         if (visible) {
             keepMounted = true
             layoutVisible.value = true
@@ -424,14 +441,12 @@ private fun MiuixGlassAnchoredPopupShell(
         val popupAnchor = rememberGlassPopupAnchor()
         val hostCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
         var anchorPositioned by remember { mutableStateOf(false) }
-        var enterReady by remember { mutableStateOf(false) }
-        LaunchedEffect(visible, anchorPositioned) {
-            if (visible && anchorPositioned && !enterReady) {
-                // Frame 1 mounted PopupLayout and incremented scene.consumers + positioned the anchor.
-                // Wait one vsync so Frame 2 finishes attaching LayerBackdropNode and recording the
-                // root scene before GlassDropdownPopup starts its spring enter curves on Frame 3.
+        var rootReady by remember(prewarmedBackdrop) { mutableStateOf(false) }
+        if (needsRootFrame && visible && anchorPositioned && !rootReady) {
+            LaunchedEffect(prewarmedBackdrop) {
+                // Only a newly attached root backdrop needs a frame to record the scene.
                 withFrameNanos { }
-                enterReady = true
+                rootReady = true
             }
         }
         val sizing = remember(minWidth, maxWidth, maxHeight) {
@@ -484,7 +499,7 @@ private fun MiuixGlassAnchoredPopupShell(
                             },
                     )
                     GlassDropdownPopup(
-                        show = visible && enterReady,
+                        show = visible && anchorPositioned && (!needsRootFrame || rootReady),
                         onDismissRequest = onDismissCallback,
                         anchorBounds = spec.virtualAnchor,
                         backdrop = prewarmedBackdrop,

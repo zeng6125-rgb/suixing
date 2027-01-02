@@ -119,6 +119,31 @@ class MarkdownRenderPerfTest {
         assertEquals(listOf("/sdcard/one.txt", "/data/local/tmp/two.log"), clickedPaths)
     }
 
+    @Test fun `reply links dispatch inline folders project paths and decoded file URIs`() {
+        val clicked = mutableListOf<String>()
+        val output = scanInlineMarkdown(
+            text = "打开 `/sdcard/工作 区`、`~/reports`、[目录](./src) 或 ~/网页。./docs/ " +
+                "[本地](file:///sdcard/a+b%20c) file:///sdcard/D%20E 和 [报告](reports/day.md) " +
+                "`ls /sdcard/工作` `x/y` https://example.org/./src",
+            onPathClick = clicked::add,
+        )
+        output.getLinkAnnotations(0, output.length).map { it.item }.filterIsInstance<LinkAnnotation.Clickable>()
+            .forEach { it.linkInteractionListener!!.onClick(it) }
+        assertEquals(listOf("/sdcard/工作 区", "~/reports", "./src", "~/网页", "./docs",
+            "/sdcard/a+b c", "/sdcard/D E", "reports/day.md"), clicked)
+    }
+
+    @Test fun `project roots and explicit relative filenames work without mistaking arithmetic for paths`() {
+        val clicked = mutableListOf<String>()
+        val output = scanInlineMarkdown(
+            text = "目录 ~/ 和 ./，见 [说明](README.md) [附件](./文档/a%20b+c.txt) 或 `out/demo.html`，`a/b`",
+            onPathClick = clicked::add,
+        )
+        output.getLinkAnnotations(0, output.length).map { it.item }.filterIsInstance<LinkAnnotation.Clickable>()
+            .forEach { it.linkInteractionListener!!.onClick(it) }
+        assertEquals(listOf("~/", "./", "README.md", "./文档/a b+c.txt", "out/demo.html"), clicked)
+    }
+
     @Test
     fun `ImageMarkerScanCache tracks incremental appends and split image markers`() {
         val cache = ImageMarkerScanCache()

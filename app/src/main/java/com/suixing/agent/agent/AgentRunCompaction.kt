@@ -46,14 +46,6 @@ internal suspend fun AgentRun.compressContext(
     onCheckpoint: (ContextCheckpoint) -> Unit,
     asked: Boolean,
     /**
-     * 端点**实际上报**的 prompt token 数（issue #44 第七项规则 1）。
-     *
-     * 0 表示还没有任何一次请求返回过 usage（首次请求前）—— 此时不触发自动压缩，
-     * 因为估算值对中文偏低、对截图是全错的两套口径，"猜容量"要么压早要么压晚。
-     * 手动请求（[asked]）不受此限。
-     */
-    realPromptTokens: Int = 0,
-    /**
      * 摘要生成期间的忙碌通知：true＝开始、false＝结束。
      *
      * 状态行据此显示「正在压缩上下文」—— 压缩要再发一次模型请求，几秒钟里什么都不写，
@@ -67,26 +59,10 @@ internal suspend fun AgentRun.compressContext(
     // that happens on its own.
     if (!asked && (window <= 0 || !settings.autoCompress)) return
     if (wire.size <= MIN_MESSAGES) return
-    // Priced before anything is replaced: what the checkpoint reports is how big the wire was
-    // when this compression was decided on, not what it shrank to afterwards.
+    // 上次 usage 不含刚返回的工具结果和截图。用它作基准，只估算新增部分。
+    val realBefore = lastPromptTokens
     val before = estimatePromptTokens(wire)
-    // The last figure the endpoint itself reported, kept for the note below: when a compression
-    // looks wrong, the first question is whether the estimate or the conversation was at fault,
-    // and the two numbers side by side answer it without a debugger.
-    val realBefore = realPromptTokens
-    // **优先用实际 usage，但照搬 Eta 的"只信实测"会在这里出事**（借鉴 ≠ 照搬）：
-    // `usage` 是端点**可选**字段（`usage?.promptTokens`），本仓不少兼容端点整个不返回它。
-    // 若照原样写成"实测为 0 就不压缩"，那些端点上自动压缩会**永不触发** —— 比改之前更糟
-    // （原来至少还有估算兜底，只是不准）。
-    //
-    // 所以取 Eta 的**意图**（有实测就别猜）而不是它的字面规则：
-    //  · 有实测 ⇒ 用它判定，估算只用于定价与报告；
-    //  · 没有实测（本次 run 还没拿到过 usage）⇒ 退回估算，保留原有兜底。
-    // "缺少实际 usage 时不猜容量"这条只在**首轮请求之前**成立，那本来也没有容量可言。
-    val triggerTokens = if (realBefore > 0) realBefore else before
-    // Threshold from the settings snapshot this run was started with, so a change in
-    // 设置 applies from the next run on rather than mid-run.
-    if (!asked && triggerTokens <= window * settings.compressAtFraction) return
+    if (!asked && before <= window * settings.compressAtFraction) return
 
     // The cut never splits an assistant's tool_calls from their results: a lone
     // tool message is a hard 400 on every OpenAI-compatible endpoint.

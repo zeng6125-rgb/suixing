@@ -46,8 +46,8 @@ data class JobStatus(
  * makes a forgotten job's output still worth reading.
  */
 class JobStore(private val dir: File, private val scope: CoroutineScope,
-    private val startProcess: (String, File) -> Process = { command, log ->
-        ProcessBuilder("sh", "-c", command).redirectErrorStream(true).redirectOutput(log).start()
+    private val startProcess: (String, File, File?) -> Process = { command, log, cwd ->
+        ProcessBuilder("sh", "-c", command).directory(cwd).redirectErrorStream(true).redirectOutput(log).start()
     },
     private val observationRoots: () -> List<File> = { emptyList() }) {
 
@@ -61,7 +61,8 @@ class JobStore(private val dir: File, private val scope: CoroutineScope,
 
     private val lock = Any()
 
-    fun start(command: String, label: String, observePaths: List<File> = emptyList(), ownerChatId: String? = null): JobInfo {
+    fun start(command: String, label: String, observePaths: List<File> = emptyList(), ownerChatId: String? = null,
+              cwd: File? = null): JobInfo {
         dir.mkdirs()
         pruneLogs()
         val id = UUID.randomUUID().toString().substring(0, 8)
@@ -69,8 +70,9 @@ class JobStore(private val dir: File, private val scope: CoroutineScope,
         // stderr is merged into stdout on purpose: a job's failure is usually explained by
         // the two interleaved, and separate files would make `job_output` guess which one
         // the caller meant.
-        val observation = FileMutationObservation.begin(fileObservationRoots(null, command, observationRoots() + observePaths))
-        val process = try { startProcess(command, log) }
+        val roots = if (cwd == null) observationRoots() + observePaths else observePaths
+        val observation = FileMutationObservation.begin(fileObservationRoots(null, command, roots, cwd))
+        val process = try { startProcess(command, log, cwd) }
             catch (error: Throwable) { observation.abandon(); throw error }
         val info = JobInfo(
             id = id,

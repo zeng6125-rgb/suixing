@@ -406,7 +406,7 @@ impl PreparedBlock {
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = 3.0;
-                                ui.visuals_mut().code_bg_color = Color32::TRANSPARENT;
+                                ui.visuals_mut().code.bg_color = Color32::TRANSPARENT;
                                 let (header, _) = ui.allocate_exact_size(
                                     egui::vec2(ui.available_width(), 24.0),
                                     Sense::hover(),
@@ -446,7 +446,7 @@ impl PreparedBlock {
                             }
                         });
                         egui::Frame::NONE
-                            .fill(ui.visuals().code_bg_color)
+                            .fill(ui.visuals().code.bg_color)
                             .inner_margin(8)
                             .show(ui, |ui| {
                                 egui::ScrollArea::both()
@@ -674,7 +674,7 @@ impl CachedText {
             color: ui.visuals().text_color(),
             strong: ui.visuals().strong_text_color(),
             link: ui.visuals().hyperlink_color,
-            code_background: ui.visuals().code_bg_color,
+            code_background: ui.visuals().code.bg_color,
             kind,
         };
         if self.style.as_ref() != Some(&style) || self.galley.is_none() {

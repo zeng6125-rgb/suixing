@@ -33,7 +33,7 @@ pub(crate) fn tag(key: &JobKey) -> String {
     hash.update(key.process_token.as_bytes());
     hash.update([0]);
     hash.update(key.id.as_bytes());
-    format!("{:x}", hash.finalize())
+    hex::encode(hash.finalize())
 }
 pub(crate) fn stop_uri(key: &JobKey) -> String {
     format!("jagent-job://stop/{}", tag(key))

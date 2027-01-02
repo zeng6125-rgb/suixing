@@ -16,7 +16,7 @@ rust-app = []
 libc = "=1.0.0-alpha.5"
 memchr = "=2.8.4"
 serde = "=1.0.230"
-serde_json = { version = "=1.0.157", features = ["raw_value", "arbitrary_precision", "preserve_order"] }
+serde_json = { version = "=1.0.158", features = ["raw_value", "arbitrary_precision", "preserve_order"] }
 
 [profile.release]
 lto = "fat"

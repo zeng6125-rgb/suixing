@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import com.suixing.agent.ui.components.PopupIconModifier
 import com.suixing.agent.ui.components.PopupListIconOffset
 import com.suixing.agent.ui.components.PopupListPadding
 import androidx.compose.ui.unit.LayoutDirection
@@ -83,7 +84,6 @@ private val TopBarRowModifier = Modifier
     .padding(horizontal = 16.dp)
 private val TopBarRowArrangement = Arrangement.spacedBy(8.dp)
 private val OverflowMenuWidthModifier = Modifier.width(180.dp)
-private val OverflowMenuIconModifier = Modifier.size(18.dp)
 private val GlassCapsuleActionsRowModifier = Modifier.padding(horizontal = 2.dp)
 private val CapsuleActionSizeModifier = Modifier.size(40.dp)
 private val TopBarCapsuleShape = RoundedCornerShape(50)
@@ -292,7 +292,7 @@ private fun ChatTopBarRightCapsule(
             ) {
                 ActionMenuItem(
                     leadingIcon = {
-                        Icon(suixingIcon(R.drawable.ic_globe), null, modifier = OverflowMenuIconModifier)
+                        Icon(suixingIcon(R.drawable.ic_globe), null, modifier = PopupIconModifier)
                     },
                     text = { Text("内置浏览器") },
                     onClick = openBrowserAction,
@@ -300,7 +300,7 @@ private fun ChatTopBarRightCapsule(
                 viewSubagentsAction?.let { action ->
                     ActionMenuItem(
                         leadingIcon = {
-                            Icon(suixingIcon(R.drawable.ic_bot), null, modifier = OverflowMenuIconModifier)
+                            Icon(suixingIcon(R.drawable.ic_bot), null, modifier = PopupIconModifier)
                         },
                         text = { Text("查看子智能体") },
                         onClick = action,
@@ -308,7 +308,7 @@ private fun ChatTopBarRightCapsule(
                 }
                 ActionMenuItem(
                     leadingIcon = {
-                        Icon(suixingIcon(R.drawable.ic_terminal), null, modifier = OverflowMenuIconModifier)
+                        Icon(suixingIcon(R.drawable.ic_terminal), null, modifier = PopupIconModifier)
                     },
                     text = { Text("打开终端") },
                     onClick = openTerminalAction,

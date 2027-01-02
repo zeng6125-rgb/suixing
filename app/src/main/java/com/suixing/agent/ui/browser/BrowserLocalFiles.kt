@@ -45,6 +45,13 @@ internal class BrowserLocalFiles(restoredRoots: List<String> = emptyList()) {
 
     fun fileForUrl(url: String): File? = fileForUri(URI(url))
 
+    fun externalTarget(url: String): BrowserTarget {
+        if (LOCAL_HOST_SUFFIX !in url || URI(url).host?.endsWith(LOCAL_HOST_SUFFIX) != true) {
+            return BrowserTarget.Web(url)
+        }
+        return BrowserTarget.Document(requireNotNull(fileForUrl(url)) { "无法读取当前网页文件" }.path)
+    }
+
     private fun fileForUri(uri: URI): File? {
         val directory = root(uri) ?: return null
         val path = uri.path ?: return null

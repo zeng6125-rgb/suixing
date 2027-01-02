@@ -23,7 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -32,6 +36,7 @@ import com.suixing.agent.data.ContextCheckpoint
 import com.suixing.agent.ui.chat.markdown.MarkdownText
 import com.suixing.agent.ui.components.SuixingCircularProgressIndicator
 import com.suixing.agent.ui.components.SuixingHorizontalDivider
+import kotlin.math.roundToInt
 
 /** 过程块：轮次卡、状态点、转圈、过程注记与压缩块。 */
 
@@ -67,7 +72,7 @@ internal fun ProcessCard(
     // **表头样式只有一个来源**：标题（已压缩上下文 · 03:44）与预览（68 条消息 → 摘要）
     // 必须是同一个字号 —— 两处各写一遍 `labelMedium` 时已经漂移过一次
     // （预览曾用 metaStyle()＝labelMedium×12/13，比标题小一档）。
-    val headerStyle = MaterialTheme.typography.labelMedium
+    val headerStyle = processHeaderStyle()
     // *折叠条切换后视口不动** —— 不在这里做任何事：这一项变高变矮会把上方内容推走，而 ChatScreen
     val cardModifier = if (modifier === Modifier) {
         ProcessFillWidthModifier
@@ -119,7 +124,7 @@ internal fun ProcessCard(
                     // ellipsize instead of the chip after it.
                     // 标题吃满剩余宽度 ⇒ 箭头贴行最右（有 preview 的卡片才收缩）。
                     modifier = if (preview != null) {
-                        ProcessTitleMaxModifier
+                        ProcessTitleMaxModifier.centerProcessLabel(headerStyle)
                     } else {
                         // **`fill = false`**（用户：「大总结条右侧折叠常驻icon改为贴内容右侧摆放」）：
                         // `weight(1f)` 会把标题撑满剩余宽度，箭头因此被顶到卡片右边缘；
@@ -128,7 +133,7 @@ internal fun ProcessCard(
                         //
                         // 只有**大总结条**走这个分支（`preview == null` 的 ProcessCard 调用点只有它）；
                         // 思考过程 / 工具 / 压缩卡都传了 preview，走上面那支，位置不变。
-                        summaryTitleWeightModifier
+                        summaryTitleWeightModifier.centerProcessLabel(headerStyle)
                     },
                 )
                 if (trailing != null) {
@@ -151,7 +156,7 @@ internal fun ProcessCard(
                         // the chevron leave, so the chevron stays on the card's right edge and
                         // nothing is left over behind it. It used to be `fill = false` as well,
                         // which is what left that leftover band sitting after the chevron.
-                        modifier = previewWeightModifier,
+                        modifier = previewWeightModifier.centerProcessLabel(headerStyle),
                     )
                     previewTail?.invoke()
                 }
@@ -204,18 +209,44 @@ private val ProcessTitleMaxModifier = Modifier.widthIn(max = PROCESS_TITLE_MAX)
 private val ProcessBodySixDpPaddingModifier = Modifier.padding(bottom = 6.dp)
 private val ProcessBodyDefaultPaddingModifier = Modifier.padding(bottom = 12.dp)
 private val CompressionBodyBaseModifier = Modifier.fillMaxWidth().heightIn(max = 200.dp)
+
+private val HeaderLineHeight = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.None,
+    mode = LineHeightStyle.Mode.Fixed,
+)
+
+// CJK fallback fonts and Latin digits have different ascents. Align each single-line
+// baseline to the same optical centre, using a cap height of 0.75 em.
+internal fun Modifier.centerProcessLabel(style: TextStyle) = layout { measurable, constraints ->
+    val label = measurable.measure(constraints)
+    val center = (label.height / 2f + style.fontSize.toPx() * 0.375f).roundToInt()
+    val offset = center - label[FirstBaseline]
+    layout(label.width, label.height) { label.place(0, offset) }
+}
+
+@Composable
+internal fun processHeaderStyle(): TextStyle {
+    val base = MaterialTheme.typography.labelMedium
+    return remember(base) {
+        base.copy(platformStyle = PlatformTextStyle(includeFontPadding = false), lineHeightStyle = HeaderLineHeight)
+    }
+}
+
 @Composable
 internal fun metaStyle(): TextStyle {
-    val base = MaterialTheme.typography.labelMedium
+    val base = processHeaderStyle()
     return remember(base) { base.copy(fontSize = base.fontSize * (12f / 13f)) }
 }
 
 /** The trailing status of a [ProcessCard]: a short phrase, never a sentence. */
 @Composable
 internal fun ProcessStatus(text: String, tone: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    val style = metaStyle()
     Text(
         text = text,
-        style = metaStyle(),
+        style = style,
+        modifier = Modifier.centerProcessLabel(style),
         color = tone,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -279,7 +310,8 @@ internal fun TraceBlock(note: String, modifier: Modifier = Modifier) {
         Spacer(ProcessHeaderGapModifier)
         Text(
             text = note,
-            style = MaterialTheme.typography.labelMedium,
+            style = processHeaderStyle(),
+            modifier = Modifier.centerProcessLabel(processHeaderStyle()),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

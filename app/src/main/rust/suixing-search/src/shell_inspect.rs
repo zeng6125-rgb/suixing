@@ -255,6 +255,33 @@ fn parse_digits_f32(digits: &[u16]) -> f32 {
         .unwrap_or(f32::INFINITY)
 }
 
+// Android accepts an optional input source before the display flag and verb.
+fn input_args_start(u: &[u16], after_input: usize) -> usize {
+    const SOURCES: &[&[u8]] = &[
+        b"keyboard",
+        b"dpad",
+        b"gamepad",
+        b"touchscreen",
+        b"mouse",
+        b"stylus",
+        b"trackball",
+        b"touchpad",
+        b"touchnavigation",
+        b"joystick",
+        b"rotaryencoder",
+    ];
+    let start = skip_ws(u, after_input);
+    let end = skip_non_ws(u, start);
+    if SOURCES
+        .iter()
+        .any(|source| eq_ascii(&u[start..end], source))
+    {
+        skip_ws(u, end)
+    } else {
+        start
+    }
+}
+
 fn shell_drives_ui(u: &[u16]) -> bool {
     const INPUT_VERBS: [&[u8]; 8] = [
         b"longpress",
@@ -274,7 +301,7 @@ fn shell_drives_ui(u: &[u16]) -> bool {
             continue;
         }
         if starts_with_ascii(u, i, b"input") && i + 5 < u.len() && is_ascii_ws(u[i + 5]) {
-            let p0 = skip_ws(u, i + 5);
+            let p0 = input_args_start(u, i + 5);
             // Try optional `-d <(-?\d+)>` before `\s+<verb>\b`, else match `<verb>\b` directly.
             let mut matched_end = None;
             let mut explicit_display: Option<&[u16]> = None;
@@ -439,7 +466,7 @@ fn inspect_input_fx(u: &[u16], words: &mut [u32]) {
                 continue;
             }
             checkpoints.clear();
-            let first = skip_ws(u, i + 5);
+            let first = input_args_start(u, i + 5);
             let mut pos = first;
             while pos < u.len() && u[pos] == b'-' as u16 {
                 let after_flag = skip_non_ws(u, pos);
@@ -1066,6 +1093,20 @@ mod tests {
         ] {
             assert!(!shell_drives_ui(&u16s(cmd)), "{cmd}");
         }
+    }
+
+    #[test]
+    fn input_source_precedes_display_and_preserves_gestures() {
+        let mut out = [0u32; 9];
+        pre_inspect_shell(&u16s("input touchscreen tap 10 20"), &mut out);
+        assert_ne!(out[0] & PRE_FLAG_DRIVES_UI, 0);
+        assert_ne!(out[0] & FX_FLAG_TAP, 0);
+        assert_eq!(f32::from_bits(out[1]), 10.0);
+        assert_eq!(f32::from_bits(out[2]), 20.0);
+        assert_eq!(inspect("input mouse -d 0 swipe 5 6 7 8")[0], FX_FLAG_SWIPE);
+        assert_eq!(inspect("input keyboard keyevent 3")[0], FX_FLAG_HANDOFF);
+        assert!(!shell_drives_ui(&u16s("input stylus -d 4 tap 1 2")));
+        assert!(!shell_drives_ui(&u16s("input unknown tap 1 2")));
     }
 
     #[test]

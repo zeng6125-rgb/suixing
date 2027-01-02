@@ -45,6 +45,12 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
 
         is AgentEvent.ReasoningDelta -> base.clearRetryStatus()
 
+        is AgentEvent.PromptPrepared -> base.copy(
+            pendingPrompt = event.trace,
+            parts = base.parts + LivePart.Trace(event.trace),
+            segmentStart = base.parts.size + 1,
+        )
+
         // The round is stored, but it is not drawn from the transcript: the live
         // bubble keeps drawing it until the run lands, so the reply stays one bubble
         // from the first token to the last.
@@ -55,6 +61,7 @@ private fun ChatRuntime.applyEventLocked(chatId: String, event: AgentEvent): Run
                 .bindPreparedTools(event.message.toolCalls, event.toolStreamIndices)
             base.copy(
                 messages = base.messages + event.message.copy(runId = base.runId),
+                pendingPrompt = null,
                 parts = sealed,
                 segmentStart = sealed.size,
                 // The round is a message now, so the two live buffers start empty: from here

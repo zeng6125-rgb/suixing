@@ -62,7 +62,7 @@ pub fn scan_terminal_metadata(no_backup: &Path) -> Result<AtomicCandidate, Strin
         variants.push(LegacyBlob {
             owning_root: root.clone(),
             relative_path: name.into(),
-            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            sha256: hex::encode(Sha256::digest(&bytes)),
             original_bytes: bytes,
         });
     }

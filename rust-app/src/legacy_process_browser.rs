@@ -637,7 +637,7 @@ impl Repository {
             .metadata()
             .map_err(|_| "归档文件hash读取后信息不可读")?;
         if count != proof.bytes
-            || format!("{:x}", hash_state.finalize()) != proof.sha256
+            || hex::encode(hash_state.finalize()) != proof.sha256
             || !same_file(&before, &after)
         {
             return Err("归档文件hash、身份或长度不一致".into());
@@ -774,7 +774,7 @@ fn truncate(value: &str, max: usize) -> String {
     value[..end].into()
 }
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 fn pointer(root: &File) -> Result<Pointer, String> {
     let bytes = read_bounded(open_file(root, "active-generation.json")?, 256 * 1024)?;

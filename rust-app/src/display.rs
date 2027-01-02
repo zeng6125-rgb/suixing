@@ -1278,7 +1278,7 @@ pub fn message_fingerprint(message: &Message) -> Result<String, DisplayError> {
     let mut sink = Sink(Sha256::new());
     serde_json::to_writer(&mut sink, message)
         .map_err(|_| DisplayError::Invalid("消息来源指纹编码失败".into()))?;
-    Ok(format!("{:x}", sink.0.finalize()))
+    Ok(hex::encode(sink.0.finalize()))
 }
 fn with_verified_message<R>(
     projection: &ProjectionIndex,

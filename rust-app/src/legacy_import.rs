@@ -802,7 +802,7 @@ pub(crate) fn message_occurrence_ids(messages: &[Value]) -> Result<Vec<Cow<'_, s
             let mut hash = Sha256::new();
             hash.update(id.as_bytes());
             hash.update(count.to_be_bytes());
-            let mapped = format!("legacy-duplicate-{:x}", hash.finalize());
+            let mapped = format!("legacy-duplicate-{}", hex::encode(hash.finalize()));
             if !occupied.insert(Cow::Owned(mapped.clone())) {
                 return Err("旧消息重复身份的生成ID发生冲突，原消息未覆盖".into());
             }

@@ -7,7 +7,6 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
@@ -16,12 +15,15 @@ import java.util.Base64
 import java.util.Properties
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okio.Buffer
 
 private const val SSH_CONNECT_TIMEOUT_MS = 12_000
 private const val SSH_MAX_OUTPUT_BYTES = 64 * 1024
@@ -86,9 +88,13 @@ object SshClient {
             if (host.knownHostFingerprint.isBlank() && opened.fingerprint.isNotBlank()) {
                 onTrustFingerprint?.invoke(opened.fingerprint)
             }
-            val banner = runCatching {
+            val banner = try {
                 runChannelExec(opened.session, "uname -srm 2>/dev/null || hostname", timeoutSec = 8).stdout.trim()
-            }.getOrDefault("")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                ""
+            }
             val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
             val trustNote = if (host.knownHostFingerprint.isBlank()) "（已首次记录主机指纹）" else "（主机指纹已校验）"
             val summary = buildString {
@@ -155,33 +161,40 @@ object SshClient {
         columns: Int = 80,
         rows: Int = 24,
         onTrustFingerprint: (suspend (String) -> Unit)? = null,
-    ): SshShellConnection = withContext(Dispatchers.IO) {
-        val opened = connectSession(host)
+    ): SshShellConnection {
+        var session: Session? = null
         var channel: ChannelShell? = null
-        try {
-            if (host.knownHostFingerprint.isBlank() && opened.fingerprint.isNotBlank()) {
-                onTrustFingerprint?.invoke(opened.fingerprint)
+        return try {
+            withContext(Dispatchers.IO) {
+                val opened = connectSession(host)
+                session = opened.session
+                if (host.knownHostFingerprint.isBlank() && opened.fingerprint.isNotBlank()) {
+                    onTrustFingerprint?.invoke(opened.fingerprint)
+                }
+                val shell = opened.session.openChannel("shell") as ChannelShell
+                channel = shell
+                val cols = columns.coerceIn(20, 500)
+                val r = rows.coerceIn(5, 200)
+                shell.setPty(true)
+                shell.setPtyType("xterm-256color")
+                shell.setPtySize(cols, r, cols * 8, r * 16)
+                val input = shell.inputStream
+                val output = shell.outputStream
+                runInterruptible { shell.connect(SSH_CONNECT_TIMEOUT_MS) }
+                SshShellConnection(
+                    session = opened.session,
+                    channel = shell,
+                    input = input,
+                    output = output,
+                    fingerprint = opened.fingerprint,
+                )
             }
-            val shell = opened.session.openChannel("shell") as ChannelShell
-            channel = shell
-            val cols = columns.coerceIn(20, 500)
-            val r = rows.coerceIn(5, 200)
-            shell.setPty(true)
-            shell.setPtyType("xterm-256color")
-            shell.setPtySize(cols, r, cols * 8, r * 16)
-            val input = shell.inputStream
-            val output = shell.outputStream
-            shell.connect(SSH_CONNECT_TIMEOUT_MS)
-            SshShellConnection(
-                session = opened.session,
-                channel = shell,
-                input = input,
-                output = output,
-                fingerprint = opened.fingerprint,
-            )
         } catch (t: Throwable) {
-            try { channel?.disconnect() } catch (_: Throwable) {}
-            try { opened.session.disconnect() } catch (_: Throwable) {}
+            // Cancellation can also discard a completed connection on the way back to Main.
+            withContext(NonCancellable + Dispatchers.IO) {
+                try { channel?.disconnect() } catch (_: Throwable) {}
+                try { session?.disconnect() } catch (_: Throwable) {}
+            }
             if (t is CancellationException) throw t
             throw IllegalStateException(describeSshError(t), t)
         }
@@ -192,7 +205,7 @@ object SshClient {
         val fingerprint: String,
     )
 
-    private fun connectSession(host: SshHostConfig): ConnectedSession {
+    private suspend fun connectSession(host: SshHostConfig): ConnectedSession {
         SshStore.validateHost(host)
         val jsch = JSch()
         val tofu = TofuHostKeyRepository(host.knownHostFingerprint.trim())
@@ -225,7 +238,16 @@ object SshClient {
         session.serverAliveInterval = 20_000
         session.serverAliveCountMax = 3
         session.timeout = SSH_CONNECT_TIMEOUT_MS
-        session.connect(SSH_CONNECT_TIMEOUT_MS)
+        // Interrupts alone cannot wake a socket waiting for the SSH server banner.
+        coroutineScope {
+            val handshake = async { runInterruptible { session.connect(SSH_CONNECT_TIMEOUT_MS) } }
+            try {
+                handshake.await()
+            } catch (cancelled: CancellationException) {
+                session.disconnect()
+                throw cancelled
+            }
+        }
         val observed = tofu.observedFingerprint.ifBlank {
             val rawKey = session.hostKey?.key
             if (rawKey.isNullOrBlank()) "" else {
@@ -239,32 +261,24 @@ object SshClient {
         session: Session,
         command: String,
         timeoutSec: Int,
-    ): SshExecResult = coroutineScope {
+    ): SshExecResult {
         val channel = session.openChannel("exec") as ChannelExec
         try {
+            val stdout = CommandOutput()
+            val stderr = CommandOutput()
             channel.setCommand(command)
             channel.inputStream = null
-            val stdoutStream = channel.inputStream
-            val stderrStream = channel.errStream
-            channel.connect(SSH_CONNECT_TIMEOUT_MS)
-            val stdoutTask = async(Dispatchers.IO) { readBounded(stdoutStream, SSH_MAX_OUTPUT_BYTES) }
-            val stderrTask = async(Dispatchers.IO) { readBounded(stderrStream, SSH_MAX_OUTPUT_BYTES) }
-            val completed = withTimeoutOrNull(timeoutSec * 1000L) {
-                val out = stdoutTask.await()
-                val err = stderrTask.await()
-                // Wait briefly for JSch to populate exit status after EOF without blocking the thread.
-                var waited = 0
-                while (!channel.isClosed && waited < 50) {
-                    delay(20)
-                    waited++
-                }
-                Triple(out, err, channel.exitStatus)
+            channel.setOutputStream(stdout)
+            channel.setErrStream(stderr)
+            val code = withTimeoutOrNull(timeoutSec * 1000L) {
+                runInterruptible { channel.connect(minOf(SSH_CONNECT_TIMEOUT_MS, timeoutSec * 1000)) }
+                // JSch closes stdout on EOF, but stderr only when the channel closes after exit-status.
+                stdout.closed.await()
+                stderr.closed.await()
+                channel.exitStatus
             }
-            if (completed == null) {
-                try { channel.disconnect() } catch (_: Throwable) {}
-                stdoutTask.cancel()
-                stderrTask.cancel()
-                return@coroutineScope SshExecResult(
+            if (code == null) {
+                return SshExecResult(
                     ok = false,
                     exitCode = -1,
                     stdout = "",
@@ -272,38 +286,38 @@ object SshClient {
                     elapsedMs = timeoutSec * 1000L,
                 )
             }
-            val (out, err, code) = completed
-            SshExecResult(
+            return SshExecResult(
                 ok = code == 0,
                 exitCode = code,
-                stdout = out.text,
-                stderr = err.text,
+                stdout = stdout.text(),
+                stderr = stderr.text(),
                 elapsedMs = 0L,
-                truncated = out.truncated || err.truncated,
+                truncated = stdout.truncated || stderr.truncated,
             )
         } finally {
             try { channel.disconnect() } catch (_: Throwable) {}
         }
     }
 
-    private data class BoundedText(val text: String, val truncated: Boolean)
-
-    private fun readBounded(stream: InputStream, maxBytes: Int): BoundedText {
-        val out = ByteArrayOutputStream(minOf(maxBytes, 4096))
-        val buf = ByteArray(4096)
+    private class CommandOutput : OutputStream() {
+        private val buffer = Buffer()
+        val closed = CompletableDeferred<Unit>()
         var truncated = false
-        while (true) {
-            val n = stream.read(buf)
-            if (n <= 0) break
-            val remaining = maxBytes - out.size()
-            if (remaining > 0) {
-                out.write(buf, 0, minOf(n, remaining))
-            }
-            if (n > remaining) {
-                truncated = true
-            }
+            private set
+
+        override fun write(value: Int) {
+            if (buffer.size < SSH_MAX_OUTPUT_BYTES) buffer.writeByte(value) else truncated = true
         }
-        return BoundedText(out.toString(Charsets.UTF_8.name()), truncated)
+
+        override fun write(bytes: ByteArray, offset: Int, length: Int) {
+            val keep = minOf(length, SSH_MAX_OUTPUT_BYTES - buffer.size.toInt())
+            if (keep > 0) buffer.write(bytes, offset, keep)
+            if (keep < length) truncated = true
+        }
+
+        override fun close() { closed.complete(Unit) }
+
+        fun text(): String = buffer.readUtf8(if (truncated) buffer.completeUtf8End() else buffer.size)
     }
 
     internal fun describeSshError(error: Throwable): String {
@@ -323,6 +337,20 @@ object SshClient {
             else -> error.javaClass.simpleName
         }
     }
+}
+
+// A network packet or a byte budget can end in the middle of a UTF-8 character.
+internal fun Buffer.completeUtf8End(limit: Long = size): Long {
+    if (limit == 0L) return 0L
+    var lead = limit - 1
+    while (lead > 0 && limit - lead < 4 && this[lead].toInt() and 0xc0 == 0x80) lead--
+    val width = when (this[lead].toInt() and 0xff) {
+        in 0xc2..0xdf -> 2
+        in 0xe0..0xef -> 3
+        in 0xf0..0xf4 -> 4
+        else -> 1
+    }
+    return if (limit - lead < width) lead else limit
 }
 
 private class TofuHostKeyRepository(

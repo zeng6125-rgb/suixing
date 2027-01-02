@@ -149,6 +149,7 @@ class GroupRowsTest {
             card.parts.map {
                 when (it) {
                     is Part.Trace -> "留痕"
+                    is Part.Prompt -> "提示"
                     is Part.Thinking -> "思考"
                     is Part.Text -> "正文"
                     else -> "其他"

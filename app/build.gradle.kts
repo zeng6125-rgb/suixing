@@ -20,8 +20,8 @@ android {
         targetSdk = 37
         rustAbi?.let { ndk.abiFilters.add(it) }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 751
-        versionName = "0.9.23"
+        versionCode = 752
+        versionName = "0.9.24"
         resourceConfigurations += listOf("zh", "en")
     }
 
@@ -77,17 +77,6 @@ android {
     kotlin {
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-            // **Compose 编译器度量**（性能审计用）：产出模块报告与类报告，逐个 Composable
-            // 标明 skippable/restartable。是判断「有没有实际优化」的唯一硬指标 —— 只写文件，
-            // 不影响产物行为。报告位置：app/build/compose-reports/。
-            freeCompilerArgs.addAll(
-                "-P",
-                "plugin:androidx.compose.compiler.plugins.kotlin:reportsDestination=" +
-                    layout.buildDirectory.get().asFile.path + "/compose-reports",
-                "-P",
-                "plugin:androidx.compose.compiler.plugins.kotlin:metricsDestination=" +
-                    layout.buildDirectory.get().asFile.path + "/compose-metrics",
-            )
         }
     }
 
@@ -151,7 +140,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    val miuixVersion = "0.9.5-rc06"
+    val miuixVersion = "0.9.5-rc08"
     implementation("top.yukonga.miuix.kmp:miuix-ui-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-preference-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:$miuixVersion")
@@ -161,6 +150,7 @@ dependencies {
     // ic_eye_off / ic_circle_check / ic_circle）。那个 AAR 的 classes.jar 是 36MB / 11,105 个
     // class，不开 R8 时会整体进 dex。
 
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.12.0-rc01")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("org.tukaani:xz:1.13")
@@ -178,7 +168,6 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.12.0-rc01")
     // MockK stands in for the Android-bound collaborators (CapabilityHub hooks Shizuku in
     // its init, SkillStore/MemoryStore want a Context) without ever running their
     // constructors, which is what makes engine-level tests possible on the JVM.
@@ -266,4 +255,16 @@ androidComponents {
 
 composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+}
+
+// 正式代码和单测的 Compose 报告同名，按编译任务隔离并随构建缓存恢复。
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    val reports = layout.buildDirectory.dir("compose-reports/$name")
+    val metrics = layout.buildDirectory.dir("compose-metrics/$name")
+    outputs.dir(reports)
+    outputs.dir(metrics)
+    compilerOptions.freeCompilerArgs.addAll(
+        "-P", "plugin:androidx.compose.compiler.plugins.kotlin:reportsDestination=${reports.get().asFile}",
+        "-P", "plugin:androidx.compose.compiler.plugins.kotlin:metricsDestination=${metrics.get().asFile}",
+    )
 }

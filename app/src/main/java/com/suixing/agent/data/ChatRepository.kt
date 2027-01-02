@@ -127,6 +127,8 @@ class ChatRepository(
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
+    private val _workspaces = MutableStateFlow<Map<String, String>>(emptyMap())
+    internal val workspaces = _workspaces.asStateFlow()
 
     suspend fun load() = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -134,7 +136,7 @@ class ChatRepository(
             // 兼容层删掉之后没有任何读路径能解析它们。**但也不能静默消失** ——
             // 机器上若还有未迁移的文件，说明升级路径被跳过了；打一条 ERROR 让排查有线索，
             // 数据本身仍在磁盘上（可以用外部工具读出）。
-            warnAboutLegacyFiles()
+            loadWorkspaceIndexAndWarnAboutLegacyFiles()
             when (val nativeScan = NativeChatMeta.scanDir(storeDir)) {
                 NativeChatMeta.ScanOutcome.DirectoryMissing -> {
                     store.retainCommitted(emptySet())
@@ -850,9 +852,37 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
         updateMeta(id = id, archived = archived)
     }
 
+    private fun workspaceFile(id: String) = File(chatsDir, "$id.workspace")
+
+    private fun selectedDirectory(id: String): File? = workspaceFile(id).takeIf { it.isFile }?.let { File(it.readText()) }
+
+    internal suspend fun selectedWorkspace(id: String): File? = withContext(Dispatchers.IO) { selectedDirectory(id) }
+
+    internal suspend fun workspace(id: String): File = withContext(Dispatchers.IO) {
+        selectedDirectory(id) ?: com.suixing.agent.tools.workspaceDir(context)
+    }
+
+    internal suspend fun setWorkspace(id: String, directory: File?) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val file = workspaceFile(id)
+            if (directory == null || directory == com.suixing.agent.tools.workspaceDir(context)) {
+                check(!file.exists() || file.delete()) { "无法恢复默认工作目录" }
+                _workspaces.value = _workspaces.value - id
+            } else {
+                require(directory.isDirectory && directory.canRead()) { "无法访问此工作目录" }
+                com.suixing.agent.tools.requireWritableUserPath(context, directory)
+                ensureDir()
+                writeAtomically(file, directory.absolutePath)
+                _workspaces.value = _workspaces.value + (id to directory.absolutePath)
+            }
+        }
+    }
+
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         lock.withLock {
             beforeDeleted(id)
+            workspaceFile(id).delete()
+            if (id in _workspaces.value) _workspaces.value = _workspaces.value - id
             File(chatsDir, "$id.json").delete()
             // The transcript itself, its metadata, and whatever a crashed rewrite left behind.
             store.discard(id)
@@ -1199,12 +1229,17 @@ private fun readTailText(file: java.io.File, maxChars: Int = TAIL_MAX_CHARS): St
         return result
     }
 
-    private fun warnAboutLegacyFiles() {
-        val names = chatsDir.list() ?: return
+    private fun loadWorkspaceIndexAndWarnAboutLegacyFiles() {
+        val names = chatsDir.list().orEmpty()
+        val paths = mutableMapOf<String, String>()
         var legacyCount = 0
         for (name in names) {
             if (name.endsWith(".json") && !name.endsWith(LIVE_SUFFIX)) legacyCount++
+            if (name.endsWith(".workspace")) {
+                paths[name.removeSuffix(".workspace")] = File(chatsDir, name).readText()
+            }
         }
+        _workspaces.value = paths
         if (legacyCount == 0) return
         Log.e(
             TAG,
@@ -1288,4 +1323,5 @@ data class LiveDraft(
     val messages: List<StoredMessage> = emptyList(),
     /** Internal immutable payload pointer; readLive resolves it before returning to callers. */
     val messageSnapshot: String? = null,
+    val pendingPrompt: String? = null,
 )

@@ -31,9 +31,10 @@ internal fun liveDraftFor(
     reasoning: String,
     messages: List<StoredMessage>,
     preparedMessages: List<StoredMessage>? = null,
+    pendingPrompt: String? = null,
 ): LiveDraft? {
     val mine = preparedMessages ?: messages.filter { it.runId == runId }
-    if (text.isBlank() && reasoning.isBlank() && mine.isEmpty()) return null
+    if (text.isBlank() && reasoning.isBlank() && mine.isEmpty() && messages.lastOrNull()?.role != Roles.USER) return null
     return LiveDraft(
         chatId = chatId,
         runId = runId,
@@ -41,6 +42,7 @@ internal fun liveDraftFor(
         text = text,
         reasoning = reasoning.takeIf { it.isNotBlank() },
         messages = mine,
+        pendingPrompt = pendingPrompt,
     )
 }
 
@@ -59,6 +61,7 @@ internal fun LiveDraft.sameContentAs(other: LiveDraft?): Boolean = other != null
     other.text.length == text.length &&
     other.reasoning?.length == reasoning?.length &&
     other.messages.size == messages.size &&
+    other.pendingPrompt == pendingPrompt &&
     other.reasoning == reasoning &&
     other.messages == messages &&
     other.text == text
@@ -135,7 +138,20 @@ internal fun liveDraftRecovery(
             false
         }
     }
-    val restored = draft.messages.filterNot { it.id in existingIds }
+    if ("interrupted-${draft.runId}" in existingIds) return emptyList()
+    val restored = draft.messages.filterNotTo(ArrayList()) { it.id in existingIds }
+    val lastCall = draft.messages.lastOrNull { it.toolCalls.isNotEmpty() }
+    if (lastCall != null && !delivered && restored.isNotEmpty()) {
+        for (call in lastCall.toolCalls) {
+            if (draft.messages.any { it.toolCallId == call.id } ||
+                messages.any { it.runId == draft.runId && it.toolCallId == call.id }) continue
+            restored += StoredMessage(
+                id = UUID.randomUUID().toString(), role = Roles.TOOL, runId = draft.runId,
+                toolName = call.name, toolArgs = call.arguments, toolCallId = call.id,
+                toolOk = false, toolOutput = com.suixing.agent.agent.INTERRUPTED_TOOL_OUTPUT,
+            )
+        }
+    }
     // Nothing left to say only when the answer already landed, or when the draft is empty in
     // every sense. A run stopped while it was still thinking has no answer text at all, and
     // that is not the same as having produced nothing: the thinking — and any tool round
@@ -151,15 +167,18 @@ internal fun liveDraftRecovery(
     } else {
         body + "\n\n（由「$cancelReason」原因，对话中断）"
     }
-    val line = if (delivered || (probe.isEmpty() && draft.reasoning.isNullOrBlank() && restored.isEmpty())) {
+    val interrupted = cancelReason.isNotBlank() && cancelReason != "用户停止"
+    val waiting = interrupted && messages.lastOrNull()?.role == Roles.USER
+    val line = if (delivered || (!waiting && probe.isEmpty() && draft.reasoning.isNullOrBlank() && restored.isEmpty())) {
         emptyList()
     } else {
         listOf(
             StoredMessage(
-                id = UUID.randomUUID().toString(),
+                id = if (interrupted) "interrupted-${draft.runId}" else UUID.randomUUID().toString(),
                 role = Roles.ASSISTANT,
                 text = text,
                 reasoning = draft.reasoning,
+                traceNote = draft.pendingPrompt,
                 runId = draft.runId,
             ),
         )

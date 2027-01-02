@@ -4,6 +4,8 @@ import com.suixing.agent.data.LiveDraft
 import com.suixing.agent.data.Roles
 import com.suixing.agent.data.StoredMessage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,6 +17,49 @@ import org.junit.Test
  * 带同样思考的助理消息 ⇒ 用户看到**重复的思考卡**。
  */
 class LiveDraftRecoveryTest {
+    @Test fun `a kill before the first assistant round keeps the pending catalog card`() {
+        val trace = com.suixing.agent.agent.PromptTrace("revision", 1, "日报").encode()
+        val history = listOf(StoredMessage("u", Roles.USER, "写日报"))
+        val draft = liveDraftFor("c", "r", "正文开头", "", history, pendingPrompt = trace)!!
+        val recovered = liveDraftRecovery(draft, history)
+        assertEquals(trace, recovered.single().traceNote)
+        val row = groupRows(history + recovered, emptyMap(), running = false).last()
+        assertEquals("日报", (row.parts.first() as Part.Prompt).trace.names)
+        assertTrue(liveDraftRecovery(draft, history + recovered).isEmpty())
+    }
+
+    @Test fun `resuming a parallel round keeps completed results and closes only missing calls`() {
+        val calls = listOf("a", "b").map { com.suixing.agent.data.StoredToolCall(it, "read_file", "{}") }
+        val round = StoredMessage("round", Roles.ASSISTANT, toolCalls = calls, runId = "r")
+        val result = StoredMessage("result", Roles.TOOL, toolCallId = "a", toolOutput = "ok", toolOk = true, runId = "r")
+        val draft = LiveDraft("c", "r", 1L, "", messages = listOf(round, result))
+        val restored = liveDraftRecovery(draft, emptyList())
+        assertEquals(listOf("a", "b"), restored.mapNotNull { it.toolCallId })
+        assertEquals("ok", restored[1].toolOutput)
+        assertEquals(false, restored[2].toolOk)
+        assertTrue(liveDraftRecovery(draft, restored).isEmpty())
+    }
+
+    @Test fun `waiting for a first token still leaves a recoverable run after an update`() {
+        val question = StoredMessage("q", Roles.USER, "继续项目")
+        val draft = liveDraftFor("c", "r", "", "", listOf(question))
+        assertNotNull(draft)
+        val recovered = liveDraftRecovery(draft!!, listOf(question))
+        assertEquals(1, recovered.size)
+        assertTrue(recovered.single().id.startsWith("interrupted-"))
+        assertTrue(liveDraftRecovery(draft, listOf(question), cancelReason = "").isEmpty())
+        assertTrue(liveDraftRecovery(draft, listOf(question) + recovered).isEmpty())
+    }
+
+    @Test fun `a passive interruption gets a marker that a voluntary stop never receives`() {
+        val draft = LiveDraft("c", "r", 1, "已有结果")
+        val interrupted = liveDraftRecovery(draft, emptyList()).single()
+        val stopped = liveDraftRecovery(draft, emptyList(), cancelReason = "").single()
+        assertTrue(interrupted.id.startsWith("interrupted-"))
+        assertFalse(stopped.id.startsWith("interrupted-"))
+        assertEquals("已有结果", stopped.text)
+    }
+
 
     private fun landed(reasoning: String, runId: String = "r1") = StoredMessage(
         id = "m1", role = Roles.ASSISTANT, text = "", reasoning = reasoning, runId = runId,

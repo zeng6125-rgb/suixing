@@ -75,7 +75,8 @@ fun TerminalScreen(
     var sessions by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf<TerminalEntry?>(null) }
     var preparing by remember { mutableStateOf(true) }
-    var connectingSsh by remember { mutableStateOf<String?>(null) }
+    val sshRequest = remember(scope) { SshRequest(scope) }
+    val connectingSsh = sshRequest.target
     val current = entries.firstOrNull { it.info.id == selected } ?: entries.lastOrNull()
     fun select(entry: TerminalEntry) {
         selected = entry.info.id
@@ -84,16 +85,20 @@ fun TerminalScreen(
     }
     fun open(kind: String) {
         scope.launch {
-            runCatching { manager.open(kind) }.onSuccess {
+            runCatching {
+                if (kind == "android" && chatId.isNotEmpty()) {
+                    kotlinx.coroutines.withContext(com.suixing.agent.tools.ToolWorkspace(Core.chats.workspace(chatId))) {
+                        manager.open(kind)
+                    }
+                } else manager.open(kind)
+            }.onSuccess {
                 select(it)
             }.onFailure { error = it.message }
         }
     }
     fun openSshHost(hostId: String, label: String) {
-        if (connectingSsh != null) return
-        connectingSsh = label
-        error = null
-        scope.launch {
+        sshRequest.start(label) {
+            error = null
             try {
                 val entry = manager.openSsh(hostId)
                 select(entry)
@@ -101,8 +106,6 @@ fun TerminalScreen(
                 throw cancelled
             } catch (t: Throwable) {
                 error = t.message ?: "SSH 连接失败"
-            } finally {
-                connectingSsh = null
             }
         }
     }
@@ -160,6 +163,7 @@ fun TerminalScreen(
                                 newSession = false
                                 openSshHost(host.id, host.displayName)
                             },
+                            enabled = connectingSsh == null,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
@@ -257,7 +261,11 @@ fun TerminalScreen(
                         text = "正在通过 SSH 连接 $target…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    SuixingTextButton(onClick = sshRequest::cancel) { Text("取消连接") }
                 }
             }
             warning?.let {

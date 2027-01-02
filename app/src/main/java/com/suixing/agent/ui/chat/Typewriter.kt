@@ -1,6 +1,7 @@
 package com.suixing.agent.ui.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -11,6 +12,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import kotlin.math.ceil
 import androidx.compose.ui.MotionDurationScale
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.currentCoroutineContext
 
 private const val COMPLETED_REVEAL_BUDGET_NS = 240_000_000L
@@ -21,12 +25,13 @@ internal class TextRevealState {
     var revealed by mutableIntStateOf(-1)
     var everStreamed = false
     var startedTyping = false
+    var catchUp = false
 
     fun startIfNeeded(enabled: Boolean) {
         if (!startedTyping && enabled) {
             startedTyping = true
             everStreamed = true
-            revealed = 0
+            if (revealed < 0) revealed = 0
         }
     }
 
@@ -54,6 +59,17 @@ internal fun rememberTypedText(
     if (enabled) progress.everStreamed = true
     if (!progress.everStreamed) return text
     val target = rememberUpdatedState(text)
+    val scroll = LocalChatScroll.current
+    if (scroll != null && enabled) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(lifecycle, progress) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) progress.catchUp = true
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+    }
     remember(progress) {
         if (progress.revealed < 0) progress.revealed =
             if (startAtZero) 0 else initialRevealed(text.length, nowMs() - bornAtMs)
@@ -61,25 +77,27 @@ internal fun rememberTypedText(
     }
     val enabledNow = rememberUpdatedState(enabled)
     val finishingNow = rememberUpdatedState(finishing)
-    LaunchedEffect(progress) {
+    LaunchedEffect(progress, scroll) {
         val motion = currentCoroutineContext()[MotionDurationScale]
+        fun skipAnimation() = motion?.scaleFactor == 0f || scroll?.stickToBottom == false
         snapshotFlow { target.value.length to enabledNow.value }.collect {
-            if (motion?.scaleFactor == 0f) {
+            progress.startIfNeeded(enabledNow.value)
+            if (progress.catchUp || skipAnimation()) {
+                progress.catchUp = false
                 progress.revealed = target.value.length
                 return@collect
             }
-            progress.startIfNeeded(enabledNow.value)
             if (progress.revealed >= target.value.length) return@collect
             var previousFrame = withFrameNanos { it }
             var finishingSince: Long? = null
             var credit = 0.0
             while (progress.revealed < target.value.length) {
-                if (motion?.scaleFactor == 0f) {
-                    progress.revealed = target.value.length
-                    break
-                }
                 val frame = withFrameNanos { it }
                 val length = target.value.length
+                if (progress.catchUp || skipAnimation()) {
+                    progress.revealed = length
+                    break
+                }
                 if (finishingNow.value) {
                     val since = finishingSince ?: previousFrame
                     finishingSince = since

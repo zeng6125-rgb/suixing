@@ -101,6 +101,7 @@ internal fun ChatFileActivity(activities: List<FileActivity>, modifier: Modifier
     val scope = rememberCoroutineScope()
     val copyPath = rememberCopyToClipboard()
     val openBrowser = LocalOpenBrowser.current
+    val previewBrowser = com.suixing.agent.ui.browser.LocalPreviewBrowser.current
     val request = remember { intArrayOf(0) }
     var actionJob by remember { mutableStateOf<Job?>(null) }
     fun act(path: String, action: FileCardAction) {
@@ -112,7 +113,8 @@ internal fun ChatFileActivity(activities: List<FileActivity>, modifier: Modifier
             val document = browserDocument(path)
             if (document != null && openBrowser != null) {
                 busyPath = null
-                openBrowser(document)
+                if (action == FileCardAction.PREVIEW && previewBrowser != null) previewBrowser(document)
+                else openBrowser(document)
                 return
             }
         }
@@ -299,7 +301,7 @@ private fun ChatFileActivityEntry(
 }
 
 @Composable
-private fun ChatFilePreviewDialog(
+internal fun ChatFilePreviewDialog(
     preview: LocalFilePreview,
     onDismiss: () -> Unit,
     onCopyPath: () -> Unit,

@@ -155,6 +155,39 @@ class UiOperationStatusTest {
         assertEquals("正在截图", status.current(101))
     }
 
+    @Test fun failedFirstActionShowsFailureWithoutLeavingAThinkingSession() {
+        val status = UiOperationStatus()
+        val owner = UiOperationOwner("screen-chat", "screen-run")
+        for (label in listOf("正在点击", "正在打开应用")) {
+            val token = status.begin(label, owner)
+            assertEquals(UiOperationSnapshot(label, owner), status.snapshot(0))
+            assertTrue(status.hasSession)
+            assertTrue(status.end(token, completed = false, now = 100))
+            assertEquals(UiOperationResult.Failure, status.snapshot(899)?.result)
+            assertNull(status.snapshot(900))
+            assertFalse(status.hasSession)
+        }
+    }
+
+    @Test fun overlappingFailureDoesNotUndoSuccessfulControlOrPromoteARead() {
+        val status = UiOperationStatus()
+        val owner = UiOperationOwner("screen-chat", "screen-run")
+        val tap = status.begin("正在点击", owner)
+        val read = status.begin("正在读取屏幕", owner)
+        status.end(read, completed = true, now = 100)
+        status.end(tap, completed = false, now = 200)
+        assertNull(status.snapshot(1_000))
+        assertFalse(status.hasSession)
+
+        val swipe = status.begin("正在滑动", owner)
+        val launch = status.begin("正在打开应用", owner)
+        status.end(launch, completed = false, now = 1_100)
+        assertTrue(status.hasSession)
+        status.end(swipe, completed = true, now = 1_200)
+        status.end(status.begin("正在点击", owner), completed = false, now = 1_300)
+        assertEquals(UiOperationSnapshot("正在思考", owner), status.snapshot(2_100))
+    }
+
     @Test fun ownedActionReturnsToThinkingAfterCompletionExpires() {
         val status = UiOperationStatus()
         val owner = UiOperationOwner("screen-chat", "screen-run")
@@ -250,6 +283,32 @@ class UiOperationStatusTest {
         status.finish(firstOwner)
         assertFalse(status.hasSession)
         assertNull(status.snapshot(20_001))
+    }
+
+    @Test fun onlyTheLastSuccessfulScreenOwnerCanRequestOneReturn() {
+        val status = UiOperationStatus()
+        val first = UiOperationOwner("first", "run")
+        val child = UiOperationOwner("child", "run")
+        val other = UiOperationOwner("other", "run")
+        status.end(status.begin("正在点击", first), completed = true, now = 0)
+        status.end(status.begin("正在打开应用", child), completed = true, now = 100)
+        status.end(status.begin("正在截图", other), completed = true, now = 200)
+        status.finish(first)
+        assertNull(status.takeReturnOwner())
+        status.finish(child)
+        assertEquals(child, status.takeReturnOwner())
+        status.finish(other)
+        assertNull(status.takeReturnOwner())
+    }
+
+    @Test fun failedOrCancelledFirstActionDoesNotRequestAReturn() {
+        val status = UiOperationStatus()
+        val owner = UiOperationOwner("screen-chat", "screen-run")
+        for (cancelled in listOf(false, true)) {
+            status.end(status.begin("正在操作屏幕", owner), completed = false, now = 0, cancelled = cancelled)
+            status.finish(owner)
+            assertNull(status.takeReturnOwner())
+        }
     }
 
     @Test fun finishingAnOwnerRemovesActiveWorkAndPreventsLateCompletion() {

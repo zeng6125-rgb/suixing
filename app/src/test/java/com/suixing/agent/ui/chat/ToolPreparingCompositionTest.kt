@@ -41,7 +41,9 @@ import com.suixing.agent.data.AppSettings
 import com.suixing.agent.data.ChatRepository
 import com.suixing.agent.data.Conversation
 import com.suixing.agent.data.GoalStore
+import com.suixing.agent.data.Roles
 import com.suixing.agent.data.SettingsRepository
+import com.suixing.agent.data.StoredMessage
 import io.mockk.ConstantMatcher
 import io.mockk.every
 import io.mockk.mockk
@@ -56,6 +58,134 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ToolPreparingCompositionTest {
+    @Test fun workStepModeAppliesToHistoryWithoutLosingFailuresOrSkillCards() {
+        val messages = listOf(
+            StoredMessage("q", Roles.USER, "test"),
+            StoredMessage("catalog", Roles.TOOL, toolName = "skill_list", toolArgs = "{}", runId = "run"),
+            StoredMessage("cmd", Roles.TOOL, toolName = "bash", toolOk = true, runId = "run"),
+            StoredMessage("status", Roles.ASSISTANT, "检查完成", runId = "run"),
+            StoredMessage("err", Roles.TOOL, toolName = "read_file", toolOk = false, runId = "run"),
+            StoredMessage("answer", Roles.ASSISTANT, "完成", runId = "run"),
+        )
+        val row = groupRows(messages, emptyMap(), running = false).last()
+        for (mode in 0..2) withFixture(row, expandSummary = false, workStepDetail = mode) {
+            assertEquals("已加载", headers["加载技能目录"]?.status)
+            assertEquals("1 个失败", headers["read_file"]?.status)
+            if (mode == 2) {
+                assertNull(headers["bash"])
+                headers.getValue("已运行 1 条命令").onToggle()
+                await { headers["bash"] != null }
+            } else {
+                assertEquals(mode == 0, "bash" in headers)
+            }
+        }
+    }
+
+    @Test fun promptAndCatalogSurviveAToolOnlyRoundAndKeepTheRetrySeparate() {
+        val trace = com.suixing.agent.agent.PromptTrace("revision", 2, "打包、预览", "任务目标变更")
+        val stored = listOf(
+            StoredMessage("q", Roles.USER, "load"),
+            StoredMessage("before", Roles.ASSISTANT, traceNote = trace.encode("自动重试 1 次"), runId = "run"),
+            StoredMessage("skill", Roles.TOOL, toolName = "skill_read", toolArgs = """{"name":"打包"}""", runId = "run"),
+            StoredMessage("answer", Roles.ASSISTANT, "完成", runId = "run"),
+        )
+        val row = groupRows(stored, emptyMap(), running = false).last()
+        assertEquals(Part.Trace("自动重试 1 次"), row.parts[1])
+        withFixture(row, expandSummary = false) {
+            assertEquals("2 个可用", headers["加载技能目录"]?.status)
+            assertEquals("已更新", headers["系统提示词变更"]?.status)
+            assertEquals("已加载", headers["加载技能"]?.status)
+            headers.getValue("加载技能目录").onToggle()
+            await { headers.getValue("加载技能目录").expanded }
+            assertFalse(headers.getValue("系统提示词变更").expanded)
+        }
+    }
+
+    @Test fun completedSkillCardsStayVisibleWithACollapsedSummary() {
+        val messages = listOf(
+            StoredMessage("q", Roles.USER, "load"),
+            StoredMessage("catalog", Roles.TOOL, toolName = "skill_list", toolArgs = "{}", runId = "run"),
+            StoredMessage("skill", Roles.TOOL, toolName = "skill_read", toolArgs = """{"name":"report"}""", runId = "run"),
+            StoredMessage("dir", Roles.TOOL, toolName = "list_dir", toolArgs = "{}", runId = "run"),
+            StoredMessage("answer", Roles.ASSISTANT, "完成", runId = "run"),
+        )
+        withFixture(groupRows(messages, emptyMap(), running = false).last(), expandSummary = false) {
+            assertEquals("已加载", headers["加载技能目录"]?.status)
+            assertEquals("已加载", headers["加载技能"]?.status)
+            assertNull(headers["list_dir"])
+        }
+    }
+
+    @Test fun interruptedToolOnlyHistoryKeepsTheSkillSeparate() {
+        val stored = listOf(
+            StoredMessage("q", Roles.USER, "load"),
+            StoredMessage("skill", Roles.TOOL, toolName = "skill_read", toolArgs = """{"name":"report"}""", runId = "run"),
+            StoredMessage("list", Roles.TOOL, toolName = "list_dir", toolArgs = "{}", runId = "run"),
+        )
+        val row = groupRows(stored, emptyMap(), running = false).last()
+        assertEquals(Roles.TOOL, row.message.role)
+        withFixture(row) {
+            assertEquals("已加载", headers["加载技能"]?.status)
+            assertTrue("report" in texts)
+            assertEquals("完成", headers["list_dir"]?.status)
+        }
+    }
+
+    @Test fun skillLoadHasItsOwnBarThroughPreparationExecutionAndCompletion() = withFixture {
+        await { headers["思考过程"]?.expanded == true }
+        send(AgentEvent.ToolPrepared(0, "skill_read"))
+        send(AgentEvent.ToolPrepared(1, "list_dir"))
+        await { calls.size == 2 }
+        assertEquals("准备加载", headers["加载技能"]?.status)
+        assertEquals("准备调用", headers["list_dir"]?.status)
+        assertEquals(0, headers.getValue("加载技能").spinners)
+        headers.getValue("加载技能").onToggle()
+        await { headers.getValue("加载技能").expanded }
+        send(AgentEvent.ToolStarted("skill_read", """{"name":"数据整理"}""", callId = "skill", streamIndex = 0))
+        await { calls.first().args.isNotEmpty() }
+        assertEquals("加载中", headers["加载技能"]?.status)
+        assertTrue("数据整理" in texts)
+        send(AgentEvent.ToolStarted("list_dir", "{}", callId = "dir", streamIndex = 1))
+        await { calls.last().args.isNotEmpty() }
+        assertEquals("加载中", headers["加载技能"]?.status)
+        send(AgentEvent.ToolFinished("list_dir", true, "ok", callId = "dir", streamIndex = 1))
+        await { calls.last().done }
+        assertEquals("加载中", headers["加载技能"]?.status)
+        send(AgentEvent.ToolFinished("skill_read", true, "ok", callId = "skill", streamIndex = 0))
+        await { calls.first().done }
+        assertEquals("已加载", headers["加载技能"]?.status)
+        assertTrue(headers.getValue("加载技能").expanded)
+        assertFalse(headers.getValue("list_dir").expanded)
+        assertEquals(listOf("skill_read", "list_dir"), calls.map { it.name })
+    }
+
+    @Test fun failedSkillReadDoesNotShowSuccess() = withFixture {
+        await { headers["思考过程"]?.expanded == true }
+        send(AgentEvent.ToolStarted("skill_read", """{"name":"missing"}""", callId = "skill"))
+        send(AgentEvent.ToolFinished("skill_read", false, "not found", callId = "skill"))
+        await { calls.singleOrNull()?.done == true }
+        assertEquals("加载失败", headers["加载技能"]?.status)
+        assertTrue("missing" in texts)
+    }
+
+    @Test fun repeatedThoughtsKeepOnlyTheLatestStepVisibleUntilHistoryIsOpened() = withFixture {
+        await { headers["思考过程"]?.expanded == true }
+        send(AgentEvent.ToolStarted("read_file", "{}", callId = "first"))
+        send(AgentEvent.ToolFinished("read_file", true, "ok", callId = "first"))
+        send(AgentEvent.ReasoningDelta("再检查下一项"))
+        send(AgentEvent.ToolPrepared(0, "list_dir"))
+        await { calls.size == 2 && "list_dir" in headers }
+        val earlier = headers["此前步骤"]
+        assertNotNull("已完成的思考和工具应收进同一条记录", earlier)
+        assertFalse(earlier!!.expanded)
+        assertEquals("准备调用", headers.getValue("list_dir").status)
+        headers.remove("read_file")
+        earlier.onToggle()
+        await { headers["此前步骤"]?.expanded == true && "read_file" in headers }
+        assertEquals("完成", headers.getValue("read_file").status)
+        assertEquals(listOf("read_file", "list_dir"), calls.map { it.name })
+    }
+
     @Test fun preparationFoldsTheUntouchedThoughtBeforeExecutionAndKeepsTheSameToolCard() = withFixture {
         await { headers["思考过程"]?.expanded == true }
         send(AgentEvent.ToolPrepared(0, "read_file"))
@@ -106,10 +236,10 @@ class ToolPreparingCompositionTest {
         assertTrue("the preparing row keeps its static tool icon: $vectors", R.drawable.ic_terminal in vectors)
     }
 
-    private fun withFixture(body: suspend Fixture.() -> Unit) = runBlocking {
+    private fun withFixture(stored: ChatRow? = null, expandSummary: Boolean = true, workStepDetail: Int = 1, body: suspend Fixture.() -> Unit) = runBlocking {
         val fixture = Fixture(this)
         try {
-            fixture.start()
+            fixture.start(stored, expandSummary, workStepDetail)
             withTimeout(15_000) { fixture.body() }
         } finally { fixture.close() }
     }
@@ -185,7 +315,8 @@ class ToolPreparingCompositionTest {
         private fun currentLiveContent() = runtime.currentLiveContent()
         fun send(event: AgentEvent) = runtime.handleEvent("chat", event)
 
-        fun start() {
+        fun start(stored: ChatRow?, expandSummary: Boolean, workStepDetail: Int) {
+            if (stored != null) expansion.set(summarySlot("run"), expandSummary)
             mockkStatic(VECTORS, TEXT, PROCESS)
             val vector = Class.forName(VECTORS).methods.single {
                 it.name == "vectorResource" && Composer::class.java in it.parameterTypes
@@ -243,6 +374,14 @@ class ToolPreparingCompositionTest {
                     LocalInSelectable provides true,
                     LocalChatReadOnly provides true,
                 ) {
+                    if (stored != null) {
+                        MessageRow(stored, assistantName = "Agent", assistantFace = "A", showReasoning = true,
+                            workStepDetail = workStepDetail,
+                            expandTools = false, reasoningMaxHeight = 180.dp, bubbleMaxWidth = 320.dp,
+                            contextWindow = 0, reasoningExpansion = expansion,
+                            onBranch = { _, _ -> }, onRegenerate = {}, onEdit = {})
+                        return@CompositionLocalProvider
+                    }
                     val screen by runtime.screenState.collectAsStateWithLifecycle()
                     LiveMessageParts(actions, "chat", "run", true) { parts ->
                         SideEffect { rendered = parts }
